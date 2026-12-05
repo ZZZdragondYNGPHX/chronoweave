@@ -1,406 +1,148 @@
-# MemoGraph 架构与接口设计规格书
+# MemoGraph 架构与接口
 
-> 本文档为 SillyTavern 纯前端高保真网状记忆插件 **MemoGraph** 的架构总纲与模块接口契约，承接 [README.md](../README.md) 的需求定义并落地全部实现约束。
+本文描述清单版本 0.1.0 的现行实现。安装、默认配置、用户操作和排查入口见 [README](../README.md)；字段定义以 `src/types/` 为准，本文不复制完整 TypeScript 类型。
 
----
+## 运行边界
 
-## 1. 设计目标与第一性原则
+MemoGraph 是 SillyTavern 页面内的第三方扩展，由 `manifest.json` 加载 `dist/index.js` 和 `dist/style.css`。无需插件专属后端。外部模型请求通过浏览器直连或宿主 Connection Manager 发出；图谱持久化与本地检索在浏览器执行。
 
-1. **信息保真度优先（AI-Native 解码导向）**：记忆表示不以“人类读着顺滑”为优化目标，而以“正文 LLM 在只看最近少数楼层时，能够高保真复现被手动截断楼层的事实细节、因果链、人物心智差（谁知道/谁不知道/谁误解）与关键原话”为核心指标。
-2. **纯前端零后端部署**：作为标准 SillyTavern 第三方 UI 扩展运行，全部图谱存储、增量投影、词法/向量/图多跳召回与可视化均在浏览器端完成（IndexedDB + `chat_metadata` 轻锚点）。
-3. **非破坏性与幂等可回滚**：绝不篡改或删除用户的原始聊天记录；以 `(chatId, floorId, swipeId)` 为粒度的 Event-Sourced 增量账本保证 Swipe、编辑、删楼、分支切换与 MVU 多次重试/补变量的绝对幂等，不产生重复节点或脏边。
-4. **宿主无缝共生与顶级暖手稿审美**：通过 SillyTavern 魔法棒菜单（`#extensionsMenu`）进入独立 CSS 隔离的**暖色调手稿（Warm Archival Manuscript）**工作台，通过 Slash Commands 与 Quick Reply 按钮实现低侵入异步交互。
+生成时只操作宿主提供的聊天副本和独立扩展 Prompt，不改写原聊天正文。MVU 为只读来源。记忆召回是向正文模型提供历史信息，不是执行故事行动或更新角色卡变量。
 
----
+## 模块职责
 
-## 2. 系统总体架构与目录契约
+| 模块 | 职责 |
+| --- | --- |
+| `src/index.ts` | 创建并导出控制器，挂载 UI，暴露 `memographGenerateInterceptor`，处理停用与卸载 |
+| `src/runtime/controller.ts` | 设置、事件、抽取队列、取消、输入指纹、聊天身份、投影刷新、召回编排、人工修正和备份接口 |
+| `src/st/hostBridge.ts` | 宿主上下文、账号身份、聊天标识、事件、扩展 Prompt、Token 计数、连接档案 |
+| `src/st/truncator.ts` | 生成类型感知的发送计划、受管正则与聊天副本裁剪 |
+| `src/st/mvuObserver.ts` | 变量读取、差异、事件归属、延迟复扫、更新等待和防抖通知 |
+| `src/st/commands.ts` | 注册 `/mg-*` 命令 |
+| `src/core/tagCleaner.ts` | 顺序执行标签/正则规则，产生正文、分流通道、移除片段及警告 |
+| `src/core/hash.ts` | 正文、变量、联读用户输入与结构化数据的稳定指纹 |
+| `src/core/llmClient.ts` | LLM、Embedding、Rerank 客户端及请求兼容传输 |
+| `src/core/extractor.ts` | 构造抽取输入、解析模型 JSON、验证引用、归一实体与来源、生成 Delta 和向量 |
+| `src/core/storage.ts` | IndexedDB、备份格式验证、原子导入与召回快照持久化 |
+| `src/core/ledger.ts` | 按当前聊天路径投影 Delta，应用人工修正、合并、锁定和删除 |
+| `src/core/queryPlanner.ts` | 本地查询与活跃实体锚点、短续写识别、可选 LLM 查询规划 |
+| `src/core/bm25.ts` / `ppr.ts` | 中英文词法/别名匹配、余弦相似度及 Personalized PageRank 图扩散 |
+| `src/core/recall.ts` | 受发送边界约束的混合召回、精排候选、结构补齐和透视快照 |
+| `src/core/wireEncoder.ts` | Wire v1、依赖完整的记忆分组、预算分桶与剩余额度分配 |
+| `src/core/devLogger.ts` | 有界运行日志、密钥脱敏和日志导出 |
+| `src/ui/` | Preact 工作台、Canvas 星图、时间轴、检查器、楼层、透视和配置视图 |
 
-```text
-memograph/
-├── manifest.json                 # SillyTavern 扩展清单（入口 dist/index.js + dist/style.css）
-├── package.json                  # TypeScript + Vite + Preact + d3-force + Vitest
-├── tsconfig.json
-├── vite.config.ts                # 输出 ES Module 单包 dist/index.js & dist/style.css
-├── docs/
-│   └── architecture.md           # 本文档
-├── src/
-│   ├── index.ts                  # SillyTavern 扩展生命周期入口、魔法棒挂载、事件绑定、Interceptor 暴露
-│   ├── types/
-│   │   ├── graph.ts              # 节点、边、原文锚点、FloorDelta、ProjectedGraph 契约
-│   │   ├── settings.ts           # API 预设(10项)、Embedding 预设、标签清洗规则、截断与预算配置
-│   │   └── recall.ts             # 召回请求、评分路径、X 光透视快照、Wire Format 产物
-│   ├── core/
-│   │   ├── tagCleaner.ts         # 非严格 XML 容错标签清洗 + 自定义保险规则引擎 + 预览输出
-│   │   ├── hash.ts               # 稳定输入指纹（清洗正文 + MVU 快照哈希）
-│   │   ├── storage.ts            # IndexedDB 持久化 + chat_metadata 轻锚点 + JSON 导入导出
-│   │   ├── ledger.ts             # Event-Sourced Delta 账本与当前对话路径图谱投影器
-│   │   ├── llmClient.ts          # 独立副 API 多协议客户端（10项参数/SSE流式/超时/排除参数/CORS兜底）+ Embedding 客户端
-│   │   ├── extractor.ts          # 抽取 Prompt 构建、副模型调用、JSON 容错修复、Delta 生成与向量化
-│   │   ├── bm25.ts               # 中英文混合词法 BM25 + 实体别名精确匹配器
-│   │   ├── ppr.ts                # 异构图稀疏矩阵 Personalized PageRank 多跳扩散引擎
-│   │   ├── recall.ts             # 双通道三路混合召回（截断线连续桥 + BM25/Embedding/PPR + 原句锚点）
-│   │   └── wireEncoder.ts        # MemoGraph Wire Format v1 高密度编码器 + Token 预算动态分桶器
-│   ├── st/
-│   │   ├── hostBridge.ts         # SillyTavern 上下文安全访问层（getContext/events/setExtensionPrompt/saveMetadata）
-│   │   ├── mvuObserver.ts        # MVU 变量读取、Diff 计算、空回/异常校验与指纹变更状态机
-│   │   ├── truncator.ts          # 截断控制器：受管 Prompt-Only 正则同步 + Interceptor 无空壳裁剪
-│   │   └── commands.ts           # Slash Commands 注册与 Quick Reply 按钮组一键同步
-│   └── ui/
-│       ├── theme.css             # 暖色调手稿 Design System（日间羊皮手稿 / 深夜书房暖墨，#memograph-root 隔离）
-│       ├── mount.tsx             # 宿主魔法棒入口、非阻塞 Toast 状态胶囊与模态工作台挂载器
-│       ├── App.tsx               # 四视图沉浸式手稿工作台主框架
-│       ├── components/
-│       │   ├── GraphCanvas.tsx   # 高 DPI Canvas 2D + d3-force 60fps 神经手稿星图引擎（聚光灯/时间轴/X光）
-│       │   ├── TimeScrubber.tsx  # 古典刻度楼层时间轴滑块（远期 | 截断桥 | 活跃窗）
-│       │   ├── NodeInspector.tsx # 右侧滑出档案检查与纠错抽屉（原句回跳/编辑/实体合并/锁定/删除）
-│       │   ├── ChronicleView.tsx # 楼层与截断控制台（抽取状态/MVU脏标记/单楼与批量重抽）
-│       │   ├── RecallXRayView.tsx# 召回 X 光透视（激活路径 + AI 压缩编码 + 人话对照 + Token 分布）
-│       │   └── SettingsView.tsx  # 预设库(10项+Embedding)、自定义标签清洗保险+实时沙盒、截断与预算、QR同步
-└── tests/                        # Vitest 单元测试与高保真截断复现评测套件
-```
+## 数据模型与身份
 
----
+聊天标识由账号、角色头像标识或群聊标识、宿主当前聊天 ID 组合。多账号模式下，账号身份未解析成功时暂停图谱读写，避免跨账号混用。
 
-## 3. 核心数据契约
+`FloorDelta.key` 为 `${chatId}::${floorId}::${swipeId}`。楼层是宿主消息索引，从 0 开始。一个楼层可产生多个节点与边，同键保存替换该楼层版本，不是持续追加重复副本。
 
-### 3.1 异构网状图谱与 Event-Sourced 账本（`src/types/graph.ts`）
+| 类型 | 核心语义 |
+| --- | --- |
+| `EntityNode` | 人物、物品、地点、阵营或概念；含规范名、别名、摘要、首次/最近楼层及可选向量 |
+| `EventNode` | 原子陈述、参与实体、来源楼层/Swipe、原话、重要度，以及可选故事时间（`storyTime`）、因果备注、场景、伏笔与 MVU 差异 |
+| `GraphEdge` | 有向关系、标签、来源、权重、有效起点及可选失效楼层 |
+| `EvidenceSpan` | 可回查的清洗后正文片段，关联实体/事件与楼层/Swipe；不是独立的字符区间锚点类型 |
+| `FloorDelta` | 节点/边/片段增量、旧状态失效、伏笔解决、状态和输入指纹；可附 `nextTurnHooks` |
+| `ManualGraphOverrides` | 人工补丁、删除 ID、实体合并映射及锁定快照 |
+| `ProjectedGraph` | 当前有效楼层与 Swipe 路径投影出的实体、事件、边、片段 Map 和楼层状态 |
+| `RecallSnapshot` | 查询及规划元数据、种子评分、激活集合、路径、Wire、人类解读与预算统计 |
 
-```ts
-export type EntityKind = 'character' | 'item' | 'location' | 'faction' | 'concept';
-export type EventModality = 'FACT' | 'CLAIM' | 'BELIEF' | 'PLAN';
-export type EdgeKind =
-  | 'STATE'        // 位置/归属/关系/状态，带 validFromFloor / invalidAtFloor
-  | 'CAUSES'       // 因果
-  | 'ENABLES'      // 前提/促成
-  | 'FULFILLS'     // 兑现/回收伏笔
-  | 'CONTRADICTS'  // 矛盾/证伪
-  | 'KNOWS'        // 心智：明确知情
-  | 'UNAWARE_OF'   // 心智：不知情（信息差）
-  | 'MISBELIEVES'  // 心智：错误认知/被蒙蔽
-  | 'CONCEALS'     // 心智：刻意隐瞒
-  | 'SYNONYM';     // 实体近义/共指桥接
+事件模态为 `FACT`、`CLAIM`、`BELIEF`、`PLAN`。关系类型包括状态 `STATE`，因果/条件/兑现/矛盾 `CAUSES`、`ENABLES`、`FULFILLS`、`CONTRADICTS`，人物认知 `KNOWS`、`UNAWARE_OF`、`MISBELIEVES`、`CONCEALS`，以及 `SYNONYM`。
 
-export interface SourceAnchor {
-  floorId: number;
-  swipeId: number;
-  charStart?: number;
-  charEnd?: number;
-}
+状态边通过 `invalidAtFloor` 表达历史失效，而不是删除旧状态。伏笔状态为 `open`、`resolved`、`broken`。这些表达依赖模型抽取与用户校正，类型存在本身不保证语义正确。
 
-export interface EntityNode {
-  id: string;                 // 稳定短 ID，如 "E1"
-  name: string;               // 规范名
-  kind: EntityKind;
-  aliases: string[];          // 别名归一列表
-  summary: string;            // 极简核心特征
-  firstFloor: number;
-  lastFloor: number;
-  locked?: boolean;           // 用户在检查器手动锁定后不被重抽覆写
-  embedding?: number[];       // Float32 序列化存储
-}
+## 抽取链路
 
-export interface OpenLoopInfo {
-  id: string;
-  description: string;
-  triggerCondition: string;
-  status: 'open' | 'resolved' | 'broken';
-  resolvedAtFloor?: number;
-}
+1. 控制器按聊天、楼层、Swipe 排队，串行处理。自动触发先等待消息沉降；自动模式下检测到变量来源时，可等待更新事件或超时。
+2. 取得消息并运行有效标签规则。规则输出中的 `cleanedProse` 参与抽取；状态/变量分流文本用于隔离与预览，变量差异另从 MVU 快照计算。
+3. 在默认不独立抽取用户楼层时，将 AI 楼紧邻的有效用户消息作为 `pairedUserMessage`。其说话者与清洗正文参与指纹，避免用户行动被漏抽或被编辑后继续使用旧记忆。
+4. 构造输入：当前正文、最多前两条邻近清洗正文、此前有效图谱中的实体/事件/边名录、MVU 差异及可选联读用户输入。
+5. LLM 输出解析为结构化 JSON。抽取器验证字段、实体/事件引用、原文片段与来源，归一实体并生成 Delta。`nextTurnHooks` 保存后续活跃实体及最多六条检索线索。
+6. 如绑定 Embedding，为实体、事件和原文片段生成向量。保存前再次检查取消信号、聊天、消息对象、Swipe 以及正文/变量/联读输入指纹。
+7. 保存 Delta，标记受影响的下游记忆，更新 `chat_metadata.memograph` 轻锚点并刷新投影。变量在请求期间改变时可保存为 `stale_mvu`，不会直接宣称已同步。
 
-export interface EventNode {
-  id: string;                 // 如 "EV_04_a"
-  floorId: number;
-  swipeId: number;
-  modality: EventModality;
-  actorIds: string[];
-  targetIds: string[];
-  atom: string;               // 指代消解后的高密度原子陈述
-  causalNotes?: string;       // 动机/条件/结果
-  sceneTag?: string;          // 地点/场景短标记
-  verbatimQuotes: string[];   // 1~2 句最不可改写的精确原话或特殊措辞
-  openLoop?: OpenLoopInfo;
-  mvuDiffNotes?: string[];    // 若该楼存在 MVU Diff，记录关联状态变动语义
-  mvuDiscrepancy?: string;    // 正文与 MVU 冲突标注（只标不改变量）
-  salience: number;           // 0..1 重要度（供预算裁剪与排序）
-  locked?: boolean;
-  embedding?: number[];
-}
+抽取状态包含 `pending`、`ok`、`stale_mvu`、`stale_edit`、`error`；`unextracted` 是界面/运行时的无记录状态。输入相同且已有成功 Delta 时跳过重复抽取，强制重抽除外。
 
-export interface GraphEdge {
-  id: string;
-  kind: EdgeKind;
-  fromId: string;             // Entity ID 或 Event ID
-  toId: string;               // Entity ID 或 Event ID
-  label: string;              // 紧凑语义标签，如 "loc=书房抽屉" 或 "误以为仍在林处"
-  detail?: string;
-  validFromFloor: number;
-  invalidAtFloor?: number;    // 仅 STATE / BELIEF 演化失效时填写，永不物理删除
-  sourceFloor: number;
-  sourceSwipeId: number;
-  weight: number;             // 供 PPR 扩散权重使用，默认 1.0
-  locked?: boolean;
-}
+## 生命周期、投影与人工修正
 
-export interface EvidenceSpan {
-  id: string;                 // 如 "SP_04_0"
-  floorId: number;
-  swipeId: number;
-  role: 'user' | 'assistant';
-  speaker: string;
-  text: string;               // 清洗后的纯净正文微片段（约 120~260 字）
-  entityIds: string[];
-  eventIds: string[];
-  embedding?: number[];
-}
+控制器监听聊天切换/删除、消息编辑/删除/Swipe、消息收发与生成开始/结束事件。它清除旧记忆注入，取消受影响任务，并对当前路径刷新图谱。生成类型分别处理 Swipe、重生成和继续时的宿主消息边界。
 
-/** 绑定到单个 (chatId, floorId, swipeId) 的幂等增量补丁 */
-export interface FloorDelta {
-  key: string;                // `${chatId}::${floorId}::${swipeId}`
-  chatId: string;
-  floorId: number;
-  swipeId: number;
-  inputHash: string;          // hash(cleanedProse + canonicalMvuSnapshot)
-  proseHash: string;
-  mvuHash: string;
-  extractedAt: number;
-  status: 'ok' | 'stale_mvu' | 'stale_edit' | 'error' | 'pending';
-  errorMessage?: string;
-  upsertEntities: EntityNode[];
-  upsertEvents: EventNode[];
-  upsertEdges: GraphEdge[];
-  invalidateEdgeIds: Array<{ edgeId: string; invalidAtFloor: number }>;
-  resolveLoopIds: Array<{ eventId: string; status: 'resolved' | 'broken'; resolvedAtFloor: number }>;
-  evidenceSpans: EvidenceSpan[];
-}
+`projectGraph` 只读取给定聊天和活跃楼层/Swipe 的 Delta，并核对当前正文与联读输入指纹。失效正文或不可用状态不会作为当前有效事件直接进入图谱；`stale_mvu` 允许保留已有记忆并在界面提示需更新。变更导致依赖不再可靠时，控制器沿关联标记下游楼层过期。
 
-/** 由当前对话路径上活跃 FloorDelta 投影出的内存图视图 */
-export interface ProjectedGraph {
-  chatId: string;
-  activeFloorSwipes: Array<{ floorId: number; swipeId: number }>;
-  entities: Map<string, EntityNode>;
-  events: Map<string, EventNode>;
-  edges: Map<string, GraphEdge>;
-  spans: Map<string, EvidenceSpan>;
-  floorDeltaStatus: Map<number, FloorDelta['status']>;
-  manualOverrides: ManualGraphOverrides; // 用户在档案抽屉里的手工纠错/合并/锁定记录
-}
-```
+人工编辑叠加在投影之上。实体合并归一引用和别名，删除记录从投影中移除对象并清理无效引用；清空事件 `storyTime` 在补丁中以空串保存、投影时移除，以保证备份导入导出往返不丢失清空意图。锁定快照带有来源路径约束，只有来源仍属于当前有效路径时才能恢复；锁定不会绕过删楼、正文失效或 Swipe 切换。该机制不是跨聊天自动继承或合并服务。
 
-### 3.2 预设库与插件配置契约（`src/types/settings.ts`）
+## MVU 读取与时序
 
-#### 独立副 API 预设（严格覆盖用户指定的全部 10 项参数）
-```ts
-export type ThinkingEffort =
-  | 'auto'
-  | 'minimal'
-  | 'low'
-  | 'medium'
-  | 'high'
-  | 'xhigh'
-  | 'max';
+快照优先读取 `Mvu.getMvuData({ type: 'message', message_id })`，为空时尝试楼层 `variables`，数组按当前 Swipe 选取；存在 `stat_data` 时读取其中对象。空对象、非法结构或读取异常被标为无效并提供警告。
 
-export type ApiProtocol = 'openai' | 'gemini' | 'anthropic' | 'st_profile';
+观察器监听通用变量更新名及 MVU 暴露的更新/初始化事件。事件本身不保证准确附带楼层，因此对已跟踪楼层与近期消息读取、比较指纹，并进行有界延迟复扫。用聊天、消息对象、Swipe、观察版本与楼层代数隔离迟到结果，统一确认未变化楼层，避免把其他楼层的更新误归属为当前楼层已完成。
 
-export interface LlmApiPreset {
-  id: string;
-  name: string;               // 1. 渠道名
-  protocol: ApiProtocol;      // 请求协议（含 st_profile 作为纯前端 CORS 兜底通道）
-  stProfileId?: string;       // 当 protocol === 'st_profile' 时绑定的 ST Connection Profile
-  baseUrl: string;            // 2. API 地址
-  apiKey: string;             // 3. API 密钥
-  model: string;              // 4. 模型（配合 UI 一键拉取 /models）
-  temperature: number | null; // 5. 温度（null 表示不传）
-  maxTokens: number;          // 6. 最大 token
-  timeoutSec: number;         // 7. 超时(s)
-  thinkingEffort: ThinkingEffort; // 8. 思考强度
-  stream: boolean;            // 9. 流式传输开关
-  excludedParams: string;     // 10. 排除参数（逗号分隔，如 "temperature, top_p, reasoning_effort"）
-}
+变量变化可仅标记过期，或按配置防抖重抽；抽取等待超时后仍会读取当时可用快照。插件只将差异作为记忆抽取输入，不写入 MVU，不以正文记忆覆盖角色卡变量。
 
-export interface EmbeddingApiPreset {
-  id: string;
-  name: string;               // 渠道名
-  baseUrl: string;            // API 地址
-  apiKey: string;             // API 密钥
-  model: string;              // 模型（含拉取选项）
-  timeoutSec: number;         // 超时(s)
-  excludedParams: string;     // 排除参数（逗号分隔）
-  dimensions?: number | null; // 可选维度覆盖
-}
-```
+## 截断与生成拦截
 
-#### 标签清洗与自定义保险规则
-```ts
-export type TagAction = 'drop_block' | 'unwrap_keep' | 'extract_channel';
+`computeTruncationPlan` 计算发送、隐藏、截断、连续桥及远期楼层集合。普通消息、系统消息和工具消息按宿主工具支持能力区分；Swipe、重生成及继续请求会调整末楼/深度边界。
 
-export interface TagCleanRule {
-  id: string;
-  name: string;
-  enabled: boolean;
-  builtIn?: boolean;
-  mode: 'tag_name' | 'custom_regex'; // 支持快捷标签名 & 自定义正则保险规则
-  tagName?: string;                  // mode === 'tag_name' 时生效（自动容错大小写/属性/未闭合）
-  pattern?: string;                  // mode === 'custom_regex' 时的正则源码
-  flags?: string;                    // 默认 'gis'
-  action: TagAction;
-  channelName?: string;              // action === 'extract_channel' 时的通道名，如 'mvu' | 'status'
-  replaceWith?: string;              // custom_regex 自定义替换文本（默认 ''）
-  order: number;
-}
-```
+正则模式管理固定 ID `memograph-managed-truncate-regex`，设置为 Prompt-only。宿主禁用 Regex 扩展或禁用该规则时，计划按相应状态处理；显式同步操作可以重新启用受管规则。拦截器模式根据消息索引/内容映射原楼层，再过滤副本；映射与计划不一致时拒绝注入。两种方式都不删除宿主原始记录。
 
-#### 截断、预算、MVU 与触发配置
-```ts
-export type TruncationMode = 'regex' | 'interceptor' | 'disabled';
-export type TriggerMode = 'manual_qr' | 'auto_async';
+生成拦截开始先清空扩展记忆 Prompt，等待初始化并重新读取聊天。身份、设置引用、召回版本或聊天在等待中变化时，结果作废。`src/index.ts` 捕获拦截错误并清空记忆，避免沿用上次生成的注入文本；这不意味着外部截断机制能自动恢复上下文。
 
-export interface MemoGraphSettings {
-  enabled: boolean;
-  theme: 'warm_parchment' | 'night_study';
+## 召回链路
 
-  // 预设库与职责绑定
-  llmPresets: LlmApiPreset[];
-  embeddingPresets: EmbeddingApiPreset[];
-  activeExtractPresetId: string | null;
-  activeEmbeddingPresetId: string | null;
-  activeRerankPresetId: string | null;   // 可选轻量召回精排预设
+1. 按截断计划构建历史投影，排除已发送楼层的事件重复注入。保留的早期开场楼层可只提供实体名录，避免重放其完整事件。
+2. `buildLocalRecallContext` 从近期有效 Delta、活跃人物和 `nextTurnHooks` 构造查询与锚点。短续写指令结合上一楼正文和线索检索，而非只搜索“继续”。
+3. 存在远期截断区且开启 Query 重写时，LLM 从限定实体/未决伏笔名录选择合法 ID，并生成最多四条检索短语。失败提示后使用本地查询。
+4. 绑定 Embedding 且历史有向量时向量化查询。只有维度匹配的向量参与相似度；失败降级至词法/图召回。
+5. BM25 与别名匹配、可选向量得分形成实体/事件/片段种子；各组归一化后叠加独立归一化的活跃锚点，运行 PPR 多跳扩散。
+6. 连续桥按楼序补足截断线附近事件。远期候选结合扩散与重要度排序；活跃人物相关的状态、认知差和开放伏笔纳入保护，补齐关联端点与必要结构。
+7. 可选 Rerank 仅由 `activeRerankPresetId` 控制激活（旧配置若显式保存 `rerankEnabled: false` 则迁移为未激活），对预算裁剪前的远期候选调用 `/rerank`，使用返回分数与阈值排序/筛选，保护项仍受最终 Token 预算约束。失败保留本地排序。
+8. 编码 Wire，核对预算并保存快照；聊天、配置或召回版本变化时中止。快照写盘失败会提示，但仍可继续使用当前有效结果。
 
-  // 标签清洗与自定义保险
-  tagRules: TagCleanRule[];              // 全局默认规则
-  characterRuleOverrides: Record<string, TagCleanRule[]>; // 角色卡级覆盖
+没有截断历史时返回空 Wire。只有连续桥而没有远期区时，不执行 Query 重写与 Rerank。可选网络阶段不是零延迟，`/mg-xray` 的预览也可能触发这些请求。
 
-  // 截断与预算
-  truncation: {
-    mode: TruncationMode;                // 默认 'regex'（远楼层隐藏不发送正则）
-    keepRecentFloors: number;            // 最小深度 X（保留最近 X 条消息）
-    alwaysKeepFloor0: boolean;           // 开关：始终保留第 0 楼开场白
-    includeFloor0InGraph: boolean;       // 开关：第 0 楼开场白纳入图谱初始化
-    managedRegexId: string;              // 受管 ST Regex 脚手架固定 ID
-  };
+## Wire v1 与预算
 
-  budget: {
-    totalTokens: number;                 // 手动设置的记忆上下文总预算（默认 3200）
-    bridgeRatio: number;                 // 截断线连续桥占比（默认 0.35）
-    graphRatio: number;                  // 远期多跳联想子图占比（默认 0.45）
-    quoteRatio: number;                  // 关键原句锚点占比（默认 0.20）
-    bridgeMaxFloors: number;             // 连续桥最多回溯几层已截断楼层（默认 10）
-    injectPosition: 'in_chat' | 'before_prompt' | 'after_prompt';
-    injectDepth: number;                 // in_chat 注入深度（默认 1 或 2）
-    injectRole: 'system' | 'user' | 'assistant';
-  };
+输出分段为 `@ENT`、`@BRIDGE`、`@STATE_EVO`、`@RECALLED_CHAIN`、`@EPISTEMIC`、`@OPEN_LOOPS`、`@VERBATIM`，头部说明模态与历史状态区间语义，并在存在已发送楼层时附加当前楼层与发送范围锚点（`Now: f... (sent ...)`）；事件含 `storyTime` 时输出 `time="..."`。
 
-  // 触发与 MVU 策略
-  trigger: {
-    mode: TriggerMode;                   // 默认 'manual_qr'（QR 手动异步）
-    autoWaitMvu: boolean;                // 自动模式下是否等待 MVU 完成
-    mvuWaitTimeoutMs: number;            // 默认 8000ms
-    mvuChangeAction: 'mark_stale' | 'debounce_auto'; // MVU 重试/补变量后的处理策略
-    mvuDebounceSec: number;              // 防抖等待秒数（默认 8s）
-    extractUserFloors: boolean;          // 是否抽取用户楼层或按轮次合并（默认同楼层配对读取）
-  };
-}
-```
+编码按事件及其必需实体/状态/认知结构成组尝试，防止只输出引用而缺少端点；相同记录去重，`@BRIDGE` 与 `@RECALLED_CHAIN` 在最终序列化时按楼层升序排列（预算筛选仍按相关性优先级）。桥接、图谱、原句三桶先按非负比例归一分配，再按图谱、桥接、原句顺序复用余量。预算不足时可能丢弃整个候选组，不能保证每条关键记忆都会输出。
 
----
+`estimateTokens` 使用保守字符估算。控制器再取本地估算与宿主计数的较大值，超过总预算则缩小编码预算并重算；宿主计数不可用时采用本地估算。可选 Wire 围栏的开销也参与预算。透视统计是编码层记忆用量，不代表完整 Prompt 或服务端计费。
 
-## 4. 关键子系统设计细则
+## API 与兼容传输
 
-### 4.1 容错标签清洗器（`src/core/tagCleaner.ts`）
-- **绝不假设规范 XML**：对 `mode: 'tag_name'` 的规则，先按完整成对标签 `<tag\b[^>]*>[\s\S]*?<\/tag>`（支持同名嵌套由内向外剥离）处理；对于流式中断导致的**未闭合标签**（如 `<think>...` 一直到文末），`drop_block` 安全截断未闭合块，`unwrap_keep` 仅剥离起止标签本身保留正文。
-- **自定义保险规则**：按 `order` 顺序执行 `custom_regex`（编译前用 `try/catch` 校验语法防止非法正则炸毁流程，单条规则加执行守卫）；任何自定义规则都不会修改原 `chat[i].mes`，仅产出 `{ cleanedProse, channels, removedSpans, appliedRuleIds }`，并直接驱动配置页的**实时清洗预览沙盒**。
+LLM 客户端支持 OpenAI 兼容 Chat Completions、Gemini、Anthropic 与宿主连接档案。按协议生成认证头、思考参数、输出上限及流式解析，提供超时、取消、模型列表与连接测试。`excludedParams` 用于剔除渠道不接受的字段。
 
-### 4.2 独立副 API 客户端（`src/core/llmClient.ts`）
-- **思考强度映射**：
-  - `auto`：不注入强推理覆盖字段，尊重模型默认行为；
-  - `openai` 协议：`minimal/low/medium/high/xhigh/max` 映射为 `reasoning_effort`（其中 `xhigh`/`max` 按兼容层透传或映射到 `high`/厂商扩展字段）；
-  - `gemini` 协议：映射为 `generationConfig.thinkingConfig.thinkingBudget` / `thinkingLevel`；
-  - `anthropic` 协议：映射为 `thinking: { type: 'enabled', budget_tokens }`。
-- **排除参数（逗号分隔）**：解析 `excludedParams.split(',').map(s => s.trim()).filter(Boolean)`，在最终序列化请求 JSON 前递归/顶层删除对应键（如排除 `temperature`、`reasoning_effort`、`thinking`、`max_tokens`），彻底兼容各类中转站和推理模型限制。
-- **流式传输开关**：`stream: true` 时走 `ReadableStream` SSE 逐块拼装内容（并自动过滤副模型自身的 `reasoning_content` 思维链字段，只保留最终结构化输出），避免长 JSON 抽取触发反代网关 524 超时；`AbortController` 严格执行 `timeoutSec`。
-- **模型拉取**：一键请求 `GET {baseUrl}/models`（带 Bearer Token / Gemini Key），返回排序后的模型 ID 列表供下拉挑选。
+Embedding 使用 `/embeddings`，Rerank 使用 `/rerank`，分别配置独立预设；普通 LLM 模型不能仅凭名称充当 Rerank 接口。各可选能力由独立职责 ID 绑定。
 
-### 4.3 截断控制器（`src/st/truncator.ts`）
-- **受管 Prompt-Only 正则模式（默认，替代 `/cut`）**：
-  插件维护一条带固定 `id: 'memograph-managed-truncate-regex'` 的 SillyTavern Regex 脚本：
-  - `scriptName`: `"[MemoGraph] 远楼层隐藏不发送截断"`
-  - `placement`: `[1, 2]`（作用于用户输入与 AI 输出）
-  - `promptOnly`: `true`、`markdownOnly`: `false`（仅格式提示词开启，仅格式显示关闭）
-  - `findRegex`: `"/.*/s"`、`replaceString`: `""`
-  - `minDepth`: `X`（0-indexed，最新消息深度为 `0`，因此 `minDepth = X` 精确保留最近 `X` 条消息）
-  - `maxDepth`: 当开启 `alwaysKeepFloor0` 且 `visibleChatLength - 1 >= X` 时，发送前在 `generate_interceptor` 中自动动态更新为 `visibleChatLength - 2`，精准放过第 0 楼开场白；关闭开关时置为 `null`。
-  - 禁用插件或切换为 `disabled` / `interceptor` 模式时，自动把该受管正则设为 `disabled: true`。
-- **Interceptor 无空壳裁剪模式（可选）**：
-  在 `generate_interceptor(chat)` 中直接对传入的本次发送副本 `chat` 进行切片（保留最近 `X` 条非隐藏消息，若开启 `alwaysKeepFloor0` 则保留 `chat[0]`），不留任何空消息占位，完全不触碰磁盘原始 `chat`。
-- **截断集合统一判定**：无论用户使用受管正则、Interceptor 还是手动 `/hide`（`is_system: true`），召回引擎都能精确计算出 `sentFloorIds` 与 `truncatedFloorIds`，**只从 `truncatedFloorIds` 召回，绝不与当前发送窗口重复**。
+请求旁路通过既有插件识别的 Symbol 标记、以及需要时的同源空白 iframe 原生 fetch 处理，避免宿主请求钩子改写内部 JSON 调用；不添加专用 HTTP 头。关闭兼容旁路时使用宿主 fetch。该处理不绕过浏览器 CORS、服务认证或宿主权限。
 
-### 4.4 双通道三路混合召回与预算动态分桶（`src/core/recall.ts` & `wireEncoder.ts`）
-1. **通道 A · 截断线连续桥**：按时间正序取紧贴发送窗口外侧的最近 `bridgeMaxFloors` 个已截断楼层，在 `bridgeBudget` 内按顺序装填事件原子、关键状态变动与最关键原句，确保刚截断的几轮内容可近乎无损复现。
-2. **通道 B · 远期三路混合检索（BM25 + Embedding + 异构图 PPR）**：
-   - **Lexical 分数 $S_{\text{lex}}$**：基于中英文混合分词（中文单双字 ngram + 英文词干）的 BM25 + 实体规范名/别名精确命中加权；
-   - **Dense 分数 $S_{\text{vec}}$**：通过独立 Embedding 预设求当前查询向量，计算与远期 Entity / Event / EvidenceSpan 向量的余弦相似度（未配置 Embedding 时平滑退化为纯 $S_{\text{lex}}$）；
-   - **种子重启向量 $r$**：融合 $\alpha S_{\text{vec}} + (1-\alpha) S_{\text{lex}}$（默认 $\alpha=0.65$），按节点类型配平（Entity / Event / EvidenceSpan），防止单一节点类型垄断；
-   - **异构图 Personalized PageRank**：在带权有向/双向邻接表上执行 18 次阻尼系数 $d=0.85$ 的幂迭代 $\pi^{(t+1)} = (1-d)\,r + d\,P^\top \pi^{(t)}$，同时沿因果边、状态演化边（含历史失效边）、心智认知差边把二跳/三跳远期节点拉出；
-   - **认识论自动补齐**：凡入选的关键 Event，其关联的 `UNAWARE_OF / MISBELIEVES / CONCEALS` 认知差边与 `STATE` 演化前驱链自动随同入包，防止正文 AI 犯“全知 bug”。
-3. **通道 C · 关键原句锚点**：按最终激活分从命中的 Event `verbatimQuotes` 与高分 `EvidenceSpan` 中筛选原句，填满 `quoteBudget`；任何通道未用完的余量按 `Graph -> Bridge -> Quote` 顺序回收利用，最大化预算利用率。
-4. **AI-Native Wire Format v1 输出**：按 `@ENT`、`@BRIDGE`、`@STATE_EVO`、`@RECALLED_CHAIN`、`@EPISTEMIC`、`@OPEN_LOOPS`、`@VERBATIM` 紧凑结构打包，经 `setExtensionPrompt` 注入；同步保存一份 `RecallSnapshot` 供前端 **召回 X 光透视** 实时查看。
+清洗副本可归一零宽字符与盲文空白；Wire 可选代码围栏以保护结构。兼容范围取决于第三方插件行为，不能从这些选项推导所有版本均通过验证。
 
----
+## 持久化与导入导出
 
-## 5. 暖色调手稿交互式图谱浏览器（Warm Archival Manuscript UI/UX）
+数据库 `memograph-v1`，版本 1：
 
-- **入口与非阻塞交互**：
-  - 魔法棒菜单 `#extensionsMenu` 注入 `MemoGraph 记忆手稿` 条目，点击滑开独立 `#memograph-root` 沉浸式大窗/全屏工作台；
-  - Slash Commands (`/mg-extract`, `/mg-reextract`, `/mg-open`, `/mg-xray`, `/mg-status`) + 一键同步 Quick Reply 按钮组（`📝 抽取记忆`、`🔄 同步/重抽`、`🗺️ 记忆手稿`、`🔍 召回透视`）；
-  - 后台异步抽取时仅在屏幕角落浮现极克制的羊皮纸胶囊进度提示，绝不打断阅读与输入。
-- **双暖手稿视觉系统**：
-  - **日间羊皮手稿（`warm_parchment`）**：暖棉纸 `#F5EFE4` + 24px 铅笔微点阵、面板 `#FBF7F0`、细框 `#DFD3BE`、铁胆深棕墨水字 `#2B2118`、辅文 `#756452`；
-  - **深夜书房暖墨（`night_study`）**：暖胡桃深棕 `#1C1814` + 暖炭卡片 `#25201A` + 细线 `#3D342A` + 羊皮暖白 `#EDE3D2`；
-  - **语义墨色**：实体 = 釉青靛蓝（`#2C5266` / `#6FA3B5`）、事件 = 火漆朱砂（`#B85D3B` / `#D97757`）、未决伏笔 = 琥珀金蜡封呼吸环（`#C88A2B`）、心智认知差边 = 梅子黛紫虚弧（`#7A4B7B` / `#B584B8`）、历史失效边 = 淡铅笔划痕虚线；
-  - **字体层次**：标题与原文摘录使用衬线体（`Noto Serif SC` / `Georgia`），楼层号/节点 ID/Token/Wire Format 使用等宽体（`JetBrains Mono` / `monospace`）。
-- **核心交互视图**：
-  1. **记忆星图（Atlas）**：高 DPI `<canvas>` + `d3-force` 60fps 物理布局、缩放/平移/拖拽锁定、**焦点聚光灯（Focal Spotlight）**（悬停/选中高亮 1~2 跳子图，其余平滑淡隐）、底部**古典刻度楼层时间轴滑块**（三色区段实时回放网络生长与状态失效）、右侧滑出**档案检查与纠错抽屉**（原文回跳、手动编辑、实体合并、锁定防覆写、删除）。
-  2. **楼层与截断（Chronicle）**：直观展示每楼归属区间（远期 / 截断桥 / 活跃窗）、抽取状态（成功 / 未抽 / MVU 已变更待同步 / 失败）、单楼或批量异步重抽与清洗预览。
-  3. **召回透视（Recall X-Ray）**：一键在星图上以暖金光晕高亮上次召回的种子节点与 PPR 多跳扩散路径，并列对照“发给 AI 的 Wire Format 原文”、“人类可读解读”与分桶 Token 占比条。
-  4. **预设与规则（Atelier）**：独立副 API 预设库（10 项参数 + 模型拉取 + 连通测试）、独立 Embedding 预设、标签清洗规则 + **自定义添加保险规则 + 实时清洗预览沙盒**、截断深度与受管正则同步控制、Token 预算滑块、Quick Reply 一键安装与备份导入导出。
+| Store | 主键 / 索引 | 内容 |
+| --- | --- | --- |
+| `deltas` | `key` / `chatId` | 按楼层与 Swipe 保存的增量 |
+| `overrides` | `chatId` | 人工修正及锁定快照 |
+| `recalls` | `id` / `chatId` | 召回快照，读取时选时间最新记录 |
 
-### 5.1 移动端暖手稿适配规范（`<= 768px` / 触控设备）
+宿主设置保存配置与渠道密钥；聊天 metadata 仅保存版本、聊天标识、最近抽取楼层与时间锚点。IndexedDB 由浏览器来源隔离，不随宿主聊天备份自动迁移。
 
-为手机竖屏（360px–430px）与移动酒馆浏览器打造原生手账 App 级体验，同时保持桌面端（`> 768px`）零回归：
-- **沉浸全屏外壳与安全区**：`100vw × 100dvh` 满屏贴合，尊重 `env(safe-area-inset-top/bottom)`，`overscroll-behavior: contain` 杜绝滚动穿透至酒馆底层聊天；所有表单控件保持 `font-size >= 16px` 防止 iOS Safari 聚焦自动缩放。
-- **单手拇指导航架构**：顶部压缩为 `52px` 精简手稿栏（星盘徽记 + 当前角色/状态微脉冲 + 抽取/日志角标/日夜主题/关闭）；四视图切换下沉为底部固定 **暖纸标签栏（Bottom Tab Bar）**，单手大拇指直达。
-- **多点触控星图手势（`GraphCanvas`）**：强制 `touch-action: none`；原生支持**双指捏合缩放（Pinch-to-Zoom）+ 双指质心跟随平移**，松开一指无缝过渡不跳变；增大触控命中容差（`+12px`）；搜索与类型筛选折叠为顶部紧凑胶囊浮层，底部时间轴可折叠收起，右上角提供触控友好的 `+/-` 缩放与居中微按钮，释放 85%+ 屏幕给星图本身。
-- **档案检查器 Bottom Sheet（`NodeInspector`）**：桌面右侧抽屉在移动端转为底部上滑 **暖纸 Bottom Sheet**，带拖拽手柄支持半屏查看（同步对照上方星图高亮）与展开全屏编辑（88dvh），下滑即可关闭。
-- **四视图移动端专属重排**：
-  - `Chronicle`：顶部指标转为横向滚动暖纸条，楼层列表转为单列手记卡片（`>= 40px` 触控热区）；
-  - `Recall X-Ray`：左右双栏转为分段页签切换（`激活路径与解读` ⇄ `Wire 原文`），满宽阅读无挤压；
-  - `Atelier`：左侧导航转为顶部横向滚动胶囊条，副 API/Embedding 预设改为横向卡片选择 + 移动端 1–2 列触控表单，清洗沙盒与开发者日志均转为单列紧凑手记卡片；
-  - Toast 状态胶囊自动上移至顶部安全区下方居中悬浮，避开手机底栏与酒馆输入栏。
+`GraphExportBundle` v1 包含 `chatId`、导出时间、Delta 和人工修正，含已有向量，不含渠道设置与召回快照。导出会对 Delta 错误信息脱敏，但正文与原文片段仍为实际聊天内容。
 
----
+导入前校验字段、类型、楼层来源、重复键、修正 ID 和锁定快照。导入到当前聊天时重新绑定 Delta 的聊天标识与键，在同一事务中替换目标 Delta、人工修正并清除目标召回快照；不是追加合并。格式检查不推断不同聊天的剧情或楼层映射。
 
-## 6. 实施里程碑与保真度验收标准
+## 界面与交互
 
-1. **里程碑 1（骨架 + 核心契约）**：初始化 Vite + TypeScript + Preact + Vitest 项目与 `manifest.json`，落地全部 TypeScript 类型契约。
-2. **里程碑 2（核心记忆引擎 + 宿主集成）**：实现标签清洗、IndexedDB/Ledger 投影、10 项参数独立副 API & Embedding 客户端、抽取器、BM25 + PPR + 双通道混合召回、Wire Format 编码器、受管正则/Interceptor 截断器、MVU 状态机、Slash Commands 与 QR 同步，配全量 Vitest 单测与高保真截断复现基准测试。
-3. **里程碑 3（暖色调手稿图谱工作台 UI）**：打造双主题暖手稿 Design System、魔法棒挂载、高 DPI Canvas + `d3-force` 交互星图、时间轴回放、召回 X 光透视、档案纠错抽屉、预设库与自定义标签清洗实时沙盒。
-4. **里程碑 4（独立审查 + 端到端构建验证）**：由独立审查代理核查逻辑、接口契约与极端边界（MVU 重试/空回、Swipe 回滚、正则深度同步、Token 预算不超限），修复全部高优问题并验证生产包构建与测试全绿。
+`mount.tsx` 在魔法棒菜单挂载入口，并在输入区挂载适配 Quick Reply 布局的 DOM 快捷按钮。`App.tsx` 维护四视图、选中对象、时间切面和召回叠加。`#memograph-root` 隔离主题与样式，关闭工作台时不拦截宿主指针事件。
 
----
+星图用 Canvas 2D 与 d3-force 布局，提供平移、缩放、节点拖动、搜索、类型筛选、时间回放及召回高亮。检查器在桌面显示侧栏，移动布局使用可拖动底部面板；楼层和透视提供记忆内容的文本入口。主题支持暖纸与深夜书房，CSS 按 reduced motion 调整动效。性能与触控表现仍需通过实际宿主浏览器验证，图谱规模没有固定性能保证。
 
-## 7. Gemini 劫持类酒馆助手插件兼容规范（卢克之光 V10 / 双马尾 v5.2.15）
+## 开发验证
 
-针对 Gemini 玩家高频同时启用的「卢克之光 V10」与「双马尾插件 v5.2.15」，MemoGraph 内置 5 项源码级兼容机制（均可通过 `settings.compatibility` 配置，零破坏已有存档）：
+`npm run typecheck` 进行类型检查，`npm test` 运行 `tests/` 中的 Vitest，`npm run build` 输出单个 ES 模块、source map 与样式。`npm run dev` 仅监听构建。
 
-1. **独立副 API / Embedding 免误劫持直连（`bypassHostFetchHooks`，默认 `true`）**：
-   - 对卢克之光 V10：为副 API/Embedding `fetch` 的 `init` 附加不可枚举官方旁路符号 `[Symbol.for('ar6.bypass')]: true` 与 `[Symbol.for('lk.memo.internal-fetch')]: true`（不加非标 HTTP Header，零 CORS 预检风险）；
-   - 对双马尾 v5.2.15：直连第三方副 API（非同源 `/api/*` 且非 `st_profile`）懒创建同源空白隐藏 `<iframe>` 的纯净 `contentWindow.fetch`（`dispose()` 时销毁），防止双马尾开启「外部插件接管」时给 MemoGraph 的 JSON 抽取请求硬塞破甲、转图或 `submit_story_output` 工具传输；若用户刻意希望让双马尾/卢克之光代理副模型，可关闭此开关回到宿主 `window.fetch`。
-2. **零宽字符 & 盲文占位符归一化与兼容标签规则**：
-   - `tagCleaner` 仅在清洗副本中自动剥离零宽字符（`[\u200B-\u200D\uFEFF]`）与盲文空白占位符（`\u2800`），避免双马尾在 `MESSAGE_RECEIVED` 后 `120ms` 延迟就地清洗导致 `proseHash` 失配或实体名裂变；
-   - 默认标签规则增补 `<lk_status>` 分流至 `status` 通道，并支持自定义增补任意第三方标签规则。
-3. **自动异步抽取沉降延迟（`settleDelayMs`，默认 `350` ms）**：
-   - `auto_async` 模式收到 `MESSAGE_RECEIVED` 后先沉降等待双马尾 `120ms` 就地清洗与流式回写稳定后再读正文与 MVU，沉降期间若删楼/切聊天立即取消。
-4. **可选 Wire 结构护栏包裹（`fenceWireForGuards`，默认 `false`）**：
-   - 默认不围栏，允许卢克之光/双马尾对历史记忆中的敏感原句正常做防拒答转码；开启后注入正文时包裹 `<memograph_memory>\n```memograph\n...\n```\n</memograph_memory>`，命中卢克之光 `LK_STRUCT_SAFE_RE` 代码块护栏，完整锁定实体 ID 与协议结构并计入真实 Token 预算。
-5. **悬浮层 `z-index` 共生**：
-   - `#memograph-root` 提升至 `2147483635`（模态打开时高于卢克之光悬浮把手 `2147483000`，低于最高系统浮层 `2147483644`），关闭工作台时保持 `pointer-events: none` 绝不遮挡宿主与其他插件悬浮按钮。
-
+现有测试覆盖标签清洗、模型协议、存储与投影、截断边界、抽取与运行时竞态、MVU、召回/Wire、Query 规划/Rerank、日志和快捷按钮。测试覆盖不代表所有外部模型、宿主版本和插件组合都已端到端验证；效果判断应核对实际注入文本和后续续写中的事实、因果、人物认知与原话保留。
