@@ -90,6 +90,20 @@ export function App({ controller }: AppProps) {
     }
   }, [state.settings.theme]);
 
+  // Sync workbench open state to #memograph-root so modal stacks above host floating FABs while open
+  useEffect(() => {
+    const root = document.getElementById('memograph-root');
+    if (root) {
+      root.setAttribute('data-mg-open', state.workbenchOpen ? 'true' : 'false');
+    }
+    return () => {
+      const cleanupRoot = document.getElementById('memograph-root');
+      if (cleanupRoot) {
+        cleanupRoot.setAttribute('data-mg-open', 'false');
+      }
+    };
+  }, [state.workbenchOpen]);
+
   // Reset local graph selection & scrubber when chat switches
   useEffect(() => {
     setSelection(null);
@@ -260,8 +274,14 @@ export function App({ controller }: AppProps) {
                     )}
                   </div>
                   <div class="mg-brand-sub">
-                    <span>Warm Archival Manuscript · 高保真网状记忆工作台</span>
-                    {state.mvuDetected && <span class="mg-mono">· MVU 已感知</span>}
+                    <span class="mg-brand-sub-en">Warm Archival Manuscript · </span>
+                    <span class="mg-brand-sub-zh">高保真网状记忆工作台</span>
+                    {state.mvuDetected && (
+                      <>
+                        {' '}
+                        <span class="mg-brand-sub-mvu mg-mono">· MVU 已感知</span>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>

@@ -14,6 +14,18 @@ const modelJson = JSON.stringify({ entities: [{ id: 'person', name: '林', kind:
 const input: ExtractionInput = { chatId: 'chat', floorId: 0, swipeId: 0, cleanedProse: '林说：钥匙在第二格。', previousProse: ['他收到钥匙。'], mvuSnapshot: { key: 'drawer' }, mvuDiff: 'key: hand -> drawer', graph: projectGraph('chat', [], []), role: 'assistant', speaker: '林' };
 afterEach(() => { vi.unstubAllGlobals(); });
 describe('structured extraction', () => {
+  it('strips zero-width output armor before parsing model JSON', () => {
+    expect(parseModelJson('\u200B```json\n{\u200C"entities":\u200D[],"events":[],"edges":[]\uFEFF}\n```\u200B')).toEqual({ entities: [], events: [], edges: [] });
+  });
+  it('preserves joined emoji inside JSON strings while stripping zero-width characters outside strings', () => {
+    const quote = '她是👩‍🚀。';
+    const output = { entities: [], events: [{ id: 'event', modality: 'FACT', actorIds: [], targetIds: [], atom: quote, verbatimQuotes: [quote], salience: 0.8 }], edges: [], note: '引号 " 和反斜杠 \\ 后仍保留👩‍🚀\u200B\u200C\uFEFF' };
+    const raw = '\uFEFF\u200B```json\n' + JSON.stringify(output).replace('{"entities":', '{\u200C"entities"\u200B:\u200D') + '\uFEFF\n```\u200B';
+    expect(parseModelJson(raw)).toEqual(output);
+    const delta = createFloorDelta({ ...input, cleanedProse: quote }, raw);
+    expect(delta.upsertEvents[0].verbatimQuotes).toEqual([quote]);
+    expect(delta.evidenceSpans[0].text).toBe(quote);
+  });
   it('strips fences at the raw boundary, generates stable IDs and verifies literal quotes', () => {
     const delta = createFloorDelta(input, `模型返回：\n\`\`\`json\n${modelJson}\n\`\`\``);
     const retry = createFloorDelta({ ...input, mvuSnapshot: { key: 'desk' } }, modelJson);

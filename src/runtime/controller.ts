@@ -19,9 +19,10 @@ import { diffMvu, MvuObserver, readMvuSnapshot, type MvuSnapshot } from '../st/m
 import { registerCommands, syncQuickReplies } from '../st/commands';
 
 interface Job {
-  id: string; chatId: string; floorId: number; swipeId: number; force: boolean;
+  id: string; chatId: string; floorId: number; swipeId: number; message: ChatMessage; force: boolean;
   info: ExtractionJobInfo; promise: Promise<void>; resolve: () => void; reject: (reason: unknown) => void;
 }
+interface ChatIdentity { chatId: string | null; rawChatId: string | null; characterKey: string | null; firstMessage: ChatMessage | null }
 export class MemoGraphRuntimeController implements MemoGraphController {
   readonly ready: Promise<void>;
   private state: MemoGraphRuntimeState;
@@ -44,6 +45,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private readonly logger: DevLogger;
   private recallAbort?: AbortController;
   private refreshRevision = 0;
+  private latestRefresh?: Promise<void>;
   private recallRevision = 0;
   private readonly unsubscribe: Array<() => void> = [];
   private readonly observer: MvuObserver;
@@ -74,7 +76,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (event === 'MESSAGE_EDITED') {
         if (floorId !== undefined) this.cancelFloorWork(this.affectedFloors(floorId));
       } else { this.cancelActiveJobs(); this.observer.reset(); }
-      this.recallAbort?.abort();
+      this.recallRevision++; this.recallAbort?.abort();
       this.logger.log('info', 'runtime', '宿主聊天事件', { event, floorId, chatId: this.host.chatId });
       if (event === 'CHAT_CHANGED' || event === 'CHAT_DELETED') this.clearLoadedChat();
       if (event === 'MESSAGE_DELETED' && this.generationType === 'regenerate') this.regenerationRemoved = true;
@@ -133,7 +135,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   clearDevLogs(): void { this.logger.clear(); }
   exportDevLogsText(): string { return this.logger.exportText(); }
   exportDevLogsJson(): string { return this.logger.exportJson(); }
-  openWorkbench(tab?: WorkbenchTab): void { this.setState({ workbenchOpen: true, activeTab: tab ?? this.state.activeTab }); }
+  openWorkbench(tab?: WorkbenchTab): void {
+    this.setState({ workbenchOpen: true, activeTab: tab ?? this.state.activeTab });
+    if (!this.disposed && this.state.initialized) void this.refresh().catch(error => this.reportError(error));
+  }
   closeWorkbench(): void { this.setState({ workbenchOpen: false }); }
   setActiveTab(activeTab: WorkbenchTab): void { this.setState({ activeTab }); }
   dismissToast(id: string): void { this.setState({ toasts: this.state.toasts.filter(toast => toast.id !== id) }); }
@@ -144,7 +149,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const settings = { ...updated, developer: { ...defaults.developer, ...updated.developer }, compatibility: { ...defaults.compatibility, ...updated.compatibility } };
     this.registerPresetSecrets(settings);
     if (!Number.isFinite(settings.budget.totalTokens) || settings.budget.totalTokens < 0 || !Number.isFinite(settings.truncation.keepRecentFloors) || settings.truncation.keepRecentFloors < 0) throw new Error('Token 预算和保留楼层必须为非负数');
-    this.cancelActiveJobs(); this.recallAbort?.abort();
+    this.cancelActiveJobs(); this.recallRevision++; this.recallAbort?.abort();
     this.host.extensionSettings.memograph = settings;
     this.host.saveSettings();
     this.host.setMemoryPrompt('', settings);
@@ -167,35 +172,46 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (this.disposed) return;
     const chatId = this.host.chatId;
     if (this.loadedChatId !== null && this.loadedChatId !== chatId) this.clearLoadedChat();
-    const revision = ++this.refreshRevision;
-    if (!chatId) { if (this.host.accountError) this.reportError(new Error(this.host.accountError)); this.clearLoadedChat(); this.setState({ chatId: null, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph: null, chronicle: [], truncationPlan: null, lastRecall: null, mvuDetected: false }); return; }
-    const chat = [...this.host.chat];
-    const [deltas, overrides, snapshots] = await Promise.all([this.storage.getDeltas(chatId), this.storage.getOverrides(chatId), Promise.all(chat.map((message, floorId) => readMvuSnapshot(floorId, message, this.logger)))]);
-    if (revision !== this.refreshRevision || chatId !== this.host.chatId) return;
-    const rules = this.getEffectiveTagRules();
-    const plan = this.truncationPlan();
-    this.deltas = deltas; this.overrides = overrides;
-    const activeFloorSwipes = chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 }));
-    const checkedDeltas = deltas.map(delta => {
-      const message = chat[delta.floorId];
-      if (!message || delta.swipeId !== (message.swipe_id ?? 0)) return delta;
-      if (delta.proseHash !== hashText(this.previewTagCleaning(message.mes, rules).cleanedProse)) return { ...delta, status: 'stale_edit' as const };
-      return (delta.status === 'ok' || delta.status === 'stale_mvu') && snapshots[delta.floorId].valid && delta.mvuHash !== snapshots[delta.floorId].hash ? { ...delta, status: 'stale_mvu' as const } : delta;
-    });
-    const projectedGraph = projectGraph(chatId, activeFloorSwipes, checkedDeltas, overrides, { currentProseHashes: this.currentProseHashes() });
-    const chronicle = chat.map((message, floorId) => {
-      const delta = checkedDeltas.find(d => d.floorId === floorId && d.swipeId === (message.swipe_id ?? 0));
-      return { floorId, swipeId: message.swipe_id ?? 0, role: message.is_user ? 'user' as const : 'assistant' as const, speaker: message.name ?? '', previewText: this.previewTagCleaning(message.mes, rules).cleanedProse.slice(0, 150), rawText: message.mes, isHidden: !!message.is_system, zone: plan.hiddenFloorIds.includes(floorId) ? 'hidden' as const : plan.sentFloorIds.includes(floorId) ? 'active' as const : plan.bridgeFloorIds.includes(floorId) ? 'bridge' as const : 'far' as const, status: delta?.status ?? 'unextracted' as const, errorMessage: delta?.errorMessage, entityCount: delta?.upsertEntities.length ?? 0, eventCount: delta?.upsertEvents.length ?? 0, edgeCount: delta?.upsertEdges.length ?? 0, hasMvuData: snapshots[floorId].valid, mvuChangedSinceExtract: !!delta && snapshots[floorId].valid && delta.mvuHash !== snapshots[floorId].hash };
-    });
-    let lastRecall = this.state.chatId === chatId ? this.state.lastRecall : await this.storage.getLatestRecall(chatId);
-    if (revision !== this.refreshRevision || chatId !== this.host.chatId) return;
-    this.deltas = checkedDeltas;
-    for (let floorId = 0; floorId < chat.length; floorId++) await this.observer.track(chatId, floorId, chat[floorId].swipe_id ?? 0, snapshots[floorId]);
-    if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
-    if (this.loadedChatId !== chatId) this.logger.log('info', 'runtime', '聊天已加载', { chatId, floors: chat.length, deltas: checkedDeltas.length });
-    this.loadedChatId = chatId;
-    this.setState({ chatId, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph, chronicle, truncationPlan: plan, lastRecall, mvuDetected: snapshots.some(snapshot => snapshot.detected) });
-    this.logger.log('debug', 'mvu', '聊天 MVU 扫描完成', { floors: chat.length, mvuDetectedFloors: snapshots.filter(snapshot => snapshot.detected).length });
+    let refresh = (async () => {
+      const revision = ++this.refreshRevision;
+      if (!chatId) { if (this.host.accountError) this.reportError(new Error(this.host.accountError)); this.clearLoadedChat(); this.setState({ chatId: null, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph: null, chronicle: [], truncationPlan: null, lastRecall: null, mvuDetected: false }); return; }
+      const chat = [...this.host.chat];
+      const [deltas, overrides, snapshots] = await Promise.all([this.storage.getDeltas(chatId), this.storage.getOverrides(chatId), Promise.all(chat.map((message, floorId) => readMvuSnapshot(floorId, message, this.logger)))]);
+      if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
+      const rules = this.getEffectiveTagRules();
+      const plan = this.truncationPlan();
+      const activeFloorSwipes = chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 }));
+      const checkedDeltas = deltas.map(delta => {
+        const message = chat[delta.floorId];
+        if (!message || delta.swipeId !== (message.swipe_id ?? 0)) return delta;
+        if (delta.proseHash !== hashText(this.previewTagCleaning(message.mes, rules).cleanedProse)) return { ...delta, status: 'stale_edit' as const };
+        return (delta.status === 'ok' || delta.status === 'stale_mvu') && snapshots[delta.floorId].valid && delta.mvuHash !== snapshots[delta.floorId].hash ? { ...delta, status: 'stale_mvu' as const } : delta;
+      });
+      const projectedGraph = projectGraph(chatId, activeFloorSwipes, checkedDeltas, overrides, { currentProseHashes: this.currentProseHashes() });
+      const chronicle = chat.map((message, floorId) => {
+        const delta = checkedDeltas.find(d => d.floorId === floorId && d.swipeId === (message.swipe_id ?? 0));
+        return { floorId, swipeId: message.swipe_id ?? 0, role: message.is_user ? 'user' as const : 'assistant' as const, speaker: message.name ?? '', previewText: this.previewTagCleaning(message.mes, rules).cleanedProse.slice(0, 150), rawText: message.mes, isHidden: !!message.is_system, zone: plan.hiddenFloorIds.includes(floorId) ? 'hidden' as const : plan.sentFloorIds.includes(floorId) ? 'active' as const : plan.bridgeFloorIds.includes(floorId) ? 'bridge' as const : 'far' as const, status: delta?.status ?? 'unextracted' as const, errorMessage: delta?.errorMessage, entityCount: delta?.upsertEntities.length ?? 0, eventCount: delta?.upsertEvents.length ?? 0, edgeCount: delta?.upsertEdges.length ?? 0, hasMvuData: snapshots[floorId].valid, mvuChangedSinceExtract: !!delta && snapshots[floorId].valid && delta.mvuHash !== snapshots[floorId].hash };
+      });
+      let lastRecall = this.state.chatId === chatId ? this.state.lastRecall : await this.storage.getLatestRecall(chatId);
+      if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
+      for (let floorId = 0; floorId < chat.length; floorId++) await this.observer.track(chatId, floorId, chat[floorId].swipe_id ?? 0, snapshots[floorId], chat[floorId]);
+      if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
+      if (this.loadedChatId !== chatId) this.logger.log('info', 'runtime', '聊天已加载', { chatId, floors: chat.length, deltas: checkedDeltas.length });
+      this.deltas = checkedDeltas; this.overrides = overrides;
+      this.loadedChatId = chatId;
+      this.setState({ chatId, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph, chronicle, truncationPlan: plan, lastRecall, mvuDetected: snapshots.some(snapshot => snapshot.detected) });
+      this.logger.log('debug', 'mvu', '聊天 MVU 扫描完成', { floors: chat.length, mvuDetectedFloors: snapshots.filter(snapshot => snapshot.detected).length });
+    })();
+    this.latestRefresh = refresh;
+    // Track only publication work so superseded callers never wait on one another.
+    while (true) {
+      try { await refresh; }
+      catch (error) {
+        if (this.latestRefresh === refresh || this.disposed || chatId !== this.host.chatId) throw error;
+      }
+      if (this.disposed || chatId !== this.host.chatId || this.latestRefresh === refresh) return;
+      refresh = this.latestRefresh!;
+    }
   }
   private async onMessage(event: string, args: unknown[]): Promise<void> {
     if (this.disposed) return;
@@ -274,11 +290,21 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const swipeId = message.swipe_id ?? 0;
     const id = `${chatId}::${floorId}::${swipeId}`;
     const previous = this.jobs.get(id);
-    if (previous) return previous.promise;
+    if (previous?.message === message) return previous.promise;
+    if (previous) {
+      const reason = new DOMException('楼层消息已替换', 'AbortError');
+      if (this.currentJob === previous) this.currentAbort?.abort(reason);
+      this.queue = this.queue.filter(job => job !== previous);
+      this.jobs.delete(previous.id); previous.reject(reason);
+      clearTimeout(this.followupTimers.get(previous.id)); this.followupTimers.delete(previous.id);
+      this.pendingMvuFollowup.delete(previous.id);
+      this.observer.cancelFloors(previous.chatId, new Set([floorId]), previous.message);
+      this.setState({ activeJobs: this.state.activeJobs.filter(info => info !== previous.info) });
+    }
     let resolve!: () => void, reject!: (error: unknown) => void;
     const promise = new Promise<void>((success, failure) => { resolve = success; reject = failure; });
     const info: ExtractionJobInfo = { floorId, swipeId, stage: 'queued', startedAt: Date.now() };
-    const job: Job = { id, chatId, floorId, swipeId, force: !!options.force, info, promise, resolve, reject };
+    const job: Job = { id, chatId, floorId, swipeId, message, force: !!options.force, info, promise, resolve, reject };
     this.jobs.set(id, job); this.queue.push(job);
     this.setState({ activeJobs: [...this.state.activeJobs, info] });
     void this.drain();
@@ -298,10 +324,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         const abort = new AbortController(); this.currentAbort = abort; this.currentJob = job;
         try { await this.performExtraction(job, abort.signal); job.resolve(); }
         catch (error) {
-          if (!abort.signal.aborted) {
+          if (!abort.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError')) {
             this.reportError(error);
             const message = this.host.chat[job.floorId];
-            if (message && this.host.chatId === job.chatId && (message.swipe_id ?? 0) === job.swipeId) {
+            if (message && message === job.message && this.host.chatId === job.chatId && (message.swipe_id ?? 0) === job.swipeId) {
               const old = this.deltas.find(delta => delta.key === job.id);
               const prose = this.previewTagCleaning(message.mes).cleanedProse;
               const failure: FloorDelta = { key: job.id, chatId: job.chatId, floorId: job.floorId, swipeId: job.swipeId, proseHash: hashText(prose), mvuHash: '', inputHash: '', extractedAt: Date.now(), upsertEntities: [], upsertEvents: [], upsertEdges: [], evidenceSpans: [], invalidateEdgeIds: [], resolveLoopIds: [], ...old, status: 'error', errorMessage: redactText(String(error)) };
@@ -331,17 +357,22 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const preset = settings.llmPresets.find(item => item.id === settings.activeExtractPresetId);
     if (!preset) throw new Error('请先选择抽取 API 预设');
     const embedding = settings.embeddingPresets.find(item => item.id === settings.activeEmbeddingPresetId);
-    const message = this.host.chat[job.floorId];
-    if (!message || (message.swipe_id ?? 0) !== job.swipeId) throw new Error('楼层或 Swipe 已改变');
+    const message = job.message;
+    if (this.host.chat[job.floorId] !== message || (message.swipe_id ?? 0) !== job.swipeId) throw new DOMException('楼层消息已替换', 'AbortError');
     if (settings.trigger.mode === 'auto_async' && settings.trigger.autoWaitMvu) {
       const initial = await readMvuSnapshot(job.floorId, message, this.logger);
-      if (initial.detected) { this.stage(job, 'waiting_mvu'); await this.observer.waitForUpdate(job.chatId, job.floorId, job.swipeId, settings.trigger.mvuWaitTimeoutMs, signal); }
+      const previousSnapshot = job.floorId > 0 ? await readMvuSnapshot(job.floorId - 1, this.host.chat[job.floorId - 1], this.logger) : null;
+      if (initial.detected || previousSnapshot?.detected || this.state.mvuDetected) {
+        const completed = this.observer.hasCompletedUpdate(job.chatId, job.floorId, job.swipeId, message);
+        if (!completed) { this.stage(job, 'waiting_mvu'); await this.observer.waitForUpdate(job.chatId, job.floorId, job.swipeId, settings.trigger.mvuWaitTimeoutMs, signal); }
+      }
     }
+    if (this.host.chat[job.floorId] !== job.message || (job.message.swipe_id ?? 0) !== job.swipeId) throw new DOMException('楼层消息已替换', 'AbortError');
     this.stage(job, 'cleaning');
     const cleanedProse = this.previewTagCleaning(message.mes).cleanedProse;
     const [snapshot, previousSnapshot] = await Promise.all([readMvuSnapshot(job.floorId, message, this.logger), job.floorId ? readMvuSnapshot(job.floorId - 1, this.host.chat[job.floorId - 1], this.logger) : Promise.resolve(null)]);
     if (snapshot.warning) this.toast('warning', snapshot.warning);
-    await this.observer.track(job.chatId, job.floorId, job.swipeId, snapshot);
+    await this.observer.track(job.chatId, job.floorId, job.swipeId, snapshot, job.message);
     if (this.pendingMvuFollowup.get(job.id) === snapshot.hash) this.pendingMvuFollowup.delete(job.id);
     const inputHash = hashInput(cleanedProse, snapshot.value);
     const previous = this.deltas.find(delta => delta.key === job.id);
@@ -350,9 +381,11 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const delta = await this.extractor.extract({ chatId: job.chatId, floorId: job.floorId, swipeId: job.swipeId, cleanedProse, previousProse: this.host.chat.slice(Math.max(0, job.floorId - 2), job.floorId).map(item => this.previewTagCleaning(item.mes).cleanedProse), mvuSnapshot: snapshot.value, previousDelta: previous, mvuDiff: snapshot.valid ? diffMvu(previousSnapshot?.value ?? null, snapshot.value) : '', graph, role: message.is_user ? 'user' : 'assistant', speaker: message.name ?? '' }, preset, embedding, signal, stage => this.stage(job, stage));
     signal.throwIfAborted();
     const current = this.host.chat[job.floorId];
-    if (this.host.chatId !== job.chatId || !current || (current.swipe_id ?? 0) !== job.swipeId) throw new Error('抽取结果已过期，未写入');
+    if (this.host.chatId !== job.chatId || !current || current !== job.message || (current.swipe_id ?? 0) !== job.swipeId) throw new Error('抽取结果已过期，未写入');
     const latestMvu = await readMvuSnapshot(job.floorId, current, this.logger);
     signal.throwIfAborted();
+    const afterLatestMvu = this.host.chat[job.floorId];
+    if (this.host.chatId !== job.chatId || afterLatestMvu !== job.message || (afterLatestMvu.swipe_id ?? 0) !== job.swipeId) throw new Error('抽取结果已过期，未写入');
     if (hashInput(this.previewTagCleaning(current.mes).cleanedProse, latestMvu.value) !== inputHash) {
       if (latestMvu.hash !== snapshot.hash) {
         this.pendingMvuFollowup.set(job.id, latestMvu.hash);
@@ -395,13 +428,35 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   }
   async syncTruncationRegexNow(): Promise<void> { if (this.disposed) { disableManagedTruncationRegex(this.host); return; } syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { enable: true, logger: this.logger, toolsSupported: this.host.toolCallingSupported }); }
   syncQuickRepliesNow(): Promise<{ ok: boolean; message: string }> { return syncQuickReplies(this.host); }
-  async runRecallPreview(queryOverride?: string): Promise<RecallSnapshot | null> {
-    await this.ready; await this.refresh();
-    const plan = this.state.truncationPlan;
-    if (!plan || !this.state.projectedGraph) return null;
-    return this.computeRecall(queryOverride, plan);
+  private captureChatIdentity(): ChatIdentity {
+    const ctx = this.host.getContext();
+    return { chatId: this.host.chatId, rawChatId: ctx?.getCurrentChatId?.() ?? ctx?.chatId ?? ctx?.characters?.[ctx.characterId ?? -1]?.chat ?? null, characterKey: this.host.characterKey, firstMessage: this.host.chat[0] ?? null };
   }
-  private async computeRecall(queryOverride: string | undefined, plan: TruncationPlan): Promise<RecallSnapshot | null> {
+  private isChatIdentityCurrent(identity: ChatIdentity): boolean {
+    const current = this.captureChatIdentity();
+    if (identity.firstMessage !== null && identity.firstMessage !== current.firstMessage) return false;
+    return (!identity.chatId || identity.chatId === current.chatId) && (!identity.rawChatId || identity.rawChatId === current.rawChatId) && (!identity.characterKey || identity.characterKey === current.characterKey);
+  }
+  async runRecallPreview(queryOverride?: string): Promise<RecallSnapshot | null> {
+    const identity = this.captureChatIdentity();
+    await this.ready;
+    if (!this.isChatIdentityCurrent(identity)) return null;
+    const chatId = this.host.chatId;
+    if (chatId && this.loadedChatId !== null && this.loadedChatId !== chatId) this.clearLoadedChat();
+    const revision = ++this.recallRevision;
+    this.recallAbort?.abort();
+    try { await this.refresh(); }
+    catch (error) {
+      if (revision !== this.recallRevision || this.disposed || chatId !== this.host.chatId) return null;
+      throw error;
+    }
+    if (revision !== this.recallRevision || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId) return null;
+    const plan = this.state.truncationPlan;
+    if (!plan || this.state.projectedGraph?.chatId !== chatId) return null;
+    return this.computeRecall(queryOverride, plan, revision);
+  }
+  private async computeRecall(queryOverride: string | undefined, plan: TruncationPlan, revision = ++this.recallRevision): Promise<RecallSnapshot | null> {
+    if (revision !== this.recallRevision) return null;
     const projected = this.state.projectedGraph;
     if (!projected) return null;
     const historical = new Set(plan.truncatedFloorIds);
@@ -409,7 +464,6 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const entityOnlyFloors = new Set(plan.sentFloorIds.filter(floorId => historical.size > 0 && floorId < firstTruncatedFloor));
     const paths = this.host.chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 })).filter(path => historical.has(path.floorId) || entityOnlyFloors.has(path.floorId));
     const graph = projectGraph(projected.chatId, paths, this.deltas, this.overrides, { currentProseHashes: this.currentProseHashes(), entityOnlyFloors });
-    const revision = ++this.recallRevision;
     const chatId = this.host.chatId;
     this.recallAbort?.abort();
     const abort = new AbortController(); this.recallAbort = abort;
@@ -417,13 +471,13 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const recentTexts = plan.sentFloorIds.slice(-2).map(id => this.previewTagCleaning(this.host.chat[id]?.mes ?? '').cleanedProse);
     const preset = this.state.settings.embeddingPresets.find(item => item.id === this.state.settings.activeEmbeddingPresetId);
     let queryEmbedding: number[] | undefined;
-    if (preset) {
+    const hasHistoricalEmbedding = [...graph.entities.values(), ...graph.events.values(), ...graph.spans.values()].some(node => !!node.embedding?.length);
+    if (preset && plan.truncatedFloorIds.length > 0 && hasHistoricalEmbedding) {
       try { queryEmbedding = (await this.embeddings.embed(preset, [[queryText, ...recentTexts].join('\n')], abort.signal))[0]; }
-      catch (error) { abort.signal.throwIfAborted(); this.logger.log('warn', 'recall', 'Embedding 不可用，降级为 BM25/PPR', error); this.toast('warning', `Embedding 不可用，已使用关键词召回：${String(error)}`); }
+      catch (error) { if (abort.signal.aborted) return null; this.logger.log('warn', 'recall', 'Embedding 不可用，降级为 BM25/PPR', error); this.toast('warning', `Embedding 不可用，已使用关键词召回：${String(error)}`); }
     }
     this.logger.log('debug', 'recall', '查询向量状态', { configured: !!preset, available: !!queryEmbedding });
-    abort.signal.throwIfAborted();
-    if (revision !== this.recallRevision || chatId !== this.host.chatId) return null;
+    if (abort.signal.aborted || revision !== this.recallRevision || chatId !== this.host.chatId) return null;
     const budget = this.state.settings.budget;
     const totalBudget = Math.max(0, Math.floor(budget.totalTokens));
     let encodingBudget = totalBudget;
@@ -440,9 +494,14 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     };
     let snapshot = encode();
     while (snapshot.wireText) {
-      const hostTokens = await this.host.countTokens(snapshot.wireText);
+      let hostTokens: number | undefined;
+      try { hostTokens = await this.host.countTokens(snapshot.wireText); }
+      catch (error) {
+        if (abort.signal.aborted || revision !== this.recallRevision || chatId !== this.host.chatId) return null;
+        throw error;
+      }
       const realTokens = Math.max(estimateTokens(snapshot.wireText), hostTokens ?? 0);
-      abort.signal.throwIfAborted();
+      if (abort.signal.aborted || revision !== this.recallRevision || chatId !== this.host.chatId) return null;
       if (realTokens <= totalBudget) break;
       this.logger.log('warn', 'recall', '收缩 Wire 预算', { hostTokens, estimatedTokens: estimateTokens(snapshot.wireText), totalBudget, encodingBudget });
       encodingBudget = Math.max(0, Math.min(encodingBudget - 1, Math.floor(encodingBudget * totalBudget / realTokens * 0.9)));
@@ -450,23 +509,32 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     }
     snapshot.tokenUsage.totalBudget = totalBudget;
     try { await this.storage.saveRecall(snapshot); }
-    catch (error) { this.toast('warning', `召回快照保存失败，仍继续注入记忆：${String(error)}`); }
-    if (revision !== this.recallRevision || chatId !== this.host.chatId) return null;
+    catch (error) { if (abort.signal.aborted) return null; this.toast('warning', `召回快照保存失败，仍继续注入记忆：${String(error)}`); }
+    if (abort.signal.aborted || revision !== this.recallRevision || chatId !== this.host.chatId) return null;
     this.setState({ lastRecall: snapshot });
     return snapshot;
   }
   async generateInterceptor(chatCopy: ChatMessage[], generationType?: string): Promise<void> {
+    const identity = this.captureChatIdentity();
     await this.ready;
+    if (!this.isChatIdentityCurrent(identity)) return;
+    const chatId = this.host.chatId;
+    if (chatId && this.loadedChatId !== null && this.loadedChatId !== chatId) this.clearLoadedChat();
+    const revision = ++this.recallRevision;
+    this.recallAbort?.abort();
     const settings = this.state.settings;
     this.host.setMemoryPrompt('', settings);
     if (!settings.enabled || this.disposed) return;
     if (chatCopy === this.host.chat && settings.truncation.mode !== 'disabled') throw new Error('宿主传入原始 chat；MemoGraph 拒绝修改原始记录');
-    await this.refresh();
-    if (!this.state.truncationPlan) return;
+    try { await this.refresh(); }
+    catch (error) {
+      if (revision !== this.recallRevision || this.disposed || chatId !== this.host.chatId || settings !== this.state.settings) return;
+      throw error;
+    }
+    if (revision !== this.recallRevision || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId || settings !== this.state.settings || !this.state.truncationPlan) return;
     const plan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
     this.logger.log('info', 'truncator', '生成拦截计划', { generationType, sent: plan.sentFloorIds, truncated: plan.truncatedFloorIds, bridge: plan.bridgeFloorIds, far: plan.farTruncatedFloorIds });
     this.setState({ truncationPlan: plan });
-    const chatId = this.host.chatId;
     if (settings.truncation.mode === 'interceptor') {
       const result = applyInterceptorTruncation(chatCopy, settings, this.host.chat, plan, this.host.toolCallingSupported);
       chatCopy.splice(0, chatCopy.length, ...result);
@@ -483,9 +551,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         if (hasAttachments) this.logger.log('warn', 'truncator', '已清除截断楼层在 Regex 后拼入的附件文本与临时引用', { floorId });
       }
     }
-    const snapshot = await this.computeRecall(undefined, plan);
-    if (chatId !== this.host.chatId || settings !== this.state.settings) return;
-    this.host.setMemoryPrompt(snapshot?.wireText ?? '', settings);
+    const snapshot = await this.computeRecall(undefined, plan, revision);
+    if (!snapshot || revision !== this.recallRevision || chatId !== this.host.chatId || settings !== this.state.settings) return;
+    this.host.setMemoryPrompt(snapshot.wireText, settings);
   }
   async applyManualOverride(action: ManualOverrideAction): Promise<void> {
     await this.ready;
@@ -542,7 +610,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   async importChatMemoryJson(jsonText: string): Promise<void> {
     await this.ready; await this.host.ensureAccountResolved();
     if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天');
-    this.cancelActiveJobs(); this.recallAbort?.abort();
+    this.cancelActiveJobs(); this.recallRevision++; this.recallAbort?.abort();
     await this.storage.importJson(jsonText, this.host.chatId);
     this.host.setMemoryPrompt('', this.state.settings); this.setState({ lastRecall: null });
     await this.refresh(); this.toast('success', '聊天记忆已导入');

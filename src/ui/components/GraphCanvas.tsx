@@ -59,11 +59,12 @@ interface SimNode extends SimulationNodeDatum {
 
 interface SimLink extends SimulationLinkDatum<SimNode> {
   id: string;
-  edge: GraphEdge;
+  edge?: GraphEdge;
   sourceId: string;
   targetId: string;
   isInvalid: boolean;
   isTomGap: boolean;
+  isParticipation?: boolean;
   curveOffset: number;
 }
 
@@ -264,6 +265,9 @@ export function GraphCanvas({
   const needsDrawRef = useRef(true);
   const hasPrewarmedRef = useRef(false);
   const hasCenteredRef = useRef(false);
+  const prevNodeCountRef = useRef(0);
+  const prevChatIdRef = useRef<string | null>(null);
+  const userInteractedCameraRef = useRef(false);
 
   // Build filtered visible nodes & links
   const { visibleNodes, visibleLinks, stats } = useMemo(() => {
@@ -344,10 +348,17 @@ export function GraphCanvas({
 
     let invalidEdgesCount = 0;
     const pairBuckets = new Map<string, SimLink[]>();
+    const explicitPairs = new Set<string>();
 
     for (const edge of graph.edges.values()) {
       if (maxFloor !== null && edge.validFromFloor > maxFloor) continue;
       if (!nodeMap.has(edge.fromId) || !nodeMap.has(edge.toId)) continue;
+
+      const pairKey =
+        edge.fromId < edge.toId
+          ? `${edge.fromId}::${edge.toId}`
+          : `${edge.toId}::${edge.fromId}`;
+      explicitPairs.add(pairKey);
 
       const isInvalid =
         edge.invalidAtFloor !== undefined &&
@@ -382,10 +393,6 @@ export function GraphCanvas({
       };
       rawLinks.push(link);
 
-      const pairKey =
-        edge.fromId < edge.toId
-          ? `${edge.fromId}::${edge.toId}`
-          : `${edge.toId}::${edge.fromId}`;
       const bucket = pairBuckets.get(pairKey) ?? [];
       bucket.push(link);
       pairBuckets.set(pairKey, bucket);
@@ -404,7 +411,40 @@ export function GraphCanvas({
       });
     }
 
-    // Also add subtle structural links between events and their actors/targets if no explicit edge connects them
+    const explicitEdgeCount = rawLinks.length;
+
+    // Add lightweight read-only participation links between visible events and their visible
+    // actors/targets when no explicit GraphEdge connects the pair
+    const participationLinks: SimLink[] = [];
+    const participationPairs = new Set<string>();
+    for (const node of nodeMap.values()) {
+      if (node.nodeType !== 'event' || !node.event) continue;
+      const ev = node.event;
+      const participantIds = [...ev.actorIds, ...ev.targetIds];
+      for (const entityId of participantIds) {
+        if (!entityId || entityId === ev.id) continue;
+        const entityNode = nodeMap.get(entityId);
+        if (!entityNode || entityNode.nodeType !== 'entity') continue;
+
+        const pairKey =
+          ev.id < entityId ? `${ev.id}::${entityId}` : `${entityId}::${ev.id}`;
+        if (explicitPairs.has(pairKey) || participationPairs.has(pairKey)) continue;
+        participationPairs.add(pairKey);
+
+        participationLinks.push({
+          id: `mg-part::${ev.id}::${entityId}`,
+          source: entityId,
+          target: ev.id,
+          sourceId: entityId,
+          targetId: ev.id,
+          isInvalid: false,
+          isTomGap: false,
+          isParticipation: true,
+          curveOffset: 0,
+        });
+      }
+    }
+
     const nodes = Array.from(nodeMap.values()).map((n) => {
       const deg = degreeMap.get(n.id) ?? 0;
       n.degree = deg;
@@ -424,11 +464,11 @@ export function GraphCanvas({
 
     return {
       visibleNodes: nodes,
-      visibleLinks: rawLinks,
+      visibleLinks: [...participationLinks, ...rawLinks],
       stats: {
         entities: entityCount,
         events: eventCount,
-        edges: rawLinks.length,
+        edges: explicitEdgeCount,
         invalidEdges: invalidEdgesCount,
       },
     };
@@ -566,6 +606,7 @@ export function GraphCanvas({
   const zoomBy = (factor: number) => {
     const { w, h } = sizeRef.current;
     if (w <= 0 || h <= 0) return;
+    userInteractedCameraRef.current = true;
     const cx = w * 0.5;
     const cy = h * 0.5;
     const cam = cameraRef.current;
@@ -581,6 +622,7 @@ export function GraphCanvas({
 
   const focusOnWorldPoint = (wx: number, wy: number, targetScale?: number) => {
     const { w, h } = sizeRef.current;
+    userInteractedCameraRef.current = true;
     const k = targetScale ?? Math.max(cameraRef.current.k, 1.15);
     cameraRef.current = {
       x: w * 0.5 - wx * k,
@@ -592,6 +634,16 @@ export function GraphCanvas({
 
   // Setup / update d3-force simulation
   useEffect(() => {
+    const currentChatId = graph?.chatId ?? null;
+    if (prevChatIdRef.current !== currentChatId) {
+      prevChatIdRef.current = currentChatId;
+      posCacheRef.current.clear();
+      hasPrewarmedRef.current = false;
+      hasCenteredRef.current = false;
+      prevNodeCountRef.current = 0;
+      userInteractedCameraRef.current = false;
+    }
+
     nodesRef.current = visibleNodes;
     linksRef.current = visibleLinks;
 
@@ -600,17 +652,24 @@ export function GraphCanvas({
     }
 
     if (visibleNodes.length === 0) {
+      prevNodeCountRef.current = 0;
+      hasPrewarmedRef.current = false;
+      hasCenteredRef.current = false;
+      userInteractedCameraRef.current = false;
       needsDrawRef.current = true;
       return;
     }
+
+    const isFreshGraph = prevNodeCountRef.current === 0 || !hasPrewarmedRef.current;
+    prevNodeCountRef.current = visibleNodes.length;
 
     const sim = forceSimulation<SimNode>(visibleNodes)
       .force(
         'link',
         forceLink<SimNode, SimLink>(visibleLinks)
           .id((d) => d.id)
-          .distance((d) => (d.isTomGap ? 132 : 108))
-          .strength((d) => (d.isInvalid ? 0.22 : 0.55)),
+          .distance((d) => (d.isParticipation ? 96 : d.isTomGap ? 132 : 108))
+          .strength((d) => (d.isParticipation ? 0.24 : d.isInvalid ? 0.22 : 0.55)),
       )
       .force('charge', forceManyBody<SimNode>().strength(-320).distanceMax(440))
       .force('center', forceCenter(0, 0).strength(0.08))
@@ -637,15 +696,17 @@ export function GraphCanvas({
 
     simRef.current = sim;
 
-    // Pre-warm slightly for crisp initial layout
-    if (!hasPrewarmedRef.current) {
-      sim.tick(45);
+    // Pre-warm initial layout so first frame in Atlas is immediately well-formed
+    if (isFreshGraph) {
+      sim.tick(80);
       for (const n of visibleNodes) {
         if (n.x !== undefined && n.y !== undefined) {
           posCacheRef.current.set(n.id, { x: n.x, y: n.y });
         }
       }
       hasPrewarmedRef.current = true;
+      hasCenteredRef.current = false;
+      userInteractedCameraRef.current = false;
     }
 
     if (!hasCenteredRef.current && sizeRef.current.w > 0 && sizeRef.current.h > 0) {
@@ -653,12 +714,30 @@ export function GraphCanvas({
       hasCenteredRef.current = true;
     }
 
+    let settleFitTimer: number | null = null;
+    if (isFreshGraph || !hasCenteredRef.current) {
+      settleFitTimer = window.setTimeout(() => {
+        if (
+          !userInteractedCameraRef.current &&
+          nodesRef.current.length > 0 &&
+          sizeRef.current.w > 0 &&
+          sizeRef.current.h > 0
+        ) {
+          fitToView();
+          hasCenteredRef.current = true;
+        }
+      }, 160);
+    }
+
     needsDrawRef.current = true;
 
     return () => {
+      if (settleFitTimer !== null) {
+        window.clearTimeout(settleFitTimer);
+      }
       sim.stop();
     };
-  }, [visibleNodes, visibleLinks]);
+  }, [graph?.chatId, visibleNodes, visibleLinks]);
 
   // Trigger redraw on theme/selection/hover/xray change
   useEffect(() => {
@@ -764,6 +843,32 @@ export function GraphCanvas({
             continue;
           }
 
+          if (link.isParticipation) {
+            const inSpot = !spot || spot.hotEdges.has(link.id);
+            const bothXrayActive =
+              xray.enabled &&
+              xray.sets.activeNodes.has(link.sourceId) &&
+              xray.sets.activeNodes.has(link.targetId);
+
+            let alpha = spot ? (inSpot ? 0.7 : 0.06) : 0.32;
+            if (xray.enabled) {
+              alpha = bothXrayActive ? Math.max(alpha, 0.45) : Math.min(alpha, 0.08);
+            }
+
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.beginPath();
+            ctx.moveTo(s.x, s.y);
+            ctx.lineTo(t.x, t.y);
+            ctx.strokeStyle = pal.inkMuted;
+            ctx.setLineDash([2.5, 4]);
+            ctx.lineWidth = spot && inSpot ? 1.25 : 0.95;
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+            continue;
+          }
+
           const isSelected = sel?.kind === 'edge' && sel.id === link.id;
           const isHovered = hov.kind === 'edge' && hov.id === link.id;
           const isXrayEdge = xray.enabled && xray.sets.activeEdges.has(link.id);
@@ -808,7 +913,7 @@ export function GraphCanvas({
             ctx.strokeStyle = pal.tom;
             ctx.setLineDash([6, 4]);
             ctx.lineWidth = isSelected || isHovered ? 2.4 : 1.75;
-          } else if (link.edge.kind === 'CONTRADICTS') {
+          } else if (link.edge?.kind === 'CONTRADICTS') {
             ctx.strokeStyle = pal.event;
             ctx.setLineDash([3, 3]);
             ctx.lineWidth = isSelected || isHovered ? 2.4 : 1.65;
@@ -855,7 +960,7 @@ export function GraphCanvas({
             (spot !== null && spot.hotEdges.has(link.id)) ||
             cam.k >= 1.35;
 
-          if (showEdgeLabel && link.edge.label) {
+          if (showEdgeLabel && link.edge?.label) {
             const [lx, ly] = quadPoint(s.x, s.y, cx, cy, t.x, t.y, 0.5);
             const labelText = truncateText(link.edge.label, 18);
             ctx.font = `500 10.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif`;
@@ -1100,11 +1205,12 @@ export function GraphCanvas({
       }
     }
 
-    // Check curved edges
+    // Check curved explicit edges (participation links are read-only visual threads)
     const edgeThreshold = (8 + (useTouchTolerance ? 10 : 0)) / scaleDiv;
     let bestLink: SimLink | null = null;
     let bestDist = edgeThreshold;
     for (const link of linksRef.current) {
+      if (link.isParticipation) continue;
       const s = link.source as SimNode;
       const t = link.target as SimNode;
       if (s.x === undefined || s.y === undefined || t.x === undefined || t.y === undefined) {
@@ -1307,6 +1413,7 @@ export function GraphCanvas({
       const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
       const prev = pinchRef.current;
       if (prev) {
+        userInteractedCameraRef.current = true;
         const cam = cameraRef.current;
         const scaleFactor = dist / prev.lastDist;
         const nextK = Math.max(0.25, Math.min(3.2, cam.k * scaleFactor));
@@ -1347,6 +1454,7 @@ export function GraphCanvas({
       const panThreshold = p.pointerType === 'touch' ? 6 : 4;
       if (Math.hypot(sx - p.startX, sy - p.startY) > panThreshold) {
         p.moved = true;
+        userInteractedCameraRef.current = true;
       }
       cameraRef.current.x += dx;
       cameraRef.current.y += dy;
@@ -1545,6 +1653,7 @@ export function GraphCanvas({
     e.preventDefault();
     const canvas = canvasRef.current;
     if (!canvas) return;
+    userInteractedCameraRef.current = true;
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -1561,6 +1670,7 @@ export function GraphCanvas({
   };
 
   const handleResetLayout = () => {
+    userInteractedCameraRef.current = false;
     posCacheRef.current.clear();
     for (const n of nodesRef.current) {
       n.fx = null;

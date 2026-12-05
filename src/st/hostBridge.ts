@@ -112,8 +112,13 @@ export class HostBridge {
     return Array.isArray(settings.regex) && settings.regex.some(rule => rule?.id === id && !rule.disabled);
   }
   async countTokens(text: string): Promise<number | undefined> {
-    const count = await this.getContext()?.getTokenCountAsync?.(text, 0);
-    return typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : undefined;
+    try {
+      const count = await this.getContext()?.getTokenCountAsync?.(text, 0);
+      return typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : undefined;
+    } catch (error) {
+      devLogger.log('warn', 'host', '宿主 Token 计数失败，降级使用本地估算', error);
+      return undefined;
+    }
   }
   hasCommand(name: string): boolean { return !!this.getContext()?.SlashCommandParser?.commands?.[name]; }
   saveSettings(): void { this.getContext()?.saveSettingsDebounced?.(); }

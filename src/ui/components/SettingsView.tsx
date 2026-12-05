@@ -134,6 +134,9 @@ export function SettingsView({
   const importInputRef = useRef<HTMLInputElement>(null);
 
   const stProfiles = useMemo(() => controller.listStConnectionProfiles(), [controller, section]);
+  const twintailDetected = Boolean(
+    (globalThis as Record<string, unknown>).__twintailPlugin__,
+  );
 
   const resolvedLlmPreset =
     settings.llmPresets.find((p) => p.id === selectedLlmId) ??
@@ -2291,32 +2294,63 @@ export function SettingsView({
               </p>
 
               <div class="mg-form-grid">
-                <div class="mg-row-between mg-form-span-2">
-                  <div>
-                    <div class="mg-label">副 API / Embedding 免误劫持直连</div>
-                    <div class="mg-hint">
-                      开启后自动附加卢克之光旁路符号并绕过双马尾 <code class="mg-mono">window.fetch</code> 拦截，防 JSON 抽取被误加破甲/工具；若想让双马尾代理副模型可关闭。
+                <div class="mg-col mg-form-span-2" style={{ gap: '8px' }}>
+                  <div class="mg-row-between">
+                    <div>
+                      <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                        <div class="mg-label">副 API / Embedding 免误劫持直连</div>
+                        <span class={`mg-badge ${twintailDetected ? 'mg-badge--success' : ''}`}>
+                          {twintailDetected ? '已检测到双马尾插件' : '未检测到双马尾插件'}
+                        </span>
+                      </div>
+                      <div class="mg-hint">
+                        开启后自动附加卢克之光旁路符号并绕过双马尾 <code class="mg-mono">window.fetch</code> 拦截，防 JSON 抽取被误加破甲/工具；若想让双马尾代理副模型可关闭。
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.compatibility.bypassHostFetchHooks}
+                      class={`mg-switch ${
+                        settings.compatibility.bypassHostFetchHooks ? 'mg-switch--on' : ''
+                      }`}
+                      onClick={() =>
+                        controller.updateSettings((prev) => ({
+                          ...prev,
+                          compatibility: {
+                            ...prev.compatibility,
+                            bypassHostFetchHooks: !prev.compatibility.bypassHostFetchHooks,
+                          },
+                        }))
+                      }
+                    >
+                      <span class="mg-switch-thumb" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.compatibility.bypassHostFetchHooks}
-                    class={`mg-switch ${
-                      settings.compatibility.bypassHostFetchHooks ? 'mg-switch--on' : ''
+
+                  <div
+                    class={`mg-alert ${
+                      settings.compatibility.bypassHostFetchHooks
+                        ? twintailDetected
+                          ? 'mg-alert--warning'
+                          : 'mg-alert--info'
+                        : twintailDetected
+                          ? 'mg-alert--success'
+                          : 'mg-alert--info'
                     }`}
-                    onClick={() =>
-                      controller.updateSettings((prev) => ({
-                        ...prev,
-                        compatibility: {
-                          ...prev.compatibility,
-                          bypassHostFetchHooks: !prev.compatibility.bypassHostFetchHooks,
-                        },
-                      }))
-                    }
+                    style={{ padding: '8px 11px', fontSize: '12px' }}
                   >
-                    <span class="mg-switch-thumb" />
-                  </button>
+                    {settings.compatibility.bypassHostFetchHooks ? (
+                      <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    ) : (
+                      <CheckCircle2 size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    )}
+                    <span>
+                      {settings.compatibility.bypassHostFetchHooks
+                        ? '当前已绕过双马尾/卢克之光拦截；如需在记录记忆时吃到双马尾对 Gemini 的特调，请关闭此开关。'
+                        : '当前经宿主 fetch 发出：记录记忆时可吃到双马尾对 Gemini 的插件特调。'}
+                    </span>
+                  </div>
                 </div>
 
                 <div class="mg-row-between mg-form-span-2">

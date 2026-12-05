@@ -56,14 +56,16 @@ export function parseModelJson(raw: string): Record<string, any> {
   const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   const start = text.indexOf('{');
   if (start < 0) throw new Error('抽取结果没有 JSON 对象');
-  let depth = 0, quoted = false, escaped = false;
+  let depth = 0, quoted = false, escaped = false, json = '';
   for (let index = start; index < text.length; index++) {
     const char = text[index];
+    if (!quoted && /[\u200B-\u200D\uFEFF]/.test(char)) continue;
+    json += char;
     if (quoted) { if (escaped) escaped = false; else if (char === '\\') escaped = true; else if (char === '"') quoted = false; }
     else if (char === '"') quoted = true;
     else if (char === '{') depth++;
     else if (char === '}' && --depth === 0) {
-      const value: unknown = JSON.parse(text.slice(start, index + 1));
+      const value: unknown = JSON.parse(json);
       if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('抽取结果必须是 JSON 对象');
       return value as Record<string, any>;
     }

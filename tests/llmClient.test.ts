@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildLlmPayload, EmbeddingClient, excludeParams, LlmClient, readSse } from '../src/core/llmClient';
 import { createDefaultEmbeddingPreset, createDefaultLlmPreset, THINKING_EFFORT_OPTIONS } from '../src/types/settings';
 import { HostBridge } from '../src/st/hostBridge';
+import { DevLogger } from '../src/core/devLogger';
 const messages = [{ role: 'user' as const, content: 'Return JSON' }];
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 describe('LLM protocol client', () => {
@@ -103,6 +104,93 @@ describe('LLM protocol client', () => {
   });
 });
 describe('embedding client', () => {
+  it('keeps the reduced batch limit after a gateway timeout for the rest of one embed call', async () => {
+    const input = Array.from({ length: 14 }, (_, index) => String(index));
+    const sizes: number[] = [];
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      sizes.push(input.length);
+      if (input.length > 3) return new Response('Gateway Timeout', { status: 504 });
+      return Response.json({ data: input.map((text, index) => ({ index, embedding: [Number(text)] })) });
+    });
+    const client = new EmbeddingClient(fetcher);
+    expect(await client.embed(createDefaultEmbeddingPreset(), input)).toEqual(input.map(text => [Number(text)]));
+    expect(sizes).toEqual([6, 3, 3, 3, 3, 2]);
+    sizes.length = 0;
+    expect(await client.embed(createDefaultEmbeddingPreset(), input.slice(0, 6))).toEqual(input.slice(0, 6).map(text => [Number(text)]));
+    expect(sizes).toEqual([6, 3, 3]);
+  });
+  it('limits embedding requests to six inputs and preserves output ordering', async () => {
+    const input = Array.from({ length: 13 }, (_, index) => String(index));
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      return Response.json({ data: input.map((text, index) => ({ index, embedding: [Number(text)] })) });
+    });
+    expect(await new EmbeddingClient(fetcher).embed(createDefaultEmbeddingPreset(), input)).toEqual(input.map(text => [Number(text)]));
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input.length)).toEqual([6, 6, 1]);
+  });
+  it('recursively splits batches on fetch TypeError and recovers all vectors in order', async () => {
+    const sizes: number[] = [];
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      sizes.push(input.length);
+      if (input.length > 2) throw new TypeError('Failed to fetch');
+      return Response.json({ data: input.map((text, index) => ({ index, embedding: [Number(text)] })) });
+    });
+    expect(await new EmbeddingClient(fetcher).embed(createDefaultEmbeddingPreset(), ['0', '1', '2', '3', '4', '5'])).toEqual([[0], [1], [2], [3], [4], [5]]);
+    expect(sizes).toEqual([6, 3, 2, 1, 3, 2, 1]);
+  });
+  it('splits batches on cross-realm fetch TypeError and recovers vectors in order', async () => {
+    const { runInNewContext } = await vi.importActual<{ runInNewContext(source: string): unknown }>('node:vm');
+    const error = runInNewContext('new TypeError("Failed to fetch")');
+    expect(error).not.toBeInstanceOf(TypeError);
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      if (input.length > 1) throw error;
+      return Response.json({ data: [{ index: 0, embedding: [Number(input[0])] }] });
+    });
+    expect(await new EmbeddingClient(fetcher).embed(createDefaultEmbeddingPreset(), ['1', '2'])).toEqual([[1], [2]]);
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input)).toEqual([['1', '2'], ['1'], ['2']]);
+  });
+  it('rejects invalid URLs before fetching without splitting or retrying', async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    const logger = new DevLogger();
+    const log = vi.spyOn(logger, 'log');
+    const client = new EmbeddingClient(fetcher, logger);
+    await expect(client.embed({ ...createDefaultEmbeddingPreset(), baseUrl: 'http://[' }, ['a', 'b'])).rejects.toThrow('Invalid URL');
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(log.mock.calls.some(([level]) => level === 'warn')).toBe(false);
+  });
+  it.each(['split', 'sequential'])('rejects inconsistent vector dimensions across %s batches', async mode => {
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      if (mode === 'split' && input.length > 1) return new Response('Gateway Timeout', { status: 504 });
+      return Response.json({ data: input.map((text, index) => ({ index, embedding: text === 'b' ? [2, 3] : [1] })) });
+    });
+    const input = mode === 'split' ? ['a', 'b'] : [...Array<string>(6).fill('a'), 'b'];
+    await expect(new EmbeddingClient(fetcher).embed(createDefaultEmbeddingPreset(), input)).rejects.toThrow('Embedding 分批返回维度不一致');
+    expect(fetcher).toHaveBeenCalledTimes(mode === 'split' ? 3 : 2);
+  });
+  it('retries a single fetch TypeError once and stops on repeated failure', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: [1] }] }));
+    const client = new EmbeddingClient(fetcher);
+    expect(await client.embed(createDefaultEmbeddingPreset(), ['a'])).toEqual([[1]]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    fetcher.mockReset().mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(client.embed(createDefaultEmbeddingPreset(), ['a'])).rejects.toThrow('Failed to fetch');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it.each(['abort', 'dispose'])('does not retry fetch TypeError after %s', async action => {
+    const abort = new AbortController();
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      if (action === 'abort') abort.abort();
+      else client.dispose();
+      throw new TypeError('Failed to fetch');
+    });
+    const client = new EmbeddingClient(fetcher);
+    await expect(client.embed(createDefaultEmbeddingPreset(), ['a', 'b'], abort.signal)).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
   it('supports batched input, dimension overrides, exclusions and ordered output', async () => {
     const fetcher = vi.fn<typeof fetch>(async () => Response.json({ data: [{ index: 1, embedding: [0, 1] }, { index: 0, embedding: [1, 0] }] }));
     const preset = { ...createDefaultEmbeddingPreset(), dimensions: 2, excludedParams: 'model' };

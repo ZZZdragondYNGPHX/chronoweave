@@ -109,7 +109,16 @@
   pointer-events: none;
   position: fixed;
   inset: 0;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
   z-index: 2147483635;
+}
+
+#memograph-root[data-mg-open='true'] {
+  z-index: 2147483647;
 }
 
 #memograph-root[data-mg-theme='night_study'] {
@@ -382,6 +391,11 @@
 #memograph-root .mg-backdrop {
   position: fixed;
   inset: 0;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
   pointer-events: auto;
   background: var(--mg-backdrop);
   backdrop-filter: blur(5px);
@@ -442,7 +456,9 @@
   display: flex;
   align-items: center;
   gap: 11px;
+  flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 
 #memograph-root .mg-brand-seal {
@@ -461,13 +477,16 @@
 #memograph-root .mg-brand-text {
   display: flex;
   flex-direction: column;
+  flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 #memograph-root .mg-brand-title-row {
   display: flex;
   align-items: baseline;
   gap: 8px;
+  min-width: 0;
 }
 
 #memograph-root .mg-brand-title {
@@ -478,17 +497,21 @@
   color: var(--mg-ink);
   margin: 0;
   line-height: 1.2;
+  flex-shrink: 0;
 }
 
 #memograph-root .mg-brand-sub {
+  display: block;
   font-size: 11px;
   color: var(--mg-ink-muted);
-  display: flex;
-  align-items: center;
-  gap: 6px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+}
+
+#memograph-root .mg-brand-sub-mvu {
+  margin-left: 2px;
 }
 
 #memograph-root .mg-context-pill {
@@ -502,6 +525,8 @@
   font-size: 11px;
   color: var(--mg-ink-secondary);
   max-width: 220px;
+  min-width: 0;
+  flex-shrink: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -515,6 +540,7 @@
   border-radius: var(--mg-radius-md);
   background: var(--mg-surface-muted);
   border: 1px solid var(--mg-border);
+  flex-shrink: 0;
 }
 
 #memograph-root .mg-nav-tab {
@@ -2299,6 +2325,74 @@
 }
 
 /* ==========================================================================
+   Desktop & Mid-Screen Header Responsive Breakpoints (769px - 1320px)
+   ========================================================================== */
+@media (max-width: 1320px) {
+  #memograph-root .mg-brand-sub-en {
+    display: none;
+  }
+
+  #memograph-root .mg-nav-tab {
+    padding: 6px 10px;
+    gap: 5px;
+  }
+}
+
+@media (max-width: 1240px) {
+  #memograph-root .mg-nav-tab-en {
+    display: none;
+  }
+
+  #memograph-root .mg-nav-tab {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+}
+
+@media (max-width: 960px) {
+  #memograph-root .mg-header {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+
+  #memograph-root .mg-brand {
+    gap: 8px;
+  }
+
+  #memograph-root .mg-brand-seal {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+
+  #memograph-root .mg-brand-title {
+    font-size: 15.5px;
+  }
+
+  #memograph-root .mg-context-pill {
+    max-width: 120px;
+  }
+
+  #memograph-root .mg-nav-tab {
+    padding: 5px 8px;
+    gap: 4px;
+    font-size: 12px;
+  }
+
+  #memograph-root .mg-extract-label-full {
+    display: none;
+  }
+
+  #memograph-root .mg-extract-label-short {
+    display: inline;
+  }
+
+  #memograph-root .mg-header-actions {
+    gap: 6px;
+  }
+}
+
+/* ==========================================================================
    Mobile Warm Archival Manuscript System (<= 768px / Touch Devices)
    ========================================================================== */
 @media (max-width: 768px) {
@@ -2352,6 +2446,8 @@
   /* 3. Immersive Full-Screen Manuscript Shell + Safe Areas */
   #memograph-root .mg-backdrop {
     padding: 0;
+    align-items: flex-start;
+    justify-content: flex-start;
     backdrop-filter: none;
     overscroll-behavior: contain;
   }

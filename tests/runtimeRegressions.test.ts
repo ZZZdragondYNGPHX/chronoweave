@@ -8,6 +8,8 @@ import { EmbeddingClient } from '../src/core/llmClient';
 import { createDefaultSettings, createDefaultLlmPreset, createDefaultEmbeddingPreset, MANAGED_TRUNCATION_REGEX_ID } from '../src/types/settings';
 import { createEmptyManualOverrides, type FloorDelta } from '../src/types/graph';
 import { syncQuickReplies } from '../src/st/commands';
+import { devLogger } from '../src/core/devLogger';
+import { MvuObserver } from '../src/st/mvuObserver';
 
 const model = (atom = '林保管铜钥匙', summary = '旧摘要') => JSON.stringify({ entities: [{ id: 'lin', name: '林', kind: 'character', aliases: [], summary }], events: [{ id: 'ev', modality: 'FACT', atom, actorIds: ['lin'], targetIds: [], verbatimQuotes: [], salience: 1, openLoop: { description: '交还钥匙', triggerCondition: '见面', status: 'open' } }], edges: [] });
 const empty = '{"entities":[],"events":[],"edges":[]}';
@@ -45,18 +47,509 @@ describe('runtime audit regressions', () => {
     await f.finish();
   });
 
+  it.each(['generation', 'preview'])('recalls the new chat on its first %s before CHAT_CHANGED arrives', async mode => {
+    const f = setup();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const delta = (await f.storage.getDeltas(f.host.chatId!))[0];
+      const oldChatId = f.host.chatId;
+      f.context.chatId = 'new';
+      const chatId = f.host.chatId!;
+      await f.storage.saveDelta({ ...delta, chatId, key: `${chatId}::${delta.floorId}::${delta.swipeId}` });
+      expect(f.controller.getState().chatId).toBe(oldChatId);
+      if (mode === 'generation') {
+        const copy = structuredClone(f.context.chat!);
+        await f.controller.generateInterceptor(copy);
+        expect(copy).toEqual([f.context.chat!.at(-1)]);
+        expect(f.context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', expect.stringContaining('铜钥匙'), 1, 1, false, 0);
+      } else {
+        await expect(f.controller.runRecallPreview()).resolves.toMatchObject({ wireText: expect.stringContaining('铜钥匙') });
+      }
+      expect(f.controller.getState()).toMatchObject({ chatId, lastRecall: { wireText: expect.stringContaining('铜钥匙') } });
+    } finally { await f.finish(); }
+  });
+
+  it.each(['generation', 'preview'])('propagates the new chat refresh failure on its first %s before CHAT_CHANGED arrives', async mode => {
+    const f = setup();
+    try {
+      await f.controller.ready;
+      const oldChatId = f.host.chatId;
+      f.context.chatId = 'new';
+      expect(f.controller.getState().chatId).toBe(oldChatId);
+      const error = new Error('new chat refresh failed');
+      const getDeltas = vi.spyOn(f.storage, 'getDeltas').mockRejectedValueOnce(error);
+      const result = mode === 'generation'
+        ? f.controller.generateInterceptor(structuredClone(f.context.chat!))
+        : f.controller.runRecallPreview();
+      await expect(result).rejects.toBe(error);
+      expect(getDeltas).toHaveBeenCalledWith(f.host.chatId);
+    } finally { await f.finish(); }
+  });
+
+  it.each(['generation', 'preview'])('abandons %s when the host silently switches chats during refresh', async mode => {
+    const f = setup();
+    const entered = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const previous = await f.controller.runRecallPreview();
+      const getDeltas = f.storage.getDeltas.bind(f.storage);
+      vi.spyOn(f.storage, 'getDeltas').mockImplementationOnce(async chatId => {
+        entered.resolve(); await release.promise; return getDeltas(chatId);
+      });
+      const saveRecall = vi.spyOn(f.storage, 'saveRecall');
+      const copy = structuredClone(f.context.chat!), originalCopy = structuredClone(copy);
+      const result = mode === 'generation' ? f.controller.generateInterceptor(copy) : f.controller.runRecallPreview();
+      await entered.promise;
+      f.context.chatId = 'new';
+      f.context.chat = f.context.chat!.map(message => ({ ...message, mes: 'B_CHAT_PRIVATE_PROSE', is_user: true }));
+      release.resolve();
+      if (mode === 'preview') await expect(result).resolves.toBeNull();
+      else await expect(result).resolves.toBeUndefined();
+      expect(saveRecall).not.toHaveBeenCalled();
+      expect(f.controller.getState().lastRecall).toBe(previous);
+      expect(copy).toEqual(originalCopy);
+      if (mode === 'generation') expect(f.context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', '', 1, 1, false, 0);
+    } finally { release.resolve(); await f.finish(); }
+  });
+
+  it.each(['generation', 'preview'])('abandons %s after a silent chat switch while the initial refresh holds ready', async mode => {
+    const f = setup(), entered = deferred<void>(), release = deferred<void>();
+    const getDeltas = f.storage.getDeltas.bind(f.storage);
+    const reads = vi.spyOn(f.storage, 'getDeltas').mockImplementationOnce(async chatId => {
+      entered.resolve(); await release.promise; return getDeltas(chatId);
+    });
+    try {
+      await entered.promise;
+      const copy = structuredClone(f.context.chat!), originalCopy = structuredClone(copy);
+      const result = mode === 'generation' ? f.controller.generateInterceptor(copy) : f.controller.runRecallPreview('A_QUERY_PRIVATE');
+      f.context.chatId = 'new';
+      f.context.chat = f.context.chat!.map(message => ({ ...message, mes: 'B_CHAT_PRIVATE_PROSE', is_user: true }));
+      await f.controller.updateSettings(settings => settings);
+      const state = f.controller.getState(), saveRecall = vi.spyOn(f.storage, 'saveRecall');
+      expect(state.chatId).toBe(f.host.chatId);
+      f.host.setMemoryPrompt('B_CHAT_MEMORY', state.settings);
+      const prompt = vi.mocked(f.context.setExtensionPrompt!); prompt.mockClear(); reads.mockClear();
+      release.resolve();
+      if (mode === 'preview') await expect(result).resolves.toBeNull();
+      else await expect(result).resolves.toBeUndefined();
+      expect(copy).toEqual(originalCopy);
+      expect(reads).not.toHaveBeenCalled(); expect(saveRecall).not.toHaveBeenCalled(); expect(prompt).not.toHaveBeenCalled();
+      expect(f.controller.getState()).toMatchObject({ chatId: state.chatId, projectedGraph: state.projectedGraph, truncationPlan: state.truncationPlan, lastRecall: state.lastRecall });
+    } finally { release.resolve(); await f.controller.ready; await f.finish(); }
+  });
+
+  it.each([
+    ['generation', 'raw chat'], ['preview', 'raw chat'], ['generation', 'character'], ['preview', 'character'],
+    ['generation', 'unchanged'], ['preview', 'unchanged'],
+  ] as const)('checks the %s call identity through account initialization (%s)', async (mode, identity) => {
+    const release = deferred<void>(); vi.spyOn(HostBridge.prototype, 'initializeAccount').mockImplementation(() => release.promise);
+    const f = setup();
+    try {
+      delete f.context.currentUser; f.context.accountsEnabled = true;
+      f.context.characters = [{ avatar: 'a.png', chat: 'room' }, { avatar: 'b.png', chat: 'room' }]; f.context.characterId = 0;
+      expect(f.host.chatId).toBeNull();
+      const copy = structuredClone(f.context.chat!), originalCopy = structuredClone(copy), saveRecall = vi.spyOn(f.storage, 'saveRecall');
+      const result = mode === 'generation' ? f.controller.generateInterceptor(copy) : f.controller.runRecallPreview('A_QUERY_PRIVATE');
+      if (identity === 'raw chat') f.context.chatId = 'new';
+      if (identity === 'character') f.context.characterId = 1;
+      f.context.currentUser = { handle: 'alice' }; release.resolve();
+      const snapshot = await result;
+      if (identity === 'unchanged') {
+        expect(saveRecall).toHaveBeenCalledOnce();
+        if (mode === 'generation') expect(copy).toEqual([f.context.chat!.at(-1)]);
+        else expect(snapshot).toMatchObject({ queryText: 'A_QUERY_PRIVATE' });
+      } else {
+        expect(snapshot).toBe(mode === 'preview' ? null : undefined);
+        expect(copy).toEqual(originalCopy); expect(saveRecall).not.toHaveBeenCalled();
+        expect(f.context.setExtensionPrompt).not.toHaveBeenCalled();
+      }
+    } finally { release.resolve(); await f.controller.ready; await f.finish(); }
+  });
+
+  it.each(['generation', 'preview'])('abandons %s after a silent switch before the host supplies any chat ID', async mode => {
+    const release = deferred<void>(); vi.spyOn(HostBridge.prototype, 'initializeAccount').mockImplementation(() => release.promise);
+    const f = setup();
+    try {
+      delete f.context.chatId;
+      expect(f.host.chatId).toBeNull();
+      const copy = structuredClone(f.context.chat!), originalCopy = structuredClone(copy);
+      const result = mode === 'generation' ? f.controller.generateInterceptor(copy) : f.controller.runRecallPreview('A_QUERY_PRIVATE');
+      f.context.chatId = 'new';
+      f.context.chat = f.context.chat!.map(message => ({ ...message, mes: 'B_CHAT_PRIVATE_PROSE' }));
+      await f.controller.updateSettings(settings => settings);
+      const state = f.controller.getState(), saveRecall = vi.spyOn(f.storage, 'saveRecall');
+      f.host.setMemoryPrompt('B_CHAT_MEMORY', state.settings);
+      const prompt = vi.mocked(f.context.setExtensionPrompt!); prompt.mockClear();
+      release.resolve();
+      await expect(result).resolves.toBe(mode === 'preview' ? null : undefined);
+      expect(copy).toEqual(originalCopy);
+      expect(saveRecall).not.toHaveBeenCalled(); expect(prompt).not.toHaveBeenCalled();
+      expect(f.controller.getState().lastRecall).toBe(state.lastRecall);
+    } finally { release.resolve(); await f.controller.ready; await f.finish(); }
+  });
+
+  it.each([
+    ['generation', 'before'], ['preview', 'before'], ['generation', 'after'], ['preview', 'after'],
+  ] as const)('follows the latest refresh when an older %s refresh rejects %s publication', async (mode, order) => {
+    const f = setup();
+    const firstEntered = deferred<void>(), secondEntered = deferred<void>(), releaseFirst = deferred<void>(), releaseSecond = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const delta = (await f.storage.getDeltas(f.host.chatId!))[0];
+      f.context.chatId = 'new';
+      const chatId = f.host.chatId!, currentDelta = { ...delta, chatId, key: `${chatId}::0::0` };
+      vi.spyOn(f.storage, 'getDeltas')
+        .mockImplementationOnce(async () => { firstEntered.resolve(); await releaseFirst.promise; throw new Error('superseded refresh failed'); })
+        .mockImplementationOnce(async () => { secondEntered.resolve(); await releaseSecond.promise; return [currentDelta]; });
+      const copy = structuredClone(f.context.chat!);
+      let settled = false;
+      const result = (mode === 'generation' ? f.controller.generateInterceptor(copy) : f.controller.runRecallPreview()).finally(() => { settled = true; });
+      const assertion = mode === 'preview'
+        ? expect(result).resolves.toMatchObject({ chatId, wireText: expect.stringContaining('铜钥匙') })
+        : expect(result).resolves.toBeUndefined();
+      await firstEntered.promise;
+      f.events.get('MESSAGE_SENT')!(f.context.chat!.length - 1);
+      await secondEntered.promise;
+      if (order === 'before') {
+        releaseFirst.resolve(); await new Promise(resolve => setTimeout(resolve, 0));
+        expect(settled).toBe(false);
+      }
+      releaseSecond.resolve();
+      await vi.waitFor(() => expect(f.controller.getState().chatId).toBe(chatId));
+      releaseFirst.resolve(); await assertion;
+      expect(f.controller.getState().lastRecall).toMatchObject({ chatId, wireText: expect.stringContaining('铜钥匙') });
+      if (mode === 'generation') {
+        expect(copy).toEqual([f.context.chat!.at(-1)]);
+        expect(f.context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', expect.stringContaining('铜钥匙'), 1, 1, false, 0);
+      }
+    } finally { releaseFirst.resolve(); releaseSecond.resolve(); await f.finish(); }
+  });
+
+  it.each([
+    ['generation', false], ['preview', false], ['generation', true], ['preview', true],
+  ] as const)('waits for the concurrent MESSAGE_SENT refresh on the first new-chat %s (latest fails: %s)', async (mode, fails) => {
+    const f = setup();
+    const firstEntered = deferred<void>(), secondEntered = deferred<void>(), releaseFirst = deferred<void>(), releaseSecond = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const delta = (await f.storage.getDeltas(f.host.chatId!))[0];
+      f.context.chatId = 'new';
+      const chatId = f.host.chatId!, currentDelta = { ...delta, chatId, key: `${chatId}::0::0` };
+      await f.storage.saveDelta(currentDelta);
+      const error = new Error('latest refresh failed');
+      vi.spyOn(f.storage, 'getOverrides').mockResolvedValue(createEmptyManualOverrides());
+      vi.spyOn(f.storage, 'getDeltas')
+        .mockImplementationOnce(async () => { firstEntered.resolve(); await releaseFirst.promise; return [currentDelta]; })
+        .mockImplementationOnce(async () => { secondEntered.resolve(); await releaseSecond.promise; if (fails) throw error; return [currentDelta]; });
+      const copy = structuredClone(f.context.chat!);
+      let settled = false;
+      const result = (mode === 'generation' ? f.controller.generateInterceptor(copy) : f.controller.runRecallPreview()).finally(() => { settled = true; });
+      const assertion = fails ? expect(result).rejects.toBe(error) : mode === 'preview'
+        ? expect(result).resolves.toMatchObject({ wireText: expect.stringContaining('铜钥匙') })
+        : expect(result).resolves.toBeUndefined();
+      await firstEntered.promise;
+      f.events.get('MESSAGE_SENT')!(f.context.chat!.length - 1);
+      await secondEntered.promise;
+      releaseFirst.resolve(); await new Promise(resolve => setTimeout(resolve, 0));
+      expect(settled).toBe(false);
+      expect(f.controller.getState().truncationPlan).toBeNull();
+      releaseSecond.resolve(); await assertion;
+      if (!fails) {
+        expect(f.controller.getState()).toMatchObject({ chatId, truncationPlan: { truncatedFloorIds: [0, 1] }, lastRecall: { wireText: expect.stringContaining('铜钥匙') } });
+        if (mode === 'generation') {
+          expect(copy).toEqual([f.context.chat!.at(-1)]);
+          expect(f.context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', expect.stringContaining('铜钥匙'), 1, 1, false, 0);
+        }
+      }
+    } finally { releaseFirst.resolve(); releaseSecond.resolve(); await f.finish(); }
+  });
+
+  it('silently ignores a refresh rejection from a superseded preview', async () => {
+    const f = setup();
+    const entered = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      vi.spyOn(f.storage, 'getDeltas').mockImplementationOnce(async () => {
+        entered.resolve(); await release.promise; throw new Error('old preview refresh failed');
+      });
+      const preview = f.controller.runRecallPreview();
+      const assertion = expect(preview).resolves.toBeNull();
+      await entered.promise;
+      await f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      const snapshot = f.controller.getState().lastRecall;
+      release.resolve(); await assertion;
+      expect(f.controller.getState().lastRecall).toBe(snapshot);
+      expect(f.context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', expect.stringContaining('铜钥匙'), 1, 1, false, 0);
+    } finally { release.resolve(); await f.finish(); }
+  });
+
   it('continues with BM25/PPR on embedding timeout and injects even if snapshot storage fails', async () => {
     const f = setup(); await f.controller.ready; await f.controller.extractFloor(0);
+    const delta = (await f.storage.getDeltas(f.host.chatId!))[0];
+    delta.upsertEntities[0].embedding = [1, 0]; await f.storage.saveDelta(delta);
     const preset = createDefaultEmbeddingPreset();
     await f.controller.updateSettings(settings => ({ ...settings, embeddingPresets: [preset], activeEmbeddingPresetId: preset.id }));
-    vi.spyOn(f.embeddings, 'embed').mockRejectedValue(new DOMException('embedding timeout', 'TimeoutError'));
+    const embed = vi.spyOn(f.embeddings, 'embed').mockRejectedValue(new DOMException('embedding timeout', 'TimeoutError'));
     vi.spyOn(f.storage, 'saveRecall').mockRejectedValue(new Error('quota exceeded'));
     const copy = structuredClone(f.context.chat!); await expect(f.controller.generateInterceptor(copy)).resolves.toBeUndefined();
     expect(copy).toHaveLength(1);
     expect(f.controller.getState().lastRecall).toMatchObject({ usedEmbedding: false, wireText: expect.stringContaining('铜钥匙') });
     expect(f.context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', expect.stringContaining('铜钥匙'), 1, 1, false, 0);
+    expect(embed).toHaveBeenCalledTimes(1);
     expect(f.controller.getState().toasts.filter(toast => toast.level === 'warning')).toHaveLength(2);
     await f.finish();
+  });
+
+  it.each([
+    ['no truncated floors', 1, 0, 'entity', [1, 0], 0],
+    ['no historical vectors', 3, 0, 'entity', undefined, 0],
+    ['empty historical vector', 3, 0, 'entity', [], 0],
+    ['vector only in active window', 3, 2, 'entity', [1, 0], 0],
+    ['historical entity vector', 3, 0, 'entity', [1, 0], 1],
+    ['historical event vector', 3, 0, 'event', [1, 0], 1],
+    ['historical span vector', 3, 0, 'span', [1, 0], 1],
+  ] as const)('requests a query embedding only when usable: %s', async (_name, count, floorId, kind, vector, expectedCalls) => {
+    const f = setup(count);
+    try {
+      f.extractor.extract = vi.fn(async input => createFloorDelta(input, model().replace('"verbatimQuotes":[]', '"verbatimQuotes":["林保管铜钥匙"]')));
+      await f.controller.ready; await f.controller.extractFloor(floorId);
+      const delta = (await f.storage.getDeltas(f.host.chatId!))[0];
+      const node = kind === 'entity' ? delta.upsertEntities[0] : kind === 'event' ? delta.upsertEvents[0] : delta.evidenceSpans[0];
+      node.embedding = vector ? [...vector] : undefined; await f.storage.saveDelta(delta);
+      const preset = createDefaultEmbeddingPreset();
+      await f.controller.updateSettings(s => ({ ...s, embeddingPresets: [preset], activeEmbeddingPresetId: preset.id }));
+      const embed = vi.spyOn(f.embeddings, 'embed').mockResolvedValue([[1, 0]]);
+      const snapshot = await f.controller.runRecallPreview('林 铜钥匙');
+      expect(snapshot).not.toBeNull();
+      expect(snapshot!.truncationPlan.truncatedFloorIds.length > 0).toBe(count > 1);
+      expect(embed).toHaveBeenCalledTimes(expectedCalls);
+      expect(snapshot!.usedEmbedding).toBe(expectedCalls > 0);
+      if (count === 1) expect(snapshot!.wireText).toBe('');
+    } finally { await f.finish(); }
+  });
+
+  it.each(['abort rejection', 'late result'])('silently finishes superseded generation without clearing newer memory: %s', async mode => {
+    const f = setup();
+    const entered = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const delta = (await f.storage.getDeltas(f.host.chatId!))[0];
+      delta.upsertEntities[0].embedding = [1, 0]; await f.storage.saveDelta(delta);
+      const preset = createDefaultEmbeddingPreset();
+      await f.controller.updateSettings(s => ({ ...s, embeddingPresets: [preset], activeEmbeddingPresetId: preset.id }));
+      let oldSignal: AbortSignal | undefined;
+      const embed = vi.spyOn(f.embeddings, 'embed').mockResolvedValue([[1, 0]]).mockImplementationOnce(async (_preset, _texts, signal) => {
+        oldSignal = signal; entered.resolve(); await release.promise;
+        if (mode === 'abort rejection') signal!.throwIfAborted();
+        return [[1, 0]];
+      });
+      const old = f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      const oldAssertion = expect(old).resolves.toBeUndefined();
+      await entered.promise;
+      await f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      expect(embed).toHaveBeenCalledTimes(2);
+      expect(oldSignal!.aborted).toBe(true);
+      expect(oldSignal!.reason).toMatchObject({ name: 'AbortError' });
+      const snapshot = f.controller.getState().lastRecall!;
+      const prompt = vi.mocked(f.context.setExtensionPrompt!);
+      expect(prompt).toHaveBeenLastCalledWith('memograph', expect.stringContaining('铜钥匙'), 1, 1, false, 0);
+      const calls = prompt.mock.calls.length;
+      release.resolve(); await oldAssertion;
+      expect(prompt).toHaveBeenCalledTimes(calls);
+      expect(f.controller.getState().lastRecall).toBe(snapshot);
+      expect(f.controller.getState().toasts.filter(toast => toast.level === 'error' || toast.level === 'warning')).toEqual([]);
+      // A current empty recall still clears memory normally.
+      f.context.chat!.splice(0, 2);
+      await f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      expect(f.controller.getState().lastRecall!.wireText).toBe('');
+      expect(prompt).toHaveBeenLastCalledWith('memograph', '', 1, 1, false, 0);
+      expect(prompt).toHaveBeenCalledTimes(calls + 2);
+      expect(embed).toHaveBeenCalledTimes(2);
+    } finally { release.resolve(); await f.finish(); }
+  });
+
+  it('keeps newer memory when an older generation resumes from refresh', async () => {
+    const f = setup();
+    const entered = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const getDeltas = f.storage.getDeltas.bind(f.storage);
+      vi.spyOn(f.storage, 'getDeltas').mockImplementationOnce(async chatId => {
+        entered.resolve(); await release.promise; return getDeltas(chatId);
+      });
+      const oldCopy = structuredClone(f.context.chat!);
+      const old = f.controller.generateInterceptor(oldCopy);
+      await entered.promise;
+      await f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      const snapshot = f.controller.getState().lastRecall!;
+      const prompt = vi.mocked(f.context.setExtensionPrompt!);
+      expect(prompt).toHaveBeenLastCalledWith('memograph', expect.stringContaining('铜钥匙'), 1, 1, false, 0);
+      const calls = prompt.mock.calls.length;
+      release.resolve(); await expect(old).resolves.toBeUndefined();
+      expect(prompt).toHaveBeenCalledTimes(calls);
+      expect(f.controller.getState().lastRecall).toBe(snapshot);
+      expect(oldCopy).toEqual(f.context.chat);
+    } finally { release.resolve(); await f.finish(); }
+  });
+
+  it('silently ignores a refresh rejection from a superseded generation', async () => {
+    const f = setup();
+    const entered = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const getDeltas = vi.spyOn(f.storage, 'getDeltas').mockImplementationOnce(async () => {
+        entered.resolve(); await release.promise; throw new Error('old refresh failed');
+      });
+      const reportError = vi.spyOn(f.controller, 'reportError');
+      const clearMemory = vi.spyOn(f.controller, 'clearMemoryPrompt');
+      const oldCopy = structuredClone(f.context.chat!);
+      // Match the host interceptor error handling in src/index.ts.
+      const old = f.controller.generateInterceptor(oldCopy).catch(error => {
+        f.controller.reportError(error); f.controller.clearMemoryPrompt();
+      });
+      await entered.promise;
+      await f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      const snapshot = f.controller.getState().lastRecall!;
+      const prompt = vi.mocked(f.context.setExtensionPrompt!);
+      expect(prompt).toHaveBeenLastCalledWith('memograph', expect.stringContaining('铜钥匙'), 1, 1, false, 0);
+      const calls = prompt.mock.calls.length;
+      release.resolve(); await old;
+      expect(reportError).not.toHaveBeenCalled();
+      expect(clearMemory).not.toHaveBeenCalled();
+      expect(prompt).toHaveBeenCalledTimes(calls);
+      expect(f.controller.getState().lastRecall).toBe(snapshot);
+      expect(oldCopy).toEqual(f.context.chat);
+      expect(f.controller.getState().toasts.filter(toast => toast.level === 'error' || toast.level === 'warning')).toEqual([]);
+      const currentError = new Error('current refresh failed');
+      getDeltas.mockRejectedValueOnce(currentError);
+      await expect(f.controller.generateInterceptor(structuredClone(f.context.chat!))).rejects.toBe(currentError);
+    } finally { release.resolve(); await f.finish(); }
+  });
+
+  it('does not let an older preview resuming from refresh cancel a newer generation', async () => {
+    const f = setup();
+    const refreshEntered = deferred<void>(), releaseRefresh = deferred<void>();
+    const embedEntered = deferred<void>(), releaseEmbed = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const delta = (await f.storage.getDeltas(f.host.chatId!))[0];
+      delta.upsertEntities[0].embedding = [1, 0]; await f.storage.saveDelta(delta);
+      const preset = createDefaultEmbeddingPreset();
+      await f.controller.updateSettings(s => ({ ...s, embeddingPresets: [preset], activeEmbeddingPresetId: preset.id }));
+      const getDeltas = f.storage.getDeltas.bind(f.storage);
+      vi.spyOn(f.storage, 'getDeltas').mockImplementationOnce(async chatId => {
+        refreshEntered.resolve(); await releaseRefresh.promise; return getDeltas(chatId);
+      });
+      let generationSignal: AbortSignal | undefined;
+      const embed = vi.spyOn(f.embeddings, 'embed').mockResolvedValue([[1, 0]]).mockImplementationOnce(async (_preset, _texts, signal) => {
+        generationSignal = signal; embedEntered.resolve(); await releaseEmbed.promise;
+        signal!.throwIfAborted(); return [[1, 0]];
+      });
+      const preview = f.controller.runRecallPreview('旧预览');
+      await refreshEntered.promise;
+      const copy = structuredClone(f.context.chat!);
+      const generation = f.controller.generateInterceptor(copy);
+      await embedEntered.promise;
+      const prompt = vi.mocked(f.context.setExtensionPrompt!);
+      const calls = prompt.mock.calls.length;
+      releaseRefresh.resolve();
+      await expect(preview).resolves.toBeNull();
+      expect(generationSignal!.aborted).toBe(false);
+      expect(embed).toHaveBeenCalledTimes(1);
+      expect(prompt).toHaveBeenCalledTimes(calls);
+      releaseEmbed.resolve(); await expect(generation).resolves.toBeUndefined();
+      expect(copy).toHaveLength(1);
+      expect(f.controller.getState().lastRecall!.wireText).toContain('铜钥匙');
+      expect(prompt).toHaveBeenLastCalledWith('memograph', f.controller.getState().lastRecall!.wireText, 1, 1, false, 0);
+      expect(prompt).toHaveBeenCalledTimes(calls + 1);
+      expect(f.controller.getState().toasts.filter(toast => toast.level === 'error' || toast.level === 'warning')).toEqual([]);
+    } finally { releaseRefresh.resolve(); releaseEmbed.resolve(); await f.finish(); }
+  });
+
+  it.each([
+    ['Error', new Error('host token counter failed')],
+    ['jqXHR', { status: 403, statusText: 'Forbidden' }],
+  ])('falls back to local token estimates and injects memory on host %s rejection', async (_name, error) => {
+    const f = setup();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const counter = f.context.getTokenCountAsync = vi.fn().mockRejectedValue(error);
+      const log = vi.spyOn(devLogger, 'log');
+      await expect(f.host.countTokens('测试文本')).resolves.toBeUndefined();
+      expect(counter).toHaveBeenLastCalledWith('测试文本', 0);
+      expect(log).toHaveBeenLastCalledWith('warn', 'host', '宿主 Token 计数失败，降级使用本地估算', error);
+
+      counter.mockClear();
+      const prompt = vi.mocked(f.context.setExtensionPrompt!); prompt.mockClear();
+      const reportError = vi.spyOn(f.controller, 'reportError');
+      const clearMemory = vi.spyOn(f.controller, 'clearMemoryPrompt');
+      const copy = structuredClone(f.context.chat!);
+      // Match the host interceptor error handling in src/index.ts.
+      await expect(f.controller.generateInterceptor(copy).catch(error => {
+        f.controller.reportError(error); f.controller.clearMemoryPrompt();
+      })).resolves.toBeUndefined();
+      const snapshot = f.controller.getState().lastRecall!;
+      expect(snapshot.wireText).toContain('铜钥匙');
+      expect(snapshot.tokenUsage.totalUsed).toBeLessThanOrEqual(snapshot.tokenUsage.totalBudget);
+      expect(counter).toHaveBeenCalledWith(snapshot.wireText, 0);
+      expect(copy).toHaveLength(1);
+      expect(prompt).toHaveBeenLastCalledWith('memograph', snapshot.wireText, 1, 1, false, 0);
+      expect(reportError).not.toHaveBeenCalled();
+      expect(clearMemory).not.toHaveBeenCalled();
+      expect(f.controller.getState().toasts.filter(toast => toast.level === 'error' || toast.level === 'warning')).toEqual([]);
+    } finally { await f.finish(); }
+  });
+
+  it('silently ignores a token-count rejection from a superseded generation', async () => {
+    const f = setup();
+    const entered = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const countTokens = vi.spyOn(f.host, 'countTokens').mockResolvedValue(1).mockImplementationOnce(async () => {
+        entered.resolve(); await release.promise; throw new Error('old token counter failed');
+      });
+      // Match the host interceptor error handling in src/index.ts.
+      const old = f.controller.generateInterceptor(structuredClone(f.context.chat!)).catch(error => {
+        f.controller.reportError(error); f.controller.clearMemoryPrompt();
+      });
+      await entered.promise;
+      await f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      const snapshot = f.controller.getState().lastRecall!;
+      const prompt = vi.mocked(f.context.setExtensionPrompt!);
+      expect(prompt).toHaveBeenLastCalledWith('memograph', expect.stringContaining('铜钥匙'), 1, 1, false, 0);
+      const calls = prompt.mock.calls.length;
+      release.resolve(); await old;
+      expect(prompt).toHaveBeenCalledTimes(calls);
+      expect(f.controller.getState().lastRecall).toBe(snapshot);
+      expect(f.controller.getState().toasts.filter(toast => toast.level === 'error' || toast.level === 'warning')).toEqual([]);
+      const currentError = new Error('current token counter failed');
+      countTokens.mockRejectedValueOnce(currentError);
+      await expect(f.controller.generateInterceptor(structuredClone(f.context.chat!))).rejects.toBe(currentError);
+    } finally { release.resolve(); await f.finish(); }
+  });
+
+  it('does not reinject a completed recall after MESSAGE_EDITED clears memory', async () => {
+    const f = setup();
+    let off: (() => void) | undefined;
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const prompt = vi.mocked(f.context.setExtensionPrompt!); prompt.mockClear();
+      let scheduled = false, edited = false, recalledWire = '';
+      off = f.controller.subscribe(state => {
+        if (!state.lastRecall || scheduled) return;
+        scheduled = true; recalledWire = state.lastRecall.wireText;
+        // Run after computeRecall returns, before generateInterceptor resumes.
+        queueMicrotask(() => {
+          f.context.chat![0].mes = '编辑后已经没有钥匙';
+          f.events.get('MESSAGE_EDITED')!(0); edited = true;
+        });
+      });
+      await f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      expect(edited).toBe(true); expect(recalledWire).toContain('铜钥匙');
+      expect(prompt).toHaveBeenCalledTimes(2);
+      expect(prompt.mock.calls.every(([, text]) => text === '')).toBe(true);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[0].status).toBe('stale_edit'));
+    } finally { off?.(); await f.finish(); }
   });
 
   it('syncs regex before filtering, honors host disable, disables on disposal and re-enables on startup', async () => {
@@ -127,6 +620,345 @@ describe('runtime audit regressions', () => {
     }
     expect((await f.storage.getDeltas(f.host.chatId!))[0].status).toBe(action === 'debounce_auto' ? 'ok' : 'stale_mvu');
     await f.finish();
+  });
+
+  it.each([
+    ['empty', 10], ['old', 10], ['empty', 110], ['old', 110], ['old', 250],
+  ] as const)('marks an extracted floor stale after MVUbeta writes after its event (%s snapshot, %ims)', async (temporary, delay) => {
+    const f = setup();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      expect(f.controller.getState().chronicle[0].status).toBe('ok');
+      f.context.chat![0].variables = temporary === 'empty' ? [{}] : [{ stat_data: { x: 1 } }];
+      f.events.get('mag_variable_update_ended')!();
+      timer = setTimeout(() => { f.context.chat![0].variables = [{ stat_data: { x: 2 } }]; }, delay);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[0]).toMatchObject({ status: 'stale_mvu', mvuChangedSinceExtract: true }));
+      expect((await f.storage.getDeltas(f.host.chatId!))[0].status).toBe('stale_mvu');
+      expect(f.extractor.extract).toHaveBeenCalledOnce();
+    } finally { clearTimeout(timer); await f.finish(); }
+  });
+
+  it.each([false, true])('does not wait when MVU completes before MESSAGE_RECEIVED (changed: %s)', async changed => {
+    const f = setup(2);
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true, mvuWaitTimeoutMs: 20_000 }, compatibility: { ...s.compatibility, settleDelayMs: 0 } }));
+      const wait = vi.spyOn(MvuObserver.prototype, 'waitForUpdate').mockResolvedValue();
+      const stages: string[] = [], off = f.controller.subscribe(state => { stages.push(...state.activeJobs.map(job => job.stage)); });
+      try {
+        f.context.chat![1].variables = [{ stat_data: { x: changed ? 2 : 1 } }];
+        f.events.get('GENERATION_ENDED')!();
+        f.events.get('mag_variable_update_ended')!();
+        await new Promise(resolve => setTimeout(resolve, changed ? 0 : 280));
+        f.events.get('MESSAGE_RECEIVED')!(1);
+        await vi.waitFor(() => expect(f.controller.getState().chronicle[1].status).toBe('ok'));
+        expect(wait).not.toHaveBeenCalled();
+        expect(stages).not.toContain('waiting_mvu');
+        expect(f.extractor.extract).toHaveBeenCalledOnce();
+        expect(vi.mocked(f.extractor.extract).mock.calls[0][0].mvuSnapshot).toEqual({ x: changed ? 2 : 1 });
+      } finally { off(); }
+    } finally { await f.finish(); }
+  });
+
+  it('waits when valid adjacent snapshots differ without a completion event', async () => {
+    const f = setup(2);
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true, mvuWaitTimeoutMs: 20_000 } }));
+      const wait = vi.spyOn(MvuObserver.prototype, 'waitForUpdate').mockResolvedValue();
+      f.context.chat![1].variables = [{ stat_data: { x: 2 } }];
+      await f.controller.extractFloor(1);
+      expect(wait).toHaveBeenCalledOnce();
+      expect(vi.mocked(f.extractor.extract).mock.calls[0][0].mvuSnapshot).toEqual({ x: 2 });
+    } finally { await f.finish(); }
+  });
+
+  it('waits for the new last floor to replace inherited valid variables after an early completion event', async () => {
+    const f = setup(1);
+    let received: ReturnType<typeof setTimeout> | undefined, written: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true, mvuWaitTimeoutMs: 500 }, compatibility: { ...s.compatibility, settleDelayMs: 0 } }));
+      f.context.chat!.push({ mes: 'new last floor', variables: { x: 1 } });
+      f.events.get('mag_variable_update_ended')!();
+      received = setTimeout(() => f.events.get('MESSAGE_RECEIVED')!(1), 5);
+      written = setTimeout(() => { f.context.chat![1].variables = { x: 2 }; }, 110);
+      await vi.waitFor(() => expect(f.controller.getState().activeJobs).toContainEqual(expect.objectContaining({ floorId: 1, stage: 'waiting_mvu' })), { timeout: 100, interval: 5 });
+      expect(f.extractor.extract).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[1]?.status).toBe('ok'), { timeout: 400, interval: 10 });
+      expect(f.extractor.extract).toHaveBeenCalledOnce();
+      expect(vi.mocked(f.extractor.extract).mock.calls[0][0].mvuSnapshot).toEqual({ x: 2 });
+    } finally { clearTimeout(received); clearTimeout(written); await f.finish(); }
+  });
+
+  it('waits again after a completed floor is replaced with a new message at the same swipe', async () => {
+    const f = setup(2);
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true, mvuWaitTimeoutMs: 500 }, compatibility: { ...s.compatibility, settleDelayMs: 0 } }));
+      f.context.chat![1].variables = { x: 2 };
+      f.events.get('mag_variable_update_ended')!(); await new Promise(resolve => setTimeout(resolve, 0));
+      const replacement = { mes: 'replacement', variables: { x: 2 }, swipe_id: 0 };
+      f.context.chat![1] = replacement;
+      const completed = vi.spyOn(MvuObserver.prototype, 'hasCompletedUpdate');
+      f.events.get('MESSAGE_RECEIVED')!(1);
+      await vi.waitFor(() => expect(f.controller.getState().activeJobs).toContainEqual(expect.objectContaining({ floorId: 1, stage: 'waiting_mvu' })), { interval: 5 });
+      expect(completed).toHaveBeenCalledWith(f.host.chatId, 1, 0, replacement);
+      expect(f.extractor.extract).not.toHaveBeenCalled();
+      f.context.chat![1].variables = { x: 3 }; f.events.get('mag_variable_update_ended')!();
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[1].status).toBe('ok'));
+      expect(f.extractor.extract).toHaveBeenCalledOnce();
+      expect(vi.mocked(f.extractor.extract).mock.calls[0][0].mvuSnapshot).toEqual({ x: 3 });
+    } finally { await f.finish(); }
+  });
+
+  it('does not bind refresh snapshots to a replacement message at the same floor and swipe', async () => {
+    const f = setup(2), entered = deferred<void>(), release = deferred<void>();
+    let written: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true, mvuWaitTimeoutMs: 500 }, compatibility: { ...s.compatibility, settleDelayMs: 0 } }));
+      f.context.chat![1].variables = { x: 9 };
+      const getDeltas = f.storage.getDeltas.bind(f.storage);
+      vi.spyOn(f.storage, 'getDeltas').mockImplementationOnce(async chatId => {
+        entered.resolve(); await release.promise; return getDeltas(chatId);
+      });
+      const refresh = f.controller.updateSettings(s => s);
+      await entered.promise;
+      f.context.chat![1] = { mes: 'replacement body', variables: { x: 1 }, swipe_id: 0 };
+      release.resolve(); await refresh;
+      f.events.get('mag_variable_update_ended')!();
+      f.events.get('MESSAGE_RECEIVED')!(1);
+      written = setTimeout(() => { f.context.chat![1].variables = { x: 2 }; }, 110);
+      await vi.waitFor(() => expect(f.controller.getState().activeJobs).toContainEqual(expect.objectContaining({ floorId: 1, stage: 'waiting_mvu' })), { timeout: 100, interval: 5 });
+      expect(f.extractor.extract).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[1]?.status).toBe('ok'), { timeout: 400, interval: 10 });
+      expect(f.extractor.extract).toHaveBeenCalledOnce();
+      expect(vi.mocked(f.extractor.extract).mock.calls[0][0]).toMatchObject({ cleanedProse: 'replacement body', mvuSnapshot: { x: 2 } });
+    } finally { release.resolve(); clearTimeout(written); await f.finish(); }
+  });
+
+  it('does not bind an extraction snapshot to a message replaced during the MVU read', async () => {
+    const f = setup(2), reading = deferred<void>(), snapshot = deferred<unknown>(), extracting = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready;
+      const original = f.context.chat![1];
+      const track = vi.spyOn(MvuObserver.prototype, 'track');
+      let firstRead = true;
+      vi.stubGlobal('Mvu', { getMvuData: ({ message_id }: { message_id: number }) => {
+        if (message_id === 1 && firstRead) { firstRead = false; reading.resolve(); return snapshot.promise; }
+        return f.context.chat![message_id].variables;
+      } });
+      vi.mocked(f.extractor.extract).mockImplementationOnce(async () => {
+        extracting.resolve(); await release.promise; throw new DOMException('已取消', 'AbortError');
+      });
+      const extraction = f.controller.extractFloor(1), rejected = expect(extraction).rejects.toMatchObject({ name: 'AbortError' });
+      await reading.promise;
+      f.context.chat![1] = { ...original, mes: 'replacement body', swipe_id: 0 };
+      snapshot.resolve({ x: 9 }); await extracting.promise;
+      const observer = track.mock.contexts[0] as MvuObserver;
+      f.events.get('mag_variable_update_ended')!();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(observer.hasCompletedUpdate(f.host.chatId!, 1, 0)).toBe(false);
+      release.resolve(); await rejected;
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual([]);
+    } finally { snapshot.resolve({ x: 9 }); release.resolve(); await f.finish(); }
+  });
+
+  it('does not persist a normally returned extraction after replacement during the MVU read', async () => {
+    const f = setup(2), reading = deferred<void>(), snapshot = deferred<unknown>();
+    try {
+      await f.controller.ready;
+      const original = f.context.chat![1];
+      const save = vi.spyOn(f.storage, 'saveDelta');
+      let firstRead = true;
+      vi.stubGlobal('Mvu', { getMvuData: ({ message_id }: { message_id: number }) => {
+        if (message_id === 1 && firstRead) { firstRead = false; reading.resolve(); return snapshot.promise; }
+        return f.context.chat![message_id].variables;
+      } });
+      const extraction = f.controller.extractFloor(1), rejected = expect(extraction).rejects.toThrow('抽取结果已过期，未写入');
+      await reading.promise;
+      f.context.chat![1] = { ...original, mes: 'replacement body', variables: { x: 2 }, swipe_id: 0 };
+      snapshot.resolve({ x: 9 });
+      await rejected;
+      expect(f.extractor.extract).toHaveBeenCalledOnce();
+      expect(vi.mocked(f.extractor.extract).mock.calls[0][0]).toMatchObject({ cleanedProse: original.mes, mvuSnapshot: { x: 9 } });
+      expect(save).not.toHaveBeenCalled();
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual([]);
+    } finally { snapshot.resolve({ x: 9 }); await f.finish(); }
+  });
+
+  it.each([1, 2])('does not persist after same-swipe replacement during the final MVU read (latest x: %s)', async latestX => {
+    const f = setup(2), reading = deferred<void>(), snapshot = deferred<unknown>();
+    try {
+      await f.controller.ready;
+      const original = f.context.chat![1]; original.swipe_id = 0;
+      const save = vi.spyOn(f.storage, 'saveDelta');
+      let reads = 0;
+      vi.stubGlobal('Mvu', { getMvuData: ({ message_id }: { message_id: number }) => {
+        if (message_id === 1 && ++reads === 2) { reading.resolve(); return snapshot.promise; }
+        return f.context.chat![message_id].variables;
+      } });
+      const extraction = f.controller.extractFloor(1), rejected = expect(extraction).rejects.toThrow('抽取结果已过期，未写入');
+      await reading.promise;
+      expect(f.extractor.extract).toHaveBeenCalledOnce();
+      f.context.chat![1] = { ...original, variables: { x: latestX } };
+      snapshot.resolve({ x: latestX });
+      await rejected;
+      expect(save).not.toHaveBeenCalled();
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual([]);
+    } finally { snapshot.resolve({ x: latestX }); await f.finish(); }
+  });
+
+  it('keeps an early completion for the replacement while cancelling the old waiting job', async () => {
+    const f = setup(2);
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true, mvuWaitTimeoutMs: 500 }, compatibility: { ...s.compatibility, settleDelayMs: 0 } }));
+      const wait = vi.spyOn(MvuObserver.prototype, 'waitForUpdate');
+      const old = f.controller.extractFloor(1), rejected = expect(old).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.waitFor(() => expect(f.controller.getState().activeJobs).toContainEqual(expect.objectContaining({ stage: 'waiting_mvu' })), { interval: 5 });
+      f.context.chat![1] = { mes: 'replacement body', variables: { x: 2 }, swipe_id: 0 };
+      f.events.get('mag_variable_update_ended')!(); await new Promise(resolve => setTimeout(resolve, 0));
+      const completed = vi.spyOn(MvuObserver.prototype, 'hasCompletedUpdate');
+      f.events.get('MESSAGE_RECEIVED')!(1);
+      await rejected;
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[1]?.status).toBe('ok'), { timeout: 100, interval: 5 });
+      expect(wait).toHaveBeenCalledOnce();
+      expect(completed).toHaveLastReturnedWith(true);
+      expect(f.extractor.extract).toHaveBeenCalledOnce();
+      expect(vi.mocked(f.extractor.extract).mock.calls[0][0]).toMatchObject({ cleanedProse: 'replacement body', mvuSnapshot: { x: 2 } });
+    } finally { await f.finish(); }
+  });
+
+  it('replaces a waiting job when the same floor and swipe receive a new message object', async () => {
+    const f = setup(2);
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true, mvuWaitTimeoutMs: 500 } }));
+      const old = f.controller.extractFloor(1), rejected = expect(old).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.waitFor(() => expect(f.controller.getState().activeJobs).toContainEqual(expect.objectContaining({ stage: 'waiting_mvu' })), { interval: 5 });
+      expect(f.controller.extractFloor(1)).toBe(old);
+      f.context.chat![1] = { mes: 'replacement body', variables: { x: 1 }, swipe_id: 0 };
+      const replacement = f.controller.extractFloor(1);
+      expect(replacement).not.toBe(old);
+      await rejected;
+      await vi.waitFor(() => expect(f.controller.getState().activeJobs).toContainEqual(expect.objectContaining({ stage: 'waiting_mvu' })), { interval: 5 });
+      f.context.chat![1].variables = { x: 2 }; f.events.get('mag_variable_update_ended')!();
+      await replacement;
+      expect(f.extractor.extract).toHaveBeenCalledOnce();
+      expect(vi.mocked(f.extractor.extract).mock.calls[0][0]).toMatchObject({ cleanedProse: 'replacement body', mvuSnapshot: { x: 2 } });
+      expect(await f.storage.getDeltas(f.host.chatId!)).toHaveLength(1);
+    } finally { await f.finish(); }
+  });
+
+  it.each(['message', 'swipe'])('rejects a waiting job whose %s changed before waitForUpdate returned', async identity => {
+    const f = setup(2), release = deferred<void>();
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true } }));
+      const wait = vi.spyOn(MvuObserver.prototype, 'waitForUpdate').mockImplementation(() => release.promise);
+      const extraction = f.controller.extractFloor(1), rejected = expect(extraction).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce(), { interval: 5 });
+      if (identity === 'message') f.context.chat![1] = { mes: 'replacement body', variables: { x: 2 }, swipe_id: 0 };
+      else f.context.chat![1].swipe_id = 1;
+      release.resolve(); await rejected;
+      expect(f.extractor.extract).not.toHaveBeenCalled();
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual([]);
+    } finally { release.resolve(); await f.finish(); }
+  });
+
+  it('wakes waiting_mvu after an unchanged completion event before the 500ms timeout', async () => {
+    const f = setup(2);
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true, mvuWaitTimeoutMs: 500 }, compatibility: { ...s.compatibility, settleDelayMs: 0 } }));
+      f.events.get('MESSAGE_RECEIVED')!(1);
+      await vi.waitFor(() => expect(f.controller.getState().activeJobs).toContainEqual(expect.objectContaining({ floorId: 1, stage: 'waiting_mvu' })), { interval: 5 });
+      expect(f.extractor.extract).not.toHaveBeenCalled();
+      f.events.get('mag_variable_update_ended')!();
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[1].status).toBe('ok'), { timeout: 400, interval: 10 });
+      expect(f.extractor.extract).toHaveBeenCalledOnce();
+      expect(vi.mocked(f.extractor.extract).mock.calls[0][0].mvuSnapshot).toEqual({ x: 1 });
+      expect(f.controller.getState().devLogs.some(log => log.message === 'MVU 变更归属')).toBe(false);
+    } finally { await f.finish(); }
+  });
+
+  it.each(['previous floor', 'detected chat', 'edited floor'] as const)('waits for secondary MVU processing based on the %s', async source => {
+    const f = setup(2);
+    const release = deferred<void>();
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true, mvuWaitTimeoutMs: 20_000 }, compatibility: { ...s.compatibility, settleDelayMs: 0 } }));
+      if (source === 'edited floor') {
+        f.context.chat![1].variables = [{ x: 2 }];
+        f.events.get('mag_variable_update_ended')!();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        f.context.chat![1].mes += ' edited';
+        f.events.get('MESSAGE_EDITED')!(1);
+        await f.controller.runRecallPreview();
+      } else {
+        f.context.chat![1].variables = [{}];
+        if (source === 'detected chat') f.context.chat![0].variables = [{}];
+      }
+      const wait = vi.spyOn(MvuObserver.prototype, 'waitForUpdate').mockImplementation(() => release.promise);
+      const extraction = f.controller.extractFloor(1);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(wait).toHaveBeenCalledOnce();
+      expect(f.controller.getState().activeJobs).toContainEqual(expect.objectContaining({ floorId: 1, stage: 'waiting_mvu' }));
+      expect(f.extractor.extract).not.toHaveBeenCalled();
+      f.context.chat![1].variables = [{ x: 3 }];
+      release.resolve(); await extraction;
+      expect(vi.mocked(f.extractor.extract).mock.calls[0][0].mvuSnapshot).toEqual({ x: 3 });
+    } finally { release.resolve(); await f.finish(); }
+  });
+
+  it('does not wait in a plain-text chat without MVU data', async () => {
+    const f = setup(2);
+    try {
+      f.context.chat!.forEach(message => { message.variables = [{}]; });
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true } }));
+      const wait = vi.spyOn(MvuObserver.prototype, 'waitForUpdate').mockResolvedValue();
+      await f.controller.extractFloor(1);
+      expect(wait).not.toHaveBeenCalled();
+      expect(f.extractor.extract).toHaveBeenCalledOnce();
+    } finally { await f.finish(); }
+  });
+
+  it.each(['empty', 'old'])('waits for delayed secondary MVU processing until the event write reaches message variables (%s snapshot)', async temporary => {
+    const f = setup(2);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, mode: 'auto_async', autoWaitMvu: true, mvuWaitTimeoutMs: 20_000 }, compatibility: { ...s.compatibility, settleDelayMs: 0 } }));
+      const wait = vi.spyOn(MvuObserver.prototype, 'waitForUpdate');
+      f.events.get('MESSAGE_RECEIVED')!(1);
+      await vi.waitFor(() => expect(f.controller.getState().activeJobs).toContainEqual(expect.objectContaining({ floorId: 1, stage: 'waiting_mvu' })));
+      expect(wait).toHaveBeenCalledOnce(); expect(f.extractor.extract).not.toHaveBeenCalled();
+      f.context.chat![1].variables = temporary === 'empty' ? [{}] : [{ stat_data: { x: 1 } }];
+      f.events.get('mag_variable_update_ended')!();
+      timer = setTimeout(() => { f.context.chat![1].variables = [{ stat_data: { x: 2 } }]; }, 10);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[1].status).toBe('ok'));
+      expect(wait).toHaveBeenCalledOnce(); expect(f.extractor.extract).toHaveBeenCalledOnce();
+      expect(vi.mocked(f.extractor.extract).mock.calls[0][0].mvuSnapshot).toEqual({ x: 2 });
+      expect(f.controller.getState().activeJobs).toEqual([]);
+    } finally { clearTimeout(timer); await f.finish(); }
+  });
+
+  it('refreshes stale MVU state when the workbench opens after a silent replaceMvuData', async () => {
+    const f = setup();
+    try {
+      const mvu = { replaceMvuData: (data: unknown, options: { message_id: number }) => { f.context.chat![options.message_id].variables = [data]; } };
+      vi.stubGlobal('Mvu', mvu);
+      await f.controller.ready; await f.controller.extractFloor(0);
+      expect(f.controller.getState().chronicle[0]).toMatchObject({ status: 'ok', mvuChangedSinceExtract: false });
+      mvu.replaceMvuData({ stat_data: { x: 2 } }, { message_id: 0 });
+      f.controller.openWorkbench('chronicle');
+      expect(f.controller.getState()).toMatchObject({ workbenchOpen: true, activeTab: 'chronicle' });
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[0]).toMatchObject({ status: 'stale_mvu', mvuChangedSinceExtract: true }));
+    } finally { await f.finish(); }
   });
 
   it.each(['MESSAGE_EDITED', 'MESSAGE_SWIPED'])('marks two following floors and entity references stale on %s, then re-extracts stale cache entries', async event => {

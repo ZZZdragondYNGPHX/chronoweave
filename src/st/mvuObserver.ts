@@ -4,17 +4,22 @@ import type { ChatMessage, HostBridge } from './hostBridge';
 
 interface MvuApi {
   getMvuData?: (options: { type: 'message'; message_id: number }) => unknown | Promise<unknown>;
-  events?: { VARIABLE_UPDATE_ENDED?: string };
+  events?: { VARIABLE_UPDATE_ENDED?: string; VARIABLE_INITIALIZED?: string };
 }
 export interface MvuSnapshot { detected: boolean; valid: boolean; value: Record<string, unknown> | null; hash: string; warning?: string }
+interface MvuEventFloor { floorId: number; message: ChatMessage; swipeId: number; generation: number }
+interface MvuEventContext { revision: number; chatId: string; floor: MvuEventFloor; eventState: { anyChanged: boolean; startedAt: number } }
+interface MvuRescan { message: ChatMessage; nextAt: number; scan: () => void }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 export async function readMvuSnapshot(floorId: number, message: ChatMessage, logger: DevLogger = devLogger): Promise<MvuSnapshot> {
   const mvu = (globalThis as typeof globalThis & { Mvu?: MvuApi }).Mvu;
-  let value: unknown = message.variables;
   try {
-    if (mvu?.getMvuData) value = await mvu.getMvuData({ type: 'message', message_id: floorId });
-    if (value == null && message.variables != null) value = message.variables;
-    if (value == null) return { detected: !!mvu?.getMvuData, valid: false, value: null, hash: hashJson(null), ...(mvu?.getMvuData ? { warning: 'MVU 返回空数据' } : {}) };
+    let value = await mvu?.getMvuData?.({ type: 'message', message_id: floorId });
+    if (value == null) {
+      value = message.variables;
+      if (Array.isArray(value)) value = value[message.swipe_id ?? 0];
+    }
+    if (!mvu?.getMvuData && (value == null || (record(value) && !Object.keys(value).length && !('stat_data' in value)))) return { detected: false, valid: false, value: null, hash: hashJson(null) };
     if (record(value) && 'stat_data' in value) value = value.stat_data;
     if (!record(value) || !Object.keys(value).length) return { detected: true, valid: false, value: null, hash: hashJson(null), warning: 'MVU 数据为空或格式无效' };
     const snapshot = structuredClone(value);
@@ -33,51 +38,140 @@ export function diffMvu(before: unknown, after: unknown, deep = true): string {
   return changes.join('\n');
 }
 export class MvuObserver {
-  private readonly pending = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly hashes = new Map<string, string>();
+  private readonly pending = new Map<string, { timer: ReturnType<typeof setTimeout>; message: ChatMessage }>();
+  private readonly hashes = new Map<string, { hash: string; valid: boolean; message: ChatMessage }>();
+  private readonly completedUpdates = new Map<string, ChatMessage>();
+  private readonly floorGenerations = new Map<string, number>();
   private readonly tracked = new Map<string, { chatId: string; floorId: number; swipeId: number }>();
-  private readonly waiting = new Map<string, Set<() => void>>();
+  private readonly waiting = new Map<string, Set<{ message: ChatMessage; finish: () => void }>>();
   private readonly detach: Array<() => void> = [];
   private revision = 0;
+  private lastChange?: { chatId: string; floorId: number; at: number };
   private scanning: Promise<void> = Promise.resolve();
+  private readonly rescanStates = new Map<string, Set<MvuRescan>>();
+  private readonly rescanTimers = new Map<string, ReturnType<typeof setTimeout>>();
   constructor(private readonly host: HostBridge, private readonly debounceMs: () => number, private readonly onChange: (floorId: number, snapshot: MvuSnapshot) => Promise<void> | void, private readonly onError: (error: unknown) => void, private readonly logger: DevLogger = devLogger) {}
   private key(chatId: string, floorId: number, swipeId: number): string { return JSON.stringify([chatId, floorId, swipeId]); }
-  async track(chatId: string, floorId: number, swipeId: number, snapshot?: MvuSnapshot): Promise<void> {
+  private floorKey(chatId: string, floorId: number): string { return JSON.stringify([chatId, floorId]); }
+  private clearRescans(floorKey: string): void {
+    clearTimeout(this.rescanTimers.get(floorKey)); this.rescanTimers.delete(floorKey); this.rescanStates.delete(floorKey);
+  }
+  private scheduleRescans(floorKey: string): void {
+    clearTimeout(this.rescanTimers.get(floorKey)); this.rescanTimers.delete(floorKey);
+    const states = this.rescanStates.get(floorKey);
+    if (!states?.size) { this.rescanStates.delete(floorKey); return; }
+    const nextAt = Math.min(...[...states].map(state => state.nextAt));
+    if (!Number.isFinite(nextAt)) return;
+    // 各事件保留自己的截止时间，同楼只为最早到期的复扫设置计时器。
+    this.rescanTimers.set(floorKey, setTimeout(() => {
+      this.rescanTimers.delete(floorKey);
+      for (const state of states) if (state.nextAt <= Date.now()) { state.nextAt = Infinity; state.scan(); }
+      this.scheduleRescans(floorKey);
+    }, Math.max(0, nextAt - Date.now())));
+  }
+  async track(chatId: string, floorId: number, swipeId: number, snapshot?: MvuSnapshot, message = this.host.chat[floorId]): Promise<void> {
     const key = this.key(chatId, floorId, swipeId);
     const revision = this.revision;
+    if (!message) return;
     this.tracked.set(key, { chatId, floorId, swipeId });
-    const value = snapshot ?? await readMvuSnapshot(floorId, this.host.chat[floorId], this.logger);
-    if (revision === this.revision && chatId === this.host.chatId && swipeId === (this.host.chat[floorId]?.swipe_id ?? 0) && !this.hashes.has(key)) this.hashes.set(key, value.hash);
+    const value = snapshot ?? await readMvuSnapshot(floorId, message, this.logger);
+    if (revision === this.revision && chatId === this.host.chatId && message === this.host.chat[floorId] && swipeId === (message.swipe_id ?? 0) && this.hashes.get(key)?.message !== message) this.hashes.set(key, { hash: value.hash, valid: value.valid, message });
   }
-  private async scan(): Promise<void> {
-    const revision = this.revision, chatId = this.host.chatId;
-    if (!chatId) return;
-    const floors = new Set([...this.tracked.values()].filter(item => item.chatId === chatId).map(item => item.floorId));
-    for (let floorId = Math.max(0, this.host.chat.length - 10); floorId < this.host.chat.length; floorId++) floors.add(floorId);
-    for (const floorId of floors) {
-      const message = this.host.chat[floorId];
-      if (!message) continue;
-      const swipeId = message.swipe_id ?? 0, key = this.key(chatId, floorId, swipeId);
-      const snapshot = await readMvuSnapshot(floorId, message, this.logger);
-      if (revision !== this.revision || chatId !== this.host.chatId) return;
-      if (swipeId !== (this.host.chat[floorId]?.swipe_id ?? 0)) continue;
-      const previous = this.hashes.get(key);
-      this.tracked.set(key, { chatId, floorId, swipeId }); this.hashes.set(key, snapshot.hash);
-      if (previous === undefined || previous === snapshot.hash || !snapshot.valid) continue;
-      this.logger.log('info', 'mvu', 'MVU 变更归属', { chatId, floorId, swipeId, previousHash: previous, hash: snapshot.hash });
-      for (const notify of [...this.waiting.get(key) ?? []]) notify();
-      clearTimeout(this.pending.get(key));
-      this.pending.set(key, setTimeout(() => {
-        this.pending.delete(key);
-        if (revision !== this.revision || chatId !== this.host.chatId || swipeId !== (this.host.chat[floorId]?.swipe_id ?? 0)) return;
-        void Promise.resolve(this.onChange(floorId, snapshot)).catch(this.onError);
-      }, Math.max(0, this.debounceMs())));
+  private async scan(context: MvuEventContext, isActive: () => boolean, confirmations?: Array<() => void>): Promise<boolean> {
+    const { revision, chatId, floor: { floorId, message, swipeId, generation } } = context;
+    const isCurrent = () => revision === this.revision && chatId === this.host.chatId && message === this.host.chat[floorId] && swipeId === (message.swipe_id ?? 0) && generation === (this.floorGenerations.get(this.floorKey(chatId, floorId)) ?? 0);
+    if (!isActive() || !isCurrent()) return true;
+    const key = this.key(chatId, floorId, swipeId);
+    const snapshot = await readMvuSnapshot(floorId, message, this.logger);
+    if (!isActive() || !isCurrent()) return true;
+    const entry = this.hashes.get(key);
+    const previousValidHash = entry?.message === message && entry.valid ? entry.hash : undefined;
+    const hadInvalidEntry = entry?.message === message && !entry.valid;
+    let previousSnapshot: MvuSnapshot | null = null;
+    if (snapshot.valid && previousValidHash === undefined && floorId > 0) {
+      for (let previousFloorId = floorId - 1; previousFloorId >= 0; previousFloorId--) {
+        const previousMessage = this.host.chat[previousFloorId];
+        if (!previousMessage) continue;
+        previousSnapshot = await readMvuSnapshot(previousFloorId, previousMessage, this.logger);
+        if (!isActive() || !isCurrent()) return true;
+        if (previousSnapshot.valid) break;
+      }
     }
+    if (!isActive() || !isCurrent()) return true;
+    this.tracked.set(key, { chatId, floorId, swipeId });
+    if (snapshot.valid || previousValidHash === undefined) this.hashes.set(key, { hash: snapshot.hash, valid: snapshot.valid, message });
+    const changed = snapshot.valid && (previousValidHash !== undefined ? snapshot.hash !== previousValidHash : floorId === 0 || !previousSnapshot?.valid || snapshot.hash !== previousSnapshot.hash);
+    const confirm = () => {
+      this.completedUpdates.set(key, message);
+      for (const waiter of [...this.waiting.get(key) ?? []]) if (waiter.message === message) waiter.finish();
+    };
+    if (!changed) {
+      if (snapshot.valid) confirmations?.push(() => {
+        const { eventState } = context;
+        const companionEvent = this.lastChange && this.lastChange.chatId === chatId && this.lastChange.floorId !== floorId && this.lastChange.at <= eventState.startedAt && eventState.startedAt - this.lastChange.at <= 50;
+        if (isActive() && isCurrent() && !eventState.anyChanged && !companionEvent) confirm();
+      });
+      return false;
+    }
+    context.eventState.anyChanged = true;
+    this.lastChange = { chatId, floorId, at: context.eventState.startedAt };
+    confirm();
+    this.clearRescans(this.floorKey(chatId, floorId));
+    if (previousValidHash !== undefined || hadInvalidEntry) {
+      this.logger.log('info', 'mvu', 'MVU 变更归属', { chatId, floorId, swipeId, previousHash: previousValidHash, hash: snapshot.hash });
+      clearTimeout(this.pending.get(key)?.timer);
+      this.pending.set(key, { message, timer: setTimeout(() => {
+        this.pending.delete(key);
+        if (!isCurrent()) return;
+        void Promise.resolve(this.onChange(floorId, snapshot)).catch(this.onError);
+      }, Math.max(0, this.debounceMs())) });
+    }
+    return true;
   }
   start(): void {
-    const listener = () => { this.scanning = this.scanning.then(() => this.scan()).catch(this.onError); };
+    const listener = () => {
+      const revision = this.revision, chatId = this.host.chatId;
+      if (!chatId) return;
+      const chat = this.host.chat, eventMaxFloorId = chat.length - 1;
+      const eventState = { anyChanged: false, startedAt: Date.now() };
+      const eventScans: Array<{ context: MvuEventContext; isActive: () => boolean; finish: () => void }> = [];
+      let finalized = false;
+      const rescanDelays = [40, 120, 260];
+      const floorIds = new Set([...this.tracked.values()].filter(item => item.chatId === chatId).map(item => item.floorId));
+      for (let floorId = Math.max(0, chat.length - 10); floorId <= eventMaxFloorId; floorId++) floorIds.add(floorId);
+      for (const floorId of floorIds) {
+        const message = chat[floorId];
+        if (!message) continue;
+        const floorKey = this.floorKey(chatId, floorId);
+        const context: MvuEventContext = { revision, chatId, floor: { floorId, message, swipeId: message.swipe_id ?? 0, generation: this.floorGenerations.get(floorKey) ?? 0 }, eventState };
+        const states = this.rescanStates.get(floorKey) ?? new Set<MvuRescan>();
+        let step = 0;
+        const state: MvuRescan = { message, nextAt: Infinity, scan: () => { this.scanning = this.scanning.then(async () => {
+          if (!isActive()) return;
+          if (step === rescanDelays.length) {
+            if (finalized) return;
+            finalized = true;
+            const confirmations: Array<() => void> = [];
+            // 先读取本事件所有活跃楼层，再统一确认未变化楼层。
+            for (const item of eventScans) await this.scan(item.context, item.isActive, confirmations);
+            for (const confirm of confirmations) confirm();
+            for (const item of eventScans) item.finish();
+            return;
+          }
+          const completed = await this.scan(context, isActive);
+          if (!isActive()) return;
+          if (completed || step >= rescanDelays.length) states.delete(state);
+          else state.nextAt = eventState.startedAt + rescanDelays[step++];
+          this.scheduleRescans(floorKey);
+        }).catch(this.onError); } };
+        states.add(state); this.rescanStates.set(floorKey, states);
+        const isActive = () => this.rescanStates.get(floorKey) === states && states.has(state) && revision === this.revision && chatId === this.host.chatId;
+        eventScans.push({ context, isActive, finish: () => { states.delete(state); this.scheduleRescans(floorKey); } });
+        state.scan();
+      }
+    };
     const mvu = (globalThis as typeof globalThis & { Mvu?: MvuApi }).Mvu;
-    const eventNames = new Set(['VARIABLE_UPDATE_ENDED', mvu?.events?.VARIABLE_UPDATE_ENDED ?? 'mag_variable_update_ended']);
+    const eventNames = new Set(['VARIABLE_UPDATE_ENDED', mvu?.events?.VARIABLE_UPDATE_ENDED ?? 'mag_variable_update_ended', mvu?.events?.VARIABLE_INITIALIZED ?? 'mag_variable_initialized']);
     for (const event of eventNames) this.detach.push(this.host.on(event, listener));
     const chatId = this.host.chatId;
     if (chatId) this.scanning = Promise.all(this.host.chat.slice(-10).map((message, index, recent) => {
@@ -85,32 +179,52 @@ export class MvuObserver {
       return this.track(chatId, floorId, message.swipe_id ?? 0);
     })).then(() => undefined).catch(this.onError);
   }
+  hasCompletedUpdate(chatId: string, floorId: number, swipeId: number, message = this.host.chat[floorId]): boolean { return !!message && this.completedUpdates.get(this.key(chatId, floorId, swipeId)) === message; }
   async waitForUpdate(chatId: string, floorId: number, swipeId: number, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
-    void this.track(chatId, floorId, swipeId).catch(this.onError);
+    const message = this.host.chat[floorId];
+    void this.track(chatId, floorId, swipeId, undefined, message).catch(this.onError);
     const key = this.key(chatId, floorId, swipeId);
     return new Promise((resolve, reject) => {
       const finish = () => { cleanup(); resolve(); };
+      const waiter = { message, finish };
       const abort = () => { cleanup(); reject(signal?.reason ?? new DOMException('已取消', 'AbortError')); };
       const timer = setTimeout(finish, Math.max(0, timeoutMs));
-      const cleanup = () => { clearTimeout(timer); const listeners = this.waiting.get(key); listeners?.delete(finish); if (!listeners?.size) this.waiting.delete(key); signal?.removeEventListener('abort', abort); };
-      const listeners = this.waiting.get(key) ?? new Set(); listeners.add(finish); this.waiting.set(key, listeners);
+      const cleanup = () => { clearTimeout(timer); const listeners = this.waiting.get(key); listeners?.delete(waiter); if (!listeners?.size) this.waiting.delete(key); signal?.removeEventListener('abort', abort); };
+      const listeners = this.waiting.get(key) ?? new Set(); listeners.add(waiter); this.waiting.set(key, listeners);
       signal?.addEventListener('abort', abort, { once: true });
     });
   }
-  cancelFloors(chatId: string, floorIds: ReadonlySet<number>): void {
+  cancelFloors(chatId: string, floorIds: ReadonlySet<number>, onlyMessage?: ChatMessage): void {
+    for (const floorId of floorIds) {
+      const key = this.floorKey(chatId, floorId);
+      if (onlyMessage) {
+        const states = this.rescanStates.get(key);
+        for (const state of states ?? []) if (state.message === onlyMessage) states!.delete(state);
+        this.scheduleRescans(key);
+      } else {
+        this.floorGenerations.set(key, (this.floorGenerations.get(key) ?? 0) + 1);
+        this.clearRescans(key);
+      }
+    }
     for (const [key, item] of this.tracked) {
       if (item.chatId !== chatId || !floorIds.has(item.floorId)) continue;
-      clearTimeout(this.pending.get(key)); this.pending.delete(key);
-      this.hashes.delete(key); this.tracked.delete(key);
-      for (const finish of [...this.waiting.get(key) ?? []]) finish();
+      const pending = this.pending.get(key);
+      if (!onlyMessage || pending?.message === onlyMessage) { clearTimeout(pending?.timer); this.pending.delete(key); }
+      if (!onlyMessage || this.hashes.get(key)?.message === onlyMessage) this.hashes.delete(key);
+      if (!onlyMessage || this.completedUpdates.get(key) === onlyMessage) this.completedUpdates.delete(key);
+      if (!onlyMessage) this.tracked.delete(key);
+      for (const waiter of [...this.waiting.get(key) ?? []]) if (!onlyMessage || waiter.message === onlyMessage) waiter.finish();
     }
   }
   reset(): void {
     this.revision++;
-    for (const timer of this.pending.values()) clearTimeout(timer);
-    this.pending.clear(); this.hashes.clear(); this.tracked.clear();
-    for (const listeners of [...this.waiting.values()]) for (const finish of [...listeners]) finish();
+    for (const timer of this.rescanTimers.values()) clearTimeout(timer);
+    this.rescanTimers.clear(); this.rescanStates.clear();
+    for (const { timer } of this.pending.values()) clearTimeout(timer);
+    this.pending.clear(); this.hashes.clear(); this.tracked.clear(); this.completedUpdates.clear(); this.floorGenerations.clear();
+    this.lastChange = undefined;
+    for (const listeners of [...this.waiting.values()]) for (const waiter of [...listeners]) waiter.finish();
   }
   stop(): void { for (const off of this.detach) off(); this.detach.length = 0; this.reset(); }
 }

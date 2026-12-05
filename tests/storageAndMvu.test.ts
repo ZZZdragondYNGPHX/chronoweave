@@ -63,6 +63,467 @@ it('redacts imported legacy Delta errors on export without rewriting stored hist
 });
 
 describe('MVU read-only observation', () => {
+  it.each([undefined, {}])('waits past inherited variables after tracking an invalid new-floor snapshot: %j', async variables => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } as unknown }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      context.chat.push({ mes: 'new', variables });
+      await observer.track(host.chatId!, 1, 0);
+      const finished = vi.fn(), waiting = observer.waitForUpdate(host.chatId!, 1, 0, 500).then(finished);
+      await vi.advanceTimersByTimeAsync(0);
+      context.chat[1].variables = { x: 1 };
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(110);
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 0)).toBe(false);
+      expect(finished).not.toHaveBeenCalled(); expect(change).not.toHaveBeenCalled();
+      context.chat[1].variables = { x: 2 };
+      await vi.advanceTimersByTimeAsync(11); await waiting;
+      expect(change).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ value: { x: 2 } }));
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 0)).toBe(true);
+    } finally { observer.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(['new floor', 'replacement', 'tracked replacement'])('compares a %s with the nearest valid MVU floor across a plain-text gap', async kind => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }, { mes: 'user', variables: undefined as unknown }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    if (kind !== 'new floor') context.chat.push({ mes: 'old', variables: { x: 3 } });
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      if (kind !== 'new floor') await observer.track(host.chatId!, 2, 0);
+      context.chat[2] = { mes: 'new body', variables: { x: 1 } };
+      if (kind === 'tracked replacement') await observer.track(host.chatId!, 2, 0);
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(0);
+      expect(observer.hasCompletedUpdate(host.chatId!, 2, 0)).toBe(false);
+      const finished = vi.fn(), waiting = observer.waitForUpdate(host.chatId!, 2, 0, 500).then(finished);
+      await vi.advanceTimersByTimeAsync(110);
+      expect(finished).not.toHaveBeenCalled(); expect(change).not.toHaveBeenCalled();
+      context.chat[2].variables = { x: 2 };
+      await vi.advanceTimersByTimeAsync(11); await waiting;
+      expect(observer.hasCompletedUpdate(host.chatId!, 2, 0)).toBe(true);
+      expect(change).toHaveBeenCalledExactlyOnceWith(2, expect.objectContaining({ value: { x: 2 } }));
+    } finally { observer.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('wakes only waiters bound to the current message object at the same floor and swipe', async () => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: 'old', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), observer = new MvuObserver(host, () => 0, vi.fn(), error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      const oldFinished = vi.fn(), oldWait = observer.waitForUpdate(host.chatId!, 0, 0, 500).then(oldFinished);
+      context.chat[0] = { mes: 'replacement', variables: { x: 1 } };
+      const currentFinished = vi.fn(), currentWait = observer.waitForUpdate(host.chatId!, 0, 0, 500).then(currentFinished);
+      await vi.advanceTimersByTimeAsync(0);
+      context.chat[0].variables = { x: 2 };
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(0); await currentWait;
+      expect(currentFinished).toHaveBeenCalledOnce(); expect(oldFinished).not.toHaveBeenCalled();
+      observer.stop(); await oldWait;
+    } finally { observer.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each([0, 1])('does not confirm an unchanged floor at 260ms when floor %i changed in the event', async changedFloor => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }, { mes: '1', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), observer = new MvuObserver(host, () => 0, vi.fn(), error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0); await observer.track(host.chatId!, 1, 0);
+      const unchangedFloor = 1 - changedFloor, finished = vi.fn();
+      const waiting = observer.waitForUpdate(host.chatId!, unchangedFloor, 0, 500).then(finished);
+      context.chat[changedFloor].variables = { x: 2 }; callbacks.get('mag_variable_update_ended')!();
+      await vi.advanceTimersByTimeAsync(260);
+      expect(observer.hasCompletedUpdate(host.chatId!, changedFloor, 0)).toBe(true);
+      expect(observer.hasCompletedUpdate(host.chatId!, unchangedFloor, 0)).toBe(false);
+      expect(finished).not.toHaveBeenCalled();
+      observer.stop(); await waiting;
+    } finally { observer.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('keeps the 260ms confirmation deadline when another floor emits an event at 250ms', async () => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }, { mes: '1', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0); await observer.track(host.chatId!, 1, 0);
+      const finished = vi.fn(), waiting = observer.waitForUpdate(host.chatId!, 0, 0, 300).then(finished);
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(250);
+      context.chat[1].variables = { x: 2 }; callbacks.get('mag_variable_update_ended')!();
+      await vi.advanceTimersByTimeAsync(9); expect(finished).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(finished).toHaveBeenCalledOnce(); await waiting;
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(true);
+      expect(change).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ value: { x: 2 } }));
+    } finally { observer.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('reads every event floor before confirming unchanged floors in the final scan', async () => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: Array.from({ length: 11 }, (_, floorId) => ({ mes: String(floorId), variables: { x: 1 } })), eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      // start() tracks floors 1–10 before floor 0, so floor 1 reaches the final scan first.
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      const finished = vi.fn(), waiting = observer.waitForUpdate(host.chatId!, 1, 0, 500).then(finished);
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(250);
+      context.chat[0].variables = { x: 2 };
+      await vi.advanceTimersByTimeAsync(11);
+      expect(change).toHaveBeenCalledExactlyOnceWith(0, expect.objectContaining({ value: { x: 2 } }));
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 0)).toBe(false);
+      expect(finished).not.toHaveBeenCalled();
+      observer.stop(); await waiting;
+    } finally { observer.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each([0, 50])('does not confirm another floor through a companion event %ims after a real change', async delay => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }, { mes: '1', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), observer = new MvuObserver(host, () => 0, vi.fn(), error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0); await observer.track(host.chatId!, 1, 0);
+      const finished = vi.fn(), waiting = observer.waitForUpdate(host.chatId!, 1, 0, 1000).then(finished);
+      context.chat[0].variables = { x: 2 };
+      callbacks.get('mag_variable_initialized')!(); await vi.advanceTimersByTimeAsync(delay);
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(260);
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(true);
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 0)).toBe(false);
+      expect(finished).not.toHaveBeenCalled();
+      observer.stop(); await waiting;
+    } finally { observer.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('does not wake floor 1 through synchronously emitted companion events with 10ms MVU reads', async () => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }, { mes: '1', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    vi.stubGlobal('Mvu', { getMvuData: ({ message_id }: { message_id: number }) => new Promise(resolve => setTimeout(() => resolve(context.chat[message_id].variables), 10)) });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await vi.advanceTimersByTimeAsync(10);
+      const finished = vi.fn(), waiting = observer.waitForUpdate(host.chatId!, 1, 0, 1000).then(finished);
+      context.chat[0].variables = { x: 2 };
+      callbacks.get('mag_variable_initialized')!();
+      callbacks.get('mag_variable_update_ended')!();
+      await vi.advanceTimersByTimeAsync(400);
+      expect(change).toHaveBeenCalledExactlyOnceWith(0, expect.objectContaining({ value: { x: 2 } }));
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(true);
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 0)).toBe(false);
+      expect(finished).not.toHaveBeenCalled();
+      observer.stop(); await waiting;
+    } finally { observer.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(['cancelFloors', 'reset', 'stop'] as const)('clears overlapping event rescans and wait timers through %s', async cleanup => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }, { mes: '1', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0); await observer.track(host.chatId!, 1, 0);
+      const waiting = observer.waitForUpdate(host.chatId!, 0, 0, 500);
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(10);
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(1);
+      if (cleanup === 'cancelFloors') observer.cancelFloors(host.chatId!, new Set([0, 1]));
+      else observer[cleanup]();
+      await waiting;
+      expect(vi.getTimerCount()).toBe(0);
+      context.chat[0].variables = { x: 2 }; await vi.advanceTimersByTimeAsync(600);
+      expect(change).not.toHaveBeenCalled(); expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(false);
+    } finally { observer.stop(); }
+  });
+  it.each([
+    [{}, 1, 0],
+    [{}, 2, 1],
+    [{ stat_data: { x: 1 } }, 2, 1],
+  ] as const)('rescans MVUbeta writes after a temporary snapshot %j becomes x=%i', async (temporary, value, changes) => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, (...args: unknown[]) => void>();
+    const context = { chatId: 'chat', chat: [{ mes: 'text', variables: { stat_data: { x: 1 } } as Record<string, unknown> }], eventSource: { on: (name: string, callback: (...args: unknown[]) => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    vi.stubGlobal('Mvu', { events: { VARIABLE_INITIALIZED: 'mvu-initialized' } });
+    const host = new HostBridge(), onChange = vi.fn(), observer = new MvuObserver(host, () => 0, onChange, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      context.chat[0].variables = temporary;
+      callbacks.get('mag_variable_update_ended')!();
+      callbacks.get('mvu-initialized')!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onChange).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
+      setTimeout(() => { context.chat[0].variables = { stat_data: { x: value } }; }, 10);
+      await vi.advanceTimersByTimeAsync(39);
+      expect(onChange).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(onChange).toHaveBeenCalledTimes(changes);
+      if (changes) expect(onChange).toHaveBeenLastCalledWith(0, expect.objectContaining({ valid: true, value: { x: value } }));
+      if (changes) expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { observer.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(['queued scan', 'delayed scan'])('keeps new floors out of an older event during its %s', async phase => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      callbacks.get('mag_variable_update_ended')!();
+      if (phase === 'delayed scan') await vi.advanceTimersByTimeAsync(0);
+      context.chat.push({ mes: '1', variables: { x: 2 } });
+      await vi.advanceTimersByTimeAsync(350);
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(true);
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 0)).toBe(false);
+      expect(change).not.toHaveBeenCalled();
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(0);
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 0)).toBe(true);
+    } finally { observer.stop(); }
+  });
+  it.each(['queued scan', 'delayed scan'])('does not restore completion after cancelFloors during an older event %s', async phase => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      callbacks.get('mag_variable_update_ended')!();
+      if (phase === 'delayed scan') await vi.advanceTimersByTimeAsync(0);
+      observer.cancelFloors(host.chatId!, new Set([0]));
+      context.chat[0].mes += ' edited';
+      await observer.track(host.chatId!, 0, 0);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(false);
+      expect(change).not.toHaveBeenCalled();
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(260);
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(true);
+    } finally { observer.stop(); }
+  });
+  it.each(['message', 'swipe'])('rejects an event snapshot after its %s identity changes', async identity => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 }, swipe_id: 0 }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      callbacks.get('mag_variable_update_ended')!();
+      if (identity === 'message') context.chat[0] = { mes: 'replacement', variables: { x: 2 }, swipe_id: 0 };
+      else context.chat[0].swipe_id = 1;
+      await vi.advanceTimersByTimeAsync(350);
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(false);
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 1)).toBe(false);
+      expect(change).not.toHaveBeenCalled();
+    } finally { observer.stop(); }
+  });
+  it.each([110, 250])('detects an MVU write after %ims and stops the remaining rescan steps', async delay => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      callbacks.get('mag_variable_update_ended')!();
+      setTimeout(() => { context.chat[0].variables = { x: 2 }; }, delay);
+      const scanAt = delay === 110 ? 120 : 260;
+      await vi.advanceTimersByTimeAsync(scanAt - 1);
+      expect(change).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(change).toHaveBeenCalledExactlyOnceWith(0, expect.objectContaining({ value: { x: 2 } }));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { observer.stop(); }
+  });
+  it('restarts bounded rescan steps for a new event', async () => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      callbacks.get('mag_variable_update_ended')!();
+      await vi.advanceTimersByTimeAsync(100);
+      callbacks.get('mag_variable_update_ended')!();
+      await vi.advanceTimersByTimeAsync(70);
+      context.chat[0].variables = { x: 2 };
+      await vi.advanceTimersByTimeAsync(49);
+      expect(change).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(change).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { observer.stop(); }
+  });
+  it('confirms unchanged valid floors only after the rescan ladder and clears completion by scope', async () => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, (...args: unknown[]) => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 }, swipe_id: 0 }, { mes: '1', variables: { x: 1 }, swipe_id: 2 }], eventSource: { on: (name: string, callback: (...args: unknown[]) => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), observer = new MvuObserver(host, () => 0, vi.fn(), error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0); await observer.track(host.chatId!, 1, 2);
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 2)).toBe(false);
+      callbacks.get('mag_variable_initialized')!(); await vi.advanceTimersByTimeAsync(0);
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(false);
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 2)).toBe(false);
+      await vi.advanceTimersByTimeAsync(259);
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 2)).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(true);
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 2)).toBe(true);
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 0)).toBe(false);
+      expect(observer.hasCompletedUpdate('other-chat', 1, 2)).toBe(false);
+      context.chat[0].variables.x = 2;
+      context.chat.push({ mes: '2', variables: { x: 3 }, swipe_id: 0 });
+      callbacks.get('VARIABLE_UPDATE_ENDED')!(); await vi.advanceTimersByTimeAsync(0);
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(true);
+      expect(observer.hasCompletedUpdate(host.chatId!, 2, 0)).toBe(true);
+      observer.cancelFloors(host.chatId!, new Set([0]));
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(false);
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 2)).toBe(true);
+      observer.reset();
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 2)).toBe(false);
+      expect(observer.hasCompletedUpdate(host.chatId!, 2, 0)).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+      callbacks.get('mag_variable_update_ended')!();
+      observer.stop(); await vi.advanceTimersByTimeAsync(100);
+      expect(observer.hasCompletedUpdate(host.chatId!, 2, 0)).toBe(false);
+    } finally { observer.stop(); }
+  });
+  it('does not inherit a completed update when the same floor and swipe receive a replacement message', async () => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 }, swipe_id: 0 }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      context.chat[0].variables = { x: 2 };
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(0);
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(true);
+      context.chat[0] = { mes: 'replacement', variables: { x: 2 }, swipe_id: 0 };
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(false);
+      const finished = vi.fn(), waiting = observer.waitForUpdate(host.chatId!, 0, 0, 500).then(finished);
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(259);
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(false);
+      expect(finished).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1); await waiting;
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(true);
+      expect(finished).toHaveBeenCalledOnce(); expect(change).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { observer.stop(); }
+  });
+  it.each([false, true])('preserves replacement state when cancelling only the old message (completed: %s)', async completed => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: 'old', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      const old = context.chat[0], oldWait = observer.waitForUpdate(host.chatId!, 0, 0, 500);
+      callbacks.get('mag_variable_initialized')!(); await vi.advanceTimersByTimeAsync(10);
+      context.chat[0] = { mes: 'replacement', variables: { x: 1 } };
+      await observer.track(host.chatId!, 0, 0);
+      const finished = vi.fn(), waiting = observer.waitForUpdate(host.chatId!, 0, 0, 500).then(finished);
+      if (completed) context.chat[0].variables = { x: 2 };
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(1);
+      observer.cancelFloors(host.chatId!, new Set([0]), old); await oldWait;
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(completed);
+      expect(finished).toHaveBeenCalledTimes(completed ? 1 : 0);
+      await vi.advanceTimersByTimeAsync(259); await waiting;
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(true);
+      expect(finished).toHaveBeenCalledOnce(); expect(change).toHaveBeenCalledTimes(completed ? 1 : 0);
+    } finally { observer.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(['before waiting', 'after waiting'])('wakes an unchanged floor when its completion event arrives %s without waiting for the timeout', async order => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0);
+      if (order === 'before waiting') { callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(0); }
+      const finished = vi.fn(), waiting = observer.waitForUpdate(host.chatId!, 0, 0, 500).then(finished);
+      if (order === 'after waiting') { await vi.advanceTimersByTimeAsync(20); callbacks.get('mag_variable_update_ended')!(); }
+      await vi.advanceTimersByTimeAsync(259);
+      expect(finished).not.toHaveBeenCalled();
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(false);
+      await vi.advanceTimersByTimeAsync(1); await waiting;
+      expect(finished).toHaveBeenCalledOnce();
+      expect(observer.hasCompletedUpdate(host.chatId!, 0, 0)).toBe(true);
+      expect(change).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
+    } finally { observer.stop(); }
+  });
+  it('keeps a delayed floor-zero rescan when floor one completes in an overlapping event', async () => {
+    vi.useFakeTimers();
+    const callbacks = new Map<string, () => void>();
+    const context = { chatId: 'chat', chat: [{ mes: '0', variables: { x: 1 } }, { mes: '1', variables: { x: 1 } }], eventSource: { on: (name: string, callback: () => void) => { callbacks.set(name, callback); }, off: (name: string) => { callbacks.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const host = new HostBridge(), change = vi.fn(), observer = new MvuObserver(host, () => 0, change, error => { throw error; });
+    try {
+      observer.start(); await observer.track(host.chatId!, 0, 0); await observer.track(host.chatId!, 1, 0);
+      callbacks.get('mag_variable_update_ended')!();
+      setTimeout(() => { context.chat[0].variables = { x: 2 }; }, 110);
+      await vi.advanceTimersByTimeAsync(10);
+      context.chat[1].variables = { x: 3 };
+      callbacks.get('mag_variable_update_ended')!(); await vi.advanceTimersByTimeAsync(1);
+      expect(change).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ value: { x: 3 } }));
+      await vi.advanceTimersByTimeAsync(120);
+      expect(change.mock.calls.map(([floorId]) => floorId)).toEqual([1, 0]);
+      expect(change).toHaveBeenLastCalledWith(0, expect.objectContaining({ value: { x: 2 } }));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { observer.stop(); }
+  });
+  it.each([undefined, null, {}, [], [{}]])('ignores empty helper variables without an MVU API: %j', async variables => {
+    vi.stubGlobal('Mvu', undefined);
+    expect(await readMvuSnapshot(0, { mes: 'text', variables })).toEqual({ detected: false, valid: false, value: null, hash: hashJson(null) });
+  });
+  it.each([
+    { variables: [{ stat_data: { hp: 10 } }], expected: { hp: 10 } },
+    { variables: [{ x: 1 }], expected: { x: 1 } },
+    { variables: [{}, { stat_data: { hp: 20 } }], swipe_id: 1, expected: { hp: 20 } },
+  ])('reads and clones the active swipe variables: %j', async ({ variables, swipe_id, expected }) => {
+    vi.stubGlobal('Mvu', undefined);
+    const original = structuredClone(variables);
+    const snapshot = await readMvuSnapshot(0, { mes: 'text', variables, swipe_id });
+    expect(snapshot).toEqual({ detected: true, valid: true, value: expected, hash: hashJson(expected) });
+    snapshot.value!.changed = true;
+    expect(variables).toEqual(original);
+  });
+  it.each([null, undefined])('unwraps message variables when the MVU API returns %j', async value => {
+    vi.stubGlobal('Mvu', { getMvuData: () => value });
+    expect(await readMvuSnapshot(0, { mes: 'text', variables: [{}, { stat_data: { hp: 10 } }], swipe_id: 1 })).toMatchObject({ detected: true, valid: true, value: { hp: 10 } });
+    expect(await readMvuSnapshot(0, { mes: 'text', variables: [{}] })).toMatchObject({ detected: true, valid: false, warning: 'MVU 数据为空或格式无效' });
+  });
+  it.each([{ stat_data: {} }, { stat_data: null }, { stat_data: [] }, { stat_data: 1 }, 'invalid', 1, false])('warns for malformed active swipe MVU data: %j', async value => {
+    vi.stubGlobal('Mvu', undefined);
+    expect(await readMvuSnapshot(0, { mes: 'text', variables: [value] })).toEqual({ detected: true, valid: false, value: null, hash: hashJson(null), warning: 'MVU 数据为空或格式无效' });
+  });
+  it('keeps empty MVU API data detected', async () => {
+    vi.stubGlobal('Mvu', { getMvuData: () => ({}) });
+    expect(await readMvuSnapshot(0, { mes: 'text', variables: [{}] })).toMatchObject({ detected: true, valid: false, warning: 'MVU 数据为空或格式无效' });
+  });
   it('reads and hashes stable snapshots, detects empty formats and computes deep/shallow diffs', async () => {
     const variables = { stat_data: { actor: { trust: 3 }, items: ['key'] } };
     vi.stubGlobal('Mvu', { getMvuData: () => variables });

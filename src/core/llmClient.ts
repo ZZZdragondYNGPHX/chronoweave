@@ -262,26 +262,30 @@ async function fetchModelIds(preset: LlmApiPreset | EmbeddingApiPreset, transpor
   } catch (error) { logger.log('error', scope, '模型列表请求或 JSON 解析失败', { ...metadata, durationMs: Date.now() - started, httpStatus, responseLength, error }); throw error; }
 }
 
-const isRetryableEmbedError = (httpStatus: number | undefined, error: unknown): boolean => {
+const isRetryableEmbedError = (httpStatus: number | undefined, error: unknown, fetchStarted: boolean): boolean => {
   if (httpStatus === 502 || httpStatus === 503 || httpStatus === 504 || httpStatus === 524) return true;
+  if (fetchStarted && httpStatus === undefined && (error instanceof TypeError || (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'TypeError'))) return true;
   return error instanceof DOMException && error.name === 'TimeoutError';
 };
 
 export class EmbeddingClient {
-  private static readonly MAX_BATCH_SIZE = 16;
+  private static readonly MAX_BATCH_SIZE = 6;
   private readonly transport: CompatibleFetch;
   constructor(fetcher?: typeof fetch, private readonly logger: DevLogger = devLogger, options: FetchCompatibilityOptions = {}) { this.transport = new CompatibleFetch(fetcher, options); }
   dispose(): void { this.transport.dispose(); }
-  private async embedChunk(preset: EmbeddingApiPreset, chunk: string[], signal: AbortSignal | undefined, allowRetry: boolean, statusBox: { httpStatus?: number }): Promise<number[][]> {
+  private async embedChunk(preset: EmbeddingApiPreset, chunk: string[], signal: AbortSignal | undefined, allowRetry: boolean, state: { httpStatus?: number; batchSize: number }): Promise<number[][]> {
     this.transport.signal.throwIfAborted();
     signal?.throwIfAborted();
-    let httpStatus: number | undefined;
+    let httpStatus: number | undefined, fetchStarted = false;
     try {
       const payload = excludeParams({ model: preset.model, input: chunk, ...(preset.dimensions != null ? { dimensions: preset.dimensions } : {}) }, preset.excludedParams);
+      const url = new URL(endpoint(preset.baseUrl, 'embeddings'), typeof document !== 'undefined' ? document.baseURI : undefined).href;
       return await withTimeout(preset.timeoutSec, [signal, this.transport.signal], async requestSignal => {
-        const rawResponse = await this.transport.fetch(endpoint(preset.baseUrl, 'embeddings'), { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal });
+        const init = { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal };
+        fetchStarted = true;
+        const rawResponse = await this.transport.fetch(url, init);
         httpStatus = rawResponse.status;
-        statusBox.httpStatus = httpStatus;
+        state.httpStatus = httpStatus;
         const response = await checkedResponse(rawResponse);
         const responseText = await response.text();
         this.logger.log('debug', 'embed', 'Embedding HTTP 响应', { httpStatus, responseLength: responseText.length, batchSize: chunk.length });
@@ -291,16 +295,19 @@ export class EmbeddingClient {
         return rows.map(row => row.embedding);
       });
     } catch (error) {
-      if (signal?.aborted || this.transport.signal.aborted || !allowRetry || !isRetryableEmbedError(httpStatus, error)) throw error;
+      if (signal?.aborted || this.transport.signal.aborted || !allowRetry || !isRetryableEmbedError(httpStatus, error, fetchStarted)) throw error;
       if (chunk.length > 1) {
         const mid = Math.ceil(chunk.length / 2);
+        state.batchSize = Math.min(state.batchSize, Math.max(1, Math.floor(chunk.length / 2)));
         this.logger.log('warn', 'embed', 'Embedding 批处理遇网关超时，折半拆批重试', { batchSize: chunk.length, split: [mid, chunk.length - mid], httpStatus });
-        const left = await this.embedChunk(preset, chunk.slice(0, mid), signal, true, statusBox);
-        const right = await this.embedChunk(preset, chunk.slice(mid), signal, true, statusBox);
-        return [...left, ...right];
+        const left = await this.embedChunk(preset, chunk.slice(0, mid), signal, true, state);
+        const right = await this.embedChunk(preset, chunk.slice(mid), signal, true, state);
+        const vectors = [...left, ...right];
+        if (vectors.some(vector => vector.length !== vectors[0].length)) throw new Error('Embedding 分批返回维度不一致');
+        return vectors;
       }
       this.logger.log('warn', 'embed', 'Embedding 单条请求遇网关抖动，重试一次', { httpStatus });
-      return this.embedChunk(preset, chunk, signal, false, statusBox);
+      return this.embedChunk(preset, chunk, signal, false, state);
     }
   }
   async embed(preset: EmbeddingApiPreset, input: string[], signal?: AbortSignal): Promise<number[][]> {
@@ -308,19 +315,21 @@ export class EmbeddingClient {
     if (!input.length) return [];
     const started = Date.now();
     const metadata = { channel: preset.name, protocol: 'openai', model: preset.model, stream: false, excludedParams: preset.excludedParams, inputCount: input.length };
-    const statusBox: { httpStatus?: number } = {};
+    const state: { httpStatus?: number; batchSize: number } = { batchSize: EmbeddingClient.MAX_BATCH_SIZE };
     this.logger.log('info', 'embed', 'Embedding 请求开始', metadata);
     try {
       const result: number[][] = [];
-      for (let offset = 0; offset < input.length; offset += EmbeddingClient.MAX_BATCH_SIZE) {
-        const chunk = input.slice(offset, offset + EmbeddingClient.MAX_BATCH_SIZE);
-        const vectors = await this.embedChunk(preset, chunk, signal, true, statusBox);
-        if (result.length && vectors[0] && vectors[0].length !== result[0].length) throw new Error('Embedding 分批返回维度不一致');
+      for (let offset = 0; offset < input.length;) {
+        const chunk = input.slice(offset, offset + state.batchSize);
+        const vectors = await this.embedChunk(preset, chunk, signal, true, state);
+        const dimensions = result[0]?.length ?? vectors[0]?.length;
+        if (vectors.some(vector => vector.length !== dimensions)) throw new Error('Embedding 分批返回维度不一致');
         result.push(...vectors);
+        offset += chunk.length;
       }
-      this.logger.log('info', 'embed', 'Embedding 请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus: statusBox.httpStatus, vectors: result.length, dimensions: result[0]?.length });
+      this.logger.log('info', 'embed', 'Embedding 请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus: state.httpStatus, vectors: result.length, dimensions: result[0]?.length });
       return result;
-    } catch (error) { this.logger.log('error', 'embed', 'Embedding 请求或 JSON 解析失败', { ...metadata, durationMs: Date.now() - started, httpStatus: statusBox.httpStatus, error }); throw error; }
+    } catch (error) { this.logger.log('error', 'embed', 'Embedding 请求或 JSON 解析失败', { ...metadata, durationMs: Date.now() - started, httpStatus: state.httpStatus, error }); throw error; }
   }
   fetchModels(preset: EmbeddingApiPreset): Promise<string[]> { return fetchModelIds(preset, this.transport, this.logger); }
   async testPreset(preset: EmbeddingApiPreset): Promise<PresetTestResult> {
