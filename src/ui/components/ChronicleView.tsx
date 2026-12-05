@@ -318,7 +318,7 @@ export function ChronicleView({
                       </span>
                     )}
                     {(item.entityCount > 0 || item.eventCount > 0 || item.edgeCount > 0) && (
-                      <span class="mg-hint mg-mono" style={{ marginLeft: 'auto' }}>
+                      <span class="mg-hint mg-mono mg-floor-counts">
                         实体 {item.entityCount} · 事件 {item.eventCount} · 边 {item.edgeCount}
                       </span>
                     )}

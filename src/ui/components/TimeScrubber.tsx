@@ -1,4 +1,4 @@
-import { Pause, Play, RotateCw } from 'lucide-preact';
+import { ChevronDown, ChevronUp, Pause, Play, RotateCw } from 'lucide-preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { FloorChronicleItem, ProjectedGraph, TruncationPlan } from '../../types';
 
@@ -20,6 +20,7 @@ export function TimeScrubber({
   hasInspectorOpen,
 }: TimeScrubberProps) {
   const [playing, setPlaying] = useState(false);
+  const [mobileExpanded, setMobileExpanded] = useState(false);
 
   const bounds = useMemo(() => {
     let minFloor = 0;
@@ -109,11 +110,69 @@ export function TimeScrubber({
     setPlaying(true);
   };
 
+  const isScrubbingHistory = value !== null && value < bounds.maxFloor;
+
   return (
-    <div class={`mg-scrubber ${hasInspectorOpen ? 'mg-scrubber--with-drawer' : ''}`}>
+    <div
+      class={`mg-scrubber ${hasInspectorOpen ? 'mg-scrubber--with-drawer' : ''} ${
+        mobileExpanded ? 'mg-scrubber--mobile-expanded' : ''
+      }`}
+    >
+      {/* Mobile Compact Collapsible Bar (<= 768px) */}
+      <div class="mg-scrubber-mobile-bar">
+        <button
+          type="button"
+          class="mg-icon-btn mg-scrubber-mobile-play"
+          title={playing ? '暂停时间轴演化' : '逐步回放图谱生长与状态失效'}
+          disabled={bounds.maxFloor <= bounds.minFloor}
+          onClick={togglePlay}
+        >
+          {playing ? <Pause size={14} /> : <Play size={14} />}
+        </button>
+
+        <button
+          type="button"
+          class="mg-scrubber-mobile-summary"
+          aria-expanded={mobileExpanded}
+          onClick={() => setMobileExpanded((v) => !v)}
+        >
+          <span class="mg-mono mg-scrubber-mobile-title">
+            历史切面 #{currentFloor} / {isScrubbingHistory ? `#${bounds.maxFloor}` : '全部'}
+          </span>
+          {isScrubbingHistory && <span class="mg-scrubber-mobile-dot" />}
+        </button>
+
+        {isScrubbingHistory && (
+          <button
+            type="button"
+            class="mg-btn mg-btn--xs mg-scrubber-mobile-reset"
+            title="回到最新楼层"
+            onClick={() => {
+              setPlaying(false);
+              onChange(null);
+            }}
+          >
+            <RotateCw size={11} />
+            最新
+          </button>
+        )}
+
+        <button
+          type="button"
+          class="mg-icon-btn mg-scrubber-mobile-toggle"
+          title={mobileExpanded ? '收起时间轴滑块' : '展开三色时间轴滑块'}
+          aria-label={mobileExpanded ? '收起时间轴滑块' : '展开三色时间轴滑块'}
+          aria-expanded={mobileExpanded}
+          onClick={() => setMobileExpanded((v) => !v)}
+        >
+          {mobileExpanded ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+        </button>
+      </div>
+
+      {/* Desktop Play Button */}
       <button
         type="button"
-        class="mg-icon-btn"
+        class="mg-icon-btn mg-scrubber-desktop-play"
         title={playing ? '暂停时间轴演化' : '逐步回放图谱生长与状态失效'}
         disabled={bounds.maxFloor <= bounds.minFloor}
         onClick={togglePlay}
@@ -123,12 +182,12 @@ export function TimeScrubber({
 
       <div class="mg-scrubber-track-wrap">
         <div class="mg-scrubber-meta">
-          <div class="mg-row" style={{ gap: '10px' }}>
-            <span class="mg-mono" style={{ color: 'var(--mg-ink)', fontWeight: 600 }}>
+          <div class="mg-row mg-scrubber-meta-left" style={{ gap: '10px' }}>
+            <span class="mg-mono mg-scrubber-desktop-title" style={{ color: 'var(--mg-ink)', fontWeight: 600 }}>
               楼层时间切面 #{currentFloor} / #{bounds.maxFloor}
             </span>
-            {value !== null && value < bounds.maxFloor && (
-              <span class="mg-badge mg-badge--loop">历史回溯中</span>
+            {isScrubbingHistory && (
+              <span class="mg-badge mg-badge--loop mg-scrubber-desktop-badge">历史回溯中</span>
             )}
             <span class="mg-hint">
               事件 <strong class="mg-mono">{sliceCounts.events}</strong> · 有效边{' '}
@@ -137,7 +196,7 @@ export function TimeScrubber({
             </span>
           </div>
 
-          <div class="mg-row" style={{ gap: '10px', fontSize: '11px' }}>
+          <div class="mg-row mg-scrubber-legends" style={{ gap: '10px', fontSize: '11px' }}>
             <span class="mg-legend-item">
               <span class="mg-legend-dot" style={{ background: 'var(--mg-event)' }} />
               远期图谱区
@@ -177,10 +236,10 @@ export function TimeScrubber({
         </div>
       </div>
 
-      {value !== null && value < bounds.maxFloor && (
+      {isScrubbingHistory && (
         <button
           type="button"
-          class="mg-btn mg-btn--xs"
+          class="mg-btn mg-btn--xs mg-scrubber-desktop-reset"
           title="回到最新楼层"
           onClick={() => {
             setPlaying(false);

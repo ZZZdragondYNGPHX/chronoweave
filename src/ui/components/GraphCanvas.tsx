@@ -16,10 +16,13 @@ import {
   Eye,
   EyeOff,
   Filter,
+  Minus,
+  Plus,
   RotateCcw,
   Search,
   Settings,
   Sparkles,
+  X,
   Zap,
 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -240,6 +243,7 @@ export function GraphCanvas({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showFilters, setShowFilters] = useState(false);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [showEntities, setShowEntities] = useState(true);
   const [showEvents, setShowEvents] = useState(true);
   const [showInvalidEdges, setShowInvalidEdges] = useState(true);
@@ -543,16 +547,34 @@ export function GraphCanvas({
       if (y < minY) minY = y;
       if (y > maxY) maxY = y;
     }
-    const pad = 96;
+    const isNarrow = w <= 768;
+    const pad = isNarrow ? 52 : 96;
     const bw = Math.max(120, maxX - minX + pad * 2);
     const bh = Math.max(120, maxY - minY + pad * 2);
-    const k = Math.max(0.35, Math.min(1.45, Math.min(w / bw, (h - 70) / bh)));
+    const bottomReserve = isNarrow ? 56 : 70;
+    const k = Math.max(0.35, Math.min(1.45, Math.min(w / bw, (h - bottomReserve) / bh)));
     const cx = (minX + maxX) * 0.5;
     const cy = (minY + maxY) * 0.5;
     cameraRef.current = {
       x: w * 0.5 - cx * k,
-      y: (h - 56) * 0.5 - cy * k,
+      y: (h - (isNarrow ? 36 : 56)) * 0.5 - cy * k,
       k,
+    };
+    needsDrawRef.current = true;
+  };
+
+  const zoomBy = (factor: number) => {
+    const { w, h } = sizeRef.current;
+    if (w <= 0 || h <= 0) return;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const cam = cameraRef.current;
+    const nextK = Math.max(0.25, Math.min(3.2, cam.k * factor));
+    const ratio = nextK / cam.k;
+    cameraRef.current = {
+      x: cx - (cx - cam.x) * ratio,
+      y: cy - (cy - cam.y) * ratio,
+      k: nextK,
     };
     needsDrawRef.current = true;
   };
@@ -1060,22 +1082,26 @@ export function GraphCanvas({
   const hitTest = (
     sx: number,
     sy: number,
+    isTouch = false,
   ): { kind: 'node'; node: SimNode } | { kind: 'edge'; link: SimLink } | null => {
     const [wx, wy] = screenToWorld(sx, sy);
+    const useTouchTolerance = isTouch;
+    const scaleDiv = Math.max(0.25, cameraRef.current.k);
 
     // Check nodes topmost first
+    const nodePadPx = 5 + (useTouchTolerance ? 12 : 0);
     const nodes = nodesRef.current;
     for (let i = nodes.length - 1; i >= 0; i--) {
       const n = nodes[i];
       if (n.x === undefined || n.y === undefined) continue;
-      const hitR = n.radius + 5 / Math.max(0.5, cameraRef.current.k);
+      const hitR = n.radius + nodePadPx / scaleDiv;
       if (Math.hypot(wx - n.x, wy - n.y) <= hitR) {
         return { kind: 'node', node: n };
       }
     }
 
     // Check curved edges
-    const edgeThreshold = 8 / Math.max(0.5, cameraRef.current.k);
+    const edgeThreshold = (8 + (useTouchTolerance ? 10 : 0)) / scaleDiv;
     let bestLink: SimLink | null = null;
     let bestDist = edgeThreshold;
     for (const link of linksRef.current) {
@@ -1101,9 +1127,19 @@ export function GraphCanvas({
     return null;
   };
 
+  // Multi-touch pointer tracking for Pinch-to-Zoom & Centroid Pan
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    lastMidX: number;
+    lastMidY: number;
+    lastDist: number;
+  } | null>(null);
+
   // Pointer interaction state
   const pointerRef = useRef<{
-    mode: 'none' | 'pan' | 'drag-node';
+    mode: 'none' | 'pan' | 'drag-node' | 'pinch';
+    pointerId: number | null;
+    pointerType: string;
     startX: number;
     startY: number;
     lastX: number;
@@ -1114,6 +1150,8 @@ export function GraphCanvas({
     origFy: number | null | undefined;
   }>({
     mode: 'none',
+    pointerId: null,
+    pointerType: 'mouse',
     startX: 0,
     startY: 0,
     lastX: 0,
@@ -1124,19 +1162,103 @@ export function GraphCanvas({
     origFy: undefined,
   });
 
+  const resetPointerState = () => {
+    pointerRef.current = {
+      mode: 'none',
+      pointerId: null,
+      pointerType: 'mouse',
+      startX: 0,
+      startY: 0,
+      lastX: 0,
+      lastY: 0,
+      moved: false,
+      node: null,
+      origFx: undefined,
+      origFy: undefined,
+    };
+  };
+
+  const restoreUnmovedDraggedNode = () => {
+    const p = pointerRef.current;
+    if (p.mode !== 'drag-node' || !p.node) return;
+    if (!p.moved) {
+      p.node.fx = p.origFx;
+      p.node.fy = p.origFy;
+      if (p.node.x !== undefined && p.node.y !== undefined) {
+        posCacheRef.current.set(p.node.id, {
+          x: p.node.x,
+          y: p.node.y,
+          fx: p.origFx,
+          fy: p.origFy,
+        });
+      }
+    } else {
+      simRef.current?.alphaTarget(0);
+    }
+  };
+
+  const initPinchFromActivePointers = () => {
+    const pts = Array.from(activePointersRef.current.values());
+    if (pts.length < 2) {
+      pinchRef.current = null;
+      return;
+    }
+    const [p1, p2] = pts;
+    pinchRef.current = {
+      lastMidX: (p1.x + p2.x) * 0.5,
+      lastMidY: (p1.y + p2.y) * 0.5,
+      lastDist: Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+    };
+  };
+
   const handlePointerDown = (e: PointerEvent) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
-    const hit = hitTest(sx, sy);
 
-    canvas.setPointerCapture(e.pointerId);
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic or unsupported capture
+    }
+
+    activePointersRef.current.set(e.pointerId, { x: sx, y: sy });
+
+    // Second finger landed: switch immediately into multi-touch pinch-to-zoom + centroid pan
+    if (activePointersRef.current.size >= 2) {
+      restoreUnmovedDraggedNode();
+      setIsDraggingCanvas(false);
+      if (hoveredId !== null) {
+        setHoveredId(null);
+        setHoveredKind(null);
+      }
+      pointerRef.current = {
+        mode: 'pinch',
+        pointerId: null,
+        pointerType: e.pointerType,
+        startX: sx,
+        startY: sy,
+        lastX: sx,
+        lastY: sy,
+        moved: true,
+        node: null,
+        origFx: undefined,
+        origFy: undefined,
+      };
+      initPinchFromActivePointers();
+      return;
+    }
+
+    const isTouch = e.pointerType === 'touch';
+    const hit = hitTest(sx, sy, isTouch);
 
     if (hit?.kind === 'node') {
       pointerRef.current = {
         mode: 'drag-node',
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
         startX: sx,
         startY: sy,
         lastX: sx,
@@ -1149,6 +1271,8 @@ export function GraphCanvas({
     } else {
       pointerRef.current = {
         mode: 'pan',
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
         startX: sx,
         startY: sy,
         lastX: sx,
@@ -1168,11 +1292,40 @@ export function GraphCanvas({
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: sx, y: sy });
+    }
+
     const p = pointerRef.current;
 
-    if (p.mode === 'drag-node' && p.node) {
+    if (p.mode === 'pinch' && activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const [p1, p2] = pts;
+      const midX = (p1.x + p2.x) * 0.5;
+      const midY = (p1.y + p2.y) * 0.5;
+      const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const prev = pinchRef.current;
+      if (prev) {
+        const cam = cameraRef.current;
+        const scaleFactor = dist / prev.lastDist;
+        const nextK = Math.max(0.25, Math.min(3.2, cam.k * scaleFactor));
+        const ratio = nextK / cam.k;
+        cameraRef.current = {
+          x: midX - (prev.lastMidX - cam.x) * ratio,
+          y: midY - (prev.lastMidY - cam.y) * ratio,
+          k: nextK,
+        };
+        needsDrawRef.current = true;
+      }
+      pinchRef.current = { lastMidX: midX, lastMidY: midY, lastDist: dist };
+      return;
+    }
+
+    if (p.mode === 'drag-node' && p.node && p.pointerId === e.pointerId) {
+      const dragThreshold = p.pointerType === 'touch' ? 6 : 4;
       if (!p.moved) {
-        if (Math.hypot(sx - p.startX, sy - p.startY) <= 4) {
+        if (Math.hypot(sx - p.startX, sy - p.startY) <= dragThreshold) {
           return;
         }
         p.moved = true;
@@ -1188,10 +1341,11 @@ export function GraphCanvas({
       return;
     }
 
-    if (p.mode === 'pan') {
+    if (p.mode === 'pan' && p.pointerId === e.pointerId) {
       const dx = sx - p.lastX;
       const dy = sy - p.lastY;
-      if (Math.hypot(sx - p.startX, sy - p.startY) > 4) {
+      const panThreshold = p.pointerType === 'touch' ? 6 : 4;
+      if (Math.hypot(sx - p.startX, sy - p.startY) > panThreshold) {
         p.moved = true;
       }
       cameraRef.current.x += dx;
@@ -1202,8 +1356,9 @@ export function GraphCanvas({
       return;
     }
 
-    // Hover detection
-    const hit = hitTest(sx, sy);
+    // Hover detection (skip touch to prevent sticky hover spotlight)
+    if (e.pointerType === 'touch') return;
+    const hit = hitTest(sx, sy, false);
     if (hit?.kind === 'node') {
       if (hoveredId !== hit.node.id || hoveredKind !== 'node') {
         setHoveredId(hit.node.id);
@@ -1232,6 +1387,44 @@ export function GraphCanvas({
       canvas.releasePointerCapture(e.pointerId);
     }
 
+    activePointersRef.current.delete(e.pointerId);
+
+    // Smoothly handle finger release during pinch without jumping
+    if (p.mode === 'pinch') {
+      if (activePointersRef.current.size >= 2) {
+        initPinchFromActivePointers();
+        return;
+      }
+      pinchRef.current = null;
+      if (activePointersRef.current.size === 1) {
+        const [remId, remPos] = Array.from(activePointersRef.current.entries())[0];
+        pointerRef.current = {
+          mode: 'pan',
+          pointerId: remId,
+          pointerType: e.pointerType,
+          startX: remPos.x,
+          startY: remPos.y,
+          lastX: remPos.x,
+          lastY: remPos.y,
+          moved: true,
+          node: null,
+          origFx: undefined,
+          origFy: undefined,
+        };
+        setIsDraggingCanvas(true);
+        return;
+      }
+      setIsDraggingCanvas(false);
+      resetPointerState();
+      return;
+    }
+
+    if (p.pointerId !== null && p.pointerId !== e.pointerId) {
+      return;
+    }
+
+    const isTouch = e.pointerType === 'touch';
+
     if (p.mode === 'drag-node') {
       if (p.moved) {
         simRef.current?.alphaTarget(0);
@@ -1251,7 +1444,7 @@ export function GraphCanvas({
     } else if (p.mode === 'pan') {
       setIsDraggingCanvas(false);
       if (!p.moved) {
-        const hit = hitTest(sx, sy);
+        const hit = hitTest(sx, sy, isTouch);
         if (hit?.kind === 'edge') {
           onSelect({ kind: 'edge', id: hit.link.id });
         } else if (!hit) {
@@ -1260,17 +1453,7 @@ export function GraphCanvas({
       }
     }
 
-    pointerRef.current = {
-      mode: 'none',
-      startX: 0,
-      startY: 0,
-      lastX: 0,
-      lastY: 0,
-      moved: false,
-      node: null,
-      origFx: undefined,
-      origFy: undefined,
-    };
+    resetPointerState();
   };
 
   const handlePointerCancel = (e: PointerEvent) => {
@@ -1279,6 +1462,41 @@ export function GraphCanvas({
 
     if (canvas && canvas.hasPointerCapture(e.pointerId)) {
       canvas.releasePointerCapture(e.pointerId);
+    }
+
+    activePointersRef.current.delete(e.pointerId);
+
+    if (p.mode === 'pinch') {
+      if (activePointersRef.current.size >= 2) {
+        initPinchFromActivePointers();
+        return;
+      }
+      pinchRef.current = null;
+      if (activePointersRef.current.size === 1) {
+        const [remId, remPos] = Array.from(activePointersRef.current.entries())[0];
+        pointerRef.current = {
+          mode: 'pan',
+          pointerId: remId,
+          pointerType: e.pointerType,
+          startX: remPos.x,
+          startY: remPos.y,
+          lastX: remPos.x,
+          lastY: remPos.y,
+          moved: true,
+          node: null,
+          origFx: undefined,
+          origFy: undefined,
+        };
+        setIsDraggingCanvas(true);
+        return;
+      }
+      setIsDraggingCanvas(false);
+      resetPointerState();
+      return;
+    }
+
+    if (p.pointerId !== null && p.pointerId !== e.pointerId) {
+      return;
     }
 
     if (p.mode === 'drag-node' && p.node) {
@@ -1300,17 +1518,12 @@ export function GraphCanvas({
       setIsDraggingCanvas(false);
     }
 
-    pointerRef.current = {
-      mode: 'none',
-      startX: 0,
-      startY: 0,
-      lastX: 0,
-      lastY: 0,
-      moved: false,
-      node: null,
-      origFx: undefined,
-      origFy: undefined,
-    };
+    resetPointerState();
+  };
+
+  const handleLostPointerCapture = (e: PointerEvent) => {
+    if (!activePointersRef.current.has(e.pointerId)) return;
+    handlePointerCancel(e);
   };
 
   const handleDoubleClick = (e: MouseEvent) => {
@@ -1358,6 +1571,22 @@ export function GraphCanvas({
   };
 
   const isEmptyGraph = !graph || (graph.entities.size === 0 && graph.events.size === 0);
+  const hasActiveFilters =
+    searchQuery.trim().length > 0 ||
+    !showEntities ||
+    !showEvents ||
+    !showInvalidEdges ||
+    edgeFilter !== 'all' ||
+    entityKindFilter !== 'all';
+
+  const resetAllFilters = () => {
+    setShowEntities(true);
+    setShowEvents(true);
+    setShowInvalidEdges(true);
+    setEdgeFilter('all');
+    setEntityKindFilter('all');
+    setSearchQuery('');
+  };
 
   return (
     <div class="mg-canvas-wrap" ref={wrapRef}>
@@ -1368,11 +1597,12 @@ export function GraphCanvas({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handleLostPointerCapture}
         onDblClick={handleDoubleClick}
         onWheel={handleWheel}
       />
 
-      {/* Top-Left Compact Archival Legend & Node Counts */}
+      {/* Top-Left Compact Archival Legend & Node Counts (Desktop) + Mobile Search/Filter Capsule */}
       <div class="mg-atlas-top-left">
         <div class="mg-atlas-legend">
           <span class="mg-legend-item">
@@ -1392,9 +1622,157 @@ export function GraphCanvas({
             未决伏笔
           </span>
         </div>
+
+        {/* Mobile Top-Left Compact Search & Filter Pill + Popover (<= 768px) */}
+        <div class="mg-atlas-mobile-filter-wrap">
+          <button
+            type="button"
+            class={`mg-atlas-mobile-pill ${mobileFilterOpen || hasActiveFilters ? 'mg-atlas-mobile-pill--active' : ''}`}
+            aria-expanded={mobileFilterOpen}
+            onClick={() => setMobileFilterOpen((v) => !v)}
+          >
+            <Search size={13} />
+            <Filter size={13} />
+            <span>筛选</span>
+            <span class="mg-mono mg-atlas-mobile-pill-stat">
+              {stats.entities + stats.events}
+            </span>
+            {hasActiveFilters && <span class="mg-atlas-filter-dot" />}
+          </button>
+
+          {mobileFilterOpen && (
+            <div class="mg-atlas-mobile-popover">
+              <div class="mg-row-between">
+                <div class="mg-row" style={{ gap: '8px', fontSize: '11.5px', color: 'var(--mg-ink-secondary)' }}>
+                  <span class="mg-legend-item">
+                    <span class="mg-legend-dot" style={{ background: 'var(--mg-entity)' }} />
+                    实体 <strong class="mg-mono">{stats.entities}</strong>
+                  </span>
+                  <span class="mg-legend-item">
+                    <span class="mg-legend-diamond" style={{ background: 'var(--mg-event)' }} />
+                    事件 <strong class="mg-mono">{stats.events}</strong>
+                  </span>
+                  <span class="mg-hint mg-mono">边 {stats.edges}</span>
+                </div>
+                <button
+                  type="button"
+                  class="mg-icon-btn mg-atlas-popover-close"
+                  aria-label="收起筛选浮层"
+                  onClick={() => setMobileFilterOpen(false)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+
+              <div class="mg-search-box">
+                <Search size={14} class="mg-search-icon" />
+                <input
+                  type="text"
+                  class="mg-input mg-search-input"
+                  placeholder="检索人物、事件、原话…"
+                  value={searchQuery}
+                  onInput={(e) => setSearchQuery((e.target as HTMLInputElement).value)}
+                />
+              </div>
+
+              <div class="mg-carto-row">
+                <button
+                  type="button"
+                  class={`mg-chip ${showEntities ? 'mg-chip--active' : ''}`}
+                  onClick={() => setShowEntities((v) => !v)}
+                >
+                  实体
+                </button>
+                <button
+                  type="button"
+                  class={`mg-chip ${showEvents ? 'mg-chip--event-active' : ''}`}
+                  onClick={() => setShowEvents((v) => !v)}
+                >
+                  事件
+                </button>
+                <button
+                  type="button"
+                  class={`mg-chip ${showInvalidEdges ? 'mg-chip--active' : ''}`}
+                  onClick={() => setShowInvalidEdges((v) => !v)}
+                >
+                  {showInvalidEdges ? <Eye size={11} /> : <EyeOff size={11} />}
+                  失效边 ({stats.invalidEdges})
+                </button>
+              </div>
+
+              <div class="mg-carto-row">
+                {(['all', 'causal', 'tom', 'state'] as const).map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    class={`mg-chip ${
+                      edgeFilter === kind
+                        ? kind === 'tom'
+                          ? 'mg-chip--tom-active'
+                          : 'mg-chip--active'
+                        : ''
+                    }`}
+                    onClick={() => setEdgeFilter(kind)}
+                  >
+                    {kind === 'all'
+                      ? '全部边'
+                      : kind === 'causal'
+                        ? '因果/伏笔'
+                        : kind === 'tom'
+                          ? '心智差'
+                          : '状态演化'}
+                  </button>
+                ))}
+              </div>
+
+              {showEntities && (
+                <div class="mg-carto-row">
+                  <button
+                    type="button"
+                    class={`mg-chip ${entityKindFilter === 'all' ? 'mg-chip--active' : ''}`}
+                    onClick={() => setEntityKindFilter('all')}
+                  >
+                    全部类
+                  </button>
+                  {(Object.keys(ENTITY_KIND_LABELS) as EntityKind[]).map((ek) => (
+                    <button
+                      key={ek}
+                      type="button"
+                      class={`mg-chip ${entityKindFilter === ek ? 'mg-chip--active' : ''}`}
+                      onClick={() => setEntityKindFilter(ek)}
+                    >
+                      {ENTITY_KIND_LABELS[ek]}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div class="mg-row-between" style={{ paddingTop: '2px' }}>
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--xs"
+                  onClick={() => {
+                    handleResetLayout();
+                    setMobileFilterOpen(false);
+                  }}
+                >
+                  <RotateCcw size={12} />
+                  重排布局
+                </button>
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--xs mg-btn--ghost"
+                  onClick={resetAllFilters}
+                >
+                  重置筛选
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Top-Right Recall X-Ray Overlay Toggle */}
+      {/* Top-Right Recall X-Ray Overlay Toggle (Desktop) */}
       <div class="mg-atlas-top-right">
         <button
           type="button"
@@ -1409,6 +1787,49 @@ export function GraphCanvas({
         >
           <Zap size={14} />
           召回 X 光{xrayOverlay ? ' · 已开启' : ''}
+        </button>
+      </div>
+
+      {/* Top-Right Compact Vertical Micro-Capsule Rail (Mobile <= 768px) */}
+      <div class="mg-atlas-mobile-rail" aria-label="星图快捷缩放与透视工具">
+        <button
+          type="button"
+          class={`mg-mobile-rail-btn ${xrayOverlay ? 'mg-mobile-rail-btn--xray' : ''}`}
+          disabled={!lastRecall}
+          title={lastRecall ? '切换召回 X 光高亮' : '暂无召回快照'}
+          aria-label="切换召回 X 光高亮"
+          onClick={onToggleXray}
+        >
+          <Zap size={15} />
+        </button>
+        <div class="mg-mobile-rail-sep" />
+        <button
+          type="button"
+          class="mg-mobile-rail-btn"
+          title="放大星图"
+          aria-label="放大星图"
+          onClick={() => zoomBy(1.25)}
+        >
+          <Plus size={16} />
+        </button>
+        <button
+          type="button"
+          class="mg-mobile-rail-btn"
+          title="缩小星图"
+          aria-label="缩小星图"
+          onClick={() => zoomBy(0.8)}
+        >
+          <Minus size={16} />
+        </button>
+        <div class="mg-mobile-rail-sep" />
+        <button
+          type="button"
+          class="mg-mobile-rail-btn"
+          title="居中适配全部节点"
+          aria-label="居中适配全部节点"
+          onClick={() => fitToView()}
+        >
+          <Crosshair size={15} />
         </button>
       </div>
 

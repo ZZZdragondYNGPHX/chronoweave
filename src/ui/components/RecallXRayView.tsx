@@ -33,6 +33,7 @@ export function RecallXRayView({
   const [queryInput, setQueryInput] = useState('');
   const [running, setRunning] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [mobileTab, setMobileTab] = useState<'paths' | 'wire'>('paths');
 
   const handleRunPreview = async () => {
     setRunning(true);
@@ -105,8 +106,8 @@ export function RecallXRayView({
   return (
     <div class="mg-page">
       {/* Query Test Bar */}
-      <div class="mg-toolbar">
-        <div class="mg-row" style={{ flex: 1, minWidth: '280px' }}>
+      <div class="mg-toolbar mg-xray-toolbar">
+        <div class="mg-row mg-xray-query-row" style={{ flex: 1, minWidth: '280px' }}>
           <input
             type="text"
             class="mg-input"
@@ -122,7 +123,7 @@ export function RecallXRayView({
           />
           <button
             type="button"
-            class="mg-btn mg-btn--accent"
+            class="mg-btn mg-btn--accent mg-xray-run-btn"
             disabled={running}
             onClick={handleRunPreview}
           >
@@ -131,10 +132,10 @@ export function RecallXRayView({
           </button>
         </div>
 
-        <div class="mg-toolbar-group">
+        <div class="mg-toolbar-group mg-xray-actions">
           <button
             type="button"
-            class="mg-btn mg-btn--xray"
+            class="mg-btn mg-btn--xray mg-xray-atlas-btn"
             disabled={!lastRecall}
             onClick={onInspectInAtlas}
           >
@@ -239,10 +240,34 @@ export function RecallXRayView({
             </div>
           )}
 
+          {/* Mobile Segmented Switcher (<= 768px) */}
+          <div class="mg-mobile-segmented" role="tablist" aria-label="召回结果视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === 'paths'}
+              class={`mg-mobile-seg-btn ${mobileTab === 'paths' ? 'mg-mobile-seg-btn--active' : ''}`}
+              onClick={() => setMobileTab('paths')}
+            >
+              <GitBranch size={13} />
+              激活路径与解读
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === 'wire'}
+              class={`mg-mobile-seg-btn ${mobileTab === 'wire' ? 'mg-mobile-seg-btn--active' : ''}`}
+              onClick={() => setMobileTab('wire')}
+            >
+              <FileCode2 size={13} />
+              Wire 原文
+            </button>
+          </div>
+
           {/* Dual-Column X-Ray Comparison */}
-          <div class="mg-xray-grid">
+          <div class={`mg-xray-grid mg-xray-grid--mobile-${mobileTab}`}>
             {/* Left Column: Seed Scores + Diffusion Paths + Human Readable Interpretation */}
-            <div class="mg-panel">
+            <div class="mg-panel mg-xray-panel--paths">
               <div class="mg-panel-header">
                 <h3 class="mg-panel-title">
                   <GitBranch size={15} />
@@ -388,7 +413,7 @@ export function RecallXRayView({
             </div>
 
             {/* Right Column: AI-Native Wire Format v1 Raw Output */}
-            <div class="mg-panel">
+            <div class="mg-panel mg-xray-panel--wire">
               <div class="mg-panel-header">
                 <h3 class="mg-panel-title">
                   <FileCode2 size={15} />

@@ -425,30 +425,40 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
                         : undefined
                     }
                   >
-                    <span class="mg-log-chevron" aria-hidden="true">
-                      {hasDetail ? (
-                        isExpanded ? (
-                          <ChevronDown size={13} />
+                    <div class="mg-log-meta">
+                      <span class="mg-log-chevron" aria-hidden="true">
+                        {hasDetail ? (
+                          isExpanded ? (
+                            <ChevronDown size={13} />
+                          ) : (
+                            <ChevronRight size={13} />
+                          )
                         ) : (
-                          <ChevronRight size={13} />
-                        )
-                      ) : (
-                        <span class="mg-log-dot" />
+                          <span class="mg-log-dot" />
+                        )}
+                      </span>
+
+                      <span class="mg-log-time mg-mono">{formatTimestamp(entry.timestamp)}</span>
+
+                      <span class={`mg-log-level mg-log-level--${entry.level} mg-mono`}>
+                        {LEVEL_LABELS[entry.level]}
+                      </span>
+
+                      <span class="mg-log-scope mg-mono">{entry.scope}</span>
+
+                      {hasDetail && !isExpanded && (
+                        <span class="mg-log-detail-hint mg-mono mg-log-detail-hint--mobile">
+                          JSON
+                        </span>
                       )}
-                    </span>
-
-                    <span class="mg-log-time mg-mono">{formatTimestamp(entry.timestamp)}</span>
-
-                    <span class={`mg-log-level mg-log-level--${entry.level} mg-mono`}>
-                      {LEVEL_LABELS[entry.level]}
-                    </span>
-
-                    <span class="mg-log-scope mg-mono">{entry.scope}</span>
+                    </div>
 
                     <span class="mg-log-message">{entry.message}</span>
 
                     {hasDetail && !isExpanded && (
-                      <span class="mg-log-detail-hint mg-mono">JSON</span>
+                      <span class="mg-log-detail-hint mg-mono mg-log-detail-hint--desktop">
+                        JSON
+                      </span>
                     )}
                   </div>
 

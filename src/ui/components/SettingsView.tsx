@@ -125,6 +125,7 @@ export function SettingsView({
   const [sandboxRaw, setSandboxRaw] = useState(
     `<think>\n主角此刻心里暗自盘算着隐瞒怀表的事情。\n</think>\n<content>\n沈辞轻轻合上怀表盖，不动声色地放回大衣内袋：“昨晚我一直在书房整理旧信，没见过那把钥匙。”\n</content>\n<UpdateVariable>\n{"沈辞.信任度": 42, "怀表.位置": "大衣内袋"}\n</UpdateVariable>\n<ooc>（这里安排一个伏笔）</ooc>`,
   );
+  const [sandboxTab, setSandboxTab] = useState<'prose' | 'removed'>('prose');
 
   // ================= 4. Truncation / QR / Backup State =================
   const [syncingRegex, setSyncingRegex] = useState(false);
@@ -394,10 +395,10 @@ export function SettingsView({
 
   return (
     <div class="mg-atelier">
-      {/* Sub-Navigation Sidebar */}
+      {/* Sub-Navigation Sidebar (Sticky horizontal strip on mobile <= 768px) */}
       <nav class="mg-atelier-sidebar" aria-label="配置分组导航">
         <div
-          class="mg-serif"
+          class="mg-serif mg-atelier-sidebar-title"
           style={{
             fontSize: '12px',
             color: 'var(--mg-ink-muted)',
@@ -467,7 +468,7 @@ export function SettingsView({
           )}
         </button>
 
-        <div style={{ marginTop: 'auto', padding: '12px 10px 4px' }}>
+        <div class="mg-atelier-master-switch" style={{ marginTop: 'auto', padding: '12px 10px 4px' }}>
           <div class="mg-row-between">
             <span class="mg-hint">插件总开关</span>
             <button
@@ -511,7 +512,7 @@ export function SettingsView({
 
             <div class="mg-preset-layout">
               {/* Preset Cards List */}
-              <div class="mg-col">
+              <div class="mg-col mg-preset-list">
                 {settings.llmPresets.length === 0 ? (
                   <div class="mg-card" style={{ padding: '20px 16px', textAlign: 'center' }}>
                     <div class="mg-serif" style={{ fontWeight: 700, marginBottom: '6px' }}>
@@ -530,50 +531,60 @@ export function SettingsView({
                     </button>
                   </div>
                 ) : (
-                  settings.llmPresets.map((preset) => {
-                    const isExtract = settings.activeExtractPresetId === preset.id;
-                    const isSelected = selectedLlmId === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        class={`mg-preset-card ${isSelected ? 'mg-preset-card--selected' : ''}`}
-                        onClick={() => setSelectedLlmId(preset.id)}
-                      >
-                        <div class="mg-row-between">
-                          <strong style={{ fontSize: '13.5px' }}>{preset.name}</strong>
-                          <span class="mg-badge mg-mono">{preset.protocol}</span>
-                        </div>
-                        <div
-                          class="mg-mono mg-hint"
-                          style={{
-                            fontSize: '11.5px',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
+                  <>
+                    {settings.llmPresets.map((preset) => {
+                      const isExtract = settings.activeExtractPresetId === preset.id;
+                      const isSelected = selectedLlmId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          class={`mg-preset-card ${isSelected ? 'mg-preset-card--selected' : ''}`}
+                          onClick={() => setSelectedLlmId(preset.id)}
                         >
-                          {preset.model || '未选择模型'}
-                        </div>
-                        {isExtract && (
-                          <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap', marginTop: '2px' }}>
-                            <span class="mg-badge mg-badge--entity">当前抽取模型</span>
+                          <div class="mg-row-between">
+                            <strong style={{ fontSize: '13.5px' }}>{preset.name}</strong>
+                            <span class="mg-badge mg-mono">{preset.protocol}</span>
                           </div>
-                        )}
-                      </button>
-                    );
-                  })
+                          <div
+                            class="mg-mono mg-hint"
+                            style={{
+                              fontSize: '11.5px',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {preset.model || '未选择模型'}
+                          </div>
+                          {isExtract && (
+                            <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap', marginTop: '2px' }}>
+                              <span class="mg-badge mg-badge--entity">当前抽取模型</span>
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      class="mg-preset-add-card"
+                      onClick={handleAddLlmPreset}
+                    >
+                      <Plus size={16} />
+                      <span>新增预设</span>
+                    </button>
+                  </>
                 )}
               </div>
 
               {/* Preset Detail Editor (All 10 Parameters + Protocol) */}
               {llmDraft ? (
-                <div class="mg-card" style={{ padding: '18px 20px' }}>
-                  <div class="mg-row-between" style={{ marginBottom: '14px', flexWrap: 'wrap' }}>
+                <div class="mg-card mg-preset-editor" style={{ padding: '18px 20px' }}>
+                  <div class="mg-row-between mg-preset-top-actions" style={{ marginBottom: '14px', flexWrap: 'wrap' }}>
                     <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                       <button
                         type="button"
-                        class={`mg-btn mg-btn--xs ${
+                        class={`mg-btn mg-btn--xs mg-preset-activate-btn ${
                           settings.activeExtractPresetId === llmDraft.id
                             ? 'mg-btn--primary'
                             : ''
@@ -612,9 +623,9 @@ export function SettingsView({
                     </div>
                   </div>
 
-                  <div class="mg-form-grid">
+                  <div class="mg-form-grid mg-form-grid--mobile-2col">
                     {/* 1. 渠道名 */}
-                    <div class="mg-field">
+                    <div class="mg-field mg-mobile-full">
                       <label class="mg-label">1. 渠道名</label>
                       <input
                         type="text"
@@ -627,7 +638,7 @@ export function SettingsView({
                     </div>
 
                     {/* 协议选择 */}
-                    <div class="mg-field">
+                    <div class="mg-field mg-mobile-full">
                       <label class="mg-label">请求协议</label>
                       <select
                         class="mg-select"
@@ -744,7 +755,7 @@ export function SettingsView({
                       </div>
                       {llmModels.length > 0 && (
                         <div class="mg-col" style={{ gap: '6px', marginTop: '6px' }}>
-                          <div class="mg-row">
+                          <div class="mg-row mg-mobile-stack-row">
                             <input
                               type="text"
                               class="mg-input"
@@ -916,7 +927,7 @@ export function SettingsView({
                     </div>
                   )}
 
-                  <div class="mg-row-between" style={{ marginTop: '16px' }}>
+                  <div class="mg-row-between mg-preset-footer-actions" style={{ marginTop: '16px' }}>
                     <button
                       type="button"
                       class="mg-btn"
@@ -968,7 +979,7 @@ export function SettingsView({
             </div>
 
             <div class="mg-preset-layout">
-              <div class="mg-col">
+              <div class="mg-col mg-preset-list">
                 {settings.embeddingPresets.length === 0 ? (
                   <div class="mg-card" style={{ padding: '20px 16px', textAlign: 'center' }}>
                     <div class="mg-serif" style={{ fontWeight: 700, marginBottom: '6px' }}>
@@ -987,35 +998,45 @@ export function SettingsView({
                     </button>
                   </div>
                 ) : (
-                  settings.embeddingPresets.map((preset) => {
-                    const isActive = settings.activeEmbeddingPresetId === preset.id;
-                    const isSelected = selectedEmbId === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        class={`mg-preset-card ${isSelected ? 'mg-preset-card--selected' : ''}`}
-                        onClick={() => setSelectedEmbId(preset.id)}
-                      >
-                        <div class="mg-row-between">
-                          <strong style={{ fontSize: '13.5px' }}>{preset.name}</strong>
-                          {isActive && <span class="mg-badge mg-badge--entity">已激活</span>}
-                        </div>
-                        <div class="mg-mono mg-hint" style={{ fontSize: '11.5px' }}>
-                          {preset.model || '未填写模型'}
-                        </div>
-                      </button>
-                    );
-                  })
+                  <>
+                    {settings.embeddingPresets.map((preset) => {
+                      const isActive = settings.activeEmbeddingPresetId === preset.id;
+                      const isSelected = selectedEmbId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          class={`mg-preset-card ${isSelected ? 'mg-preset-card--selected' : ''}`}
+                          onClick={() => setSelectedEmbId(preset.id)}
+                        >
+                          <div class="mg-row-between">
+                            <strong style={{ fontSize: '13.5px' }}>{preset.name}</strong>
+                            {isActive && <span class="mg-badge mg-badge--entity">已激活</span>}
+                          </div>
+                          <div class="mg-mono mg-hint" style={{ fontSize: '11.5px' }}>
+                            {preset.model || '未填写模型'}
+                          </div>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      class="mg-preset-add-card"
+                      onClick={handleAddEmbPreset}
+                    >
+                      <Plus size={16} />
+                      <span>新增渠道</span>
+                    </button>
+                  </>
                 )}
               </div>
 
               {embDraft ? (
-                <div class="mg-card" style={{ padding: '18px 20px' }}>
-                  <div class="mg-row-between" style={{ marginBottom: '14px' }}>
+                <div class="mg-card mg-preset-editor" style={{ padding: '18px 20px' }}>
+                  <div class="mg-row-between mg-preset-top-actions" style={{ marginBottom: '14px' }}>
                     <button
                       type="button"
-                      class={`mg-btn mg-btn--xs ${
+                      class={`mg-btn mg-btn--xs mg-preset-activate-btn ${
                         settings.activeEmbeddingPresetId === embDraft.id
                           ? 'mg-btn--primary'
                           : ''
@@ -1044,7 +1065,7 @@ export function SettingsView({
                     </button>
                   </div>
 
-                  <div class="mg-form-grid">
+                  <div class="mg-form-grid mg-form-grid--mobile-2col">
                     <div class="mg-field mg-form-span-2">
                       <label class="mg-label">渠道名</label>
                       <input
@@ -1225,7 +1246,7 @@ export function SettingsView({
                     </div>
                   )}
 
-                  <div class="mg-row-between" style={{ marginTop: '16px' }}>
+                  <div class="mg-row-between mg-preset-footer-actions" style={{ marginTop: '16px' }}>
                     <button
                       type="button"
                       class="mg-btn"
@@ -1558,7 +1579,7 @@ export function SettingsView({
 
                 {chronicle.length > 0 && (
                   <select
-                    class="mg-select"
+                    class="mg-select mg-sandbox-select"
                     style={{ width: 'auto', minWidth: '210px', padding: '5px 8px', fontSize: '12px' }}
                     value=""
                     onChange={(e) => {
@@ -1602,8 +1623,35 @@ export function SettingsView({
                 </div>
               )}
 
-              <div class="mg-sandbox-grid">
-                <div class="mg-panel">
+              {/* Mobile Segmented Switcher for Sandbox Preview (<= 768px) */}
+              <div
+                class="mg-mobile-segmented"
+                role="tablist"
+                aria-label="清洗结果切换"
+                style={{ marginBottom: '10px' }}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sandboxTab === 'prose'}
+                  class={`mg-mobile-seg-btn ${sandboxTab === 'prose' ? 'mg-mobile-seg-btn--active' : ''}`}
+                  onClick={() => setSandboxTab('prose')}
+                >
+                  纯净正文 ({sandboxResult.cleanedProse.length}字)
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sandboxTab === 'removed'}
+                  class={`mg-mobile-seg-btn ${sandboxTab === 'removed' ? 'mg-mobile-seg-btn--active' : ''}`}
+                  onClick={() => setSandboxTab('removed')}
+                >
+                  分流与排除块 ({sandboxResult.removedSegments.length})
+                </button>
+              </div>
+
+              <div class={`mg-sandbox-grid mg-sandbox-grid--mobile-${sandboxTab}`}>
+                <div class="mg-panel mg-sandbox-panel--prose">
                   <div class="mg-panel-header">
                     <span class="mg-panel-title" style={{ fontSize: '13px' }}>
                       送入抽取的纯净正文
@@ -1623,7 +1671,7 @@ export function SettingsView({
                   </div>
                 </div>
 
-                <div class="mg-panel">
+                <div class="mg-panel mg-sandbox-panel--removed">
                   <div class="mg-panel-header">
                     <span class="mg-panel-title" style={{ fontSize: '13px' }}>
                       被排除 / 分流的标签块

@@ -59,12 +59,13 @@ function AstrolabeLogo() {
 const NAV_TABS: Array<{
   id: WorkbenchTab;
   zh: string;
+  shortZh: string;
   en: string;
 }> = [
-  { id: 'atlas', zh: '记忆星图', en: 'Atlas' },
-  { id: 'chronicle', zh: '楼层与截断', en: 'Chronicle' },
-  { id: 'xray', zh: '召回透视', en: 'X-Ray' },
-  { id: 'atelier', zh: '预设与规则', en: 'Atelier' },
+  { id: 'atlas', zh: '记忆星图', shortZh: '星图', en: 'Atlas' },
+  { id: 'chronicle', zh: '楼层与截断', shortZh: '楼层', en: 'Chronicle' },
+  { id: 'xray', zh: '召回透视', shortZh: '透视', en: 'X-Ray' },
+  { id: 'atelier', zh: '预设与规则', shortZh: '预设', en: 'Atelier' },
 ];
 
 export function App({ controller }: AppProps) {
@@ -169,11 +170,11 @@ export function App({ controller }: AppProps) {
     return <Info size={14} style={{ color: 'var(--mg-entity)', flexShrink: 0 }} />;
   };
 
-  const renderTabIcon = (id: WorkbenchTab) => {
-    if (id === 'atlas') return <Compass size={14} />;
-    if (id === 'chronicle') return <BookOpen size={14} />;
-    if (id === 'xray') return <Radar size={14} />;
-    return <SlidersHorizontal size={14} />;
+  const renderTabIcon = (id: WorkbenchTab, size = 14) => {
+    if (id === 'atlas') return <Compass size={size} />;
+    if (id === 'chronicle') return <BookOpen size={size} />;
+    if (id === 'xray') return <Radar size={size} />;
+    return <SlidersHorizontal size={size} />;
   };
 
   const primaryJob = state.activeJobs[0];
@@ -248,11 +249,13 @@ export function App({ controller }: AppProps) {
                     </span>
                     {primaryJob && (
                       <span
-                        class="mg-badge mg-badge--loop"
+                        class="mg-badge mg-badge--loop mg-header-job-badge"
                         title={`正在处理 #${primaryJob.floorId}`}
                       >
                         <span class="mg-pulse-dot" style={{ width: '6px', height: '6px' }} />
-                        #{primaryJob.floorId} {JOB_STAGE_LABELS[primaryJob.stage] ?? '处理中'}
+                        <span class="mg-header-job-text">
+                          #{primaryJob.floorId} {JOB_STAGE_LABELS[primaryJob.stage] ?? '处理中'}
+                        </span>
                       </span>
                     )}
                   </div>
@@ -285,7 +288,7 @@ export function App({ controller }: AppProps) {
               <div class="mg-header-actions">
                 <button
                   type="button"
-                  class="mg-btn mg-btn--sm mg-btn--accent"
+                  class="mg-btn mg-btn--sm mg-btn--accent mg-extract-btn"
                   disabled={latestExtractableFloor === null || isExtracting}
                   title={
                     latestExtractableFloor !== null
@@ -299,7 +302,8 @@ export function App({ controller }: AppProps) {
                   ) : (
                     <Sparkles size={13} />
                   )}
-                  抽取本楼
+                  <span class="mg-extract-label-full">抽取本楼</span>
+                  <span class="mg-extract-label-short">抽取</span>
                 </button>
 
                 <button
@@ -432,6 +436,25 @@ export function App({ controller }: AppProps) {
                 />
               )}
             </main>
+
+            {/* Mobile Warm Manuscript Bottom Tab Bar (<= 768px) */}
+            <nav class="mg-bottom-nav" aria-label="移动端视图导航">
+              {NAV_TABS.map((tab) => {
+                const isActive = state.activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    class={`mg-bottom-tab ${isActive ? 'mg-bottom-tab--active' : ''}`}
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => controller.setActiveTab(tab.id)}
+                  >
+                    <span class="mg-bottom-tab-icon">{renderTabIcon(tab.id, 18)}</span>
+                    <span class="mg-bottom-tab-label">{tab.shortZh}</span>
+                  </button>
+                );
+              })}
+            </nav>
           </div>
         </div>
       )}

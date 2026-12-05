@@ -12,7 +12,7 @@ import {
   Unlock,
   X,
 } from 'lucide-preact';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
   EdgeKind,
   EntityKind,
@@ -68,6 +68,113 @@ export function NodeInspector({
   const [edgeInvalidFloor, setEdgeInvalidFloor] = useState('');
 
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // Mobile Bottom Sheet state: 'half' (48dvh) | 'full' (88dvh) + live drag height
+  const [sheetState, setSheetState] = useState<'half' | 'full'>('half');
+  const [dragHeightPx, setDragHeightPx] = useState<number | null>(null);
+  const asideRef = useRef<HTMLElement>(null);
+  const sheetDragRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startY: number;
+    startTime: number;
+    startHeight: number;
+    moved: boolean;
+  }>({
+    active: false,
+    pointerId: null,
+    startY: 0,
+    startTime: 0,
+    startHeight: 0,
+    moved: false,
+  });
+
+  const handleSheetPointerDown = (e: PointerEvent) => {
+    const aside = asideRef.current;
+    if (!aside) return;
+    const target = e.currentTarget as HTMLElement;
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore unsupported capture
+    }
+    sheetDragRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startTime: performance.now(),
+      startHeight: aside.getBoundingClientRect().height,
+      moved: false,
+    };
+  };
+
+  const handleSheetPointerMove = (e: PointerEvent) => {
+    const drag = sheetDragRef.current;
+    if (!drag.active || drag.pointerId !== e.pointerId) return;
+    const dy = e.clientY - drag.startY;
+    if (Math.abs(dy) > 6) {
+      drag.moved = true;
+    }
+    if (!drag.moved) return;
+    const parentH = asideRef.current?.parentElement?.getBoundingClientRect().height ?? window.innerHeight;
+    const maxH = Math.max(260, parentH * 0.94);
+    const nextH = Math.max(110, Math.min(maxH, drag.startHeight - dy));
+    setDragHeightPx(nextH);
+  };
+
+  const handleSheetPointerUp = (e: PointerEvent) => {
+    const drag = sheetDragRef.current;
+    if (!drag.active || drag.pointerId !== e.pointerId) return;
+    const target = e.currentTarget as HTMLElement;
+    if (target.hasPointerCapture(e.pointerId)) {
+      target.releasePointerCapture(e.pointerId);
+    }
+
+    const dy = e.clientY - drag.startY;
+    const dt = Math.max(1, performance.now() - drag.startTime);
+    const velocityY = dy / dt; // px/ms, positive = downward
+
+    drag.active = false;
+    drag.pointerId = null;
+    setDragHeightPx(null);
+
+    // Tap on grab handle toggles half <-> full
+    if (!drag.moved || Math.abs(dy) < 10) {
+      setSheetState((prev) => (prev === 'half' ? 'full' : 'half'));
+      return;
+    }
+
+    // Upward swipe -> expand to full editing sheet
+    if (dy < -42 || velocityY < -0.45) {
+      setSheetState('full');
+      return;
+    }
+
+    // Downward swipe
+    if (dy > 42 || velocityY > 0.45) {
+      if (sheetState === 'full') {
+        if (dy > 170) {
+          onClose();
+        } else {
+          setSheetState('half');
+        }
+      } else {
+        onClose();
+      }
+    }
+  };
+
+  const handleSheetPointerCancel = (e: PointerEvent) => {
+    const drag = sheetDragRef.current;
+    if (!drag.active || drag.pointerId !== e.pointerId) return;
+    const target = e.currentTarget as HTMLElement;
+    if (target.hasPointerCapture(e.pointerId)) {
+      target.releasePointerCapture(e.pointerId);
+    }
+    drag.active = false;
+    drag.pointerId = null;
+    setDragHeightPx(null);
+  };
 
   const entity =
     selection?.kind === 'entity' && graph ? graph.entities.get(selection.id) : undefined;
@@ -223,7 +330,38 @@ export function NodeInspector({
   const isLocked = Boolean(entity?.locked ?? event?.locked ?? edge?.locked);
 
   return (
-    <aside class="mg-inspector" aria-label="手稿档案检查抽屉">
+    <aside
+      ref={asideRef}
+      class={`mg-inspector mg-inspector--sheet-${sheetState} ${
+        dragHeightPx !== null ? 'mg-inspector--sheet-dragging' : ''
+      }`}
+      style={dragHeightPx !== null ? { height: `${Math.round(dragHeightPx)}px` } : undefined}
+      aria-label="手稿档案检查抽屉"
+    >
+      {/* Mobile Warm Parchment Grab Handle (<= 768px) */}
+      <div
+        class="mg-sheet-handle-bar"
+        role="button"
+        tabIndex={0}
+        aria-label={
+          sheetState === 'half'
+            ? '点击展开全屏编辑，下滑关闭档案检查器'
+            : '点击收起为半屏浏览，下滑折叠'
+        }
+        onPointerDown={handleSheetPointerDown}
+        onPointerMove={handleSheetPointerMove}
+        onPointerUp={handleSheetPointerUp}
+        onPointerCancel={handleSheetPointerCancel}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setSheetState((prev) => (prev === 'half' ? 'full' : 'half'));
+          }
+        }}
+      >
+        <span class="mg-sheet-grab-pill" />
+      </div>
+
       <div class="mg-inspector-header">
         <div style={{ minWidth: 0, flex: 1 }}>
           <div class="mg-row" style={{ flexWrap: 'wrap', gap: '6px' }}>
