@@ -116,6 +116,27 @@ describe('embedding client', () => {
     expect(await client.testPreset(createDefaultEmbeddingPreset())).toMatchObject({ ok: true, dimensions: 3 });
     await expect(client.embed(createDefaultEmbeddingPreset(), ['a', 'b'])).rejects.toThrow('格式或维度');
   });
+  it('splits embedding batch in half on HTTP 504 gateway timeout and preserves vector ordering', async () => {
+    const seenSizes: number[] = [];
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      seenSizes.push(input.length);
+      if (input.length >= 4) return new Response('504 Gateway Timeout', { status: 504 });
+      return Response.json({ data: input.map((text, index) => ({ index, embedding: [text.charCodeAt(0), index] })) });
+    });
+    const vectors = await new EmbeddingClient(fetcher).embed(createDefaultEmbeddingPreset(), ['a', 'b', 'c', 'd']);
+    expect(seenSizes).toEqual([4, 2, 2]);
+    expect(vectors).toEqual([[97, 0], [98, 1], [99, 0], [100, 1]]);
+  });
+  it('does not retry embedding batch when explicitly cancelled via AbortSignal', async () => {
+    const abort = new AbortController();
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      abort.abort();
+      return new Response('504 Gateway Timeout', { status: 504 });
+    });
+    await expect(new EmbeddingClient(fetcher).embed(createDefaultEmbeddingPreset(), ['a', 'b'], abort.signal)).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
 });
 
 it('parses SSE lone CR, CRCR, CRLF and split CRLF line endings', async () => {

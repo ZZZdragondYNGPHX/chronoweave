@@ -252,7 +252,7 @@ export function createDefaultEmbeddingPreset(
     baseUrl: 'https://api.openai.com/v1',
     apiKey: '',
     model: 'text-embedding-3-small',
-    timeoutSec: 30,
+    timeoutSec: 60,
     excludedParams: '',
     dimensions: null,
   };
