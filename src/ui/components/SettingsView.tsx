@@ -127,10 +127,8 @@ export function SettingsView({
   );
   const [sandboxTab, setSandboxTab] = useState<'prose' | 'removed'>('prose');
 
-  // ================= 4. Truncation / QR / Backup State =================
+  // ================= 4. Truncation / Backup State =================
   const [syncingRegex, setSyncingRegex] = useState(false);
-  const [syncingQr, setSyncingQr] = useState(false);
-  const [qrMessage, setQrMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
   const stProfiles = useMemo(() => controller.listStConnectionProfiles(), [controller, section]);
@@ -2135,9 +2133,9 @@ export function SettingsView({
               </div>
             </div>
 
-            {/* Trigger & MVU Strategy + Quick Reply & Backup */}
+            {/* Trigger & MVU Strategy & Backup */}
             <div class="mg-card" style={{ padding: '18px 20px' }}>
-              <h2 class="mg-section-heading">抽取触发策略、Quick Reply 与备份</h2>
+              <h2 class="mg-section-heading">抽取触发策略与备份</h2>
               <div class="mg-form-grid" style={{ marginTop: '12px' }}>
                 <div class="mg-field">
                   <label class="mg-label">触发模式</label>
@@ -2154,7 +2152,7 @@ export function SettingsView({
                       }))
                     }
                   >
-                    <option value="manual_qr">Quick Reply 手动异步抽取（默认零干扰）</option>
+                    <option value="manual_qr">脚本按钮手动异步抽取（默认零干扰）</option>
                     <option value="auto_async">AI 回复后自动异步抽取 + MVU 变更检测</option>
                   </select>
                 </div>
@@ -2231,59 +2229,27 @@ export function SettingsView({
 
               <hr class="mg-divider" style={{ margin: '16px 0' }} />
 
-              <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '10px' }}>
-                <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    class="mg-btn mg-btn--accent"
-                    disabled={syncingQr}
-                    onClick={async () => {
-                      setSyncingQr(true);
-                      setQrMessage(null);
-                      try {
-                        const res = await controller.syncQuickRepliesNow();
-                        setQrMessage({ ok: res.ok, text: res.message });
-                      } finally {
-                        setSyncingQr(false);
-                      }
-                    }}
-                  >
-                    {syncingQr ? <Loader2 size={14} class="mg-spin" /> : <Sparkles size={14} />}
-                    一键创建/同步「MemoGraph」Quick Reply 按钮组
-                  </button>
-                </div>
-
-                <div class="mg-row" style={{ gap: '8px' }}>
-                  <button type="button" class="mg-btn" onClick={handleExportJson}>
-                    <Download size={14} />
-                    导出当前对话记忆 JSON
-                  </button>
-                  <button
-                    type="button"
-                    class="mg-btn"
-                    onClick={() => importInputRef.current?.click()}
-                  >
-                    <Upload size={14} />
-                    导入备份 JSON
-                  </button>
-                  <input
-                    ref={importInputRef}
-                    type="file"
-                    accept="application/json,.json"
-                    style={{ display: 'none' }}
-                    onChange={handleImportFile}
-                  />
-                </div>
-              </div>
-
-              {qrMessage && (
-                <div
-                  class={`mg-alert ${qrMessage.ok ? 'mg-alert--success' : 'mg-alert--warning'}`}
-                  style={{ marginTop: '12px' }}
+              <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                <button type="button" class="mg-btn" onClick={handleExportJson}>
+                  <Download size={14} />
+                  导出当前对话记忆 JSON
+                </button>
+                <button
+                  type="button"
+                  class="mg-btn"
+                  onClick={() => importInputRef.current?.click()}
                 >
-                  <span>{qrMessage.text}</span>
-                </div>
-              )}
+                  <Upload size={14} />
+                  导入备份 JSON
+                </button>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  style={{ display: 'none' }}
+                  onChange={handleImportFile}
+                />
+              </div>
             </div>
 
             {/* Gemini Host Plugin Compatibility Card (Luke V10 / Twintails v5.2.15) */}

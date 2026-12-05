@@ -9,7 +9,6 @@ import { GraphStorage } from '../src/core/storage';
 import { MemoGraphRuntimeController } from '../src/runtime/controller';
 import { HostBridge, type StContext } from '../src/st/hostBridge';
 import { createDefaultEmbeddingPreset, createDefaultLlmPreset, createDefaultSettings } from '../src/types/settings';
-import { syncQuickReplies } from '../src/st/commands';
 const modelJson = JSON.stringify({ entities: [{ id: 'person', name: '林', kind: 'character', aliases: [], summary: '持钥匙的人' }], events: [{ id: 'event', modality: 'FACT', actorIds: ['person'], targetIds: [], atom: '林把钥匙藏进抽屉。', verbatimQuotes: ['钥匙在第二格。', '编造的原句'], salience: 0.9 }], edges: [], invalidateEdgeIds: [], resolveLoopIds: [] });
 const input: ExtractionInput = { chatId: 'chat', floorId: 0, swipeId: 0, cleanedProse: '林说：钥匙在第二格。', previousProse: ['他收到钥匙。'], mvuSnapshot: { key: 'drawer' }, mvuDiff: 'key: hand -> drawer', graph: projectGraph('chat', [], []), role: 'assistant', speaker: '林' };
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -148,20 +147,12 @@ describe('runtime controller', () => {
     expect(controller.getState().chronicle[0]).toMatchObject({ status: 'error', errorMessage: 'Error: 模型 JSON 无效' });
     controller.dispose(); await storage.close(); log.mockRestore();
   });
-  it('works outside the host and synchronizes QR buttons idempotently using the actual API signature', async () => {
+  it('works outside the host', async () => {
     vi.unstubAllGlobals();
     const controller = new MemoGraphRuntimeController(); await controller.ready;
     expect(controller.getState().initialized).toBe(true);
     expect(controller.getState().chatId).toBeNull();
     controller.dispose();
-    const rows = new Map<string, { message: string }>();
-    const createSet = vi.fn();
-    vi.stubGlobal('quickReplyApi', { createSet, getSetByName: () => rows.size ? {} : undefined, createQuickReply: vi.fn((_set: string, label: string, props: { message: string }) => rows.set(label, props)), updateQuickReply: vi.fn((_set: string, label: string, props: { message: string }) => rows.set(label, props)), listQuickReplies: () => [...rows.keys()], addGlobalSet: vi.fn() });
-    expect(await syncQuickReplies(new HostBridge())).toMatchObject({ ok: true });
-    await syncQuickReplies(new HostBridge());
-    expect(rows.size).toBe(4);
-    expect(createSet).toHaveBeenCalledTimes(1);
-    expect([...rows.values()].map(row => row.message)).toContain('/mg-extract');
   });
 });
 

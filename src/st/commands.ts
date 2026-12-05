@@ -1,12 +1,6 @@
 import type { MemoGraphController } from '../types/runtime';
 import type { HostBridge } from './hostBridge';
 
-const quickReplies = [
-  { label: '📝 抽取记忆', message: '/mg-extract' },
-  { label: '🔄 同步/重抽', message: '/mg-reextract' },
-  { label: '🗺️ 记忆手稿', message: '/mg-open' },
-  { label: '🔍 召回透视', message: '/mg-xray' },
-];
 export function registerCommands(host: HostBridge, controller: MemoGraphController, onError: (error: unknown) => void): void {
   const context = host.getContext();
   if (!context) return;
@@ -26,25 +20,4 @@ export function registerCommands(host: HostBridge, controller: MemoGraphControll
     if (context.SlashCommandParser && context.SlashCommand) context.SlashCommandParser.addCommandObject(context.SlashCommand.fromProps({ name, callback, helpString: command.help, returns: 'MemoGraph 操作结果' }));
     else context.registerSlashCommand?.(name, callback, [], command.help);
   }
-}
-export async function syncQuickReplies(host: HostBridge): Promise<{ ok: boolean; message: string }> {
-  const api = (globalThis as typeof globalThis & { quickReplyApi?: { createSet: (name: string, options?: Record<string, unknown>) => unknown; getSetByName?: (name: string) => unknown; createQuickReply: (setName: string, label: string, options: { message: string }) => unknown; updateQuickReply?: (setName: string, label: string, options: { message: string }) => unknown; listQuickReplies?: (setName: string) => string[]; addGlobalSet?: (name: string, isVisible: boolean) => unknown } }).quickReplyApi;
-  if (api) {
-    const exists = api.getSetByName?.('MemoGraph');
-    if (!exists) await api.createSet('MemoGraph', { disableSend: false, injectInput: false, placeBeforeInput: false });
-    const previous = api.listQuickReplies?.('MemoGraph') ?? [];
-    for (const reply of quickReplies) {
-      if (previous.includes(reply.label) && api.updateQuickReply) await api.updateQuickReply('MemoGraph', reply.label, { message: reply.message });
-      else if (!previous.includes(reply.label)) await api.createQuickReply('MemoGraph', reply.label, { message: reply.message });
-    }
-    await api.addGlobalSet?.('MemoGraph', true);
-    return { ok: true, message: 'MemoGraph Quick Reply 按钮已同步' };
-  }
-  if (!host.hasCommand('qr-create')) return { ok: false, message: '未检测到 Quick Reply 扩展或命令未启用' };
-  const execute = host.getContext()?.executeSlashCommandsWithOptions;
-  if (!execute) return { ok: false, message: '宿主未提供 Quick Reply API 或 Slash Command 执行器' };
-  const results = [await execute('/qr-set-create MemoGraph')];
-  for (const reply of quickReplies) results.push(await execute(`/qr-create set=MemoGraph label="${reply.label}" ${reply.message}`));
-  if (results.some(result => result && typeof result === 'object' && 'isAborted' in result && result.isAborted)) return { ok: false, message: 'Quick Reply 命令执行被中止' };
-  return { ok: true, message: 'MemoGraph Quick Reply 按钮已同步' };
 }

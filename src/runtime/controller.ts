@@ -16,7 +16,7 @@ import { DevLogger, redact, redactText, registerSecrets } from '../core/devLogge
 import { HostBridge, type ChatMessage } from '../st/hostBridge';
 import { computeTruncationPlan, applyInterceptorTruncation, syncManagedTruncationRegex, disableManagedTruncationRegex, mapInterceptorFloors } from '../st/truncator';
 import { diffMvu, MvuObserver, readMvuSnapshot, type MvuSnapshot } from '../st/mvuObserver';
-import { registerCommands, syncQuickReplies } from '../st/commands';
+import { registerCommands } from '../st/commands';
 
 interface Job {
   id: string; chatId: string; floorId: number; swipeId: number; message: ChatMessage; force: boolean;
@@ -427,7 +427,6 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.setState({ activeJobs: [] });
   }
   async syncTruncationRegexNow(): Promise<void> { if (this.disposed) { disableManagedTruncationRegex(this.host); return; } syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { enable: true, logger: this.logger, toolsSupported: this.host.toolCallingSupported }); }
-  syncQuickRepliesNow(): Promise<{ ok: boolean; message: string }> { return syncQuickReplies(this.host); }
   private captureChatIdentity(): ChatIdentity {
     const ctx = this.host.getContext();
     return { chatId: this.host.chatId, rawChatId: ctx?.getCurrentChatId?.() ?? ctx?.chatId ?? ctx?.characters?.[ctx.characterId ?? -1]?.chat ?? null, characterKey: this.host.characterKey, firstMessage: this.host.chat[0] ?? null };

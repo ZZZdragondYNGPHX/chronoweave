@@ -144,7 +144,6 @@ export interface MemoGraphController {
   cancelActiveJobs(): void;
 
   syncTruncationRegexNow(): Promise<void>;
-  syncQuickRepliesNow(): Promise<{ ok: boolean; message: string }>;
   runRecallPreview(queryOverride?: string): Promise<RecallSnapshot | null>;
 
   applyManualOverride(action: ManualOverrideAction): Promise<void>;

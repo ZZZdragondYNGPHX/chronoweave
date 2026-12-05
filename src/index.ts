@@ -10,17 +10,30 @@ Object.assign(globalThis, {
     catch (error) { controller.reportError(error); controller.clearMemoryPrompt(); }
   },
 });
+let disabled = false;
+let unmountUI: (() => void) | null = null;
+
 if (typeof document !== 'undefined') {
-  const mount = () => { mountMemoGraphUI(controller); };
+  const mount = () => {
+    if (disabled) return;
+    unmountUI?.();
+    unmountUI = mountMemoGraphUI(controller);
+  };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true }); else mount();
 }
 export { controller };
 
 export function onDisable(): void {
+  disabled = true;
+  unmountUI?.();
+  unmountUI = null;
   disableManagedTruncationRegex(new HostBridge());
   controller.dispose();
 }
 export function onUninstall(): void {
+  disabled = true;
+  unmountUI?.();
+  unmountUI = null;
   removeManagedTruncationRegex(new HostBridge());
   controller.dispose();
 }

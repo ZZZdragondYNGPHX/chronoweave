@@ -7,7 +7,6 @@ import { Extractor, createFloorDelta } from '../src/core/extractor';
 import { EmbeddingClient } from '../src/core/llmClient';
 import { createDefaultSettings, createDefaultLlmPreset, createDefaultEmbeddingPreset, MANAGED_TRUNCATION_REGEX_ID } from '../src/types/settings';
 import { createEmptyManualOverrides, type FloorDelta } from '../src/types/graph';
-import { syncQuickReplies } from '../src/st/commands';
 import { devLogger } from '../src/core/devLogger';
 import { MvuObserver } from '../src/st/mvuObserver';
 
@@ -1037,9 +1036,9 @@ describe('runtime audit regressions', () => {
     expect(await f.storage.getDeltas(alice)).toHaveLength(1); await f.finish();
   });
 
-  it('checks QR registration and jumps through host pagination while closing the workbench', async () => {
+  it('jumps through host pagination while closing the workbench', async () => {
     const f = setup(); await f.controller.ready; const execute = vi.fn(async () => ({})); f.context.executeSlashCommandsWithOptions = execute;
-    expect(await syncQuickReplies(f.host)).toEqual({ ok: false, message: '未检测到 Quick Reply 扩展或命令未启用' }); expect(execute).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
     f.context.SlashCommandParser = { addCommandObject: vi.fn(), commands: { 'chat-jump': {} } };
     f.controller.openWorkbench(); f.controller.jumpToFloor(500); expect(execute).toHaveBeenCalledWith('/chat-jump 500'); expect(f.controller.getState().workbenchOpen).toBe(false); await f.finish();
   });
