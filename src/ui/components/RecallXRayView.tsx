@@ -1,6 +1,8 @@
 import {
   ArrowRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   FileCode2,
   GitBranch,
@@ -9,7 +11,7 @@ import {
   Sparkles,
   Zap,
 } from 'lucide-preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type {
   MemoGraphController,
   ProjectedGraph,
@@ -34,6 +36,11 @@ export function RecallXRayView({
   const [running, setRunning] = useState(false);
   const [copied, setCopied] = useState(false);
   const [mobileTab, setMobileTab] = useState<'paths' | 'wire'>('paths');
+  const [queryExpanded, setQueryExpanded] = useState(false);
+
+  useEffect(() => {
+    setQueryExpanded(false);
+  }, [lastRecall?.id]);
 
   const handleRunPreview = async () => {
     setRunning(true);
@@ -82,6 +89,10 @@ export function RecallXRayView({
   const graphPct = usage ? (usage.graphUsed / totalBudget) * 100 : 0;
   const quotePct = usage ? (usage.quoteUsed / totalBudget) * 100 : 0;
   const remainingTokens = usage ? Math.max(0, usage.totalBudget - usage.totalUsed) : 0;
+
+  const queryText = lastRecall?.queryText ?? '';
+  const isLongQuery =
+    queryText.length > 140 || queryText.split('\n').length > 3;
 
   const renderWireLines = (wireText: string) => {
     return wireText.split('\n').map((line, i) => {
@@ -279,14 +290,41 @@ export function RecallXRayView({
               </div>
 
               <div class="mg-panel-body">
-                {lastRecall.queryText && (
-                  <div class="mg-alert mg-alert--info" style={{ padding: '8px 11px' }}>
-                    <span class="mg-hint" style={{ flexShrink: 0 }}>
-                      查询语境：
-                    </span>
-                    <span class="mg-serif" style={{ fontSize: '12.5px' }}>
-                      {lastRecall.queryText}
-                    </span>
+                {queryText && (
+                  <div class="mg-alert mg-alert--info mg-xray-query-context">
+                    <div class="mg-xray-query-context-head">
+                      <span class="mg-hint">查询语境</span>
+                      {isLongQuery && (
+                        <div class="mg-xray-query-context-actions">
+                          <span class="mg-hint mg-mono">{queryText.length} 字</span>
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs mg-btn--ghost mg-xray-query-toggle"
+                            aria-expanded={queryExpanded}
+                            onClick={() => setQueryExpanded((prev) => !prev)}
+                          >
+                            {queryExpanded ? (
+                              <>
+                                <ChevronUp size={12} />
+                                收起
+                              </>
+                            ) : (
+                              <>
+                                <ChevronDown size={12} />
+                                展开全文
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div
+                      class={`mg-serif mg-xray-query-text ${
+                        isLongQuery && !queryExpanded ? 'mg-xray-query-text--clamped' : ''
+                      }`}
+                    >
+                      {queryText}
+                    </div>
                   </div>
                 )}
 
@@ -299,7 +337,7 @@ export function RecallXRayView({
                   {lastRecall.seedScores.length === 0 ? (
                     <div class="mg-hint">暂无高于阈值的激活种子节点</div>
                   ) : (
-                    <div style={{ overflowX: 'auto' }}>
+                    <div class="mg-xray-table-wrap">
                       <table class="mg-table">
                         <thead>
                           <tr>
