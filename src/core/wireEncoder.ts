@@ -1,8 +1,17 @@
 import type { EntityNode, EventNode, GraphEdge } from '../types/graph';
 import type { WireEncodeInput, WireEncodeOutput } from '../types/recall';
 
-/** UTF-8 byte fallback: every ASCII digit costs one token, including LLaMA/Gemma. */
-export function estimateTokens(text: string): number { return new TextEncoder().encode(text).length; }
+/** Conservative cross-tokenizer upper bound: ASCII 1/char (covers LLaMA single-digit tokens), CJK ~1.5/char instead of UTF-8's inflated 3 bytes/char. */
+export function estimateTokens(text: string): number {
+  let units = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0)!;
+    if (code <= 0x7f) units += 1;
+    else if (/\p{Script=Han}/u.test(char)) units += 1.5;
+    else units += 2;
+  }
+  return Math.ceil(units);
+}
 type Channel = 'bridge' | 'graph' | 'quote';
 type Section = '@ENT' | '@BRIDGE' | '@STATE_EVO' | '@RECALLED_CHAIN' | '@EPISTEMIC' | '@OPEN_LOOPS' | '@VERBATIM';
 interface RecordLine { key: string; section: Section; text: string; channel: Channel; id?: string; type?: 'entity' | 'event' | 'edge' }
@@ -54,10 +63,14 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     visited.add(`event:${event.id}`);
     const lines = eventLines(event);
     const entityIds = new Set([...event.actorIds, ...event.targetIds]);
-    for (const edge of edges) if ((epistemic.has(edge.kind) && [edge.fromId, edge.toId].includes(event.id)) || (edge.kind === 'STATE' && ([edge.fromId, edge.toId].includes(event.id) || entityIds.has(edge.fromId) || entityIds.has(edge.toId)))) lines.push(...edgeLines(edge, visited));
+    for (const edge of edges) if ((epistemic.has(edge.kind) && [edge.fromId, edge.toId].includes(event.id)) || (edge.kind === 'STATE' && ([edge.fromId, edge.toId].includes(event.id) || (edge.sourceFloor === event.floorId && (entityIds.has(edge.fromId) || entityIds.has(edge.toId)))))) lines.push(...edgeLines(edge, visited));
     return lines;
   };
-  const quotes = input.verbatimQuotes.filter(q => allowed.has(q.floorId) && q.text.trim()).sort((a, b) => b.text.length - a.text.length);
+  // Preserve caller's relevance ordering across floors while sorting longer quotes first within each floor.
+  const floorOrder = new Map<number, number>();
+  const filteredQuotes = input.verbatimQuotes.filter(q => allowed.has(q.floorId) && q.text.trim());
+  for (const q of filteredQuotes) if (!floorOrder.has(q.floorId)) floorOrder.set(q.floorId, floorOrder.size);
+  const quotes = [...filteredQuotes].sort((a, b) => (floorOrder.get(a.floorId)! - floorOrder.get(b.floorId)!) || (b.text.length - a.text.length));
   const candidates: Record<Channel, RecordLine[][]> = {
     bridge: input.bridgeEvents.filter(e => allowed.has(e.floorId)).sort((a, b) => a.floorId - b.floorId).map(event => bundle(event)),
     graph: input.recalledEvents.filter(e => allowed.has(e.floorId)).map(event => bundle(event)).concat(edges.map(edge => edgeLines(edge))),
@@ -86,6 +99,9 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
         selected.clear();
         for (const [key, value] of next) selected.set(key, value);
         consumed[channel] += cost;
+      } else if (!pooled && channel === 'graph' && nextUsage.total <= totalBudget) {
+        // Do not let low-ranked small distractors consume capacity ahead of a higher-ranked candidate that fits in pooled budget.
+        break;
       }
     }
   };

@@ -130,3 +130,26 @@ it('keeps a fragment when its longer quote cannot fit and replaces it when poole
   expect(pooled.wireText.split('@VERBATIM\n')[1].trim().split('\n')).toHaveLength(1);
   expect(pooled.tokenUsage.totalUsed).toBe(estimateTokens(pooled.wireText));
 });
+
+it('prevents small low-ranked distractors from starving a top-ranked core event and preserves quote relevance order across floors', () => {
+  const core = event('core', 2, '林将黄铜钥匙交给周并叮嘱对陈谎称掉进南码头江底，绝不让陈接近地下室铁门。', ['lin', 'key'], ['drawer']);
+  const distractor = event('chatter', 5, '喝茶聊戏。', [], []);
+  const gap: GraphEdge = { id: 'g1', kind: 'UNAWARE_OF', fromId: 'chen', toId: 'core', label: '陈在一楼煮茶完全不知交接', sourceFloor: 2, sourceSwipeId: 0, validFromFloor: 2, weight: 1 };
+  const output = encodeWire({
+    sentFloorIds: [],
+    truncatedFloorIds: [2, 5],
+    entities: [entity('lin', '林'), entity('chen', '陈'), entity('key', '钥匙'), entity('drawer', '抽屉')],
+    bridgeEvents: [],
+    recalledEvents: [core, distractor],
+    edges: [gap],
+    verbatimQuotes: [
+      { floorId: 2, text: '对陈就说掉在南码头江底。' },
+      { floorId: 5, text: '这是一段很长但完全不相关的闲聊阳春面和城西戏院的晚饭对话内容，字数比核心原句多得多。' },
+    ],
+    budget: { totalTokens: 620, bridgeRatio: 0.25, graphRatio: 0.45, quoteRatio: 0.3 },
+  });
+  expect(output.includedRecalledEventIds).toContain('core');
+  expect(output.includedEdgeIds).toContain('g1');
+  expect(output.wireText).toContain('对陈就说掉在南码头江底。');
+  expect(estimateTokens(output.wireText)).toBeLessThanOrEqual(620);
+});
