@@ -353,12 +353,6 @@ export function SettingsView({
     const next = createDefaultRerankPreset(createId('rerank'));
     next.name = `Rerank 渠道 ${settings.rerankPresets.length + 1}`;
     await controller.saveRerankPreset(next);
-    if (!settings.activeRerankPresetId) {
-      await controller.updateSettings((prev) => ({
-        ...prev,
-        activeRerankPresetId: next.id,
-      }));
-    }
     setSelectedRerankId(next.id);
   };
 
@@ -1116,20 +1110,8 @@ export function SettingsView({
                 <ArrowUpDown size={14} />
                 <span>Rerank（重排）</span>
                 <span
-                  class={`mg-subtab-dot ${
-                    settings.retrieval.rerankEnabled
-                      ? hasActiveRerankPreset
-                        ? 'mg-subtab-dot--on'
-                        : 'mg-subtab-dot--warn'
-                      : ''
-                  }`}
-                  title={
-                    settings.retrieval.rerankEnabled
-                      ? hasActiveRerankPreset
-                        ? '已启用并激活重排渠道'
-                        : '已启用开关但尚未激活重排渠道'
-                      : '未启用（可选）'
-                  }
+                  class={`mg-subtab-dot ${hasActiveRerankPreset ? 'mg-subtab-dot--on' : ''}`}
+                  title={hasActiveRerankPreset ? '已激活重排渠道' : '未激活（可选）'}
                 />
               </button>
 
@@ -1479,55 +1461,11 @@ export function SettingsView({
 
             {retrievalTab === 'rerank' && (
               <>
-                <div class="mg-card" style={{ padding: '16px 18px' }}>
-                  <div class="mg-row-between">
-                    <div>
-                      <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-                        <span class="mg-serif" style={{ fontSize: '15px', fontWeight: 700 }}>
-                          启用 Rerank 重排
-                        </span>
-                        {settings.retrieval.rerankEnabled && hasActiveRerankPreset && (
-                          <span class="mg-badge mg-badge--success">生效中</span>
-                        )}
-                      </div>
-                      <div class="mg-hint" style={{ marginTop: '3px' }}>
-                        仅精排远期候选并按阈值滤噪，绝不裁掉截断连续桥、在场实体认知差与因果补齐；无远期截断时自动跳过。
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={settings.retrieval.rerankEnabled}
-                      class={`mg-switch ${settings.retrieval.rerankEnabled ? 'mg-switch--on' : ''}`}
-                      onClick={() =>
-                        controller.updateSettings((prev) => ({
-                          ...prev,
-                          retrieval: {
-                            ...prev.retrieval,
-                            rerankEnabled: !prev.retrieval.rerankEnabled,
-                          },
-                        }))
-                      }
-                    >
-                      <span class="mg-switch-thumb" />
-                    </button>
-                  </div>
-
-                  {settings.retrieval.rerankEnabled && !hasActiveRerankPreset && (
-                    <div class="mg-alert mg-alert--warning" style={{ marginTop: '12px' }}>
-                      <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-                      <span>
-                        已开启 Rerank 开关，但当前尚未激活任何 Rerank 预设；请在下方新增并激活一个重排渠道，否则召回将自动沿用本地排序。
-                      </span>
-                    </div>
-                  )}
-                </div>
-
                 <div class="mg-row-between" style={{ flexWrap: 'wrap' }}>
                   <div>
                     <h2 class="mg-section-heading">Rerank 重排预设库（可选）</h2>
                     <p class="mg-hint" style={{ margin: 0 }}>
-                      兼容 OpenAI / Cohere / SiliconFlow / Jina 等标准 <code class="mg-mono">/rerank</code> 接口，对远期候选事件与原句进行语义精排。
+                      兼容 OpenAI / Cohere / SiliconFlow / Jina 等标准 <code class="mg-mono">/rerank</code> 接口，仅对远期候选事件与原句语义精排并按阈值滤噪，绝不裁掉截断连续桥、在场实体认知差与因果补齐；无远期截断时自动跳过。
                     </p>
                   </div>
                   <button

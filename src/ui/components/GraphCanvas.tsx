@@ -322,6 +322,7 @@ export function GraphCanvas({
             ev.atom.toLowerCase().includes(q) ||
             ev.id.toLowerCase().includes(q) ||
             (ev.sceneTag?.toLowerCase().includes(q) ?? false) ||
+            (ev.storyTime?.toLowerCase().includes(q) ?? false) ||
             ev.verbatimQuotes.some((quote) => quote.toLowerCase().includes(q));
           if (!hit) continue;
         }
@@ -335,7 +336,9 @@ export function GraphCanvas({
         nodeMap.set(ev.id, {
           id: ev.id,
           nodeType: 'event',
-          label: truncateText(ev.atom, 18),
+          label: ev.storyTime
+            ? truncateText(`${ev.storyTime} · ${ev.atom}`, 18)
+            : truncateText(ev.atom, 18),
           sublabel: `#${ev.floorId}`,
           radius: 15,
           degree: 0,

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { captureLockedSnapshot, projectGraph } from '../src/core/ledger';
+import { recall } from '../src/core/recall';
+import { encodeWire } from '../src/core/wireEncoder';
 import { createEmptyManualOverrides, type EntityNode, type EventNode, type FloorDelta, type GraphEdge } from '../src/types/graph';
 const entity = (id: string, name = id): EntityNode => ({ id, name, kind: 'character', aliases: [], summary: name, firstFloor: 0, lastFloor: 0 });
 const event: EventNode = { id: 'EV0', floorId: 0, swipeId: 0, modality: 'PLAN', atom: '承诺交钥匙', actorIds: ['E1'], targetIds: ['E2'], verbatimQuotes: [], salience: 1, openLoop: { id: 'L', description: '交钥匙', triggerCondition: '交接', status: 'open' } };
@@ -8,6 +10,73 @@ function delta(floorId: number, swipeId = 0, patch: Partial<FloorDelta> = {}): F
   return { key: `chat::${floorId}::${swipeId}`, chatId: 'chat', floorId, swipeId, inputHash: 'x', proseHash: 'x', mvuHash: 'x', extractedAt: 1, status: 'ok', upsertEntities: [], upsertEvents: [], upsertEdges: [], evidenceSpans: [], invalidateEdgeIds: [], resolveLoopIds: [], ...patch };
 }
 const first = () => delta(0, 0, { upsertEntities: [entity('E1'), entity('E2')], upsertEvents: [event], upsertEdges: [edge] });
+describe('manual event text projection', () => {
+  const embedded: EventNode = { ...event, storyTime: '黎明', causalNotes: '等待交接', embedding: [1, 0] };
+  it.each<Partial<EventNode>>([
+    { atom: '归还钥匙' }, { causalNotes: '取消交接' }, { causalNotes: undefined },
+    { storyTime: '深夜' }, { storyTime: '' },
+  ])('invalidates stale embeddings for text patch %j', patch => {
+    const overrides = createEmptyManualOverrides();
+    overrides.eventPatches.EV0 = patch;
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [delta(0, 0, { upsertEvents: [embedded] })], overrides);
+    expect(graph.events.get('EV0')).not.toHaveProperty('embedding');
+    expect(embedded.embedding).toEqual([1, 0]);
+    expect(overrides.eventPatches.EV0).toEqual(patch);
+    expect(graph.manualOverrides.eventPatches.EV0).toEqual(patch);
+  });
+  it.each<Partial<EventNode>>([
+    { verbatimQuotes: ['把钥匙给我'] }, { sceneTag: '书房' },
+    { atom: embedded.atom, causalNotes: embedded.causalNotes, storyTime: ' 黎明 ' },
+    { storyTime: '深夜', embedding: [0, 1] },
+  ])('preserves unchanged or explicitly replaced embeddings for patch %j', patch => {
+    const overrides = createEmptyManualOverrides();
+    overrides.eventPatches.EV0 = patch;
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [delta(0, 0, { upsertEvents: [embedded] })], overrides);
+    expect(graph.events.get('EV0')!.embedding).toEqual(patch.embedding ?? embedded.embedding);
+    expect(graph.events.get('EV0')!.storyTime).toBe(patch.storyTime?.trim() ?? embedded.storyTime);
+  });
+  it('ranks corrected story times by BM25/PPR instead of obsolete vectors', () => {
+    const events: EventNode[] = [
+      { ...embedded, id: 'dawn', atom: '交接钥匙', actorIds: [], targetIds: [], openLoop: undefined },
+      { ...embedded, id: 'night', atom: '交接钥匙', actorIds: [], targetIds: [], openLoop: undefined, storyTime: '深夜', embedding: [0, 1] },
+    ];
+    const overrides = createEmptyManualOverrides();
+    overrides.eventPatches = { dawn: { storyTime: '深夜' }, night: { storyTime: '黎明' } };
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [delta(0, 0, { upsertEvents: events })], overrides);
+    const snapshot = recall(graph, {
+      queryText: '黎明', recentTexts: [], queryEmbedding: [1, 0],
+      truncationPlan: { totalFloors: 1, sentFloorIds: [], truncatedFloorIds: [0], bridgeFloorIds: [], farTruncatedFloorIds: [0], hiddenFloorIds: [], alwaysKeptFloor0: false },
+      budget: { totalTokens: 2000, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0, bridgeMaxFloors: 0 },
+    });
+    for (const event of graph.events.values()) expect(event).not.toHaveProperty('embedding');
+    expect(snapshot.usedEmbedding).toBe(false);
+    expect(snapshot.seedScores.find(score => score.nodeId === 'dawn')).toMatchObject({ vectorScore: 0, lexicalScore: 0, fusedSeedScore: 0 });
+    expect(snapshot.seedScores[0].nodeId).toBe('night');
+    expect(snapshot.seedScores[0].lexicalScore).toBeGreaterThan(0);
+    expect(snapshot.seedScores[0].pprScore).toBeGreaterThan(0);
+    expect(snapshot.activatedEventIds).toEqual(['night']);
+  });
+  it.each(['delta', 'patch', 'snapshot'] as const)('normalizes storyTime from %s without changing saved inputs', source => {
+    for (const storyTime of ['   ', ' 黎明 ']) {
+      const input = delta(0, 0, { upsertEvents: [{ ...event, storyTime: source === 'delta' ? storyTime : '深夜' }] });
+      const overrides = createEmptyManualOverrides();
+      if (source === 'patch') overrides.eventPatches.EV0 = { storyTime };
+      if (source === 'snapshot') overrides.lockedSnapshots!.events.EV0 = { ...event, storyTime, locked: true };
+      const savedInputs = structuredClone({ input, overrides });
+      const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [input], overrides);
+      const projected = graph.events.get('EV0')!;
+      if (storyTime.trim()) expect(projected.storyTime).toBe('黎明');
+      else expect(projected).not.toHaveProperty('storyTime');
+      if (source === 'snapshot') expect(projected.locked).toBe(true);
+      const wire = encodeWire({ sentFloorIds: [], truncatedFloorIds: [0], entities: [], bridgeEvents: [], recalledEvents: [projected], edges: [], verbatimQuotes: [], budget: { totalTokens: 2000, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 } });
+      expect(wire.includedRecalledEventIds).toEqual(['EV0']);
+      if (storyTime.trim()) expect(wire.wireText).toContain('time="黎明"');
+      else expect(wire.wireText).not.toContain('time=');
+      expect({ input, overrides }).toEqual(savedInputs);
+      expect(graph.manualOverrides).toEqual(overrides);
+    }
+  });
+});
 describe('event-sourced projection', () => {
   it('orders floors, retains invalid edges and rolls back on swipe/deletion', () => {
     const later = delta(1, 0, { invalidateEdgeIds: [{ edgeId: 'R', invalidAtFloor: 1 }], resolveLoopIds: [{ eventId: 'EV0', status: 'resolved', resolvedAtFloor: 1 }] });

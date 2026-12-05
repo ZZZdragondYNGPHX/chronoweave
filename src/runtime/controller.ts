@@ -57,7 +57,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   constructor(private readonly host = new HostBridge(), private readonly storage = new GraphStorage(), dependencies: { llm?: LlmClient; embeddings?: EmbeddingClient; extractor?: Extractor; rerank?: RerankClient } = {}) {
     const defaults = createDefaultSettings();
     const saved = host.extensionSettings.memograph as Partial<MemoGraphSettings> | undefined;
-    const settings = { ...defaults, ...saved, rerankPresets: saved?.rerankPresets ?? [], retrieval: { ...defaults.retrieval, ...saved?.retrieval }, truncation: { ...defaults.truncation, ...saved?.truncation }, budget: { ...defaults.budget, ...saved?.budget }, trigger: { ...defaults.trigger, ...saved?.trigger }, developer: { ...defaults.developer, ...saved?.developer }, compatibility: { ...defaults.compatibility, ...saved?.compatibility } };
+    const settings = { ...defaults, ...saved, rerankPresets: saved?.rerankPresets ?? [], activeRerankPresetId: (saved?.retrieval as { rerankEnabled?: unknown } | undefined)?.rerankEnabled === false ? null : saved?.activeRerankPresetId ?? null, retrieval: { queryRewriteEnabled: saved?.retrieval?.queryRewriteEnabled ?? defaults.retrieval.queryRewriteEnabled, queryRewritePresetId: saved?.retrieval?.queryRewritePresetId ?? defaults.retrieval.queryRewritePresetId }, truncation: { ...defaults.truncation, ...saved?.truncation }, budget: { ...defaults.budget, ...saved?.budget }, trigger: { ...defaults.trigger, ...saved?.trigger }, developer: { ...defaults.developer, ...saved?.developer }, compatibility: { ...defaults.compatibility, ...saved?.compatibility } };
     this.state = { initialized: false, workbenchOpen: false, activeTab: 'atlas', chatId: null, characterKey: null, characterName: '', settings, projectedGraph: null, chronicle: [], truncationPlan: null, lastRecall: null, activeJobs: [], mvuDetected: false, toasts: [], devLogs: [] };
     this.logger = new DevLogger(settings.developer);
     this.registerPresetSecrets(settings);
@@ -150,7 +150,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   async updateSettings(updater: (prev: MemoGraphSettings) => MemoGraphSettings): Promise<void> {
     const updated = updater(structuredClone(this.state.settings));
     const defaults = createDefaultSettings();
-    const settings = { ...updated, rerankPresets: updated.rerankPresets ?? [], retrieval: { ...defaults.retrieval, ...updated.retrieval }, developer: { ...defaults.developer, ...updated.developer }, compatibility: { ...defaults.compatibility, ...updated.compatibility } };
+    const settings = { ...updated, rerankPresets: updated.rerankPresets ?? [], retrieval: { queryRewriteEnabled: updated.retrieval?.queryRewriteEnabled ?? defaults.retrieval.queryRewriteEnabled, queryRewritePresetId: updated.retrieval?.queryRewritePresetId ?? defaults.retrieval.queryRewritePresetId }, developer: { ...defaults.developer, ...updated.developer }, compatibility: { ...defaults.compatibility, ...updated.compatibility } };
     this.registerPresetSecrets(settings);
     if (!Number.isFinite(settings.budget.totalTokens) || settings.budget.totalTokens < 0 || !Number.isFinite(settings.truncation.keepRecentFloors) || settings.truncation.keepRecentFloors < 0) throw new Error('Token 预算和保留楼层必须为非负数');
     for (const preset of settings.rerankPresets) if (!Number.isFinite(preset.topN) || preset.topN < 1 || !Number.isFinite(preset.scoreThreshold) || preset.scoreThreshold < 0 || preset.scoreThreshold > 1) throw new Error('Rerank topN 必须 >= 1，scoreThreshold 必须在 0..1 之间');
@@ -526,7 +526,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         if (stale()) return null;
       }
       const rerankPreset = settings.rerankPresets.find(item => item.id === settings.activeRerankPresetId);
-      if (plan.farTruncatedFloorIds.length > 0 && settings.retrieval.rerankEnabled && rerankPreset) {
+      if (plan.farTruncatedFloorIds.length > 0 && rerankPreset) {
         const documents = selectRerankCandidates(graph, { queryText, recentTexts, queries, queryEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, truncationPlan: plan, budget: settings.budget });
         if (documents.length) {
           try {
@@ -646,7 +646,22 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     };
     switch (action.type) {
       case 'patch_entity': overrides.entityPatches[action.entityId] = { ...overrides.entityPatches[action.entityId], ...action.patch, id: action.entityId }; break;
-      case 'patch_event': overrides.eventPatches[action.eventId] = { ...overrides.eventPatches[action.eventId], ...action.patch, id: action.eventId }; break;
+      case 'patch_event': {
+        const prevPatch = overrides.eventPatches[action.eventId];
+        const merged = { ...prevPatch, ...action.patch, id: action.eventId };
+        const base = graph.events.get(action.eventId);
+        const prevAtom = prevPatch && 'atom' in prevPatch ? prevPatch.atom : base?.atom;
+        const prevCausal = prevPatch && 'causalNotes' in prevPatch ? prevPatch.causalNotes : base?.causalNotes;
+        const prevStoryTime = prevPatch && 'storyTime' in prevPatch ? prevPatch.storyTime : base?.storyTime;
+        const embeddingTextChanged = (
+          ('atom' in action.patch && prevAtom !== merged.atom)
+          || ('causalNotes' in action.patch && (prevCausal ?? '') !== (merged.causalNotes ?? ''))
+          || ('storyTime' in action.patch && (prevStoryTime?.trim() ?? '') !== (merged.storyTime?.trim() ?? ''))
+        );
+        if (embeddingTextChanged && !Object.prototype.hasOwnProperty.call(action.patch, 'embedding')) delete merged.embedding;
+        overrides.eventPatches[action.eventId] = merged;
+        break;
+      }
       case 'patch_edge': overrides.edgePatches[action.edgeId] = { ...overrides.edgePatches[action.edgeId], ...action.patch, id: action.edgeId }; break;
       case 'delete_entity': overrides.deletedEntityIds = [...new Set([...overrides.deletedEntityIds, action.entityId])]; break;
       case 'delete_event': overrides.deletedEventIds = [...new Set([...overrides.deletedEventIds, action.eventId])]; break;

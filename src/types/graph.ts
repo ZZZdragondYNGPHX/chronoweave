@@ -44,6 +44,7 @@ export interface EventNode {
   atom: string;
   causalNotes?: string;
   sceneTag?: string;
+  storyTime?: string;
   verbatimQuotes: string[];
   openLoop?: OpenLoopInfo;
   mvuDiffNotes?: string[];

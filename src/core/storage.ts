@@ -32,7 +32,7 @@ const loopSchema = { id: text, description: text, triggerCondition: text, status
 const openLoop: Validator = value => { fields(value, loopSchema, ['id', 'description', 'triggerCondition', 'status'], 'openLoop'); return true; };
 const common = { id: text, locked: bool };
 const entitySchema = { ...common, name: text, kind: oneOf('character', 'item', 'location', 'faction', 'concept'), aliases: strings, summary: text, firstFloor: floor, lastFloor: floor, embedding: vector };
-const eventSchema = { ...common, floorId: floor, swipeId: floor, modality: oneOf('FACT', 'CLAIM', 'BELIEF', 'PLAN'), actorIds: strings, targetIds: strings, atom: text, causalNotes: text, sceneTag: text, verbatimQuotes: strings, openLoop, mvuDiffNotes: strings, mvuDiscrepancy: text, salience: finite, embedding: vector };
+const eventSchema = { ...common, floorId: floor, swipeId: floor, modality: oneOf('FACT', 'CLAIM', 'BELIEF', 'PLAN'), actorIds: strings, targetIds: strings, atom: text, causalNotes: text, sceneTag: text, storyTime: text, verbatimQuotes: strings, openLoop, mvuDiffNotes: strings, mvuDiscrepancy: text, salience: finite, embedding: vector };
 const edgeSchema = { ...common, kind: oneOf('STATE', 'CAUSES', 'ENABLES', 'FULFILLS', 'CONTRADICTS', 'KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS', 'SYNONYM'), fromId: text, toId: text, label: text, detail: text, validFromFloor: floor, invalidAtFloor: floor, sourceFloor: floor, sourceSwipeId: floor, weight: finite };
 const spanSchema = { id: text, floorId: floor, swipeId: floor, role: oneOf('user', 'assistant'), speaker: text, text, entityIds: strings, eventIds: strings, embedding: vector };
 const records = (schema: Record<string, Validator>): Validator => value => {
@@ -83,7 +83,7 @@ export function parseExportBundle(json: string): GraphExportBundle {
     fields(value, schema, Object.keys(schema), 'lockedSnapshots');
     for (const [group, nodeSchema] of Object.entries({ entities: entitySchema, events: eventSchema, edges: edgeSchema })) {
       for (const [id, node] of Object.entries((value as Record<string, Record<string, unknown>>)[group])) {
-        const required = Object.keys(nodeSchema).filter(key => !['locked', 'embedding', 'causalNotes', 'sceneTag', 'openLoop', 'mvuDiffNotes', 'mvuDiscrepancy', 'detail', 'invalidAtFloor'].includes(key));
+        const required = Object.keys(nodeSchema).filter(key => !['locked', 'embedding', 'causalNotes', 'sceneTag', 'storyTime', 'openLoop', 'mvuDiffNotes', 'mvuDiscrepancy', 'detail', 'invalidAtFloor'].includes(key));
         fields(node, { ...nodeSchema, lockPath }, required, `锁定快照 ${id}`);
         if ((node as { id: string; locked?: boolean }).id !== id || (node as { locked?: boolean }).locked !== true) throw new Error('备份锁定快照 ID 或锁定标识无效');
       }

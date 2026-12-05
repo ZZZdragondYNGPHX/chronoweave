@@ -29,7 +29,7 @@ function scoreRecallCandidates(graph: ProjectedGraph, request: RecallRequest) {
   const filtered: ProjectedGraph = { ...graph, entities, events, spans, edges: new Map(validEdges.filter(e => exists(e.fromId) && exists(e.toId)).map(e => [e.id, e])) };
   const documents = [
     ...[...entities.values()].map(e => ({ id: e.id, text: `${e.name} ${e.aliases.join(' ')} ${e.summary}`, names: [e.name, ...e.aliases], type: 'entity' as const, embedding: e.embedding })),
-    ...[...events.values()].map(e => ({ id: e.id, text: `${e.atom} ${e.causalNotes ?? ''} ${e.sceneTag ?? ''} ${e.verbatimQuotes.join(' ')}`, names: [] as string[], type: 'event' as const, embedding: e.embedding })),
+    ...[...events.values()].map(e => ({ id: e.id, text: `${e.atom} ${e.causalNotes ?? ''} ${e.sceneTag ?? ''} ${e.storyTime ?? ''} ${e.verbatimQuotes.join(' ')}`, names: [] as string[], type: 'event' as const, embedding: e.embedding })),
     ...[...spans.values()].map(s => ({ id: s.id, text: s.text, names: [] as string[], type: 'span' as const, embedding: s.embedding })),
   ];
   const lexical = new Map<string, number>();
@@ -89,7 +89,7 @@ export function selectRerankCandidates(graph: ProjectedGraph, request: RecallReq
     .sort((a, b) => Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id)) || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0) || b.salience - a.salience)
     .slice(0, 32);
   return [
-    ...candidates.map(event => ({ id: event.id, text: `${event.atom} ${event.causalNotes ?? ''} ${event.verbatimQuotes.join(' ')}` })),
+    ...candidates.map(event => ({ id: event.id, text: `${event.atom} ${event.causalNotes ?? ''} ${event.storyTime ?? ''} ${event.verbatimQuotes.join(' ')}` })),
     ...[...spans.values()].filter(span => far.has(span.floorId) && !request.truncationPlan.bridgeFloorIds.includes(span.floorId) && (ppr.get(span.id) ?? 0) > 0)
       .sort((a, b) => (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)).map(span => ({ id: span.id, text: span.text })),
   ];
@@ -144,7 +144,7 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
   logger.log('info', 'recall', '混合召回与 Wire 编码完成', { sent: request.truncationPlan.sentFloorIds, truncated: [...allowed], bridge: bridgeFloors, far: [...allowed].filter(id => !bridgeFloors.includes(id)), embeddingUsed: seedScores.some(s => s.vectorScore > 0), bm25Seeds: seedScores.filter(s => s.lexicalScore > 0).length, pprSeeds: seeds.size, activatedEvents: wire.includedBridgeEventIds.length + wire.includedRecalledEventIds.length, tokens: wire.tokenUsage });
   const activatedEdges = new Set(wire.includedEdgeIds);
   const includedEventIds = new Set([...wire.includedBridgeEventIds, ...wire.includedRecalledEventIds]);
-  const human = [...includedEventIds].map(id => { const event = events.get(id)!; return `第 ${event.floorId} 楼 · ${event.modality}：${event.atom}${event.causalNotes ? `（${event.causalNotes}）` : ''}`; });
+  const human = [...includedEventIds].map(id => { const event = events.get(id)!; return `第 ${event.floorId} 楼${event.storyTime ? `（${event.storyTime}）` : ''} · ${event.modality}：${event.atom}${event.causalNotes ? `（${event.causalNotes}）` : ''}`; });
   for (const edge of chosenEdges.filter(e => activatedEdges.has(e.id))) human.push(`${entities.get(edge.fromId)?.name ?? edge.fromId} → ${edge.kind} → ${entities.get(edge.toId)?.name ?? edge.toId}：${edge.label}${edge.invalidAtFloor === undefined ? '' : `（第 ${edge.invalidAtFloor} 楼起失效）`}`);
   return { id: `recall_${Date.now()}_${hashJson([graph.chatId, request.queryText])}`, timestamp: Date.now(), chatId: graph.chatId, queryText: request.queryText, ...metadata, usedEmbedding: documents.some(document => queryEmbeddings.some(vector => vector.length > 0 && document.embedding?.length === vector.length)), truncationPlan: { ...request.truncationPlan, bridgeFloorIds: bridgeFloors, farTruncatedFloorIds: [...allowed].filter(id => !bridgeFloors.includes(id)).sort((a, b) => a - b) }, seedScores, activatedEntityIds: wire.includedEntityIds, activatedEventIds: [...includedEventIds], activatedEdgeIds: wire.includedEdgeIds, activatedSpanIds: rankedSpans.filter(s => wire.wireText.includes(JSON.stringify(s.text))).map(s => s.id), bridgeEventIds: wire.includedBridgeEventIds, highlightedPaths: chosenEdges.filter(e => activatedEdges.has(e.id)).map(e => ({ edgeId: e.id, fromId: e.fromId, toId: e.toId, kind: e.kind, label: e.label, score: Math.max(ppr.get(e.fromId) ?? 0, ppr.get(e.toId) ?? 0) })), wireText: wire.wireText, humanReadableSummary: human.join('\n'), tokenUsage: wire.tokenUsage };
 }

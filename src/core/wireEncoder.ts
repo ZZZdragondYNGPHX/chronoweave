@@ -19,12 +19,20 @@ export function estimateTokens(text: string): number {
 }
 type Channel = 'bridge' | 'graph' | 'quote';
 type Section = '@ENT' | '@BRIDGE' | '@STATE_EVO' | '@RECALLED_CHAIN' | '@EPISTEMIC' | '@OPEN_LOOPS' | '@VERBATIM';
-interface RecordLine { key: string; section: Section; text: string; channel: Channel; id?: string; type?: 'entity' | 'event' | 'edge' }
+interface RecordLine { key: string; section: Section; text: string; channel: Channel; id?: string; type?: 'entity' | 'event' | 'edge'; sortFloor?: number }
 const safe = (value: string) => JSON.stringify(value);
 const epistemic = new Set(['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS', 'KNOWS']);
 export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const totalBudget = Math.max(0, Math.floor(input.budget.totalTokens));
-  const header = 'MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE [from,until) is historical.\n';
+  const sentFloors = [...new Set(input.sentFloorIds)].sort((a, b) => a - b);
+  const ranges: string[] = [];
+  for (let index = 0; index < sentFloors.length; index++) {
+    const start = sentFloors[index];
+    while (index + 1 < sentFloors.length && sentFloors[index + 1] === sentFloors[index] + 1) index++;
+    const end = sentFloors[index];
+    ranges.push(start === end ? `f${start}` : `f${start}-f${end}`);
+  }
+  const header = `MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE [from,until) is historical.${sentFloors.length ? ` Now: f${sentFloors.at(-1)} (sent ${ranges.join(',')}).` : ''}\n`;
   const selected = new Map<string, RecordLine>();
   const allowed = new Set(input.truncatedFloorIds.filter(id => !input.sentFloorIds.includes(id)));
   const entities = new Map(input.entities.map(e => [e.id, e]));
@@ -36,7 +44,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const serialize = (records: Map<string, RecordLine>) => {
     const chunks = sections.map(section => {
       const rows = [...records.values()].filter(row => row.section === section);
-      if (section === '@BRIDGE') rows.sort((a, b) => allEvents.get(a.id!)!.floorId - allEvents.get(b.id!)!.floorId);
+      if (section === '@BRIDGE' || section === '@RECALLED_CHAIN') rows.sort((a, b) => (a.sortFloor ?? Infinity) - (b.sortFloor ?? Infinity) || Number(a.type === 'edge') - Number(b.type === 'edge'));
       return { section, text: rows.length ? `${section}\n${rows.map(row => row.text).join('\n')}\n` : '' };
     });
     const usage = { bridge: 0, graph: 0, quote: 0 };
@@ -48,7 +56,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const eventLines = (event: EventNode): RecordLine[] => {
     const lines: RecordLine[] = [];
     for (const id of new Set([...event.actorIds, ...event.targetIds])) if (entities.has(id)) lines.push(entityLine(entities.get(id)!));
-    lines.push({ key: `event:${event.id}`, section: bridgeIds.has(event.id) ? '@BRIDGE' : '@RECALLED_CHAIN', channel: bridgeIds.has(event.id) ? 'bridge' : 'graph', id: event.id, type: 'event', text: `${event.id} f${event.floorId}/s${event.swipeId} ${event.modality} [${event.actorIds.join(',')}]->[${event.targetIds.join(',')}] ${safe(event.atom)}${event.causalNotes ? ` cause=${safe(event.causalNotes)}` : ''}${event.sceneTag ? ` scene=${safe(event.sceneTag)}` : ''}${event.mvuDiffNotes?.length ? ` MVU=${safe(event.mvuDiffNotes.join(';'))}` : ''}${event.mvuDiscrepancy ? ` MVU_CONFLICT=${safe(event.mvuDiscrepancy)}` : ''}` });
+    lines.push({ key: `event:${event.id}`, section: bridgeIds.has(event.id) ? '@BRIDGE' : '@RECALLED_CHAIN', channel: bridgeIds.has(event.id) ? 'bridge' : 'graph', id: event.id, type: 'event', sortFloor: event.floorId, text: `${event.id} f${event.floorId}/s${event.swipeId}${event.storyTime ? ` time=${safe(event.storyTime)}` : ''} ${event.modality} [${event.actorIds.join(',')}]->[${event.targetIds.join(',')}] ${safe(event.atom)}${event.causalNotes ? ` cause=${safe(event.causalNotes)}` : ''}${event.sceneTag ? ` scene=${safe(event.sceneTag)}` : ''}${event.mvuDiffNotes?.length ? ` MVU=${safe(event.mvuDiffNotes.join(';'))}` : ''}${event.mvuDiscrepancy ? ` MVU_CONFLICT=${safe(event.mvuDiscrepancy)}` : ''}` });
     if (event.openLoop) lines.push({ key: `loop:${event.id}`, section: '@OPEN_LOOPS', channel: 'graph', text: `${event.id} ${event.openLoop.status}${event.openLoop.resolvedAtFloor === undefined ? '' : `@f${event.openLoop.resolvedAtFloor}`} ${safe(event.openLoop.description)} trigger=${safe(event.openLoop.triggerCondition)}` });
     return lines;
   };
@@ -60,7 +68,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
       if (entities.has(id)) lines.push(entityLine(entities.get(id)!));
       else if (allEvents.has(id)) lines.push(...bundle(allEvents.get(id)!, visited));
     }
-    lines.push({ key: `edge:${edge.id}`, section: edge.kind === 'STATE' ? '@STATE_EVO' : epistemic.has(edge.kind) ? '@EPISTEMIC' : '@RECALLED_CHAIN', channel: 'graph', id: edge.id, type: 'edge', text: `${edge.id} ${edge.fromId}-${edge.kind}->${edge.toId} ${safe(edge.label)}${edge.detail ? ` detail=${safe(edge.detail)}` : ''} [f${edge.validFromFloor},${edge.invalidAtFloor === undefined ? 'now' : `f${edge.invalidAtFloor}`})` });
+    lines.push({ key: `edge:${edge.id}`, section: edge.kind === 'STATE' ? '@STATE_EVO' : epistemic.has(edge.kind) ? '@EPISTEMIC' : '@RECALLED_CHAIN', channel: 'graph', id: edge.id, type: 'edge', sortFloor: edge.sourceFloor, text: `${edge.id} ${edge.fromId}-${edge.kind}->${edge.toId} ${safe(edge.label)}${edge.detail ? ` detail=${safe(edge.detail)}` : ''} [f${edge.validFromFloor},${edge.invalidAtFloor === undefined ? 'now' : `f${edge.invalidAtFloor}`})` });
     return lines;
   };
   const bundle = (event: EventNode, visited = new Set<string>()): RecordLine[] => {

@@ -219,7 +219,7 @@ describe('paired extraction and backup compatibility', () => {
   });
 });
 
-async function runtimeFixture(kind: 'far' | 'bridge' | 'none' = 'far', legacy = false) {
+async function runtimeFixture(kind: 'far' | 'bridge' | 'none' = 'far', legacy = false, legacyRerankEnabled?: boolean) {
   const saved = createDefaultSettings();
   saved.developer.mirrorToConsole = false;
   saved.truncation = { ...saved.truncation, mode: 'interceptor', keepRecentFloors: kind === 'none' ? 20 : 2, alwaysKeepFloor0: false };
@@ -227,7 +227,8 @@ async function runtimeFixture(kind: 'far' | 'bridge' | 'none' = 'far', legacy = 
   saved.llmPresets = [{ ...createDefaultLlmPreset(), stream: false }]; saved.activeExtractPresetId = saved.llmPresets[0].id;
   saved.embeddingPresets = [createDefaultEmbeddingPreset()]; saved.activeEmbeddingPresetId = saved.embeddingPresets[0].id;
   saved.rerankPresets = [createDefaultRerankPreset()]; saved.activeRerankPresetId = saved.rerankPresets[0].id;
-  saved.retrieval = { queryRewriteEnabled: true, queryRewritePresetId: null, rerankEnabled: true };
+  saved.retrieval = { queryRewriteEnabled: true, queryRewritePresetId: null };
+  if (legacyRerankEnabled !== undefined) Object.assign(saved.retrieval, { rerankEnabled: legacyRerankEnabled });
   if (legacy) { delete (saved as Partial<typeof saved>).rerankPresets; delete (saved as Partial<typeof saved>).retrieval; }
   const context: StContext = { chatId: 'room', chat: [
     { mes: '林在书房等待铜钥匙', name: '林' }, { mes: '林在书房等待铜钥匙', name: '林' },
@@ -252,6 +253,25 @@ async function runtimeFixture(kind: 'far' | 'bridge' | 'none' = 'far', legacy = 
 }
 
 describe('recall controller gates and lifecycle', () => {
+  it('migrates an explicitly disabled legacy rerank and uses only the active preset thereafter', async () => {
+    const f = await runtimeFixture('far', false, false);
+    try {
+      const settings = f.controller.getState().settings;
+      const presetId = settings.rerankPresets[0].id;
+      expect(settings.activeRerankPresetId).toBeNull();
+      expect(settings.retrieval).not.toHaveProperty('rerankEnabled');
+      expect(await f.controller.runRecallPreview()).toMatchObject({ usedRerank: false });
+      expect(f.rank).not.toHaveBeenCalled();
+      await f.controller.updateSettings(s => ({ ...s, activeRerankPresetId: presetId, retrieval: Object.assign(s.retrieval, { rerankEnabled: false }) }));
+      expect(f.controller.getState().settings.retrieval).not.toHaveProperty('rerankEnabled');
+      expect(await f.controller.runRecallPreview()).toMatchObject({ usedRerank: true });
+      expect(f.rank).toHaveBeenCalledOnce();
+      await f.controller.updateSettings(s => ({ ...s, activeRerankPresetId: null }));
+      expect(await f.controller.runRecallPreview()).toMatchObject({ usedRerank: false });
+      expect(f.rank).toHaveBeenCalledOnce();
+    } finally { await f.finish(); }
+  });
+
   it('skips all remote retrieval with no truncated floors, including guard wrappers', async () => {
     const f = await runtimeFixture('none');
     try {
@@ -330,7 +350,7 @@ describe('recall controller gates and lifecycle', () => {
   it('merges legacy settings, validates rerank bounds and cleans preset references at their respective owners', async () => {
     const f = await runtimeFixture('far', true);
     try {
-      expect(f.controller.getState().settings).toMatchObject({ rerankPresets: [], retrieval: { queryRewriteEnabled: false, queryRewritePresetId: null, rerankEnabled: false } });
+      expect(f.controller.getState().settings).toMatchObject({ rerankPresets: [], retrieval: { queryRewriteEnabled: false, queryRewritePresetId: null } });
       await expect(f.controller.saveRerankPreset({ ...createDefaultRerankPreset(), topN: 0 })).rejects.toThrow('topN');
       for (const scoreThreshold of [-1, 1.1, NaN]) await expect(f.controller.saveRerankPreset({ ...createDefaultRerankPreset(), scoreThreshold })).rejects.toThrow('scoreThreshold');
       const llmId = f.controller.getState().settings.llmPresets[0].id;
@@ -377,13 +397,13 @@ describe('high-priority retrieval regressions', () => {
     for (const e of [core, noise, cause]) graph.events.set(e.id, e);
     graph.edges.set(causal.id, causal);
     const budget = { ...settings.budget, totalTokens: 10000, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0, bridgeMaxFloors: 0 };
-    const chain = encodeWire({ sentFloorIds: [], truncatedFloorIds: [1, 2, 3], entities: [], bridgeEvents: [], recalledEvents: [core, cause], edges: [causal], verbatimQuotes: [], budget });
+    const chain = encodeWire({ sentFloorIds: plan.sentFloorIds, truncatedFloorIds: [1, 2, 3], entities: [], bridgeEvents: [], recalledEvents: [core, cause], edges: [causal], verbatimQuotes: [], budget });
     const request = { queryText: '铜钥匙', recentTexts: [], truncationPlan: { ...plan, bridgeFloorIds: [] }, rerankScores: new Map([['core', 1], ['noise', 0.8], ['cause', 0]]), budget: { ...budget, totalTokens: chain.tokenUsage.totalUsed } };
     const snapshot = recall(graph, request, logger);
     expect(snapshot.activatedEventIds).toEqual(['core', 'cause']);
     expect(snapshot.activatedEdgeIds).toEqual(['causal']);
     expect(snapshot.tokenUsage.totalUsed).toBeLessThanOrEqual(request.budget.totalTokens);
-    const single = encodeWire({ sentFloorIds: [], truncatedFloorIds: [2], entities: [], bridgeEvents: [], recalledEvents: [core], edges: [], verbatimQuotes: [], budget });
+    const single = encodeWire({ sentFloorIds: plan.sentFloorIds, truncatedFloorIds: [2], entities: [], bridgeEvents: [], recalledEvents: [core], edges: [], verbatimQuotes: [], budget });
     const tiny = recall(graph, { ...request, budget: { ...budget, totalTokens: single.tokenUsage.totalUsed } }, logger);
     expect(tiny.activatedEventIds).toEqual(['core']);
     expect(tiny.activatedEdgeIds).toEqual([]);
@@ -477,7 +497,7 @@ describe('high-priority retrieval regressions', () => {
       const events = [event('first', 0, '铜钥匙首选'), event('replacement', 0, '铜钥匙替补'), event('third', 0, '铜钥匙第三')].map(e => ({ ...e, embedding: [1, 0] }));
       const spans = ['one', 'two'].map(id => ({ id: `span-${id}`, floorId: 0, swipeId: 0, role: 'assistant' as const, speaker: '林', text: `铜钥匙原句 ${id}`, entityIds: [], eventIds: [], embedding: [1, 0] }));
       await f.storage.saveDelta({ ...delta, upsertEntities: [], upsertEvents: events, upsertEdges: [], evidenceSpans: spans, nextTurnHooks: { activeEntityIds: [], cues: [] } });
-      const oneEvent = encodeWire({ sentFloorIds: [], truncatedFloorIds: [0], entities: [], bridgeEvents: [], recalledEvents: [events[1]], edges: [], verbatimQuotes: [], budget: { ...settings.budget, totalTokens: 10000 } });
+      const oneEvent = encodeWire({ sentFloorIds: f.controller.getState().truncationPlan!.sentFloorIds, truncatedFloorIds: [0], entities: [], bridgeEvents: [], recalledEvents: [events[1]], edges: [], verbatimQuotes: [], budget: { ...settings.budget, totalTokens: 10000 } });
       await f.controller.updateSettings(s => ({ ...s, budget: { ...s.budget, totalTokens: oneEvent.tokenUsage.totalUsed, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 } }));
       // The first pass can hold one event, so neither the replacement nor these spans is encoded.
       const before = await f.controller.runRecallPreview();

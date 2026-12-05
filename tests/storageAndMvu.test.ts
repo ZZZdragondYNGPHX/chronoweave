@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { GraphStorage } from '../src/core/storage';
+import { GraphStorage, parseExportBundle } from '../src/core/storage';
 import { canonicalJson, hashInput, hashJson, hashText } from '../src/core/hash';
 import { createEmptyManualOverrides, type FloorDelta } from '../src/types/graph';
 import { diffMvu, MvuObserver, readMvuSnapshot } from '../src/st/mvuObserver';
@@ -673,4 +673,56 @@ it('validates complete locked snapshots and round-trips them without converting 
   const legacySnapshot = JSON.parse(json); delete legacySnapshot.manualOverrides.lockedSnapshots.entities.E.lockPath; await expect(storage.importJson(JSON.stringify(legacySnapshot), 'legacy')).resolves.toBeUndefined();
   const old = JSON.parse(json); delete old.manualOverrides.lockedSnapshots; await expect(storage.importJson(JSON.stringify(old), 'c')).resolves.toBeUndefined();
   await storage.close();
+});
+
+
+it.each(['', '   '])('keeps an explicitly cleared storyTime unset through projection and backup: %j', async storyTime => {
+  const storage = new GraphStorage('cleared-story-time', new IDBFactory());
+  const saved = delta('a');
+  saved.upsertEvents = [{ id: 'EV', floorId: 0, swipeId: 0, modality: 'FACT', actorIds: [], targetIds: [], atom: '抵达书房', verbatimQuotes: [], salience: 1, storyTime: '清晨' }];
+  const overrides = createEmptyManualOverrides();
+  overrides.eventPatches.EV = { storyTime };
+  const paths = [{ floorId: 0, swipeId: 0 }];
+  const graph = projectGraph('a', paths, [saved], overrides);
+  expect(graph.events.get('EV')).not.toHaveProperty('storyTime');
+  expect(graph.manualOverrides.eventPatches.EV.storyTime).toBe(storyTime);
+  expect(saved.upsertEvents[0].storyTime).toBe('清晨');
+  await storage.saveDelta(saved);
+  await storage.saveOverrides('a', graph.manualOverrides);
+  const json = await storage.exportJson('a');
+  expect(JSON.parse(json).manualOverrides.eventPatches.EV.storyTime).toBe(storyTime);
+  await storage.importJson(json, 'b');
+  const restored = projectGraph('b', paths, await storage.getDeltas('b'), await storage.getOverrides('b'));
+  expect(restored.events.get('EV')).not.toHaveProperty('storyTime');
+  expect(restored.manualOverrides.eventPatches.EV.storyTime).toBe(storyTime);
+  await storage.close();
+});
+
+it('round-trips optional storyTime in event deltas, patches and locked snapshots and rejects nonstrings', async () => {
+  const storage = new GraphStorage('story-time-import', new IDBFactory());
+  try {
+    const saved = delta('a');
+    const event = { id: 'EV', floorId: 0, swipeId: 0, modality: 'FACT' as const, actorIds: [], targetIds: [], atom: '抵达书房', verbatimQuotes: [], salience: 1, storyTime: '第2天·深夜' };
+    saved.upsertEvents = [event];
+    const overrides = createEmptyManualOverrides();
+    overrides.eventPatches.EV = { storyTime: '1926年秋' };
+    overrides.lockedSnapshots!.events.EV = { ...event, locked: true };
+    await storage.saveDelta(saved); await storage.saveOverrides('a', overrides);
+    const json = await storage.exportJson('a');
+    await storage.importJson(json, 'b');
+    expect((await storage.getDeltas('b'))[0].upsertEvents).toEqual([event]);
+    expect(await storage.getOverrides('b')).toEqual(overrides);
+    const legacy = JSON.parse(json);
+    delete legacy.deltas[0].upsertEvents[0].storyTime;
+    delete legacy.manualOverrides.lockedSnapshots.events.EV.storyTime;
+    expect(() => parseExportBundle(JSON.stringify(legacy))).not.toThrow();
+    for (const mutate of [
+      (b: any) => { b.deltas[0].upsertEvents[0].storyTime = 1926; },
+      (b: any) => { b.manualOverrides.eventPatches.EV.storyTime = null; },
+      (b: any) => { b.manualOverrides.lockedSnapshots.events.EV.storyTime = []; },
+    ]) {
+      const invalid = JSON.parse(json); mutate(invalid);
+      await expect(storage.importJson(JSON.stringify(invalid), 'b')).rejects.toThrow('storyTime');
+    }
+  } finally { await storage.close(); }
 });

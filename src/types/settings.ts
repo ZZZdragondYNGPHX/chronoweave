@@ -114,7 +114,6 @@ export interface MemoGraphSettings {
   retrieval: {
     queryRewriteEnabled: boolean;
     queryRewritePresetId: string | null;
-    rerankEnabled: boolean;
   };
 
   tagRules: TagCleanRule[];
@@ -310,7 +309,7 @@ export function createDefaultSettings(): MemoGraphSettings {
     llmPresets: [],
     embeddingPresets: [],
     rerankPresets: [],
-    retrieval: { queryRewriteEnabled: false, queryRewritePresetId: null, rerankEnabled: false },
+    retrieval: { queryRewriteEnabled: false, queryRewritePresetId: null },
     activeExtractPresetId: null,
     activeEmbeddingPresetId: null,
     activeRerankPresetId: null,

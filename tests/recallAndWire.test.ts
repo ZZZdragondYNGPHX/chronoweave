@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createEmptyManualOverrides, type EntityNode, type EventNode, type GraphEdge, type ProjectedGraph } from '../src/types/graph';
 import { createDefaultSettings } from '../src/types/settings';
 import { computeTruncationPlan } from '../src/st/truncator';
-import { recall } from '../src/core/recall';
+import { recall, selectRerankCandidates } from '../src/core/recall';
 import { encodeWire, estimateTokens } from '../src/core/wireEncoder';
 import { BM25Index, tokenize } from '../src/core/bm25';
 import { buildAdjacency, personalizedPageRank } from '../src/core/ppr';
@@ -72,7 +72,7 @@ it('uses the exact bridge plan and strips state changes made in sent floors', ()
   graph.events.get('hide')!.openLoop = { id: 'loop', description: '交还钥匙', triggerCondition: '见面', status: 'resolved', resolvedAtFloor: 7 };
   const snapshot = recall(graph, { queryText: '书房抽屉钥匙', recentTexts: [], truncationPlan: customPlan, budget: { ...settings.budget, bridgeMaxFloors: 0, totalTokens: 8000 } });
   expect(snapshot.truncationPlan.bridgeFloorIds).toEqual([]); expect(snapshot.bridgeEventIds).toEqual([]);
-  expect(snapshot.wireText).toContain('new-state'); expect(snapshot.wireText).not.toContain('resolved@f7'); expect(snapshot.wireText).not.toContain('f7)'); expect(snapshot.wireText).toContain(' open ');
+  expect(snapshot.wireText).toContain('new-state'); expect(snapshot.wireText).not.toContain('resolved@f7'); expect(snapshot.wireText).not.toMatch(/\[f\d+,f7\)/); expect(snapshot.wireText).toContain(' open ');
 });
 
 it('accepts every causal endpoint together with its epistemic and direct state dependencies, even under tight budgets', () => {
@@ -152,4 +152,53 @@ it('prevents small low-ranked distractors from starving a top-ranked core event 
   expect(output.includedEdgeIds).toContain('g1');
   expect(output.wireText).toContain('对陈就说掉在南码头江底。');
   expect(estimateTokens(output.wireText)).toBeLessThanOrEqual(620);
+});
+
+
+it('indexes storyTime for lexical recall and includes it in rerank text, summaries and Wire', () => {
+  const graph = scenario();
+  graph.events.get('hide')!.storyTime = '1926年秋';
+  const request = { queryText: '1926年秋', recentTexts: [], truncationPlan: plan, budget: { ...settings.budget, totalTokens: 8000 } };
+  const snapshot = recall(graph, request);
+  expect(snapshot.seedScores.find(score => score.nodeId === 'hide')!.lexicalScore).toBeGreaterThan(0);
+  expect(snapshot.activatedEventIds).toContain('hide');
+  expect(snapshot.humanReadableSummary).toContain('第 1 楼（1926年秋） · FACT：');
+  expect(snapshot.wireText).toContain('hide f1/s0 time="1926年秋" FACT');
+  expect(selectRerankCandidates(graph, request).find(candidate => candidate.id === 'hide')!.text).toContain('1926年秋');
+});
+
+it.each([
+  [[12, 0, 10, 11, 12], ' Now: f12 (sent f0,f10-f12).'],
+  [[10, 11, 12], ' Now: f12 (sent f10-f12).'],
+  [[12], ' Now: f12 (sent f12).'],
+  [[], ''],
+] as const)('uses sent floors %j as the current Wire time baseline', (sentFloorIds, suffix) => {
+  const sent = [...sentFloorIds];
+  const output = encodeWire({ sentFloorIds: sent, truncatedFloorIds: [1], entities: [], bridgeEvents: [], recalledEvents: [event('past', 1, '过去的事件', [], [])], edges: [], verbatimQuotes: [], budget: { totalTokens: 1000, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 } });
+  expect(output.wireText.split('\n')[0]).toBe(`MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE [from,until) is historical.${suffix}`);
+  expect(output.tokenUsage.totalUsed).toBe(estimateTokens(output.wireText));
+  expect(sent).toEqual(sentFloorIds);
+});
+
+it('serializes recalled events and edges by floor with events first, keeping relevance order in selected IDs', () => {
+  const late = { ...event('late', 5, '高相关事件', [], []), storyTime: '1926年秋' };
+  const early = { ...event('early', 1, '早期事件', [], []), storyTime: '第2天·深夜' };
+  const middle = event('middle', 3, '中间事件', [], []);
+  const edge = (id: string, sourceFloor: number): GraphEdge => ({ id, kind: 'CAUSES', fromId: 'late', toId: 'early', label: id, sourceFloor, sourceSwipeId: 0, validFromFloor: sourceFloor, weight: 1 });
+  const output = encodeWire({ sentFloorIds: [10], truncatedFloorIds: [1, 3, 5], entities: [], bridgeEvents: [], recalledEvents: [late, early, middle], edges: [edge('edge5', 5), edge('edge3', 3)], verbatimQuotes: [], budget: { totalTokens: 3000, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 } });
+  const rows = output.wireText.split('@RECALLED_CHAIN\n')[1].trim().split('\n');
+  expect(rows.map(row => row.split(' ')[0])).toEqual(['early', 'middle', 'edge3', 'late', 'edge5']);
+  expect(output.includedRecalledEventIds).toEqual(['late', 'early', 'middle']);
+});
+
+it('keeps the more relevant later event when only one recalled event fits the budget', () => {
+  const late = event('late', 5, 'core memory', [], []);
+  const early = event('early', 1, 'noise memory', [], []);
+  const input = { sentFloorIds: [10, 11, 12], truncatedFloorIds: [1, 5], entities: [], bridgeEvents: [], recalledEvents: [late], edges: [], verbatimQuotes: [], budget: { totalTokens: 2000, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 } };
+  const single = encodeWire(input);
+  const output = encodeWire({ ...input, recalledEvents: [late, early], budget: { ...input.budget, totalTokens: single.tokenUsage.totalUsed } });
+  expect(output.includedRecalledEventIds).toEqual(['late']);
+  expect(output.wireText).toContain('Now: f12 (sent f10-f12).');
+  expect(output.wireText).not.toContain('noise memory');
+  expect(output.tokenUsage.totalUsed).toBeLessThanOrEqual(single.tokenUsage.totalUsed);
 });

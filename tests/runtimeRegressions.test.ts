@@ -9,6 +9,7 @@ import { createDefaultSettings, createDefaultLlmPreset, createDefaultEmbeddingPr
 import { createEmptyManualOverrides, type FloorDelta } from '../src/types/graph';
 import { devLogger } from '../src/core/devLogger';
 import { MvuObserver } from '../src/st/mvuObserver';
+import { recall } from '../src/core/recall';
 
 const model = (atom = '林保管铜钥匙', summary = '旧摘要') => JSON.stringify({ entities: [{ id: 'lin', name: '林', kind: 'character', aliases: [], summary }], events: [{ id: 'ev', modality: 'FACT', atom, actorIds: ['lin'], targetIds: [], verbatimQuotes: [], salience: 1, openLoop: { description: '交还钥匙', triggerCondition: '见面', status: 'open' } }], edges: [] });
 const empty = '{"entities":[],"events":[],"edges":[]}';
@@ -30,6 +31,74 @@ function setup(count = 3, legacyDeveloper = false) {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('runtime audit regressions', () => {
+  it('invalidates a prior manual embedding when a subsequent patch changes storyTime and recalls by corrected text', async () => {
+    const f = setup();
+    try {
+      await f.controller.ready;
+      const output = JSON.parse(model());
+      output.entities = [];
+      output.events = ['正午', '黎明'].map((storyTime, index) => ({
+        id: `event-${index}`, modality: 'FACT', atom: '交接钥匙', actorIds: [], targetIds: [], verbatimQuotes: [], salience: 1, storyTime,
+      }));
+      vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, JSON.stringify(output)));
+      await f.controller.extractFloor(0);
+      const [eventId, dawnId] = [...f.controller.getState().projectedGraph!.events.keys()];
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { storyTime: '黎明', embedding: [1, 0] } });
+      expect(f.controller.getState().projectedGraph!.events.get(eventId)!.embedding).toEqual([1, 0]);
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { storyTime: '深夜' } });
+      const graph = f.controller.getState().projectedGraph!;
+      expect(graph.events.get(eventId)).not.toHaveProperty('embedding');
+      expect(graph.manualOverrides.eventPatches[eventId]).not.toHaveProperty('embedding');
+      const snapshot = recall(graph, {
+        queryText: '黎明', recentTexts: [], queryEmbedding: [1, 0],
+        truncationPlan: { totalFloors: 3, sentFloorIds: [1, 2], truncatedFloorIds: [0], bridgeFloorIds: [], farTruncatedFloorIds: [0], hiddenFloorIds: [], alwaysKeptFloor0: false },
+        budget: { totalTokens: 2000, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0, bridgeMaxFloors: 0 },
+      });
+      expect(snapshot.usedEmbedding).toBe(false);
+      expect(snapshot.seedScores.find(score => score.nodeId === eventId)).toMatchObject({ vectorScore: 0, lexicalScore: 0, fusedSeedScore: 0 });
+      expect(snapshot.seedScores[0].nodeId).toBe(dawnId);
+      expect(snapshot.activatedEventIds).toEqual([dawnId]);
+    } finally { await f.finish(); }
+  });
+
+  it('invalidates a prior manual embedding when consecutive locked patches restore the snapshot storyTime', async () => {
+    const f = setup();
+    try {
+      await f.controller.ready;
+      const output = JSON.parse(model());
+      output.events[0].storyTime = '正午';
+      vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, JSON.stringify(output)));
+      await f.controller.extractFloor(0);
+      const eventId = [...f.controller.getState().projectedGraph!.events.keys()][0];
+      await f.controller.applyManualOverride({ type: 'toggle_lock_event', eventId });
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { storyTime: '黎明', embedding: [1, 0] } });
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { storyTime: '正午' } });
+      await f.controller.applyManualOverride({ type: 'toggle_lock_event', eventId });
+      const graph = f.controller.getState().projectedGraph!;
+      expect(graph.events.get(eventId)!.storyTime).toBe('正午');
+      expect(graph.events.get(eventId)).not.toHaveProperty('embedding');
+      expect(graph.manualOverrides.eventPatches[eventId]).not.toHaveProperty('embedding');
+    } finally { await f.finish(); }
+  });
+
+  it.each([
+    { patch: { sceneTag: '书房' }, embedding: [1, 0] },
+    { patch: { verbatimQuotes: ['交接钥匙'] }, embedding: [1, 0] },
+    { patch: { storyTime: ' 黎明 ' }, embedding: [1, 0] },
+    { patch: { storyTime: '深夜', embedding: [0, 1] }, embedding: [0, 1] },
+  ])('preserves manual embeddings on subsequent unrelated, equivalent or explicit embedding patches: $patch', async ({ patch, embedding }) => {
+    const f = setup();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const eventId = [...f.controller.getState().projectedGraph!.events.keys()][0];
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { storyTime: '黎明', embedding: [1, 0] } });
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch });
+      const graph = f.controller.getState().projectedGraph!;
+      expect(graph.events.get(eventId)!.embedding).toEqual(embedding);
+      expect(graph.manualOverrides.eventPatches[eventId].embedding).toEqual(embedding);
+    } finally { await f.finish(); }
+  });
+
   it.each(['CHAT_CHANGED', 'CHAT_DELETED'])('clears loaded overrides synchronously on %s and rejects concurrent writes', async event => {
     const f = setup(); await f.controller.ready; await f.controller.extractFloor(0);
     const id = [...f.controller.getState().projectedGraph!.entities.keys()][0];
@@ -1012,7 +1081,7 @@ describe('runtime audit regressions', () => {
     expect(f.controller.getState().projectedGraph!.entities.get(entityId)!.summary).toBe('仅活跃窗口的新事实');
     const snapshot = await f.controller.runRecallPreview('林铜钥匙');
     expect(snapshot!.wireText).toContain('旧摘要'); expect(snapshot!.wireText).toContain('[f0,now)'); expect(snapshot!.wireText).toContain(' open ');
-    expect(snapshot!.wireText).not.toMatch(/仅活跃窗口|resolved|f1\)/); await f.finish();
+    expect(snapshot!.wireText).not.toMatch(/仅活跃窗口|resolved|\[f\d+,f1\)/); await f.finish();
   });
 
   it('re-encodes in priority order until host token count meets the hard limit', async () => {
@@ -1171,7 +1240,7 @@ it('uses kept opening entities as anchors for truncated events and epistemic edg
   await f.controller.extractFloor(4); const snapshot = await f.controller.runRecallPreview('林 钥匙');
   expect(snapshot!.truncationPlan.sentFloorIds).toEqual([0, 3, 4]); expect(snapshot!.truncationPlan.truncatedFloorIds).toEqual([1, 2]);
   expect(snapshot!.wireText).toContain('@ENT'); expect(snapshot!.wireText).toContain('旧摘要'); expect(snapshot!.wireText).toContain('@EPISTEMIC'); expect(snapshot!.wireText).toContain('并不知情'); expect(snapshot!.wireText).toContain('[f2,now)'); expect(snapshot!.wireText).toContain(' open ');
-  expect(snapshot!.wireText).not.toMatch(/ACTIVE_ONLY_SUMMARY|活跃更新|resolved|f4\)/); expect(snapshot!.activatedEventIds).toEqual([old.upsertEvents[0].id]); expect(snapshot!.activatedEdgeIds).toEqual(expect.arrayContaining(old.upsertEdges.map(edge => edge.id)));
+  expect(snapshot!.wireText).not.toMatch(/ACTIVE_ONLY_SUMMARY|活跃更新|resolved|\[f\d+,f4\)/); expect(snapshot!.activatedEventIds).toEqual([old.upsertEvents[0].id]); expect(snapshot!.activatedEdgeIds).toEqual(expect.arrayContaining(old.upsertEdges.map(edge => edge.id)));
   expect(snapshot!.activatedEventIds).not.toContain(first.upsertEvents[0].id); expect(snapshot!.wireText).not.toContain('f0:'); await f.finish();
 });
 

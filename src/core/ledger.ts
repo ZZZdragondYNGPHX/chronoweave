@@ -111,7 +111,16 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     for (const [id, patch] of Object.entries(patchMap)) if (map.has(id)) {
       const complete = kind === 'entities' ? 'firstFloor' in patch && 'lastFloor' in patch : kind === 'events' ? 'floorId' in patch && 'swipeId' in patch : 'sourceFloor' in patch && 'sourceSwipeId' in patch;
       if (patch.locked && complete && !snapshotValid(kind, patch as T)) continue;
-      map.set(id, { ...map.get(id)!, ...structuredClone(patch), id });
+      const merged = { ...map.get(id)!, ...structuredClone(patch), id };
+      if (kind === 'events') {
+        const previous = map.get(id)! as EventNode;
+        const event = merged as EventNode;
+        const embeddingTextChanged = previous.atom !== event.atom
+          || (previous.causalNotes ?? '') !== (event.causalNotes ?? '')
+          || (previous.storyTime?.trim() ?? '') !== (event.storyTime?.trim() ?? '');
+        if (embeddingTextChanged && !Object.prototype.hasOwnProperty.call(patch, 'embedding')) delete event.embedding;
+      }
+      map.set(id, merged);
     }
   }
   patches(graph.entities, manualOverrides.entityPatches, 'entities');
@@ -153,6 +162,11 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   for (const id of deletedEntities) graph.entities.delete(id);
   for (const id of manualOverrides.deletedEventIds) graph.events.delete(id);
   for (const event of graph.events.values()) {
+    if (typeof event.storyTime === 'string') {
+      const trimmed = event.storyTime.trim();
+      if (trimmed) event.storyTime = trimmed;
+      else delete event.storyTime;
+    }
     event.actorIds = [...new Set(event.actorIds.map(canonical))].filter(id => graph.entities.has(id));
     event.targetIds = [...new Set(event.targetIds.map(canonical))].filter(id => graph.entities.has(id));
   }
