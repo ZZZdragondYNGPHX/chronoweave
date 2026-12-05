@@ -49,10 +49,11 @@ export function parseExportBundle(json: string): GraphExportBundle {
   catch { throw new Error('备份 JSON 格式无效'); }
   if (!object(bundle) || bundle.version !== 1 || !text(bundle.chatId) || !finite(bundle.exportedAt) || !Array.isArray(bundle.deltas)) throw new Error('无效的 MemoGraph v1 备份');
   const array: Validator = Array.isArray;
-  const deltaSchema = { key: text, chatId: text, floorId: floor, swipeId: floor, inputHash: text, proseHash: text, mvuHash: text, extractedAt: finite, status: oneOf('ok', 'pending', 'error', 'stale_mvu', 'stale_edit'), errorMessage: text, upsertEntities: array, upsertEvents: array, upsertEdges: array, evidenceSpans: array, invalidateEdgeIds: array, resolveLoopIds: array };
+  const nextTurnHooks: Validator = value => { fields(value, { activeEntityIds: strings, cues: strings }, ['activeEntityIds', 'cues'], 'nextTurnHooks'); return true; };
+  const deltaSchema = { nextTurnHooks, pairedUserProseHash: text, key: text, chatId: text, floorId: floor, swipeId: floor, inputHash: text, proseHash: text, mvuHash: text, extractedAt: finite, status: oneOf('ok', 'pending', 'error', 'stale_mvu', 'stale_edit'), errorMessage: text, upsertEntities: array, upsertEvents: array, upsertEdges: array, evidenceSpans: array, invalidateEdgeIds: array, resolveLoopIds: array };
   const seenKeys = new Set<string>();
   for (const value of bundle.deltas) {
-    fields(value, deltaSchema, Object.keys(deltaSchema).filter(key => key !== 'errorMessage'), 'Delta');
+    fields(value, deltaSchema, Object.keys(deltaSchema).filter(key => !['errorMessage', 'nextTurnHooks', 'pairedUserProseHash'].includes(key)), 'Delta');
     const delta = value as FloorDelta;
     if (delta.chatId !== bundle.chatId || delta.key !== `${bundle.chatId}::${delta.floorId}::${delta.swipeId}`) throw new Error('备份含无效楼层 Delta 标识');
     if (seenKeys.has(delta.key)) throw new Error(`备份含重复楼层 Delta: ${delta.floorId}/${delta.swipeId}`);
@@ -117,11 +118,18 @@ export class GraphStorage {
     const tx = (await this.open()).transaction(store, 'readonly');
     return requestResult(tx.objectStore(store).index('chatId').getAll(chatId)) as Promise<T[]>;
   }
-  private async put(store: string, value: unknown): Promise<void> {
-    const tx = (await this.open()).transaction(store, 'readwrite');
+  private async put(store: string, value: unknown, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    const db = await this.open();
+    signal?.throwIfAborted();
+    const tx = db.transaction(store, 'readwrite');
     const done = transactionDone(tx);
-    tx.objectStore(store).put(value);
-    await done;
+    const abort = () => { try { tx.abort(); } catch { /* The transaction may already have committed. */ } };
+    signal?.addEventListener('abort', abort);
+    try {
+      tx.objectStore(store).put(value);
+      await done;
+    } finally { signal?.removeEventListener('abort', abort); }
   }
   getDeltas(chatId: string): Promise<FloorDelta[]> { return this.readAll('deltas', chatId); }
   saveDelta(delta: FloorDelta): Promise<void> { return this.put('deltas', delta); }
@@ -131,7 +139,7 @@ export class GraphStorage {
     return row?.value ?? createEmptyManualOverrides();
   }
   saveOverrides(chatId: string, value: ManualGraphOverrides): Promise<void> { return this.put('overrides', { chatId, value }); }
-  saveRecall(snapshot: RecallSnapshot): Promise<void> { return this.put('recalls', snapshot); }
+  saveRecall(snapshot: RecallSnapshot, signal?: AbortSignal): Promise<void> { return this.put('recalls', snapshot, signal); }
   async getLatestRecall(chatId: string): Promise<RecallSnapshot | null> {
     return (await this.readAll<RecallSnapshot>('recalls', chatId)).sort((a, b) => b.timestamp - a.timestamp)[0] ?? null;
   }

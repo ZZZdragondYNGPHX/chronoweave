@@ -33,7 +33,7 @@ export function captureLockedSnapshot<T extends LockNode>(kind: LockKind, node: 
   return structuredClone({ ...node, locked: true, lockPath: paths.filter(path => floors.has(path.floorId)) });
 }
 
-export interface ProjectionOptions { currentProseHashes?: ReadonlyMap<number, string>; entityOnlyFloors?: ReadonlySet<number> }
+export interface ProjectionOptions { currentProseHashes?: ReadonlyMap<number, string>; currentPairedUserProseHashes?: ReadonlyMap<number, string>; entityOnlyFloors?: ReadonlySet<number> }
 
 export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['activeFloorSwipes'], deltas: FloorDelta[], manualOverrides: ManualGraphOverrides = createEmptyManualOverrides(), options: ProjectionOptions = {}): ProjectedGraph {
   const graph: ProjectedGraph = { chatId, activeFloorSwipes: [...activeFloorSwipes].sort((a, b) => a.floorId - b.floorId), entities: new Map(), events: new Map(), edges: new Map(), spans: new Map(), floorDeltaStatus: new Map(), manualOverrides: structuredClone(manualOverrides) };
@@ -59,6 +59,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     graph.floorDeltaStatus.set(path.floorId, delta?.status ?? 'unextracted');
     if (!delta) continue;
     if (options.currentProseHashes?.has(path.floorId) && delta.proseHash !== options.currentProseHashes.get(path.floorId)) { graph.floorDeltaStatus.set(path.floorId, 'stale_edit'); blockedFloors.add(path.floorId); continue; }
+    if (delta.pairedUserProseHash !== undefined && options.currentPairedUserProseHashes?.has(path.floorId) && delta.pairedUserProseHash !== options.currentPairedUserProseHashes.get(path.floorId)) { graph.floorDeltaStatus.set(path.floorId, 'stale_edit'); blockedFloors.add(path.floorId); continue; }
     upsert(graph.entities, delta.upsertEntities);
     if (options.entityOnlyFloors?.has(path.floorId)) continue;
     upsert(graph.events, delta.upsertEvents);

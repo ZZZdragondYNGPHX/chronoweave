@@ -17,6 +17,8 @@ export interface RecallSeedScore {
   vectorScore: number;
   fusedSeedScore: number;
   pprScore: number;
+  anchorScore?: number;
+  rerankScore?: number;
 }
 
 export interface RecallPathEdge {
@@ -43,6 +45,13 @@ export interface RecallSnapshot {
   chatId: string;
   queryText: string;
   usedEmbedding: boolean;
+  effectiveQueryText?: string;
+  rewrittenQueries?: string[];
+  plannerEntityIds?: string[];
+  activeAnchorEntityIds?: string[];
+  usedQueryRewrite?: boolean;
+  usedRerank?: boolean;
+  skipReason?: 'no_truncated_floors' | 'bridge_only' | null;
   truncationPlan: TruncationPlan;
   seedScores: RecallSeedScore[];
   activatedEntityIds: string[];
@@ -61,6 +70,15 @@ export interface RecallRequest {
   recentTexts: string[];
   truncationPlan: TruncationPlan;
   queryEmbedding?: number[];
+  queries?: string[];
+  queryEmbeddings?: number[][];
+  activeEntityAnchors?: Array<{ entityId: string; weight: number }>;
+  plannerEntityIds?: string[];
+  plannerLoopIds?: string[];
+  rerankScores?: ReadonlyMap<string, number>;
+  rerankThreshold?: number;
+  rewrittenQueries?: string[];
+  usedQueryRewrite?: boolean;
   budget: {
     totalTokens: number;
     bridgeRatio: number;

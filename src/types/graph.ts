@@ -95,6 +95,7 @@ export interface FloorDelta {
   swipeId: number;
   inputHash: string;
   proseHash: string;
+  pairedUserProseHash?: string;
   mvuHash: string;
   extractedAt: number;
   status: Exclude<FloorDeltaStatus, 'unextracted'>;
@@ -109,6 +110,7 @@ export interface FloorDelta {
     resolvedAtFloor: number;
   }>;
   evidenceSpans: EvidenceSpan[];
+  nextTurnHooks?: { activeEntityIds: string[]; cues: string[] };
 }
 
 export interface LockedSnapshots {

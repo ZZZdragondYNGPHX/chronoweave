@@ -6,6 +6,7 @@ import {
   Copy,
   FileCode2,
   GitBranch,
+  Info,
   Loader2,
   Radar,
   Sparkles,
@@ -90,9 +91,39 @@ export function RecallXRayView({
   const quotePct = usage ? (usage.quoteUsed / totalBudget) * 100 : 0;
   const remainingTokens = usage ? Math.max(0, usage.totalBudget - usage.totalUsed) : 0;
 
-  const queryText = lastRecall?.queryText ?? '';
+  const isNoTruncated =
+    lastRecall !== null &&
+    (lastRecall.skipReason === 'no_truncated_floors' ||
+      lastRecall.truncationPlan.truncatedFloorIds.length === 0);
+  const isBridgeOnly = !isNoTruncated && lastRecall?.skipReason === 'bridge_only';
+
+  const rawQueryText = lastRecall?.queryText ?? '';
+  const effectiveQueryText = lastRecall?.effectiveQueryText || rawQueryText;
+  const hasEffectiveDiff = Boolean(
+    lastRecall?.effectiveQueryText &&
+      rawQueryText &&
+      lastRecall.effectiveQueryText.trim() !== rawQueryText.trim(),
+  );
   const isLongQuery =
-    queryText.length > 140 || queryText.split('\n').length > 3;
+    effectiveQueryText.length > 140 || effectiveQueryText.split('\n').length > 3;
+
+  const rewrittenQueries = lastRecall?.rewrittenQueries ?? [];
+  const activeAnchorIds = lastRecall?.activeAnchorEntityIds ?? [];
+  const plannerEntityIds = lastRecall?.plannerEntityIds ?? [];
+  const activeAnchorSet = new Set(activeAnchorIds);
+  const plannerEntitySet = new Set(plannerEntityIds);
+  const anchoredEntityIds = Array.from(new Set([...activeAnchorIds, ...plannerEntityIds]));
+
+  const hasAnyEnhancement =
+    activeAnchorIds.length > 0 ||
+    Boolean(lastRecall?.usedQueryRewrite) ||
+    Boolean(lastRecall?.usedEmbedding) ||
+    Boolean(lastRecall?.usedRerank);
+
+  const showAnchorCol = Boolean(
+    lastRecall?.seedScores.some((row) => (row.anchorScore ?? 0) > 0),
+  );
+  const showRerankCol = Boolean(lastRecall?.usedRerank);
 
   const renderWireLines = (wireText: string) => {
     return wireText.split('\n').map((line, i) => {
@@ -184,7 +215,7 @@ export function RecallXRayView({
           {usage && (
             <div class="mg-budget-bar-wrap">
               <div class="mg-row-between" style={{ flexWrap: 'wrap' }}>
-                <div class="mg-row" style={{ gap: '8px' }}>
+                <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
                   <span class="mg-serif" style={{ fontWeight: 700, fontSize: '14px' }}>
                     Token 预算分桶分布
                   </span>
@@ -192,11 +223,26 @@ export function RecallXRayView({
                     {usage.totalUsed} / {usage.totalBudget} tokens (
                     {Math.round((usage.totalUsed / totalBudget) * 100)}%)
                   </span>
-                  <span class={`mg-badge ${lastRecall.usedEmbedding ? 'mg-badge--entity' : ''}`}>
-                    {lastRecall.usedEmbedding
-                      ? 'BM25 + Embedding + PPR 混合'
-                      : 'BM25 + PPR 词法图谱（未启用向量）'}
-                  </span>
+                  {activeAnchorIds.length > 0 && (
+                    <span class="mg-badge mg-badge--entity">
+                      活跃窗锚点 ({activeAnchorIds.length})
+                    </span>
+                  )}
+                  {lastRecall.usedQueryRewrite && (
+                    <span class="mg-badge mg-badge--tom">Query 重写</span>
+                  )}
+                  {lastRecall.usedEmbedding && (
+                    <span class="mg-badge mg-badge--entity">Embedding 向量</span>
+                  )}
+                  {lastRecall.usedRerank && (
+                    <span class="mg-badge mg-badge--event">Rerank 重排</span>
+                  )}
+                  {!hasAnyEnhancement && !isNoTruncated && (
+                    <span class="mg-badge">BM25 + PPR 词法图谱</span>
+                  )}
+                  {isNoTruncated && (
+                    <span class="mg-badge mg-badge--loop">未触发截断 · 跳过注入</span>
+                  )}
                 </div>
                 <span class="mg-hint mg-mono">
                   剩余预算：{remainingTokens} tokens · 已截断楼层{' '}
@@ -290,163 +336,290 @@ export function RecallXRayView({
               </div>
 
               <div class="mg-panel-body">
-                {queryText && (
-                  <div class="mg-alert mg-alert--info mg-xray-query-context">
-                    <div class="mg-xray-query-context-head">
-                      <span class="mg-hint">查询语境</span>
-                      {isLongQuery && (
-                        <div class="mg-xray-query-context-actions">
-                          <span class="mg-hint mg-mono">{queryText.length} 字</span>
-                          <button
-                            type="button"
-                            class="mg-btn mg-btn--xs mg-btn--ghost mg-xray-query-toggle"
-                            aria-expanded={queryExpanded}
-                            onClick={() => setQueryExpanded((prev) => !prev)}
-                          >
-                            {queryExpanded ? (
-                              <>
-                                <ChevronUp size={12} />
-                                收起
-                              </>
-                            ) : (
-                              <>
-                                <ChevronDown size={12} />
-                                展开全文
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                    <div
-                      class={`mg-serif mg-xray-query-text ${
-                        isLongQuery && !queryExpanded ? 'mg-xray-query-text--clamped' : ''
-                      }`}
-                    >
-                      {queryText}
+                {isNoTruncated && (
+                  <div class="mg-alert mg-alert--warning">
+                    <Info
+                      size={15}
+                      style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-warning)' }}
+                    />
+                    <div>
+                      当前共{' '}
+                      <strong class="mg-mono">{lastRecall.truncationPlan.totalFloors}</strong>{' '}
+                      楼全部位于活跃发送窗内，尚未触发截断，无需向正文注入历史记忆（可在预设页调整保留最近楼层数）。
                     </div>
                   </div>
                 )}
 
-                {/* Seed Scores Table */}
-                <div>
-                  <div class="mg-label" style={{ marginBottom: '6px' }}>
-                    <span>激活种子节点评分（Top {Math.min(14, lastRecall.seedScores.length)}）</span>
-                    <span class="mg-hint mg-mono">BM25 / 向量 / 融合 / PPR</span>
-                  </div>
-                  {lastRecall.seedScores.length === 0 ? (
-                    <div class="mg-hint">暂无高于阈值的激活种子节点</div>
-                  ) : (
-                    <div class="mg-xray-table-wrap">
-                      <table class="mg-table">
-                        <thead>
-                          <tr>
-                            <th>节点</th>
-                            <th>类型</th>
-                            <th>BM25</th>
-                            <th>向量</th>
-                            <th>融合</th>
-                            <th>PPR</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {lastRecall.seedScores.slice(0, 14).map((row) => (
-                            <tr key={row.nodeId}>
-                              <td style={{ maxWidth: '170px' }}>
-                                <div style={{ fontWeight: 500 }}>{resolveName(row.nodeId)}</div>
-                                <div class="mg-mono mg-hint" style={{ fontSize: '10.5px' }}>
-                                  {row.nodeId}
-                                </div>
-                              </td>
-                              <td>
-                                <span
-                                  class={`mg-badge ${
-                                    row.nodeType === 'entity'
-                                      ? 'mg-badge--entity'
-                                      : row.nodeType === 'event'
-                                        ? 'mg-badge--event'
-                                        : ''
-                                  }`}
-                                >
-                                  {row.nodeType}
-                                </span>
-                              </td>
-                              <td class="mg-mono">{row.lexicalScore.toFixed(2)}</td>
-                              <td class="mg-mono">
-                                {lastRecall.usedEmbedding ? row.vectorScore.toFixed(2) : '—'}
-                              </td>
-                              <td class="mg-mono" style={{ fontWeight: 600 }}>
-                                {row.fusedSeedScore.toFixed(2)}
-                              </td>
-                              <td class="mg-mono" style={{ color: 'var(--mg-event)', fontWeight: 600 }}>
-                                {row.pprScore.toFixed(3)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                {isBridgeOnly && (
+                  <div class="mg-alert mg-alert--info">
+                    <Info
+                      size={15}
+                      style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-entity)' }}
+                    />
+                    <div>
+                      已截断楼层全部位于连续桥范围内，已无损注入连续桥并自动跳过远期 Query 重写与
+                      Rerank。
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
+
+                {(effectiveQueryText ||
+                  rewrittenQueries.length > 0 ||
+                  anchoredEntityIds.length > 0) && (
+                  <div class="mg-alert mg-alert--info mg-xray-query-context">
+                    {effectiveQueryText && (
+                      <>
+                        <div class="mg-xray-query-context-head">
+                          <span class="mg-hint">
+                            {hasEffectiveDiff ? '有效查询语境' : '查询语境'}
+                          </span>
+                          {isLongQuery && (
+                            <div class="mg-xray-query-context-actions">
+                              <span class="mg-hint mg-mono">{effectiveQueryText.length} 字</span>
+                              <button
+                                type="button"
+                                class="mg-btn mg-btn--xs mg-btn--ghost mg-xray-query-toggle"
+                                aria-expanded={queryExpanded}
+                                onClick={() => setQueryExpanded((prev) => !prev)}
+                              >
+                                {queryExpanded ? (
+                                  <>
+                                    <ChevronUp size={12} />
+                                    收起
+                                  </>
+                                ) : (
+                                  <>
+                                    <ChevronDown size={12} />
+                                    展开全文
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <div
+                          class={`mg-serif mg-xray-query-text ${
+                            isLongQuery && !queryExpanded ? 'mg-xray-query-text--clamped' : ''
+                          }`}
+                        >
+                          {effectiveQueryText}
+                        </div>
+                      </>
+                    )}
+
+                    {hasEffectiveDiff && (
+                      <div class="mg-xray-query-sub">
+                        <span class="mg-hint">原始输入：{rawQueryText}</span>
+                      </div>
+                    )}
+
+                    {rewrittenQueries.length > 0 && (
+                      <div class="mg-xray-query-sub">
+                        <div class="mg-hint" style={{ marginBottom: '4px' }}>
+                          Query 重写子查询（{rewrittenQueries.length}）
+                        </div>
+                        <div class="mg-xray-subqueries">
+                          {rewrittenQueries.map((q, idx) => (
+                            <span key={`${idx}-${q}`} class="mg-xray-subquery-pill">
+                              <span class="mg-mono mg-hint">{idx + 1}.</span>
+                              <span>{q}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {anchoredEntityIds.length > 0 && (
+                      <div class="mg-xray-query-sub">
+                        <div class="mg-hint" style={{ marginBottom: '4px' }}>
+                          锚定实体（{anchoredEntityIds.length}）
+                        </div>
+                        <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                          {anchoredEntityIds.map((id) => {
+                            const fromActive = activeAnchorSet.has(id);
+                            const fromPlanner = plannerEntitySet.has(id);
+                            const sourceHint =
+                              fromActive && fromPlanner
+                                ? '活跃窗 + 图谱规划锚定'
+                                : fromPlanner
+                                  ? '图谱规划锚定'
+                                  : '活跃窗锚定';
+                            return (
+                              <span
+                                key={id}
+                                class={`mg-badge ${
+                                  fromPlanner && !fromActive
+                                    ? 'mg-badge--tom'
+                                    : 'mg-badge--entity'
+                                }`}
+                                title={`${resolveName(id)} (${id}) · ${sourceHint}`}
+                              >
+                                {resolveName(id)}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Seed Scores Table */}
+                {!isNoTruncated && (
+                  <div>
+                    <div class="mg-label" style={{ marginBottom: '6px' }}>
+                      <span>
+                        激活种子节点评分（Top {Math.min(14, lastRecall.seedScores.length)}）
+                      </span>
+                      <span class="mg-hint mg-mono">
+                        BM25 / 向量{showAnchorCol ? ' / 锚点' : ''} / 融合 / PPR
+                        {showRerankCol ? ' / 重排' : ''}
+                      </span>
+                    </div>
+                    {lastRecall.seedScores.length === 0 ? (
+                      <div class="mg-hint">
+                        {isBridgeOnly
+                          ? '已截断楼层均由连续桥直接覆盖，未触发远期多跳种子检索'
+                          : '暂无高于阈值的激活种子节点'}
+                      </div>
+                    ) : (
+                      <div class="mg-xray-table-wrap">
+                        <table class="mg-table">
+                          <thead>
+                            <tr>
+                              <th>节点</th>
+                              <th>类型</th>
+                              <th>BM25</th>
+                              <th>向量</th>
+                              {showAnchorCol && <th>锚点</th>}
+                              <th>融合</th>
+                              <th>PPR</th>
+                              {showRerankCol && <th>重排</th>}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {lastRecall.seedScores.slice(0, 14).map((row) => (
+                              <tr key={row.nodeId}>
+                                <td style={{ maxWidth: '170px' }}>
+                                  <div style={{ fontWeight: 500 }}>{resolveName(row.nodeId)}</div>
+                                  <div class="mg-mono mg-hint" style={{ fontSize: '10.5px' }}>
+                                    {row.nodeId}
+                                  </div>
+                                </td>
+                                <td>
+                                  <span
+                                    class={`mg-badge ${
+                                      row.nodeType === 'entity'
+                                        ? 'mg-badge--entity'
+                                        : row.nodeType === 'event'
+                                          ? 'mg-badge--event'
+                                          : ''
+                                    }`}
+                                  >
+                                    {row.nodeType}
+                                  </span>
+                                </td>
+                                <td class="mg-mono">{row.lexicalScore.toFixed(2)}</td>
+                                <td class="mg-mono">
+                                  {lastRecall.usedEmbedding ? row.vectorScore.toFixed(2) : '—'}
+                                </td>
+                                {showAnchorCol && (
+                                  <td class="mg-mono" style={{ color: 'var(--mg-entity)' }}>
+                                    {row.anchorScore !== undefined && row.anchorScore > 0
+                                      ? row.anchorScore.toFixed(2)
+                                      : '—'}
+                                  </td>
+                                )}
+                                <td class="mg-mono" style={{ fontWeight: 600 }}>
+                                  {row.fusedSeedScore.toFixed(2)}
+                                </td>
+                                <td
+                                  class="mg-mono"
+                                  style={{ color: 'var(--mg-event)', fontWeight: 600 }}
+                                >
+                                  {row.pprScore.toFixed(3)}
+                                </td>
+                                {showRerankCol && (
+                                  <td
+                                    class="mg-mono"
+                                    style={{ color: 'var(--mg-tom)', fontWeight: 600 }}
+                                  >
+                                    {row.rerankScore !== undefined
+                                      ? row.rerankScore.toFixed(3)
+                                      : '—'}
+                                  </td>
+                                )}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Highlighted Diffusion Paths */}
-                <div>
-                  <div class="mg-label" style={{ marginBottom: '6px' }}>
-                    <span>多跳扩散与认识论补齐路径 ({lastRecall.highlightedPaths.length})</span>
-                  </div>
-                  {lastRecall.highlightedPaths.length === 0 ? (
-                    <div class="mg-hint">本次召回未展开多跳扩散边</div>
-                  ) : (
-                    <div class="mg-col" style={{ gap: '6px' }}>
-                      {lastRecall.highlightedPaths.slice(0, 16).map((p) => (
-                        <div
-                          key={p.edgeId}
-                          class="mg-card"
-                          style={{
-                            padding: '7px 10px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            flexWrap: 'wrap',
-                            fontSize: '12px',
-                          }}
-                        >
-                          <strong>{resolveName(p.fromId)}</strong>
-                          <ArrowRight size={12} style={{ color: 'var(--mg-ink-muted)' }} />
-                          <span
-                            class={`mg-badge ${
-                              TOM_GAP_EDGE_KINDS.has(p.kind) ? 'mg-badge--tom' : ''
-                            }`}
-                          >
-                            {EDGE_KIND_LABELS[p.kind]}: {p.label}
-                          </span>
-                          <ArrowRight size={12} style={{ color: 'var(--mg-ink-muted)' }} />
-                          <strong>{resolveName(p.toId)}</strong>
-                          <span class="mg-mono mg-hint" style={{ marginLeft: 'auto' }}>
-                            {p.score.toFixed(3)}
-                          </span>
-                        </div>
-                      ))}
+                {!isNoTruncated && (
+                  <div>
+                    <div class="mg-label" style={{ marginBottom: '6px' }}>
+                      <span>多跳扩散与认识论补齐路径 ({lastRecall.highlightedPaths.length})</span>
                     </div>
-                  )}
-                </div>
+                    {lastRecall.highlightedPaths.length === 0 ? (
+                      <div class="mg-hint">本次召回未展开多跳扩散边</div>
+                    ) : (
+                      <div class="mg-col" style={{ gap: '6px' }}>
+                        {lastRecall.highlightedPaths.slice(0, 16).map((p) => (
+                          <div
+                            key={p.edgeId}
+                            class="mg-card"
+                            style={{
+                              padding: '7px 10px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              flexWrap: 'wrap',
+                              fontSize: '12px',
+                            }}
+                          >
+                            <strong>{resolveName(p.fromId)}</strong>
+                            <ArrowRight size={12} style={{ color: 'var(--mg-ink-muted)' }} />
+                            <span
+                              class={`mg-badge ${
+                                TOM_GAP_EDGE_KINDS.has(p.kind) ? 'mg-badge--tom' : ''
+                              }`}
+                            >
+                              {EDGE_KIND_LABELS[p.kind]}: {p.label}
+                            </span>
+                            <ArrowRight size={12} style={{ color: 'var(--mg-ink-muted)' }} />
+                            <strong>{resolveName(p.toId)}</strong>
+                            <span class="mg-mono mg-hint" style={{ marginLeft: 'auto' }}>
+                              {p.score.toFixed(3)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Human Readable Interpretation */}
-                <div>
-                  <div class="mg-label" style={{ marginBottom: '6px' }}>
-                    <span>人类可读手稿解读</span>
+                {(!isNoTruncated || lastRecall.humanReadableSummary) && (
+                  <div>
+                    <div class="mg-label" style={{ marginBottom: '6px' }}>
+                      <span>人类可读手稿解读</span>
+                    </div>
+                    <div
+                      class="mg-quote-block"
+                      style={{
+                        borderLeftColor: 'var(--mg-entity)',
+                        whiteSpace: 'pre-wrap',
+                        fontSize: '12.5px',
+                      }}
+                    >
+                      {lastRecall.humanReadableSummary || '（暂无可读摘要）'}
+                    </div>
                   </div>
-                  <div
-                    class="mg-quote-block"
-                    style={{
-                      borderLeftColor: 'var(--mg-entity)',
-                      whiteSpace: 'pre-wrap',
-                      fontSize: '12.5px',
-                    }}
-                  >
-                    {lastRecall.humanReadableSummary || '（暂无可读摘要）'}
-                  </div>
-                </div>
+                )}
               </div>
             </div>
 
@@ -460,6 +633,7 @@ export function RecallXRayView({
                 <button
                   type="button"
                   class="mg-btn mg-btn--xs"
+                  disabled={!lastRecall.wireText}
                   onClick={handleCopyWire}
                 >
                   {copied ? <Check size={12} /> : <Copy size={12} />}
@@ -467,11 +641,25 @@ export function RecallXRayView({
                 </button>
               </div>
               <div class="mg-panel-body" style={{ padding: '12px' }}>
-                <pre class="mg-wire-pre">
-                  {lastRecall.wireText
-                    ? renderWireLines(lastRecall.wireText)
-                    : '（当前截断区间内无可注入的记忆编码）'}
-                </pre>
+                {isNoTruncated && !lastRecall.wireText ? (
+                  <div class="mg-alert mg-alert--warning">
+                    <Info
+                      size={15}
+                      style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-warning)' }}
+                    />
+                    <div>
+                      当前共{' '}
+                      <strong class="mg-mono">{lastRecall.truncationPlan.totalFloors}</strong>{' '}
+                      楼全部位于活跃发送窗内，尚未触发截断，无需向正文注入历史记忆（可在预设页调整保留最近楼层数）。
+                    </div>
+                  </div>
+                ) : (
+                  <pre class="mg-wire-pre">
+                    {lastRecall.wireText
+                      ? renderWireLines(lastRecall.wireText)
+                      : '（当前截断区间内无可注入的记忆编码）'}
+                  </pre>
+                )}
               </div>
             </div>
           </div>

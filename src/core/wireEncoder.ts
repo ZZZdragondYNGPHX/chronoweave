@@ -76,9 +76,28 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const filteredQuotes = input.verbatimQuotes.filter(q => allowed.has(q.floorId) && q.text.trim());
   for (const q of filteredQuotes) if (!floorOrder.has(q.floorId)) floorOrder.set(q.floorId, floorOrder.size);
   const quotes = [...filteredQuotes].sort((a, b) => (floorOrder.get(a.floorId)! - floorOrder.get(b.floorId)!) || (b.text.length - a.text.length));
+  const structuralKinds = new Set(['CAUSES', 'ENABLES', 'FULFILLS', 'CONTRADICTS']);
+  const emittedEdges = new Set<string>();
+  const bridgeEvents = input.bridgeEvents.filter(e => allowed.has(e.floorId)).sort((a, b) => a.floorId - b.floorId);
+  const graphCandidates: RecordLine[][] = [];
+  for (const event of bridgeEvents) {
+    for (const edge of edges) {
+      if (!structuralKinds.has(edge.kind) || emittedEdges.has(edge.id) || ![edge.fromId, edge.toId].includes(event.id)) continue;
+      graphCandidates.push(edgeLines(edge));
+      emittedEdges.add(edge.id);
+    }
+  }
+  for (const event of input.recalledEvents.filter(e => allowed.has(e.floorId))) {
+    graphCandidates.push(bundle(event));
+    for (const edge of edges) {
+      if (!structuralKinds.has(edge.kind) || emittedEdges.has(edge.id) || ![edge.fromId, edge.toId].includes(event.id)) continue;
+      graphCandidates.push(edgeLines(edge));
+      emittedEdges.add(edge.id);
+    }
+  }
   const candidates: Record<Channel, RecordLine[][]> = {
-    bridge: input.bridgeEvents.filter(e => allowed.has(e.floorId)).sort((a, b) => a.floorId - b.floorId).map(event => bundle(event)),
-    graph: input.recalledEvents.filter(e => allowed.has(e.floorId)).map(event => bundle(event)).concat(edges.map(edge => edgeLines(edge))),
+    bridge: bridgeEvents.map(event => bundle(event)),
+    graph: graphCandidates.concat(edges.filter(edge => !emittedEdges.has(edge.id)).map(edge => edgeLines(edge))),
     quote: quotes.map((q, index) => [{ key: `quote:${index}`, section: '@VERBATIM', channel: 'quote', text: `f${q.floorId}${q.speaker ? ` ${safe(q.speaker)}` : ''}: ${safe(q.text)}` }]),
   };
   const ratios = { bridge: Math.max(0, input.budget.bridgeRatio), graph: Math.max(0, input.budget.graphRatio), quote: Math.max(0, input.budget.quoteRatio) };

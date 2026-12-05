@@ -49,6 +49,18 @@ export interface EmbeddingApiPreset {
   dimensions?: number | null;
 }
 
+export interface RerankApiPreset {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  timeoutSec: number;
+  excludedParams: string;
+  topN: number;
+  scoreThreshold: number;
+}
+
 export type TagAction = 'drop_block' | 'unwrap_keep' | 'extract_channel';
 
 export interface TagCleanRule {
@@ -94,9 +106,16 @@ export interface MemoGraphSettings {
 
   llmPresets: LlmApiPreset[];
   embeddingPresets: EmbeddingApiPreset[];
+  rerankPresets: RerankApiPreset[];
   activeExtractPresetId: string | null;
   activeEmbeddingPresetId: string | null;
   activeRerankPresetId: string | null;
+
+  retrieval: {
+    queryRewriteEnabled: boolean;
+    queryRewritePresetId: string | null;
+    rerankEnabled: boolean;
+  };
 
   tagRules: TagCleanRule[];
   characterRuleOverrides: Record<string, TagCleanRule[]>;
@@ -276,12 +295,22 @@ export function createDefaultEmbeddingPreset(
   };
 }
 
+export function createDefaultRerankPreset(id = 'preset-default-rerank'): RerankApiPreset {
+  return {
+    id, name: '默认 Rerank 渠道', baseUrl: 'https://api.openai.com/v1',
+    apiKey: '', model: 'BAAI/bge-reranker-v2-m3', timeoutSec: 30,
+    excludedParams: '', topN: 20, scoreThreshold: 0.15,
+  };
+}
+
 export function createDefaultSettings(): MemoGraphSettings {
   return {
     enabled: true,
     theme: 'warm_parchment',
     llmPresets: [],
     embeddingPresets: [],
+    rerankPresets: [],
+    retrieval: { queryRewriteEnabled: false, queryRewritePresetId: null, rerankEnabled: false },
     activeExtractPresetId: null,
     activeEmbeddingPresetId: null,
     activeRerankPresetId: null,

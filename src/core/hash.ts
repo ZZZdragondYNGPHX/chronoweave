@@ -18,4 +18,5 @@ export function hashText(text: string): string {
   return hash.toString(16).padStart(16, '0');
 }
 export const hashJson = (value: unknown): string => hashText(canonicalJson(value));
-export const hashInput = (prose: string, mvu: unknown): string => hashJson([prose, mvu ?? null]);
+export const hashPairedUser = (speaker: string, prose: string): string => hashJson([speaker, prose]);
+export const hashInput = (prose: string, mvu: unknown, pairedUserHash?: string): string => hashJson(pairedUserHash === undefined ? [prose, mvu ?? null] : [prose, mvu ?? null, pairedUserHash]);

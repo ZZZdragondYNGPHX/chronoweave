@@ -127,8 +127,22 @@ export function App({ controller }: AppProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [state.workbenchOpen, selection, controller]);
 
-  const latestExtractableFloor =
-    state.chronicle.length > 0 ? state.chronicle[state.chronicle.length - 1].floorId : null;
+  const latestExtractableFloor = useMemo(() => {
+    for (let i = state.chronicle.length - 1; i >= 0; i -= 1) {
+      const item = state.chronicle[i];
+      if (
+        (item.role !== 'user' || state.settings.trigger.extractUserFloors) &&
+        (item.floorId !== 0 || state.settings.truncation.includeFloor0InGraph)
+      ) {
+        return item.floorId;
+      }
+    }
+    return null;
+  }, [
+    state.chronicle,
+    state.settings.trigger.extractUserFloors,
+    state.settings.truncation.includeFloor0InGraph,
+  ]);
 
   const isExtracting = state.activeJobs.length > 0;
   const hasExtractPreset = Boolean(
@@ -430,6 +444,8 @@ export function App({ controller }: AppProps) {
                   chronicle={state.chronicle}
                   truncationPlan={state.truncationPlan}
                   activeJobs={state.activeJobs}
+                  extractUserFloors={state.settings.trigger.extractUserFloors}
+                  includeFloor0InGraph={state.settings.truncation.includeFloor0InGraph}
                   controller={controller}
                 />
               )}

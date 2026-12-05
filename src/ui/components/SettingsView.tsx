@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   CheckCircle2,
   Copy,
   Cpu,
@@ -11,6 +12,7 @@ import {
   EyeOff,
   Filter,
   FlaskConical,
+  Info,
   Loader2,
   Plus,
   RefreshCw,
@@ -28,6 +30,7 @@ import {
   THINKING_EFFORT_OPTIONS,
   createDefaultEmbeddingPreset,
   createDefaultLlmPreset,
+  createDefaultRerankPreset,
   type ApiProtocol,
   type DevLogEntry,
   type EmbeddingApiPreset,
@@ -36,6 +39,7 @@ import {
   type MemoGraphController,
   type MemoGraphSettings,
   type PresetTestResult,
+  type RerankApiPreset,
   type TagAction,
   type TagCleanRule,
   type ThinkingEffort,
@@ -101,7 +105,8 @@ export function SettingsView({
   const [llmTestResult, setLlmTestResult] = useState<PresetTestResult | null>(null);
   const [llmModelFilter, setLlmModelFilter] = useState('');
 
-  // ================= 2. Embedding Presets State =================
+  // ================= 2. Retrieval & Recall Enhancement State =================
+  const [retrievalTab, setRetrievalTab] = useState<'embedding' | 'rerank' | 'rewrite'>('embedding');
   const [selectedEmbId, setSelectedEmbId] = useState<string | null>(
     settings.activeEmbeddingPresetId ?? settings.embeddingPresets[0]?.id ?? null,
   );
@@ -111,6 +116,17 @@ export function SettingsView({
   const [fetchingEmbModels, setFetchingEmbModels] = useState(false);
   const [testingEmb, setTestingEmb] = useState(false);
   const [embTestResult, setEmbTestResult] = useState<PresetTestResult | null>(null);
+
+  // ================= 2b. Rerank Presets State =================
+  const [selectedRerankId, setSelectedRerankId] = useState<string | null>(
+    settings.activeRerankPresetId ?? settings.rerankPresets[0]?.id ?? null,
+  );
+  const [rerankDraft, setRerankDraft] = useState<RerankApiPreset | null>(null);
+  const [showRerankKey, setShowRerankKey] = useState(false);
+  const [rerankModels, setRerankModels] = useState<string[]>([]);
+  const [fetchingRerankModels, setFetchingRerankModels] = useState(false);
+  const [testingRerank, setTestingRerank] = useState(false);
+  const [rerankTestResult, setRerankTestResult] = useState<PresetTestResult | null>(null);
 
   // ================= 3. Tag Cleaning & Sandbox State =================
   const [ruleScope, setRuleScope] = useState<'global' | 'character'>('global');
@@ -179,6 +195,31 @@ export function SettingsView({
       setEmbModels([]);
     }
   }, [resolvedEmbId, resolvedEmbSnapshot]);
+
+  const resolvedRerankPreset =
+    settings.rerankPresets.find((p) => p.id === selectedRerankId) ??
+    settings.rerankPresets[0] ??
+    null;
+  const resolvedRerankId = resolvedRerankPreset?.id ?? null;
+  const resolvedRerankSnapshot = resolvedRerankPreset
+    ? JSON.stringify(resolvedRerankPreset)
+    : '';
+  const prevRerankIdRef = useRef<string | null>(resolvedRerankId);
+
+  // Keep selected Rerank draft synced only when selection or saved preset content changes
+  useEffect(() => {
+    if (selectedRerankId !== resolvedRerankId) {
+      setSelectedRerankId(resolvedRerankId);
+    }
+    setRerankDraft(
+      resolvedRerankSnapshot ? (JSON.parse(resolvedRerankSnapshot) as RerankApiPreset) : null,
+    );
+    if (prevRerankIdRef.current !== resolvedRerankId) {
+      prevRerankIdRef.current = resolvedRerankId;
+      setRerankTestResult(null);
+      setRerankModels([]);
+    }
+  }, [resolvedRerankId, resolvedRerankSnapshot]);
 
   // Active tag rules based on selected scope
   const hasCharOverride = Boolean(
@@ -307,6 +348,63 @@ export function SettingsView({
     }
   };
 
+  // ================= Rerank Preset Handlers =================
+  const handleAddRerankPreset = async () => {
+    const next = createDefaultRerankPreset(createId('rerank'));
+    next.name = `Rerank 渠道 ${settings.rerankPresets.length + 1}`;
+    await controller.saveRerankPreset(next);
+    if (!settings.activeRerankPresetId) {
+      await controller.updateSettings((prev) => ({
+        ...prev,
+        activeRerankPresetId: next.id,
+      }));
+    }
+    setSelectedRerankId(next.id);
+  };
+
+  const handleSaveRerankDraft = async () => {
+    if (!rerankDraft) return;
+    const normalized: RerankApiPreset = {
+      ...rerankDraft,
+      topN: Math.max(1, Math.round(Number.isFinite(rerankDraft.topN) ? rerankDraft.topN : 20)),
+      scoreThreshold: Math.min(
+        1,
+        Math.max(
+          0,
+          Number.isFinite(rerankDraft.scoreThreshold) ? rerankDraft.scoreThreshold : 0.15,
+        ),
+      ),
+      timeoutSec: Math.max(
+        5,
+        Math.round(Number.isFinite(rerankDraft.timeoutSec) ? rerankDraft.timeoutSec : 30),
+      ),
+    };
+    await controller.saveRerankPreset(normalized);
+  };
+
+  const handleFetchRerankModels = async () => {
+    if (!rerankDraft) return;
+    setFetchingRerankModels(true);
+    try {
+      const models = await controller.fetchModelsForRerankPreset(rerankDraft);
+      setRerankModels(models);
+    } finally {
+      setFetchingRerankModels(false);
+    }
+  };
+
+  const handleTestRerank = async () => {
+    if (!rerankDraft) return;
+    setTestingRerank(true);
+    setRerankTestResult(null);
+    try {
+      const res = await controller.testRerankPreset(rerankDraft);
+      setRerankTestResult(res);
+    } finally {
+      setTestingRerank(false);
+    }
+  };
+
   // ================= Tag Rule Handlers =================
   const handleAddCustomRule = async () => {
     if (addRuleTab === 'tag_name') {
@@ -394,6 +492,36 @@ export function SettingsView({
     return llmModels.filter((m) => m.toLowerCase().includes(q));
   }, [llmModels, llmModelFilter]);
 
+  const activeExtractPreset = useMemo(
+    () => settings.llmPresets.find((p) => p.id === settings.activeExtractPresetId) ?? null,
+    [settings.llmPresets, settings.activeExtractPresetId],
+  );
+  const hasActiveEmbedding = useMemo(
+    () =>
+      Boolean(
+        settings.activeEmbeddingPresetId &&
+          settings.embeddingPresets.some((p) => p.id === settings.activeEmbeddingPresetId),
+      ),
+    [settings.activeEmbeddingPresetId, settings.embeddingPresets],
+  );
+  const hasActiveRerankPreset = useMemo(
+    () =>
+      Boolean(
+        settings.activeRerankPresetId &&
+          settings.rerankPresets.some((p) => p.id === settings.activeRerankPresetId),
+      ),
+    [settings.activeRerankPresetId, settings.rerankPresets],
+  );
+  const effectiveRewritePreset = useMemo(() => {
+    const targetId = settings.retrieval.queryRewritePresetId ?? settings.activeExtractPresetId;
+    if (!targetId) return null;
+    return settings.llmPresets.find((p) => p.id === targetId) ?? null;
+  }, [
+    settings.retrieval.queryRewritePresetId,
+    settings.activeExtractPresetId,
+    settings.llmPresets,
+  ]);
+
   return (
     <div class="mg-atelier">
       {/* Sub-Navigation Sidebar (Sticky horizontal strip on mobile <= 768px) */}
@@ -425,7 +553,7 @@ export function SettingsView({
           onClick={() => setSection('embedding')}
         >
           <Database size={15} />
-          <span>Embedding 预设库</span>
+          <span>检索与召回增强</span>
         </button>
 
         <button
@@ -958,321 +1086,951 @@ export function SettingsView({
         )}
 
         {/* ============================================================
-            SECTION 2: Embedding 预设库
+            SECTION 2: 检索与召回增强（Embedding / Rerank / Query 重写）
            ============================================================ */}
         {section === 'embedding' && (
           <>
-            <div class="mg-row-between" style={{ flexWrap: 'wrap' }}>
-              <div>
-                <h2 class="mg-section-heading">独立 Embedding 向量预设库</h2>
-                <p class="mg-hint" style={{ margin: 0 }}>
-                  为实体、事件与原句片段生成语义向量，与 BM25 + 异构图 PPR 共同驱动远期多跳召回；未配置时自动平滑退化为纯词法 + 图扩散。
-                </p>
-              </div>
+            <div class="mg-subtabs" role="tablist" aria-label="检索与召回增强子模块">
               <button
                 type="button"
-                class="mg-btn mg-btn--accent"
-                onClick={handleAddEmbPreset}
+                role="tab"
+                aria-selected={retrievalTab === 'embedding'}
+                class={`mg-subtab ${retrievalTab === 'embedding' ? 'mg-subtab--active' : ''}`}
+                onClick={() => setRetrievalTab('embedding')}
               >
-                <Plus size={14} />
-                新增 Embedding 预设
+                <Database size={14} />
+                <span>Embedding（向量化）</span>
+                <span
+                  class={`mg-subtab-dot ${hasActiveEmbedding ? 'mg-subtab-dot--on' : ''}`}
+                  title={hasActiveEmbedding ? '已激活向量渠道' : '未激活（可选）'}
+                />
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={retrievalTab === 'rerank'}
+                class={`mg-subtab ${retrievalTab === 'rerank' ? 'mg-subtab--active' : ''}`}
+                onClick={() => setRetrievalTab('rerank')}
+              >
+                <ArrowUpDown size={14} />
+                <span>Rerank（重排）</span>
+                <span
+                  class={`mg-subtab-dot ${
+                    settings.retrieval.rerankEnabled
+                      ? hasActiveRerankPreset
+                        ? 'mg-subtab-dot--on'
+                        : 'mg-subtab-dot--warn'
+                      : ''
+                  }`}
+                  title={
+                    settings.retrieval.rerankEnabled
+                      ? hasActiveRerankPreset
+                        ? '已启用并激活重排渠道'
+                        : '已启用开关但尚未激活重排渠道'
+                      : '未启用（可选）'
+                  }
+                />
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={retrievalTab === 'rewrite'}
+                class={`mg-subtab ${retrievalTab === 'rewrite' ? 'mg-subtab--active' : ''}`}
+                onClick={() => setRetrievalTab('rewrite')}
+              >
+                <Sparkles size={14} />
+                <span>Query 重写（图谱规划）</span>
+                <span
+                  class={`mg-subtab-dot ${
+                    settings.retrieval.queryRewriteEnabled
+                      ? effectiveRewritePreset
+                        ? 'mg-subtab-dot--on'
+                        : 'mg-subtab-dot--warn'
+                      : ''
+                  }`}
+                  title={
+                    settings.retrieval.queryRewriteEnabled
+                      ? effectiveRewritePreset
+                        ? `已启用 · 使用 ${effectiveRewritePreset.name}`
+                        : '已启用开关但缺少可用副模型预设'
+                      : '未启用（可选）'
+                  }
+                />
               </button>
             </div>
 
-            <div class="mg-preset-layout">
-              <div class="mg-col mg-preset-list">
-                {settings.embeddingPresets.length === 0 ? (
-                  <div class="mg-card" style={{ padding: '20px 16px', textAlign: 'center' }}>
-                    <div class="mg-serif" style={{ fontWeight: 700, marginBottom: '6px' }}>
-                      尚未配置向量渠道（可选）
-                    </div>
-                    <p class="mg-hint" style={{ margin: '0 0 12px' }}>
-                      配置后可显著提升远期同义语义召回精度。
+            {retrievalTab === 'embedding' && (
+              <>
+                <div class="mg-row-between" style={{ flexWrap: 'wrap' }}>
+                  <div>
+                    <h2 class="mg-section-heading">Embedding 向量化预设库（可选）</h2>
+                    <p class="mg-hint" style={{ margin: 0 }}>
+                      为实体、事件与原句片段生成语义向量，与 BM25 + 异构图 PPR 共同驱动远期多跳召回；未配置时自动平滑退化为纯词法 + 图扩散。
                     </p>
-                    <button
-                      type="button"
-                      class="mg-btn mg-btn--sm mg-btn--accent"
-                      onClick={handleAddEmbPreset}
-                    >
-                      <Plus size={13} />
-                      新增渠道
-                    </button>
                   </div>
-                ) : (
-                  <>
-                    {settings.embeddingPresets.map((preset) => {
-                      const isActive = settings.activeEmbeddingPresetId === preset.id;
-                      const isSelected = selectedEmbId === preset.id;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          class={`mg-preset-card ${isSelected ? 'mg-preset-card--selected' : ''}`}
-                          onClick={() => setSelectedEmbId(preset.id)}
-                        >
-                          <div class="mg-row-between">
-                            <strong style={{ fontSize: '13.5px' }}>{preset.name}</strong>
-                            {isActive && <span class="mg-badge mg-badge--entity">已激活</span>}
-                          </div>
-                          <div class="mg-mono mg-hint" style={{ fontSize: '11.5px' }}>
-                            {preset.model || '未填写模型'}
-                          </div>
-                        </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      class="mg-preset-add-card"
-                      onClick={handleAddEmbPreset}
-                    >
-                      <Plus size={16} />
-                      <span>新增渠道</span>
-                    </button>
-                  </>
-                )}
-              </div>
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--accent"
+                    onClick={handleAddEmbPreset}
+                  >
+                    <Plus size={14} />
+                    新增 Embedding 预设
+                  </button>
+                </div>
 
-              {embDraft ? (
-                <div class="mg-card mg-preset-editor" style={{ padding: '18px 20px' }}>
-                  <div class="mg-row-between mg-preset-top-actions" style={{ marginBottom: '14px' }}>
+                <div class="mg-preset-layout">
+                  <div class="mg-col mg-preset-list">
+                    {settings.embeddingPresets.length === 0 ? (
+                      <div class="mg-card" style={{ padding: '20px 16px', textAlign: 'center' }}>
+                        <div class="mg-serif" style={{ fontWeight: 700, marginBottom: '6px' }}>
+                          尚未配置向量渠道（可选）
+                        </div>
+                        <p class="mg-hint" style={{ margin: '0 0 12px' }}>
+                          配置后可显著提升远期同义语义召回精度。
+                        </p>
+                        <button
+                          type="button"
+                          class="mg-btn mg-btn--sm mg-btn--accent"
+                          onClick={handleAddEmbPreset}
+                        >
+                          <Plus size={13} />
+                          新增渠道
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        {settings.embeddingPresets.map((preset) => {
+                          const isActive = settings.activeEmbeddingPresetId === preset.id;
+                          const isSelected = selectedEmbId === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              class={`mg-preset-card ${isSelected ? 'mg-preset-card--selected' : ''}`}
+                              onClick={() => setSelectedEmbId(preset.id)}
+                            >
+                              <div class="mg-row-between">
+                                <strong style={{ fontSize: '13.5px' }}>{preset.name}</strong>
+                                {isActive && <span class="mg-badge mg-badge--entity">已激活</span>}
+                              </div>
+                              <div class="mg-mono mg-hint" style={{ fontSize: '11.5px' }}>
+                                {preset.model || '未填写模型'}
+                              </div>
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          class="mg-preset-add-card"
+                          onClick={handleAddEmbPreset}
+                        >
+                          <Plus size={16} />
+                          <span>新增渠道</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {embDraft ? (
+                    <div class="mg-card mg-preset-editor" style={{ padding: '18px 20px' }}>
+                      <div class="mg-row-between mg-preset-top-actions" style={{ marginBottom: '14px' }}>
+                        <button
+                          type="button"
+                          class={`mg-btn mg-btn--xs mg-preset-activate-btn ${
+                            settings.activeEmbeddingPresetId === embDraft.id
+                              ? 'mg-btn--primary'
+                              : ''
+                          }`}
+                          onClick={() =>
+                            controller.updateSettings((prev) => ({
+                              ...prev,
+                              activeEmbeddingPresetId:
+                                prev.activeEmbeddingPresetId === embDraft.id ? null : embDraft.id,
+                            }))
+                          }
+                        >
+                          <Zap size={12} />
+                          {settings.activeEmbeddingPresetId === embDraft.id
+                            ? '已激活（点击停用）'
+                            : '设为当前 Embedding 渠道'}
+                        </button>
+
+                        <button
+                          type="button"
+                          class="mg-btn mg-btn--xs mg-btn--danger"
+                          onClick={() => controller.deleteEmbeddingPreset(embDraft.id)}
+                        >
+                          <Trash2 size={12} />
+                          删除
+                        </button>
+                      </div>
+
+                      <div class="mg-form-grid mg-form-grid--mobile-2col">
+                        <div class="mg-field mg-form-span-2">
+                          <label class="mg-label">渠道名</label>
+                          <input
+                            type="text"
+                            class="mg-input"
+                            value={embDraft.name}
+                            onInput={(e) =>
+                              setEmbDraft({ ...embDraft, name: (e.target as HTMLInputElement).value })
+                            }
+                          />
+                        </div>
+
+                        <div class="mg-field mg-form-span-2">
+                          <label class="mg-label">API 地址（Base URL）</label>
+                          <input
+                            type="text"
+                            class="mg-input mg-mono"
+                            placeholder="https://api.openai.com/v1"
+                            value={embDraft.baseUrl}
+                            onInput={(e) =>
+                              setEmbDraft({
+                                ...embDraft,
+                                baseUrl: (e.target as HTMLInputElement).value,
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div class="mg-field mg-form-span-2">
+                          <label class="mg-label">API 密钥</label>
+                          <div class="mg-row">
+                            <input
+                              type={showEmbKey ? 'text' : 'password'}
+                              class="mg-input mg-mono"
+                              placeholder="sk-..."
+                              value={embDraft.apiKey}
+                              onInput={(e) =>
+                                setEmbDraft({
+                                  ...embDraft,
+                                  apiKey: (e.target as HTMLInputElement).value,
+                                })
+                              }
+                            />
+                            <button
+                              type="button"
+                              class="mg-icon-btn"
+                              onClick={() => setShowEmbKey((v) => !v)}
+                            >
+                              {showEmbKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div class="mg-field mg-form-span-2">
+                          <label class="mg-label">Embedding 模型</label>
+                          <div class="mg-row">
+                            <input
+                              type="text"
+                              class="mg-input mg-mono"
+                              placeholder="text-embedding-3-small / BAAI/bge-m3"
+                              value={embDraft.model}
+                              onInput={(e) =>
+                                setEmbDraft({
+                                  ...embDraft,
+                                  model: (e.target as HTMLInputElement).value,
+                                })
+                              }
+                            />
+                            <button
+                              type="button"
+                              class="mg-btn mg-btn--sm"
+                              disabled={fetchingEmbModels}
+                              onClick={handleFetchEmbModels}
+                            >
+                              <RefreshCw size={13} class={fetchingEmbModels ? 'mg-spin' : ''} />
+                              拉取模型
+                            </button>
+                          </div>
+                          {embModels.length > 0 && (
+                            <select
+                              class="mg-select mg-mono"
+                              style={{ marginTop: '6px' }}
+                              value={embDraft.model}
+                              onChange={(e) =>
+                                setEmbDraft({
+                                  ...embDraft,
+                                  model: (e.target as HTMLSelectElement).value,
+                                })
+                              }
+                            >
+                              <option value="">选择拉取到的模型…</option>
+                              {embModels.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+
+                        <div class="mg-field">
+                          <label class="mg-label">超时（秒）</label>
+                          <input
+                            type="number"
+                            min="5"
+                            max="300"
+                            class="mg-input mg-mono"
+                            value={embDraft.timeoutSec}
+                            onInput={(e) =>
+                              setEmbDraft({
+                                ...embDraft,
+                                timeoutSec: Math.max(
+                                  5,
+                                  Number((e.target as HTMLInputElement).value) || 30,
+                                ),
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div class="mg-field">
+                          <label class="mg-label">
+                            <span>可选维度（Dimensions）</span>
+                            <span class="mg-hint">留空默认</span>
+                          </label>
+                          <input
+                            type="number"
+                            min="64"
+                            step="64"
+                            class="mg-input mg-mono"
+                            placeholder="如 1024 / 1536"
+                            value={embDraft.dimensions ?? ''}
+                            onInput={(e) => {
+                              const raw = (e.target as HTMLInputElement).value.trim();
+                              setEmbDraft({
+                                ...embDraft,
+                                dimensions: raw === '' ? null : Number(raw),
+                              });
+                            }}
+                          />
+                        </div>
+
+                        <div class="mg-field mg-form-span-2">
+                          <label class="mg-label">排除参数（逗号分隔）</label>
+                          <input
+                            type="text"
+                            class="mg-input mg-mono"
+                            placeholder="dimensions, encoding_format"
+                            value={embDraft.excludedParams}
+                            onInput={(e) =>
+                              setEmbDraft({
+                                ...embDraft,
+                                excludedParams: (e.target as HTMLInputElement).value,
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      {embTestResult && (
+                        <div
+                          class={`mg-alert ${embTestResult.ok ? 'mg-alert--success' : 'mg-alert--danger'}`}
+                          style={{ marginTop: '14px' }}
+                        >
+                          {embTestResult.ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+                          <div>
+                            <strong>
+                              {embTestResult.ok ? '向量连通正常' : '连通失败'} ·{' '}
+                              <span class="mg-mono">{embTestResult.latencyMs}ms</span>
+                              {embTestResult.dimensions ? (
+                                <span class="mg-badge mg-badge--entity mg-mono" style={{ marginLeft: '8px' }}>
+                                  返回维度 {embTestResult.dimensions}
+                                </span>
+                              ) : null}
+                            </strong>
+                            <div>{embTestResult.detail}</div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div class="mg-row-between mg-preset-footer-actions" style={{ marginTop: '16px' }}>
+                        <button
+                          type="button"
+                          class="mg-btn"
+                          disabled={testingEmb}
+                          onClick={handleTestEmb}
+                        >
+                          {testingEmb ? <Loader2 size={14} class="mg-spin" /> : <Wifi size={14} />}
+                          测试连通性
+                        </button>
+                        <button
+                          type="button"
+                          class="mg-btn mg-btn--primary"
+                          onClick={handleSaveEmbDraft}
+                        >
+                          <Save size={14} />
+                          保存 Embedding 预设
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div class="mg-card" style={{ padding: '28px', color: 'var(--mg-ink-muted)' }}>
+                      请在左侧新增或选择一个 Embedding 预设进行配置。
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {retrievalTab === 'rerank' && (
+              <>
+                <div class="mg-card" style={{ padding: '16px 18px' }}>
+                  <div class="mg-row-between">
+                    <div>
+                      <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                        <span class="mg-serif" style={{ fontSize: '15px', fontWeight: 700 }}>
+                          启用 Rerank 重排
+                        </span>
+                        {settings.retrieval.rerankEnabled && hasActiveRerankPreset && (
+                          <span class="mg-badge mg-badge--success">生效中</span>
+                        )}
+                      </div>
+                      <div class="mg-hint" style={{ marginTop: '3px' }}>
+                        仅精排远期候选并按阈值滤噪，绝不裁掉截断连续桥、在场实体认知差与因果补齐；无远期截断时自动跳过。
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      class={`mg-btn mg-btn--xs mg-preset-activate-btn ${
-                        settings.activeEmbeddingPresetId === embDraft.id
-                          ? 'mg-btn--primary'
-                          : ''
-                      }`}
+                      role="switch"
+                      aria-checked={settings.retrieval.rerankEnabled}
+                      class={`mg-switch ${settings.retrieval.rerankEnabled ? 'mg-switch--on' : ''}`}
                       onClick={() =>
                         controller.updateSettings((prev) => ({
                           ...prev,
-                          activeEmbeddingPresetId:
-                            prev.activeEmbeddingPresetId === embDraft.id ? null : embDraft.id,
+                          retrieval: {
+                            ...prev.retrieval,
+                            rerankEnabled: !prev.retrieval.rerankEnabled,
+                          },
                         }))
                       }
                     >
-                      <Zap size={12} />
-                      {settings.activeEmbeddingPresetId === embDraft.id
-                        ? '已激活（点击停用）'
-                        : '设为当前 Embedding 渠道'}
-                    </button>
-
-                    <button
-                      type="button"
-                      class="mg-btn mg-btn--xs mg-btn--danger"
-                      onClick={() => controller.deleteEmbeddingPreset(embDraft.id)}
-                    >
-                      <Trash2 size={12} />
-                      删除
+                      <span class="mg-switch-thumb" />
                     </button>
                   </div>
 
-                  <div class="mg-form-grid mg-form-grid--mobile-2col">
-                    <div class="mg-field mg-form-span-2">
-                      <label class="mg-label">渠道名</label>
-                      <input
-                        type="text"
-                        class="mg-input"
-                        value={embDraft.name}
-                        onInput={(e) =>
-                          setEmbDraft({ ...embDraft, name: (e.target as HTMLInputElement).value })
-                        }
-                      />
+                  {settings.retrieval.rerankEnabled && !hasActiveRerankPreset && (
+                    <div class="mg-alert mg-alert--warning" style={{ marginTop: '12px' }}>
+                      <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                      <span>
+                        已开启 Rerank 开关，但当前尚未激活任何 Rerank 预设；请在下方新增并激活一个重排渠道，否则召回将自动沿用本地排序。
+                      </span>
                     </div>
+                  )}
+                </div>
 
-                    <div class="mg-field mg-form-span-2">
-                      <label class="mg-label">API 地址（Base URL）</label>
-                      <input
-                        type="text"
-                        class="mg-input mg-mono"
-                        placeholder="https://api.openai.com/v1"
-                        value={embDraft.baseUrl}
-                        onInput={(e) =>
-                          setEmbDraft({
-                            ...embDraft,
-                            baseUrl: (e.target as HTMLInputElement).value,
-                          })
-                        }
-                      />
-                    </div>
+                <div class="mg-row-between" style={{ flexWrap: 'wrap' }}>
+                  <div>
+                    <h2 class="mg-section-heading">Rerank 重排预设库（可选）</h2>
+                    <p class="mg-hint" style={{ margin: 0 }}>
+                      兼容 OpenAI / Cohere / SiliconFlow / Jina 等标准 <code class="mg-mono">/rerank</code> 接口，对远期候选事件与原句进行语义精排。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--accent"
+                    onClick={handleAddRerankPreset}
+                  >
+                    <Plus size={14} />
+                    新增 Rerank 预设
+                  </button>
+                </div>
 
-                    <div class="mg-field mg-form-span-2">
-                      <label class="mg-label">API 密钥</label>
-                      <div class="mg-row">
-                        <input
-                          type={showEmbKey ? 'text' : 'password'}
-                          class="mg-input mg-mono"
-                          placeholder="sk-..."
-                          value={embDraft.apiKey}
-                          onInput={(e) =>
-                            setEmbDraft({
-                              ...embDraft,
-                              apiKey: (e.target as HTMLInputElement).value,
-                            })
-                          }
-                        />
+                <div class="mg-preset-layout">
+                  <div class="mg-col mg-preset-list">
+                    {settings.rerankPresets.length === 0 ? (
+                      <div class="mg-card" style={{ padding: '20px 16px', textAlign: 'center' }}>
+                        <div class="mg-serif" style={{ fontWeight: 700, marginBottom: '6px' }}>
+                          尚未配置 Rerank 渠道（可选）
+                        </div>
+                        <p class="mg-hint" style={{ margin: '0 0 12px' }}>
+                          配置后可对远期候选记忆进行交叉编码器精排与阈值滤噪。
+                        </p>
                         <button
                           type="button"
-                          class="mg-icon-btn"
-                          onClick={() => setShowEmbKey((v) => !v)}
+                          class="mg-btn mg-btn--sm mg-btn--accent"
+                          onClick={handleAddRerankPreset}
                         >
-                          {showEmbKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                          <Plus size={13} />
+                          新增渠道
                         </button>
                       </div>
-                    </div>
-
-                    <div class="mg-field mg-form-span-2">
-                      <label class="mg-label">Embedding 模型</label>
-                      <div class="mg-row">
-                        <input
-                          type="text"
-                          class="mg-input mg-mono"
-                          placeholder="text-embedding-3-small / BAAI/bge-m3"
-                          value={embDraft.model}
-                          onInput={(e) =>
-                            setEmbDraft({
-                              ...embDraft,
-                              model: (e.target as HTMLInputElement).value,
-                            })
-                          }
-                        />
+                    ) : (
+                      <>
+                        {settings.rerankPresets.map((preset) => {
+                          const isActive = settings.activeRerankPresetId === preset.id;
+                          const isSelected = selectedRerankId === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              class={`mg-preset-card ${isSelected ? 'mg-preset-card--selected' : ''}`}
+                              onClick={() => setSelectedRerankId(preset.id)}
+                            >
+                              <div class="mg-row-between">
+                                <strong style={{ fontSize: '13.5px' }}>{preset.name}</strong>
+                                {isActive && <span class="mg-badge mg-badge--entity">已激活</span>}
+                              </div>
+                              <div class="mg-mono mg-hint" style={{ fontSize: '11.5px' }}>
+                                {preset.model || '未填写模型'}
+                              </div>
+                            </button>
+                          );
+                        })}
                         <button
                           type="button"
-                          class="mg-btn mg-btn--sm"
-                          disabled={fetchingEmbModels}
-                          onClick={handleFetchEmbModels}
+                          class="mg-preset-add-card"
+                          onClick={handleAddRerankPreset}
                         >
-                          <RefreshCw size={13} class={fetchingEmbModels ? 'mg-spin' : ''} />
-                          拉取模型
+                          <Plus size={16} />
+                          <span>新增渠道</span>
                         </button>
-                      </div>
-                      {embModels.length > 0 && (
-                        <select
-                          class="mg-select mg-mono"
-                          style={{ marginTop: '6px' }}
-                          value={embDraft.model}
-                          onChange={(e) =>
-                            setEmbDraft({
-                              ...embDraft,
-                              model: (e.target as HTMLSelectElement).value,
-                            })
+                      </>
+                    )}
+                  </div>
+
+                  {rerankDraft ? (
+                    <div class="mg-card mg-preset-editor" style={{ padding: '18px 20px' }}>
+                      <div class="mg-row-between mg-preset-top-actions" style={{ marginBottom: '14px' }}>
+                        <button
+                          type="button"
+                          class={`mg-btn mg-btn--xs mg-preset-activate-btn ${
+                            settings.activeRerankPresetId === rerankDraft.id
+                              ? 'mg-btn--primary'
+                              : ''
+                          }`}
+                          onClick={() =>
+                            controller.updateSettings((prev) => ({
+                              ...prev,
+                              activeRerankPresetId:
+                                prev.activeRerankPresetId === rerankDraft.id
+                                  ? null
+                                  : rerankDraft.id,
+                            }))
                           }
                         >
-                          <option value="">选择拉取到的模型…</option>
-                          {embModels.map((m) => (
-                            <option key={m} value={m}>
-                              {m}
-                            </option>
-                          ))}
-                        </select>
+                          <Zap size={12} />
+                          {settings.activeRerankPresetId === rerankDraft.id
+                            ? '已激活（点击停用）'
+                            : '设为当前 Rerank 渠道'}
+                        </button>
+
+                        <button
+                          type="button"
+                          class="mg-btn mg-btn--xs mg-btn--danger"
+                          onClick={() => controller.deleteRerankPreset(rerankDraft.id)}
+                        >
+                          <Trash2 size={12} />
+                          删除
+                        </button>
+                      </div>
+
+                      <div class="mg-form-grid mg-form-grid--mobile-2col">
+                        <div class="mg-field mg-form-span-2">
+                          <label class="mg-label">渠道名</label>
+                          <input
+                            type="text"
+                            class="mg-input"
+                            value={rerankDraft.name}
+                            onInput={(e) =>
+                              setRerankDraft({
+                                ...rerankDraft,
+                                name: (e.target as HTMLInputElement).value,
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div class="mg-field mg-form-span-2">
+                          <label class="mg-label">API 地址（Base URL）</label>
+                          <input
+                            type="text"
+                            class="mg-input mg-mono"
+                            placeholder="https://api.siliconflow.cn/v1"
+                            value={rerankDraft.baseUrl}
+                            onInput={(e) =>
+                              setRerankDraft({
+                                ...rerankDraft,
+                                baseUrl: (e.target as HTMLInputElement).value,
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div class="mg-field mg-form-span-2">
+                          <label class="mg-label">API 密钥</label>
+                          <div class="mg-row">
+                            <input
+                              type={showRerankKey ? 'text' : 'password'}
+                              class="mg-input mg-mono"
+                              placeholder="sk-..."
+                              value={rerankDraft.apiKey}
+                              onInput={(e) =>
+                                setRerankDraft({
+                                  ...rerankDraft,
+                                  apiKey: (e.target as HTMLInputElement).value,
+                                })
+                              }
+                            />
+                            <button
+                              type="button"
+                              class="mg-icon-btn"
+                              title={showRerankKey ? '隐藏密钥' : '显示密钥'}
+                              onClick={() => setShowRerankKey((v) => !v)}
+                            >
+                              {showRerankKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div class="mg-field mg-form-span-2">
+                          <label class="mg-label">Rerank 模型</label>
+                          <div class="mg-row">
+                            <input
+                              type="text"
+                              class="mg-input mg-mono"
+                              placeholder="BAAI/bge-reranker-v2-m3"
+                              value={rerankDraft.model}
+                              onInput={(e) =>
+                                setRerankDraft({
+                                  ...rerankDraft,
+                                  model: (e.target as HTMLInputElement).value,
+                                })
+                              }
+                            />
+                            <button
+                              type="button"
+                              class="mg-btn mg-btn--sm"
+                              disabled={fetchingRerankModels}
+                              onClick={handleFetchRerankModels}
+                            >
+                              <RefreshCw size={13} class={fetchingRerankModels ? 'mg-spin' : ''} />
+                              拉取模型
+                            </button>
+                          </div>
+                          {rerankModels.length > 0 && (
+                            <select
+                              class="mg-select mg-mono"
+                              style={{ marginTop: '6px' }}
+                              value={rerankDraft.model}
+                              onChange={(e) =>
+                                setRerankDraft({
+                                  ...rerankDraft,
+                                  model: (e.target as HTMLSelectElement).value,
+                                })
+                              }
+                            >
+                              <option value="">选择拉取到的模型…</option>
+                              {rerankModels.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+
+                        <div class="mg-field">
+                          <label class="mg-label">
+                            <span>最大返回数（Top N）</span>
+                            <span class="mg-hint">整数 ≥ 1</span>
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="200"
+                            step="1"
+                            class="mg-input mg-mono"
+                            value={rerankDraft.topN}
+                            onInput={(e) => {
+                              const raw = Number((e.target as HTMLInputElement).value);
+                              setRerankDraft({
+                                ...rerankDraft,
+                                topN: Number.isFinite(raw) ? Math.max(1, Math.round(raw)) : 20,
+                              });
+                            }}
+                          />
+                        </div>
+
+                        <div class="mg-field">
+                          <label class="mg-label">超时（秒）</label>
+                          <input
+                            type="number"
+                            min="5"
+                            max="300"
+                            class="mg-input mg-mono"
+                            value={rerankDraft.timeoutSec}
+                            onInput={(e) =>
+                              setRerankDraft({
+                                ...rerankDraft,
+                                timeoutSec: Math.max(
+                                  5,
+                                  Number((e.target as HTMLInputElement).value) || 30,
+                                ),
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div class="mg-field mg-form-span-2">
+                          <label class="mg-label">
+                            <span>相关性阈值（Score Threshold）</span>
+                            <span class="mg-mono" style={{ fontWeight: 700 }}>
+                              {rerankDraft.scoreThreshold.toFixed(2)}
+                            </span>
+                          </label>
+                          <div class="mg-row">
+                            <input
+                              type="range"
+                              class="mg-range"
+                              min={0}
+                              max={1}
+                              step={0.01}
+                              value={rerankDraft.scoreThreshold}
+                              onInput={(e) => {
+                                const raw = Number((e.target as HTMLInputElement).value);
+                                setRerankDraft({
+                                  ...rerankDraft,
+                                  scoreThreshold: Number.isFinite(raw)
+                                    ? Math.min(1, Math.max(0, raw))
+                                    : 0.15,
+                                });
+                              }}
+                            />
+                            <input
+                              type="number"
+                              class="mg-input mg-mono"
+                              style={{ width: '88px' }}
+                              min={0}
+                              max={1}
+                              step={0.01}
+                              value={rerankDraft.scoreThreshold}
+                              onInput={(e) => {
+                                const str = (e.target as HTMLInputElement).value.trim();
+                                if (str === '') return;
+                                const raw = Number(str);
+                                if (!Number.isFinite(raw)) return;
+                                setRerankDraft({
+                                  ...rerankDraft,
+                                  scoreThreshold: Math.min(1, Math.max(0, raw)),
+                                });
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        <div class="mg-field mg-form-span-2">
+                          <label class="mg-label">排除参数（逗号分隔）</label>
+                          <input
+                            type="text"
+                            class="mg-input mg-mono"
+                            placeholder="return_documents, top_n"
+                            value={rerankDraft.excludedParams}
+                            onInput={(e) =>
+                              setRerankDraft({
+                                ...rerankDraft,
+                                excludedParams: (e.target as HTMLInputElement).value,
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      {rerankTestResult && (
+                        <div
+                          class={`mg-alert ${rerankTestResult.ok ? 'mg-alert--success' : 'mg-alert--danger'}`}
+                          style={{ marginTop: '14px' }}
+                        >
+                          {rerankTestResult.ok ? (
+                            <CheckCircle2 size={15} />
+                          ) : (
+                            <AlertTriangle size={15} />
+                          )}
+                          <div>
+                            <strong>
+                              {rerankTestResult.ok ? 'Rerank 连通正常' : '连通失败'} ·{' '}
+                              <span class="mg-mono">{rerankTestResult.latencyMs}ms</span>
+                            </strong>
+                            <div>{rerankTestResult.detail}</div>
+                          </div>
+                        </div>
                       )}
+
+                      <div class="mg-row-between mg-preset-footer-actions" style={{ marginTop: '16px' }}>
+                        <button
+                          type="button"
+                          class="mg-btn"
+                          disabled={testingRerank}
+                          onClick={handleTestRerank}
+                        >
+                          {testingRerank ? (
+                            <Loader2 size={14} class="mg-spin" />
+                          ) : (
+                            <Wifi size={14} />
+                          )}
+                          测试连通性
+                        </button>
+                        <button
+                          type="button"
+                          class="mg-btn mg-btn--primary"
+                          onClick={handleSaveRerankDraft}
+                        >
+                          <Save size={14} />
+                          保存此 Rerank 预设
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div class="mg-card" style={{ padding: '28px', color: 'var(--mg-ink-muted)' }}>
+                      请在左侧新增或选择一个 Rerank 预设进行配置。
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {retrievalTab === 'rewrite' && (
+              <>
+                <div>
+                  <h2 class="mg-section-heading">Query 重写（图谱规划 · 可选）</h2>
+                  <p class="mg-hint" style={{ margin: 0 }}>
+                    利用轻量副模型在远期召回前规划多路查询词与目标实体，显著提升指代消解与隐性伏笔命中率。
+                  </p>
+                </div>
+
+                <div class="mg-card" style={{ padding: '18px 20px' }}>
+                  <div class="mg-col" style={{ gap: '14px' }}>
+                    <div class="mg-row-between">
+                      <div>
+                        <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                          <span class="mg-serif" style={{ fontSize: '15px', fontWeight: 700 }}>
+                            启用图谱感知 Query 重写
+                          </span>
+                          {settings.retrieval.queryRewriteEnabled && effectiveRewritePreset && (
+                            <span class="mg-badge mg-badge--success">生效中</span>
+                          )}
+                        </div>
+                        <div class="mg-hint" style={{ marginTop: '3px' }}>
+                          仅当存在远期截断楼层时触发；若重写模型超时或失败，自动平滑降级为本地语境检索。
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.retrieval.queryRewriteEnabled}
+                        class={`mg-switch ${
+                          settings.retrieval.queryRewriteEnabled ? 'mg-switch--on' : ''
+                        }`}
+                        onClick={() =>
+                          controller.updateSettings((prev) => ({
+                            ...prev,
+                            retrieval: {
+                              ...prev.retrieval,
+                              queryRewriteEnabled: !prev.retrieval.queryRewriteEnabled,
+                            },
+                          }))
+                        }
+                      >
+                        <span class="mg-switch-thumb" />
+                      </button>
                     </div>
 
-                    <div class="mg-field">
-                      <label class="mg-label">超时（秒）</label>
-                      <input
-                        type="number"
-                        min="5"
-                        max="300"
-                        class="mg-input mg-mono"
-                        value={embDraft.timeoutSec}
-                        onInput={(e) =>
-                          setEmbDraft({
-                            ...embDraft,
-                            timeoutSec: Math.max(
-                              5,
-                              Number((e.target as HTMLInputElement).value) || 30,
-                            ),
-                          })
-                        }
-                      />
-                    </div>
+                    <hr class="mg-divider" />
 
                     <div class="mg-field">
                       <label class="mg-label">
-                        <span>可选维度（Dimensions）</span>
-                        <span class="mg-hint">留空默认</span>
+                        <span>Query 重写所用副模型预设</span>
+                        <span class="mg-hint">推荐使用低延迟快速模型</span>
                       </label>
-                      <input
-                        type="number"
-                        min="64"
-                        step="64"
-                        class="mg-input mg-mono"
-                        placeholder="如 1024 / 1536"
-                        value={embDraft.dimensions ?? ''}
-                        onInput={(e) => {
-                          const raw = (e.target as HTMLInputElement).value.trim();
-                          setEmbDraft({
-                            ...embDraft,
-                            dimensions: raw === '' ? null : Number(raw),
-                          });
+                      <select
+                        class="mg-select"
+                        value={settings.retrieval.queryRewritePresetId ?? ''}
+                        onChange={(e) => {
+                          const val = (e.target as HTMLSelectElement).value;
+                          controller.updateSettings((prev) => ({
+                            ...prev,
+                            retrieval: {
+                              ...prev.retrieval,
+                              queryRewritePresetId: val ? val : null,
+                            },
+                          }));
                         }}
-                      />
+                      >
+                        <option value="">
+                          跟随当前抽取副模型预设（默认
+                          {activeExtractPreset ? ` · ${activeExtractPreset.name}` : ''}）
+                        </option>
+                        {settings.llmPresets.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                            {p.model ? ` (${p.model})` : ''}
+                          </option>
+                        ))}
+                      </select>
                     </div>
 
-                    <div class="mg-field mg-form-span-2">
-                      <label class="mg-label">排除参数（逗号分隔）</label>
-                      <input
-                        type="text"
-                        class="mg-input mg-mono"
-                        placeholder="dimensions, encoding_format"
-                        value={embDraft.excludedParams}
-                        onInput={(e) =>
-                          setEmbDraft({
-                            ...embDraft,
-                            excludedParams: (e.target as HTMLInputElement).value,
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-
-                  {embTestResult && (
-                    <div
-                      class={`mg-alert ${embTestResult.ok ? 'mg-alert--success' : 'mg-alert--danger'}`}
-                      style={{ marginTop: '14px' }}
-                    >
-                      {embTestResult.ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
-                      <div>
-                        <strong>
-                          {embTestResult.ok ? '向量连通正常' : '连通失败'} ·{' '}
-                          <span class="mg-mono">{embTestResult.latencyMs}ms</span>
-                          {embTestResult.dimensions ? (
-                            <span class="mg-badge mg-badge--entity mg-mono" style={{ marginLeft: '8px' }}>
-                              返回维度 {embTestResult.dimensions}
-                            </span>
-                          ) : null}
-                        </strong>
-                        <div>{embTestResult.detail}</div>
+                    {settings.llmPresets.length === 0 && (
+                      <div class="mg-alert mg-alert--warning">
+                        <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                        <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '10px' }}>
+                          <span>
+                            当前尚未配置任何副 API 模型预设，Query 重写需要复用「副 API 预设库」中的模型渠道。
+                          </span>
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--sm mg-btn--accent"
+                            onClick={() => setSection('llm')}
+                          >
+                            <Cpu size={13} />
+                            前往副 API 预设库
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    )}
 
-                  <div class="mg-row-between mg-preset-footer-actions" style={{ marginTop: '16px' }}>
-                    <button
-                      type="button"
-                      class="mg-btn"
-                      disabled={testingEmb}
-                      onClick={handleTestEmb}
-                    >
-                      {testingEmb ? <Loader2 size={14} class="mg-spin" /> : <Wifi size={14} />}
-                      测试连通性
-                    </button>
-                    <button
-                      type="button"
-                      class="mg-btn mg-btn--primary"
-                      onClick={handleSaveEmbDraft}
-                    >
-                      <Save size={14} />
-                      保存 Embedding 预设
-                    </button>
+                    {settings.llmPresets.length > 0 &&
+                      !settings.retrieval.queryRewritePresetId &&
+                      !activeExtractPreset && (
+                        <div class="mg-alert mg-alert--info">
+                          <Info size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                          <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '10px' }}>
+                            <span>
+                              当前选择跟随抽取副模型，但尚未指定默认抽取预设；请在上方直接选用渠道，或前往副 API 预设库激活抽取模型。
+                            </span>
+                            <button
+                              type="button"
+                              class="mg-btn mg-btn--sm"
+                              onClick={() => setSection('llm')}
+                            >
+                              <Cpu size={13} />
+                              查看副 API 预设库
+                            </button>
+                          </div>
+                        </div>
+                      )}
                   </div>
                 </div>
-              ) : (
-                <div class="mg-card" style={{ padding: '28px', color: 'var(--mg-ink-muted)' }}>
-                  请在左侧新增或选择一个 Embedding 预设进行配置。
+
+                <div class="mg-alert mg-alert--info">
+                  <Info
+                    size={15}
+                    style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-entity)' }}
+                  />
+                  <div>
+                    <div style={{ fontWeight: 600, marginBottom: '2px' }}>
+                      图谱感知重写说明
+                    </div>
+                    <div>
+                      结合最近对话、精简实体名录与未决伏笔输出多路检索词并直接点名实体/伏笔 ID；遇到「继续」等短指令自动改看上轮剧情悬念；无远期截断时自动跳过（0 耗时 0 费用）。
+                    </div>
+                  </div>
                 </div>
-              )}
-            </div>
+              </>
+            )}
           </>
         )}
 

@@ -782,6 +782,13 @@
   color: var(--mg-danger);
 }
 
+#memograph-root .mg-badge--muted {
+  background: transparent;
+  border-color: var(--mg-border);
+  border-style: dashed;
+  color: var(--mg-ink-muted);
+}
+
 #memograph-root .mg-mono {
   font-family: var(--mg-font-mono);
 }
@@ -1675,6 +1682,33 @@
   overflow: hidden;
 }
 
+#memograph-root .mg-xray-query-sub {
+  padding-top: 6px;
+  border-top: 1px dashed var(--mg-divider);
+  font-size: 12px;
+}
+
+#memograph-root .mg-xray-subqueries {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+#memograph-root .mg-xray-subquery-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--mg-radius-xs);
+  background: var(--mg-surface);
+  border: 1px solid var(--mg-border);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--mg-ink-secondary);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 #memograph-root .mg-xray-table-wrap {
   overflow-x: auto;
   overflow-y: hidden;
@@ -1769,6 +1803,71 @@
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+#memograph-root .mg-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--mg-radius-md);
+  background: var(--mg-surface-muted);
+  border: 1px solid var(--mg-border);
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+
+#memograph-root .mg-subtabs::-webkit-scrollbar {
+  display: none;
+}
+
+#memograph-root .mg-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--mg-ink-muted);
+  border: 1px solid transparent;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+#memograph-root .mg-subtab:hover {
+  color: var(--mg-ink);
+  background: var(--mg-surface-hover);
+}
+
+#memograph-root .mg-subtab--active {
+  color: var(--mg-ink);
+  background: var(--mg-surface);
+  border-color: var(--mg-border-strong);
+  box-shadow: var(--mg-shadow-sm);
+  font-weight: 600;
+}
+
+#memograph-root .mg-subtab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mg-border-strong);
+  flex-shrink: 0;
+}
+
+#memograph-root .mg-subtab-dot--on {
+  background: var(--mg-success);
+  box-shadow: 0 0 0 2px var(--mg-success-soft);
+}
+
+#memograph-root .mg-subtab-dot--warn {
+  background: var(--mg-warning);
+  box-shadow: 0 0 0 2px var(--mg-warning-soft);
 }
 
 #memograph-root .mg-preset-layout {
@@ -3295,6 +3394,16 @@
   #memograph-root .mg-atelier-content {
     padding: 12px 12px 24px;
     gap: 14px;
+  }
+
+  #memograph-root .mg-subtabs {
+    width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  #memograph-root .mg-subtab {
+    padding: 7px 11px;
+    min-height: 36px;
   }
 
   #memograph-root .mg-section-heading {

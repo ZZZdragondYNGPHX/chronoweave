@@ -11,6 +11,7 @@ import type {
   EmbeddingApiPreset,
   LlmApiPreset,
   MemoGraphSettings,
+  RerankApiPreset,
   TagCleanRule,
 } from './settings';
 
@@ -133,6 +134,10 @@ export interface MemoGraphController {
   fetchModelsForEmbeddingPreset(preset: EmbeddingApiPreset): Promise<string[]>;
   testLlmPreset(preset: LlmApiPreset): Promise<PresetTestResult>;
   testEmbeddingPreset(preset: EmbeddingApiPreset): Promise<PresetTestResult>;
+  saveRerankPreset(preset: RerankApiPreset): Promise<void>;
+  deleteRerankPreset(presetId: string): Promise<void>;
+  fetchModelsForRerankPreset(preset: RerankApiPreset): Promise<string[]>;
+  testRerankPreset(preset: RerankApiPreset): Promise<PresetTestResult>;
   listStConnectionProfiles(): StProfileOption[];
 
   previewTagCleaning(rawText: string, rulesOverride?: TagCleanRule[]): CleanResult;

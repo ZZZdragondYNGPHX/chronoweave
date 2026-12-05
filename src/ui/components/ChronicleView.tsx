@@ -23,6 +23,8 @@ interface ChronicleViewProps {
   chronicle: FloorChronicleItem[];
   truncationPlan: TruncationPlan | null;
   activeJobs: ExtractionJobInfo[];
+  extractUserFloors: boolean;
+  includeFloor0InGraph: boolean;
   controller: MemoGraphController;
 }
 
@@ -30,6 +32,8 @@ export function ChronicleView({
   chronicle,
   truncationPlan,
   activeJobs,
+  extractUserFloors,
+  includeFloor0InGraph,
   controller,
 }: ChronicleViewProps) {
   const [zoneFilter, setZoneFilter] = useState<FloorZone | 'all'>('all');
@@ -44,6 +48,15 @@ export function ChronicleView({
     }
     return map;
   }, [activeJobs]);
+
+  const isUserAutoMerged = (item: FloorChronicleItem) =>
+    item.role === 'user' && !extractUserFloors && item.status === 'unextracted';
+
+  const isFloor0Excluded = (item: FloorChronicleItem) =>
+    item.floorId === 0 && !includeFloor0InGraph && item.status === 'unextracted';
+
+  const isAutoSkipped = (item: FloorChronicleItem) =>
+    isUserAutoMerged(item) || isFloor0Excluded(item);
 
   const metrics = useMemo(() => {
     let active = 0;
@@ -60,11 +73,18 @@ export function ChronicleView({
 
       if (item.status === 'ok') extracted += 1;
       if (item.status === 'stale_mvu' || item.mvuChangedSinceExtract) staleMvu += 1;
+
+      const eligibleForBatch =
+        (item.floorId !== 0 || includeFloor0InGraph) &&
+        (item.role !== 'user' || extractUserFloors);
+
       if (
-        item.status === 'unextracted' ||
-        item.status === 'stale_mvu' ||
-        item.status === 'stale_edit' ||
-        item.status === 'error'
+        !isAutoSkipped(item) &&
+        eligibleForBatch &&
+        (item.status === 'unextracted' ||
+          item.status === 'stale_mvu' ||
+          item.status === 'stale_edit' ||
+          item.status === 'error')
       ) {
         pendingNeedsWork += 1;
       }
@@ -79,13 +99,14 @@ export function ChronicleView({
       staleMvu,
       pendingNeedsWork,
     };
-  }, [chronicle, truncationPlan]);
+  }, [chronicle, truncationPlan, extractUserFloors, includeFloor0InGraph]);
 
   const filteredFloors = useMemo(() => {
     return chronicle
       .filter((item) => {
         if (zoneFilter !== 'all' && item.zone !== zoneFilter) return false;
         if (onlyNeedsAction) {
+          if (isAutoSkipped(item)) return false;
           return (
             item.status !== 'ok' ||
             item.mvuChangedSinceExtract
@@ -95,7 +116,7 @@ export function ChronicleView({
       })
       .slice()
       .reverse(); // Latest floors on top for convenient operations
-  }, [chronicle, zoneFilter, onlyNeedsAction]);
+  }, [chronicle, zoneFilter, onlyNeedsAction, extractUserFloors, includeFloor0InGraph]);
 
   const handleBatchExtract = async () => {
     setBatchRunning(true);
@@ -154,6 +175,26 @@ export function ChronicleView({
         <span class="mg-badge mg-badge--success">
           <CheckCircle2 size={11} />
           已入图
+        </span>
+      );
+    }
+    if (isUserAutoMerged(item)) {
+      return (
+        <span
+          class="mg-badge mg-badge--muted"
+          title="默认不单抽用户楼层，随下一楼 AI 回复合抽；也可点击右侧手动单抽"
+        >
+          随下轮合抽
+        </span>
+      );
+    }
+    if (isFloor0Excluded(item)) {
+      return (
+        <span
+          class="mg-badge mg-badge--muted"
+          title="已在设置中关闭第 0 楼入图"
+        >
+          未纳入图谱
         </span>
       );
     }
@@ -295,6 +336,8 @@ export function ChronicleView({
         <div class="mg-chronicle-list">
           {filteredFloors.map((item) => {
             const isBusy = activeJobByFloor.has(item.floorId) || item.status === 'pending';
+            const userAutoMerged = isUserAutoMerged(item);
+            const floor0Excluded = isFloor0Excluded(item);
             return (
               <div
                 key={`${item.floorId}-${item.swipeId}`}
@@ -338,9 +381,17 @@ export function ChronicleView({
                 <div class="mg-floor-actions">
                   <button
                     type="button"
-                    class="mg-btn mg-btn--sm"
-                    disabled={isBusy}
-                    title={item.status === 'ok' ? '重新抽取此楼层' : '抽取此楼层进入记忆图谱'}
+                    class={userAutoMerged ? 'mg-btn mg-btn--sm mg-btn--ghost' : 'mg-btn mg-btn--sm'}
+                    disabled={isBusy || floor0Excluded}
+                    title={
+                      floor0Excluded
+                        ? '已在设置中关闭第 0 楼入图'
+                        : userAutoMerged
+                          ? '默认不单抽用户楼层，随下一楼 AI 回复合抽；点击可手动单抽'
+                          : item.status === 'ok'
+                            ? '重新抽取此楼层'
+                            : '抽取此楼层进入记忆图谱'
+                    }
                     onClick={() =>
                       item.status === 'ok'
                         ? controller.reextractFloor(item.floorId)
@@ -348,7 +399,7 @@ export function ChronicleView({
                     }
                   >
                     <RefreshCw size={13} class={isBusy ? 'mg-spin' : ''} />
-                    {item.status === 'ok' ? '重抽' : '抽取'}
+                    {item.status === 'ok' ? '重抽' : userAutoMerged ? '手动单抽' : '抽取'}
                   </button>
                   <button
                     type="button"

@@ -1,4 +1,4 @@
-import type { EmbeddingApiPreset, LlmApiPreset, ThinkingEffort } from '../types/settings';
+import type { EmbeddingApiPreset, LlmApiPreset, RerankApiPreset, ThinkingEffort } from '../types/settings';
 import type { PresetTestResult } from '../types/runtime';
 import { HostBridge } from '../st/hostBridge';
 import { devLogger, redactText, registerSecrets, type DevLogger } from './devLogger';
@@ -58,7 +58,7 @@ export function buildLlmPayload(preset: LlmApiPreset, messages: LlmMessage[]): P
   return excludeParams(payload, preset.excludedParams);
 }
 const endpoint = (baseUrl: string, suffix: string) => `${baseUrl.replace(/\/+$/, '')}/${suffix}`;
-function headers(preset: LlmApiPreset | EmbeddingApiPreset): Record<string, string> {
+function headers(preset: LlmApiPreset | EmbeddingApiPreset | RerankApiPreset): Record<string, string> {
   if ('protocol' in preset && preset.protocol === 'gemini') return { 'Content-Type': 'application/json', 'x-goog-api-key': preset.apiKey };
   if ('protocol' in preset && preset.protocol === 'anthropic') return { 'Content-Type': 'application/json', 'x-api-key': preset.apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' };
   return { 'Content-Type': 'application/json', ...(preset.apiKey ? { Authorization: `Bearer ${preset.apiKey}` } : {}) };
@@ -138,7 +138,7 @@ export async function readSse(response: Response, signal?: AbortSignal): Promise
 
 export interface FetchCompatibilityOptions { bypassHostFetchHooks?: () => boolean }
 
-// Both clients share one clean realm; the last owner releases it on disposal.
+// API clients share one clean realm; the last owner releases it on disposal.
 let cleanFetchRealm: { iframe: HTMLIFrameElement; fetcher: typeof fetch; owners: Set<CompatibleFetch> } | undefined;
 class CompatibleFetch {
   private readonly lifecycle = new AbortController();
@@ -241,9 +241,9 @@ export class LlmClient {
     } catch (error) { return { ok: false, latencyMs: Date.now() - started, detail: redactText(String(error)) }; }
   }
 }
-async function fetchModelIds(preset: LlmApiPreset | EmbeddingApiPreset, transport: CompatibleFetch, logger: DevLogger): Promise<string[]> {
+async function fetchModelIds(preset: LlmApiPreset | EmbeddingApiPreset | RerankApiPreset, transport: CompatibleFetch, logger: DevLogger): Promise<string[]> {
   registerSecrets([preset.apiKey]);
-  const started = Date.now(), scope = 'protocol' in preset ? 'llm' : 'embed';
+  const started = Date.now(), scope = 'protocol' in preset ? 'llm' : 'topN' in preset ? 'recall' : 'embed';
   const metadata = { channel: preset.name, protocol: 'protocol' in preset ? preset.protocol : 'openai', model: preset.model, stream: false, excludedParams: preset.excludedParams };
   let httpStatus: number | undefined, responseLength: number | undefined;
   logger.log('debug', scope, '模型列表请求开始', metadata);
@@ -335,6 +335,50 @@ export class EmbeddingClient {
   async testPreset(preset: EmbeddingApiPreset): Promise<PresetTestResult> {
     const started = Date.now();
     try { const [vector] = await this.embed(preset, ['MemoGraph 测试']); return { ok: true, latencyMs: Date.now() - started, detail: 'Embedding 连通成功', dimensions: vector.length }; }
+    catch (error) { return { ok: false, latencyMs: Date.now() - started, detail: redactText(String(error)) }; }
+  }
+}
+
+export class RerankClient {
+  private readonly transport: CompatibleFetch;
+  constructor(fetcher?: typeof fetch, private readonly logger: DevLogger = devLogger, options: FetchCompatibilityOptions = {}) { this.transport = new CompatibleFetch(fetcher, options); }
+  dispose(): void { this.transport.dispose(); }
+  async rerank(preset: RerankApiPreset, query: string, documents: string[], signal?: AbortSignal): Promise<Array<{ index: number; relevanceScore: number }>> {
+    registerSecrets([preset.apiKey]);
+    this.transport.signal.throwIfAborted(); signal?.throwIfAborted();
+    if (!documents.length) return [];
+    const payload = excludeParams({ model: preset.model, query, documents, top_n: Math.min(documents.length, Math.max(1, Math.floor(preset.topN || documents.length))) }, preset.excludedParams);
+    const started = Date.now();
+    this.logger.log('info', 'recall', 'Rerank 请求开始', { channel: preset.name, model: preset.model, documents: documents.length });
+    try {
+      const rows = await withTimeout(preset.timeoutSec, [signal, this.transport.signal], async requestSignal => {
+        const response = await checkedResponse(await this.transport.fetch(endpoint(preset.baseUrl, 'rerank'), { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal }));
+        const responseText = await response.text();
+        let data: { results?: unknown; data?: unknown };
+        try { data = JSON.parse(responseText) as typeof data; }
+        catch {
+          const preview = redactText(responseText).replace(/\s+/g, ' ').slice(0, 120);
+          throw new Error(`Rerank JSON 解析失败（响应非有效 JSON：${preview}）`);
+        }
+        const results = data.results ?? data.data;
+        if (!Array.isArray(results)) throw new Error('Rerank 返回格式无效');
+        const seen = new Set<number>();
+        return results.map(row => {
+          if (!row || typeof row !== 'object') throw new Error('Rerank 返回格式无效');
+          const index = row.index, relevanceScore = row.relevance_score ?? row.score;
+          if (!Number.isInteger(index) || index < 0 || index >= documents.length || seen.has(index) || typeof relevanceScore !== 'number' || !Number.isFinite(relevanceScore)) throw new Error('Rerank 返回索引或分数无效');
+          seen.add(index);
+          return { index: index as number, relevanceScore: relevanceScore as number };
+        }).sort((a, b) => b.relevanceScore - a.relevanceScore);
+      });
+      this.logger.log('info', 'recall', 'Rerank 请求完成', { durationMs: Date.now() - started, results: rows.length });
+      return rows;
+    } catch (error) { this.logger.log('error', 'recall', 'Rerank 请求或 JSON 解析失败', { error, durationMs: Date.now() - started }); throw error; }
+  }
+  fetchModels(preset: RerankApiPreset): Promise<string[]> { return fetchModelIds(preset, this.transport, this.logger); }
+  async testPreset(preset: RerankApiPreset): Promise<PresetTestResult> {
+    const started = Date.now();
+    try { const rows = await this.rerank(preset, '测试查询', ['MemoGraph 记忆测试', '无关文本']); return { ok: rows.length > 0, latencyMs: Date.now() - started, detail: rows.length ? 'Rerank 连通成功' : 'Rerank 返回空结果' }; }
     catch (error) { return { ok: false, latencyMs: Date.now() - started, detail: redactText(String(error)) }; }
   }
 }
