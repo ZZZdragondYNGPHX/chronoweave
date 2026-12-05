@@ -134,6 +134,13 @@ export interface MemoGraphSettings {
     mirrorToConsole: boolean;
     maxLogEntries: number;
   };
+
+  compatibility: {
+    bypassHostFetchHooks: boolean;
+    stripInvisibleChars: boolean;
+    settleDelayMs: number;
+    fenceWireForGuards: boolean;
+  };
 }
 
 export const MANAGED_TRUNCATION_REGEX_ID = 'memograph-managed-truncate-regex';
@@ -201,6 +208,17 @@ export const DEFAULT_TAG_RULES: TagCleanRule[] = [
     action: 'extract_channel',
     channelName: 'status',
     order: 50,
+  },
+  {
+    id: 'builtin-channel-lk-status',
+    name: '分流 <lk_status> 状态块（卢克之光兼容）',
+    enabled: true,
+    builtIn: true,
+    mode: 'tag_name',
+    tagName: 'lk_status',
+    action: 'extract_channel',
+    channelName: 'status',
+    order: 52,
   },
   {
     id: 'builtin-unwrap-content',
@@ -298,6 +316,12 @@ export function createDefaultSettings(): MemoGraphSettings {
       debugLogging: false,
       mirrorToConsole: true,
       maxLogEntries: 500,
+    },
+    compatibility: {
+      bypassHostFetchHooks: true,
+      stripInvisibleChars: true,
+      settleDelayMs: 350,
+      fenceWireForGuards: false,
     },
   };
 }

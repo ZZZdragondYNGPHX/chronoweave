@@ -1,8 +1,8 @@
 import type { CleanResult, TagCleanRule } from '../types/settings';
 import { DEFAULT_TAG_RULES } from '../types/settings';
 
-export function cleanTags(raw: string, rules: TagCleanRule[] = DEFAULT_TAG_RULES): CleanResult {
-  const result: CleanResult = { raw, cleanedProse: raw, channels: {}, removedSegments: [], appliedRuleIds: [], warnings: [] };
+export function cleanTags(raw: string, rules: TagCleanRule[] = DEFAULT_TAG_RULES, options: { stripInvisibleChars?: boolean } = {}): CleanResult {
+  const result: CleanResult = { raw, cleanedProse: options.stripInvisibleChars === false ? raw : raw.replace(/[\u200B-\u200D\uFEFF\u2800]/g, ''), channels: {}, removedSegments: [], appliedRuleIds: [], warnings: [] };
   for (const rule of [...rules].filter(r => r.enabled).sort((a, b) => a.order - b.order)) {
     let touched = false;
     const record = (rawBlock: string, content: string): string => {

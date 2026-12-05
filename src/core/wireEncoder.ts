@@ -1,6 +1,11 @@
 import type { EntityNode, EventNode, GraphEdge } from '../types/graph';
 import type { WireEncodeInput, WireEncodeOutput } from '../types/recall';
 
+export function wrapWireForGuards(wireText: string): string {
+  const escaped = wireText.replace(/```/g, '``\\u0060');
+  return wireText ? `<memograph_memory>\n\`\`\`memograph\n${escaped}\n\`\`\`\n</memograph_memory>` : '';
+}
+
 /** Conservative cross-tokenizer upper bound: ASCII 1/char (covers LLaMA single-digit tokens), CJK ~1.5/char instead of UTF-8's inflated 3 bytes/char. */
 export function estimateTokens(text: string): number {
   let units = 0;

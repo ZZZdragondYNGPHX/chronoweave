@@ -384,3 +384,23 @@ export interface MemoGraphSettings {
 2. **里程碑 2（核心记忆引擎 + 宿主集成）**：实现标签清洗、IndexedDB/Ledger 投影、10 项参数独立副 API & Embedding 客户端、抽取器、BM25 + PPR + 双通道混合召回、Wire Format 编码器、受管正则/Interceptor 截断器、MVU 状态机、Slash Commands 与 QR 同步，配全量 Vitest 单测与高保真截断复现基准测试。
 3. **里程碑 3（暖色调手稿图谱工作台 UI）**：打造双主题暖手稿 Design System、魔法棒挂载、高 DPI Canvas + `d3-force` 交互星图、时间轴回放、召回 X 光透视、档案纠错抽屉、预设库与自定义标签清洗实时沙盒。
 4. **里程碑 4（独立审查 + 端到端构建验证）**：由独立审查代理核查逻辑、接口契约与极端边界（MVU 重试/空回、Swipe 回滚、正则深度同步、Token 预算不超限），修复全部高优问题并验证生产包构建与测试全绿。
+
+---
+
+## 7. Gemini 劫持类酒馆助手插件兼容规范（卢克之光 V10 / 双马尾 v5.2.15）
+
+针对 Gemini 玩家高频同时启用的「卢克之光 V10」与「双马尾插件 v5.2.15」，MemoGraph 内置 5 项源码级兼容机制（均可通过 `settings.compatibility` 配置，零破坏已有存档）：
+
+1. **独立副 API / Embedding 免误劫持直连（`bypassHostFetchHooks`，默认 `true`）**：
+   - 对卢克之光 V10：为副 API/Embedding `fetch` 的 `init` 附加不可枚举官方旁路符号 `[Symbol.for('ar6.bypass')]: true` 与 `[Symbol.for('lk.memo.internal-fetch')]: true`（不加非标 HTTP Header，零 CORS 预检风险）；
+   - 对双马尾 v5.2.15：直连第三方副 API（非同源 `/api/*` 且非 `st_profile`）懒创建同源空白隐藏 `<iframe>` 的纯净 `contentWindow.fetch`（`dispose()` 时销毁），防止双马尾开启「外部插件接管」时给 MemoGraph 的 JSON 抽取请求硬塞破甲、转图或 `submit_story_output` 工具传输；若用户刻意希望让双马尾/卢克之光代理副模型，可关闭此开关回到宿主 `window.fetch`。
+2. **零宽字符 & 盲文占位符归一化与兼容标签规则**：
+   - `tagCleaner` 仅在清洗副本中自动剥离零宽字符（`[\u200B-\u200D\uFEFF]`）与盲文空白占位符（`\u2800`），避免双马尾在 `MESSAGE_RECEIVED` 后 `120ms` 延迟就地清洗导致 `proseHash` 失配或实体名裂变；
+   - 默认标签规则增补 `<lk_status>` 分流至 `status` 通道，并支持自定义增补任意第三方标签规则。
+3. **自动异步抽取沉降延迟（`settleDelayMs`，默认 `350` ms）**：
+   - `auto_async` 模式收到 `MESSAGE_RECEIVED` 后先沉降等待双马尾 `120ms` 就地清洗与流式回写稳定后再读正文与 MVU，沉降期间若删楼/切聊天立即取消。
+4. **可选 Wire 结构护栏包裹（`fenceWireForGuards`，默认 `false`）**：
+   - 默认不围栏，允许卢克之光/双马尾对历史记忆中的敏感原句正常做防拒答转码；开启后注入正文时包裹 `<memograph_memory>\n```memograph\n...\n```\n</memograph_memory>`，命中卢克之光 `LK_STRUCT_SAFE_RE` 代码块护栏，完整锁定实体 ID 与协议结构并计入真实 Token 预算。
+5. **悬浮层 `z-index` 共生**：
+   - `#memograph-root` 提升至 `2147483635`（模态打开时高于卢克之光悬浮把手 `2147483000`，低于最高系统浮层 `2147483644`），关闭工作台时保持 `pointer-events: none` 绝不遮挡宿主与其他插件悬浮按钮。
+

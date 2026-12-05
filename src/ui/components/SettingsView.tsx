@@ -2282,6 +2282,158 @@ export function SettingsView({
                 </div>
               )}
             </div>
+
+            {/* Gemini Host Plugin Compatibility Card (Luke V10 / Twintails v5.2.15) */}
+            <div class="mg-card" style={{ padding: '18px 20px' }}>
+              <h2 class="mg-section-heading">Gemini 插件兼容（卢克之光 / 双马尾）</h2>
+              <p class="mg-hint" style={{ margin: '0 0 14px' }}>
+                针对高频同开的 Gemini 酒馆助手插件提供旁路、清洗与护栏兼容，不影响原聊天记录与已有存档。
+              </p>
+
+              <div class="mg-form-grid">
+                <div class="mg-row-between mg-form-span-2">
+                  <div>
+                    <div class="mg-label">副 API / Embedding 免误劫持直连</div>
+                    <div class="mg-hint">
+                      开启后自动附加卢克之光旁路符号并绕过双马尾 <code class="mg-mono">window.fetch</code> 拦截，防 JSON 抽取被误加破甲/工具；若想让双马尾代理副模型可关闭。
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.compatibility.bypassHostFetchHooks}
+                    class={`mg-switch ${
+                      settings.compatibility.bypassHostFetchHooks ? 'mg-switch--on' : ''
+                    }`}
+                    onClick={() =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        compatibility: {
+                          ...prev.compatibility,
+                          bypassHostFetchHooks: !prev.compatibility.bypassHostFetchHooks,
+                        },
+                      }))
+                    }
+                  >
+                    <span class="mg-switch-thumb" />
+                  </button>
+                </div>
+
+                <div class="mg-row-between mg-form-span-2">
+                  <div>
+                    <div class="mg-label">清洗零宽与盲文排版符</div>
+                    <div class="mg-hint">
+                      仅在清洗副本中剥离 <code class="mg-mono">U+2800</code> 盲文空格与零宽字符，防止延迟清洗引发指纹失配或实体分裂。
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.compatibility.stripInvisibleChars}
+                    class={`mg-switch ${
+                      settings.compatibility.stripInvisibleChars ? 'mg-switch--on' : ''
+                    }`}
+                    onClick={() =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        compatibility: {
+                          ...prev.compatibility,
+                          stripInvisibleChars: !prev.compatibility.stripInvisibleChars,
+                        },
+                      }))
+                    }
+                  >
+                    <span class="mg-switch-thumb" />
+                  </button>
+                </div>
+
+                <div class="mg-field mg-form-span-2">
+                  <label class="mg-label">
+                    <span>自动抽取沉降延迟 (ms)</span>
+                    <span class="mg-mono" style={{ fontWeight: 700 }}>
+                      {settings.compatibility.settleDelayMs} ms
+                    </span>
+                  </label>
+                  <div class="mg-row">
+                    <input
+                      type="range"
+                      class="mg-range"
+                      min={0}
+                      max={3000}
+                      step={50}
+                      value={settings.compatibility.settleDelayMs}
+                      onInput={(e) => {
+                        const raw = Number((e.target as HTMLInputElement).value);
+                        const clamped = Number.isFinite(raw)
+                          ? Math.min(3000, Math.max(0, Math.round(raw)))
+                          : 350;
+                        controller.updateSettings((prev) => ({
+                          ...prev,
+                          compatibility: {
+                            ...prev.compatibility,
+                            settleDelayMs: clamped,
+                          },
+                        }));
+                      }}
+                    />
+                    <input
+                      type="number"
+                      class="mg-input mg-mono"
+                      style={{ width: '92px' }}
+                      min={0}
+                      max={3000}
+                      step={50}
+                      value={settings.compatibility.settleDelayMs}
+                      onInput={(e) => {
+                        const str = (e.target as HTMLInputElement).value.trim();
+                        if (str === '') return;
+                        const raw = Number(str);
+                        if (!Number.isFinite(raw)) return;
+                        const clamped = Math.min(3000, Math.max(0, Math.round(raw)));
+                        controller.updateSettings((prev) => ({
+                          ...prev,
+                          compatibility: {
+                            ...prev.compatibility,
+                            settleDelayMs: clamped,
+                          },
+                        }));
+                      }}
+                    />
+                  </div>
+                  <div class="mg-hint">
+                    自动模式下等待第三方脚本完成 <code class="mg-mono">120ms</code> 就地清洗后再抽取（默认 <code class="mg-mono">350ms</code>）。
+                  </div>
+                </div>
+
+                <div class="mg-row-between mg-form-span-2">
+                  <div>
+                    <div class="mg-label">Wire 结构护栏包裹</div>
+                    <div class="mg-hint">
+                      默认关闭以便敏感历史原句正常走破甲转码；仅在转码破坏记忆结构 ID 时开启（用 <code class="mg-mono">{'```memograph'}</code> 围栏保护）。
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.compatibility.fenceWireForGuards}
+                    class={`mg-switch ${
+                      settings.compatibility.fenceWireForGuards ? 'mg-switch--on' : ''
+                    }`}
+                    onClick={() =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        compatibility: {
+                          ...prev.compatibility,
+                          fenceWireForGuards: !prev.compatibility.fenceWireForGuards,
+                        },
+                      }))
+                    }
+                  >
+                    <span class="mg-switch-thumb" />
+                  </button>
+                </div>
+              </div>
+            </div>
           </>
         )}
 

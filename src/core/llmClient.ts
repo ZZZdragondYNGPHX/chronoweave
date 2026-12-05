@@ -63,11 +63,15 @@ function headers(preset: LlmApiPreset | EmbeddingApiPreset): Record<string, stri
   if ('protocol' in preset && preset.protocol === 'anthropic') return { 'Content-Type': 'application/json', 'x-api-key': preset.apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' };
   return { 'Content-Type': 'application/json', ...(preset.apiKey ? { Authorization: `Bearer ${preset.apiKey}` } : {}) };
 }
-async function withTimeout<T>(seconds: number, external: AbortSignal | undefined, action: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function withTimeout<T>(seconds: number, external: AbortSignal | Array<AbortSignal | undefined> | undefined, action: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
-  const abort = () => controller.abort(external?.reason ?? new DOMException('已取消', 'AbortError'));
-  external?.addEventListener('abort', abort, { once: true });
-  if (external?.aborted) abort();
+  const signals = (Array.isArray(external) ? external : [external]).filter((signal): signal is AbortSignal => !!signal);
+  const listeners = signals.map(signal => {
+    const abort = () => controller.abort(signal.reason ?? new DOMException('已取消', 'AbortError'));
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    return { signal, abort };
+  });
   const timer = setTimeout(() => controller.abort(new DOMException(`请求超时 (${seconds}s)`, 'TimeoutError')), Math.max(1, seconds * 1000));
   let aborted: (() => void) | undefined;
   try {
@@ -80,7 +84,7 @@ async function withTimeout<T>(seconds: number, external: AbortSignal | undefined
     return await Promise.race([cancellation, action(controller.signal)]);
   } finally {
     clearTimeout(timer);
-    external?.removeEventListener('abort', abort);
+    for (const { signal, abort } of listeners) signal.removeEventListener('abort', abort);
     if (aborted) controller.signal.removeEventListener('abort', aborted);
   }
 }
@@ -132,8 +136,59 @@ export async function readSse(response: Response, signal?: AbortSignal): Promise
   } finally { signal?.removeEventListener('abort', abort); await reader.cancel(); reader.releaseLock(); }
 }
 
+export interface FetchCompatibilityOptions { bypassHostFetchHooks?: () => boolean }
+
+// Both clients share one clean realm; the last owner releases it on disposal.
+let cleanFetchRealm: { iframe: HTMLIFrameElement; fetcher: typeof fetch; owners: Set<CompatibleFetch> } | undefined;
+class CompatibleFetch {
+  private readonly lifecycle = new AbortController();
+  get signal(): AbortSignal { return this.lifecycle.signal; }
+  constructor(private readonly customFetcher: typeof fetch | undefined, private readonly options: FetchCompatibilityOptions) {}
+  readonly fetch: typeof fetch = (input, init = {}) => {
+    if (this.lifecycle.signal.aborted) return Promise.reject(this.lifecycle.signal.reason);
+    const bypass = this.options.bypassHostFetchHooks?.() ?? true;
+    if (bypass) {
+      Object.defineProperty(init, Symbol.for('ar6.bypass'), { value: true });
+      Object.defineProperty(init, Symbol.for('lk.memo.internal-fetch'), { value: true });
+    }
+    if (this.customFetcher) return this.customFetcher(input, init);
+    let fetcher: typeof fetch = (...args) => globalThis.fetch(...args);
+    if (bypass && typeof document !== 'undefined') {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, document.baseURI);
+      if (url.origin !== new URL(document.baseURI).origin) {
+        if (!cleanFetchRealm) {
+          let iframe: HTMLIFrameElement | undefined;
+          try {
+            iframe = document.createElement('iframe');
+            iframe.style.display = 'none';
+            iframe.setAttribute('aria-hidden', 'true');
+            document.documentElement.appendChild(iframe);
+            const realm = iframe.contentWindow;
+            if (typeof realm?.fetch === 'function') cleanFetchRealm = { iframe, fetcher: realm.fetch.bind(realm), owners: new Set() };
+          } catch { /* Hosts without an accessible blank iframe use their own fetch. */ }
+          if (!cleanFetchRealm) iframe?.remove();
+        }
+        if (cleanFetchRealm) {
+          cleanFetchRealm.owners.add(this);
+          fetcher = cleanFetchRealm.fetcher;
+        }
+      }
+    }
+    return fetcher(input, init);
+  };
+  dispose(): void {
+    if (!this.lifecycle.signal.aborted) this.lifecycle.abort(new DOMException('客户端已销毁', 'AbortError'));
+    if (cleanFetchRealm?.owners.delete(this) && !cleanFetchRealm.owners.size) {
+      cleanFetchRealm.iframe.remove();
+      cleanFetchRealm = undefined;
+    }
+  }
+}
+
 export class LlmClient {
-  constructor(private readonly host = new HostBridge(), private readonly fetcher: typeof fetch = (...args) => fetch(...args), private readonly logger: DevLogger = devLogger) {}
+  private readonly transport: CompatibleFetch;
+  constructor(private readonly host = new HostBridge(), fetcher?: typeof fetch, private readonly logger: DevLogger = devLogger, options: FetchCompatibilityOptions = {}) { this.transport = new CompatibleFetch(fetcher, options); }
+  dispose(): void { this.transport.dispose(); }
   async complete(preset: LlmApiPreset, messages: LlmMessage[], signal?: AbortSignal): Promise<string> {
     registerSecrets([preset.apiKey]);
     const started = Date.now();
@@ -142,10 +197,11 @@ export class LlmClient {
     this.logger.log('info', 'llm', 'LLM 请求开始', metadata);
     try {
       const payload = buildLlmPayload(preset, messages);
-      const result = await withTimeout(preset.timeoutSec, signal, async requestSignal => {
+      const result = await withTimeout(preset.timeoutSec, [signal, this.transport.signal], async requestSignal => {
         if (preset.protocol === 'st_profile') {
           phase = 'st_profile';
           const service = await this.host.getConnectionService();
+          requestSignal.throwIfAborted();
           if (!service || !preset.stProfileId) throw new Error('未配置可用的 ST Connection Profile');
           const excluded = preset.excludedParams.split(',').map(k => k.trim());
           // Explicit undefined overrides suppress fields otherwise reintroduced by the host profile.
@@ -162,7 +218,7 @@ export class LlmClient {
         }
         const path = preset.protocol === 'gemini' ? `models/${preset.model.replace(/^models\//, '')}:${preset.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}` : preset.protocol === 'anthropic' ? 'messages' : 'chat/completions';
         phase = 'http';
-        const rawResponse = await this.fetcher(endpoint(preset.baseUrl, path), { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal });
+        const rawResponse = await this.transport.fetch(endpoint(preset.baseUrl, path), { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal });
         httpStatus = rawResponse.status;
         const response = await checkedResponse(rawResponse);
         phase = preset.stream && !response.headers.get('content-type')?.includes('application/json') ? 'sse' : 'json';
@@ -175,7 +231,7 @@ export class LlmClient {
     } catch (error) { this.logger.log('error', 'llm', 'LLM 请求失败', { ...metadata, phase, durationMs: Date.now() - started, httpStatus, error }); throw error; }
   }
   async fetchModels(preset: LlmApiPreset): Promise<string[]> {
-    return fetchModelIds(preset, this.fetcher, this.logger);
+    return fetchModelIds(preset, this.transport, this.logger);
   }
   async testPreset(preset: LlmApiPreset): Promise<PresetTestResult> {
     const started = Date.now();
@@ -185,15 +241,15 @@ export class LlmClient {
     } catch (error) { return { ok: false, latencyMs: Date.now() - started, detail: redactText(String(error)) }; }
   }
 }
-async function fetchModelIds(preset: LlmApiPreset | EmbeddingApiPreset, fetcher: typeof fetch, logger: DevLogger): Promise<string[]> {
+async function fetchModelIds(preset: LlmApiPreset | EmbeddingApiPreset, transport: CompatibleFetch, logger: DevLogger): Promise<string[]> {
   registerSecrets([preset.apiKey]);
   const started = Date.now(), scope = 'protocol' in preset ? 'llm' : 'embed';
   const metadata = { channel: preset.name, protocol: 'protocol' in preset ? preset.protocol : 'openai', model: preset.model, stream: false, excludedParams: preset.excludedParams };
   let httpStatus: number | undefined, responseLength: number | undefined;
   logger.log('debug', scope, '模型列表请求开始', metadata);
   try {
-    return await withTimeout(preset.timeoutSec, undefined, async signal => {
-      const response = await fetcher(endpoint(preset.baseUrl, 'models'), { headers: headers(preset), signal });
+    return await withTimeout(preset.timeoutSec, [transport.signal], async signal => {
+      const response = await transport.fetch(endpoint(preset.baseUrl, 'models'), { headers: headers(preset), signal });
       httpStatus = response.status;
       await checkedResponse(response);
       const responseText = await response.text(); responseLength = responseText.length;
@@ -213,14 +269,17 @@ const isRetryableEmbedError = (httpStatus: number | undefined, error: unknown): 
 
 export class EmbeddingClient {
   private static readonly MAX_BATCH_SIZE = 16;
-  constructor(private readonly fetcher: typeof fetch = (...args) => fetch(...args), private readonly logger: DevLogger = devLogger) {}
+  private readonly transport: CompatibleFetch;
+  constructor(fetcher?: typeof fetch, private readonly logger: DevLogger = devLogger, options: FetchCompatibilityOptions = {}) { this.transport = new CompatibleFetch(fetcher, options); }
+  dispose(): void { this.transport.dispose(); }
   private async embedChunk(preset: EmbeddingApiPreset, chunk: string[], signal: AbortSignal | undefined, allowRetry: boolean, statusBox: { httpStatus?: number }): Promise<number[][]> {
+    this.transport.signal.throwIfAborted();
     signal?.throwIfAborted();
     let httpStatus: number | undefined;
     try {
       const payload = excludeParams({ model: preset.model, input: chunk, ...(preset.dimensions != null ? { dimensions: preset.dimensions } : {}) }, preset.excludedParams);
-      return await withTimeout(preset.timeoutSec, signal, async requestSignal => {
-        const rawResponse = await this.fetcher(endpoint(preset.baseUrl, 'embeddings'), { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal });
+      return await withTimeout(preset.timeoutSec, [signal, this.transport.signal], async requestSignal => {
+        const rawResponse = await this.transport.fetch(endpoint(preset.baseUrl, 'embeddings'), { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal });
         httpStatus = rawResponse.status;
         statusBox.httpStatus = httpStatus;
         const response = await checkedResponse(rawResponse);
@@ -232,7 +291,7 @@ export class EmbeddingClient {
         return rows.map(row => row.embedding);
       });
     } catch (error) {
-      if (signal?.aborted || !allowRetry || !isRetryableEmbedError(httpStatus, error)) throw error;
+      if (signal?.aborted || this.transport.signal.aborted || !allowRetry || !isRetryableEmbedError(httpStatus, error)) throw error;
       if (chunk.length > 1) {
         const mid = Math.ceil(chunk.length / 2);
         this.logger.log('warn', 'embed', 'Embedding 批处理遇网关超时，折半拆批重试', { batchSize: chunk.length, split: [mid, chunk.length - mid], httpStatus });
@@ -263,7 +322,7 @@ export class EmbeddingClient {
       return result;
     } catch (error) { this.logger.log('error', 'embed', 'Embedding 请求或 JSON 解析失败', { ...metadata, durationMs: Date.now() - started, httpStatus: statusBox.httpStatus, error }); throw error; }
   }
-  fetchModels(preset: EmbeddingApiPreset): Promise<string[]> { return fetchModelIds(preset, this.fetcher, this.logger); }
+  fetchModels(preset: EmbeddingApiPreset): Promise<string[]> { return fetchModelIds(preset, this.transport, this.logger); }
   async testPreset(preset: EmbeddingApiPreset): Promise<PresetTestResult> {
     const started = Date.now();
     try { const [vector] = await this.embed(preset, ['MemoGraph 测试']); return { ok: true, latencyMs: Date.now() - started, detail: 'Embedding 连通成功', dimensions: vector.length }; }
