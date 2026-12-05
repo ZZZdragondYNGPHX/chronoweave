@@ -1,0 +1,440 @@
+import {
+  AlertCircle,
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  Compass,
+  Info,
+  Loader2,
+  Moon,
+  Radar,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  Terminal,
+  X,
+} from 'lucide-preact';
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import type {
+  MemoGraphController,
+  MemoGraphRuntimeState,
+  MemoToast,
+  WorkbenchTab,
+} from '../types';
+import { ChronicleView } from './components/ChronicleView';
+import { GraphCanvas, type GraphSelection } from './components/GraphCanvas';
+import { NodeInspector } from './components/NodeInspector';
+import { RecallXRayView } from './components/RecallXRayView';
+import { SettingsView, type AtelierSection } from './components/SettingsView';
+import { TimeScrubber } from './components/TimeScrubber';
+import { JOB_STAGE_LABELS } from './components/labels';
+
+interface AppProps {
+  controller: MemoGraphController;
+}
+
+function AstrolabeLogo() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.65"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9.2" stroke-dasharray="2 2.2" opacity="0.65" />
+      <circle cx="12" cy="12" r="5.5" />
+      <path d="M12 2.5v3.2M12 18.3v3.2M2.5 12h3.2M18.3 12h3.2" />
+      <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+      <circle cx="17.2" cy="7.2" r="1.35" fill="currentColor" stroke="none" />
+      <circle cx="7.4" cy="16.4" r="1.15" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+const NAV_TABS: Array<{
+  id: WorkbenchTab;
+  zh: string;
+  en: string;
+}> = [
+  { id: 'atlas', zh: '记忆星图', en: 'Atlas' },
+  { id: 'chronicle', zh: '楼层与截断', en: 'Chronicle' },
+  { id: 'xray', zh: '召回透视', en: 'X-Ray' },
+  { id: 'atelier', zh: '预设与规则', en: 'Atelier' },
+];
+
+export function App({ controller }: AppProps) {
+  const [state, setState] = useState<MemoGraphRuntimeState>(() => controller.getState());
+  const [selection, setSelection] = useState<GraphSelection>(null);
+  const [scrubberFloor, setScrubberFloor] = useState<number | null>(null);
+  const [xrayOverlay, setXrayOverlay] = useState(false);
+  const [atelierSection, setAtelierSection] = useState<AtelierSection>('llm');
+
+  useEffect(() => {
+    setState(controller.getState());
+    return controller.subscribe((next) => {
+      setState(next);
+    });
+  }, [controller]);
+
+  // Sync theme attribute to #memograph-root so scoped CSS variables switch instantaneously
+  useEffect(() => {
+    const root = document.getElementById('memograph-root');
+    if (root) {
+      root.setAttribute('data-mg-theme', state.settings.theme);
+    }
+  }, [state.settings.theme]);
+
+  // Reset local graph selection & scrubber when chat switches
+  useEffect(() => {
+    setSelection(null);
+    setScrubberFloor(null);
+    setXrayOverlay(false);
+  }, [state.chatId]);
+
+  // ESC closes workbench modal
+  useEffect(() => {
+    if (!state.workbenchOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (selection) {
+          setSelection(null);
+        } else {
+          controller.closeWorkbench();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [state.workbenchOpen, selection, controller]);
+
+  const latestExtractableFloor =
+    state.chronicle.length > 0 ? state.chronicle[state.chronicle.length - 1].floorId : null;
+
+  const isExtracting = state.activeJobs.length > 0;
+  const hasExtractPreset = Boolean(
+    state.settings.activeExtractPresetId &&
+      state.settings.llmPresets.some((p) => p.id === state.settings.activeExtractPresetId),
+  );
+
+  const handleExtractLatest = () => {
+    if (latestExtractableFloor === null) return;
+    void controller.extractFloor(latestExtractableFloor);
+  };
+
+  const handleToggleTheme = () => {
+    void controller.updateSettings((prev) => ({
+      ...prev,
+      theme: prev.theme === 'warm_parchment' ? 'night_study' : 'warm_parchment',
+    }));
+  };
+
+  const handleInspectRecallInAtlas = () => {
+    setXrayOverlay(true);
+    setScrubberFloor(null);
+    controller.setActiveTab('atlas');
+  };
+
+  const devLogAlerts = useMemo(() => {
+    let errors = 0;
+    let warns = 0;
+    for (const entry of state.devLogs) {
+      if (entry.level === 'error') errors += 1;
+      else if (entry.level === 'warn') warns += 1;
+    }
+    return { errors, warns, total: errors + warns };
+  }, [state.devLogs]);
+
+  const isDevLogsActive = state.activeTab === 'atelier' && atelierSection === 'devlogs';
+
+  const handleOpenDevLogs = () => {
+    setAtelierSection('devlogs');
+    controller.setActiveTab('atelier');
+  };
+
+  const renderToastIcon = (level: MemoToast['level']) => {
+    if (level === 'success') {
+      return <CheckCircle2 size={14} style={{ color: 'var(--mg-success)', flexShrink: 0 }} />;
+    }
+    if (level === 'warning') {
+      return <AlertTriangle size={14} style={{ color: 'var(--mg-warning)', flexShrink: 0 }} />;
+    }
+    if (level === 'error') {
+      return <AlertCircle size={14} style={{ color: 'var(--mg-danger)', flexShrink: 0 }} />;
+    }
+    return <Info size={14} style={{ color: 'var(--mg-entity)', flexShrink: 0 }} />;
+  };
+
+  const renderTabIcon = (id: WorkbenchTab) => {
+    if (id === 'atlas') return <Compass size={14} />;
+    if (id === 'chronicle') return <BookOpen size={14} />;
+    if (id === 'xray') return <Radar size={14} />;
+    return <SlidersHorizontal size={14} />;
+  };
+
+  const primaryJob = state.activeJobs[0];
+
+  return (
+    <>
+      {/* Non-blocking Parchment Capsule Toasts & Background Job Indicator */}
+      {(state.toasts.length > 0 || (!state.workbenchOpen && primaryJob)) && (
+        <div class="mg-floating-layer" aria-live="polite">
+          {!state.workbenchOpen && primaryJob && (
+            <button
+              type="button"
+              class="mg-job-pill"
+              title="点击展开 MemoGraph 记忆手稿查看进度"
+              onClick={() => controller.openWorkbench('chronicle')}
+            >
+              <span class="mg-pulse-dot" />
+              <span class="mg-serif" style={{ fontWeight: 700 }}>
+                MemoGraph
+              </span>
+              <span class="mg-mono">#{primaryJob.floorId}</span>
+              <span class="mg-hint">
+                {JOB_STAGE_LABELS[primaryJob.stage] ?? '处理中'}
+                {state.activeJobs.length > 1 ? ` (+${state.activeJobs.length - 1})` : ''}
+              </span>
+            </button>
+          )}
+
+          {state.toasts.map((toast) => (
+            <div key={toast.id} class={`mg-toast mg-toast--${toast.level}`}>
+              {renderToastIcon(toast.level)}
+              <span>{toast.message}</span>
+              <button
+                type="button"
+                class="mg-toast-close"
+                aria-label="关闭提示"
+                onClick={() => controller.dismissToast(toast.id)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Immersive Warm Manuscript Workbench Modal */}
+      {state.workbenchOpen && (
+        <div
+          class="mg-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="MemoGraph 记忆手稿工作台"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              controller.closeWorkbench();
+            }
+          }}
+        >
+          <div class="mg-workbench">
+            {/* Manuscript Header */}
+            <header class="mg-header">
+              <div class="mg-brand">
+                <div class="mg-brand-seal">
+                  <AstrolabeLogo />
+                </div>
+                <div class="mg-brand-text">
+                  <div class="mg-brand-title-row">
+                    <h1 class="mg-brand-title">MemoGraph</h1>
+                    <span class="mg-context-pill" title={state.chatId ?? '未打开对话'}>
+                      {state.characterName || '未选定角色'}
+                      {state.chatId ? ` · ${state.chronicle.length} 楼` : ''}
+                    </span>
+                    {primaryJob && (
+                      <span
+                        class="mg-badge mg-badge--loop"
+                        title={`正在处理 #${primaryJob.floorId}`}
+                      >
+                        <span class="mg-pulse-dot" style={{ width: '6px', height: '6px' }} />
+                        #{primaryJob.floorId} {JOB_STAGE_LABELS[primaryJob.stage] ?? '处理中'}
+                      </span>
+                    )}
+                  </div>
+                  <div class="mg-brand-sub">
+                    <span>Warm Archival Manuscript · 高保真网状记忆工作台</span>
+                    {state.mvuDetected && <span class="mg-mono">· MVU 已感知</span>}
+                  </div>
+                </div>
+              </div>
+
+              {/* Four-View Navigation */}
+              <nav class="mg-nav" aria-label="工作台视图">
+                {NAV_TABS.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    class={`mg-nav-tab ${
+                      state.activeTab === tab.id ? 'mg-nav-tab--active' : ''
+                    }`}
+                    onClick={() => controller.setActiveTab(tab.id)}
+                  >
+                    {renderTabIcon(tab.id)}
+                    <span>{tab.zh}</span>
+                    <span class="mg-nav-tab-en">{tab.en}</span>
+                  </button>
+                ))}
+              </nav>
+
+              {/* Quick Actions */}
+              <div class="mg-header-actions">
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--sm mg-btn--accent"
+                  disabled={latestExtractableFloor === null || isExtracting}
+                  title={
+                    latestExtractableFloor !== null
+                      ? `一键异步抽取最新楼层 #${latestExtractableFloor}`
+                      : '当前无可用楼层'
+                  }
+                  onClick={handleExtractLatest}
+                >
+                  {isExtracting ? (
+                    <Loader2 size={13} class="mg-spin" />
+                  ) : (
+                    <Sparkles size={13} />
+                  )}
+                  抽取本楼
+                </button>
+
+                <button
+                  type="button"
+                  class={`mg-icon-btn mg-log-shortcut-btn ${
+                    isDevLogsActive ? 'mg-icon-btn--active' : ''
+                  }`}
+                  title={
+                    devLogAlerts.total > 0
+                      ? `开发者日志（${devLogAlerts.errors} 错误 · ${devLogAlerts.warns} 警告）`
+                      : `开发者日志（共 ${state.devLogs.length} 条）`
+                  }
+                  aria-label="打开开发者日志"
+                  onClick={handleOpenDevLogs}
+                >
+                  <Terminal size={14} />
+                  {devLogAlerts.total > 0 && (
+                    <span
+                      class={`mg-log-shortcut-badge mg-mono ${
+                        devLogAlerts.errors > 0
+                          ? 'mg-log-shortcut-badge--error'
+                          : 'mg-log-shortcut-badge--warn'
+                      }`}
+                    >
+                      {devLogAlerts.total > 99 ? '99+' : devLogAlerts.total}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  class="mg-icon-btn"
+                  title={
+                    state.settings.theme === 'warm_parchment'
+                      ? '切换至深夜书房暖墨主题'
+                      : '切换至日间羊皮手稿主题'
+                  }
+                  onClick={handleToggleTheme}
+                >
+                  {state.settings.theme === 'warm_parchment' ? (
+                    <Moon size={15} />
+                  ) : (
+                    <Sun size={15} />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  class="mg-icon-btn"
+                  title="关闭工作台 (ESC)"
+                  onClick={() => controller.closeWorkbench()}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </header>
+
+            {/* Active View Body */}
+            <main class="mg-body">
+              {state.activeTab === 'atlas' && (
+                <div class="mg-atlas-stage">
+                  <GraphCanvas
+                    graph={state.projectedGraph}
+                    theme={state.settings.theme}
+                    maxFloor={scrubberFloor}
+                    selection={selection}
+                    onSelect={setSelection}
+                    lastRecall={state.lastRecall}
+                    xrayOverlay={xrayOverlay}
+                    onToggleXray={() => setXrayOverlay((v) => !v)}
+                    hasExtractPreset={hasExtractPreset}
+                    hasChronicleFloors={state.chronicle.length > 0}
+                    onGoConfigure={() => {
+                      setAtelierSection('llm');
+                      controller.setActiveTab('atelier');
+                    }}
+                    onExtractLatest={handleExtractLatest}
+                    isExtracting={isExtracting}
+                  />
+
+                  <TimeScrubber
+                    chronicle={state.chronicle}
+                    truncationPlan={state.truncationPlan}
+                    graph={state.projectedGraph}
+                    value={scrubberFloor}
+                    onChange={setScrubberFloor}
+                    hasInspectorOpen={selection !== null}
+                  />
+
+                  {selection && (
+                    <NodeInspector
+                      selection={selection}
+                      graph={state.projectedGraph}
+                      controller={controller}
+                      onSelect={setSelection}
+                      onClose={() => setSelection(null)}
+                    />
+                  )}
+                </div>
+              )}
+
+              {state.activeTab === 'chronicle' && (
+                <ChronicleView
+                  chronicle={state.chronicle}
+                  truncationPlan={state.truncationPlan}
+                  activeJobs={state.activeJobs}
+                  controller={controller}
+                />
+              )}
+
+              {state.activeTab === 'xray' && (
+                <RecallXRayView
+                  lastRecall={state.lastRecall}
+                  graph={state.projectedGraph}
+                  controller={controller}
+                  onInspectInAtlas={handleInspectRecallInAtlas}
+                />
+              )}
+
+              {state.activeTab === 'atelier' && (
+                <SettingsView
+                  settings={state.settings}
+                  characterKey={state.characterKey}
+                  characterName={state.characterName}
+                  chronicle={state.chronicle}
+                  devLogs={state.devLogs}
+                  activeSection={atelierSection}
+                  onSectionChange={setAtelierSection}
+                  controller={controller}
+                />
+              )}
+            </main>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

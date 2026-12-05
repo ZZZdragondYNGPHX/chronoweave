@@ -1,0 +1,534 @@
+import type { EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
+import { createEmptyManualOverrides } from '../types/graph';
+import type { CleanResult, EmbeddingApiPreset, LlmApiPreset, MemoGraphSettings, TagCleanRule } from '../types/settings';
+import { createDefaultSettings, MANAGED_TRUNCATION_REGEX_ID } from '../types/settings';
+import type { ExtractionJobInfo, ManualOverrideAction, MemoGraphController, MemoGraphRuntimeState, MemoToast, WorkbenchTab } from '../types/runtime';
+import type { RecallSnapshot, TruncationPlan } from '../types/recall';
+import { GraphStorage } from '../core/storage';
+import { captureLockedSnapshot, projectGraph } from '../core/ledger';
+import { cleanTags } from '../core/tagCleaner';
+import { hashInput, hashText, hashJson } from '../core/hash';
+import { Extractor } from '../core/extractor';
+import { EmbeddingClient, LlmClient } from '../core/llmClient';
+import { recall } from '../core/recall';
+import { estimateTokens } from '../core/wireEncoder';
+import { DevLogger, redact, redactText, registerSecrets } from '../core/devLogger';
+import { HostBridge, type ChatMessage } from '../st/hostBridge';
+import { computeTruncationPlan, applyInterceptorTruncation, syncManagedTruncationRegex, disableManagedTruncationRegex, mapInterceptorFloors } from '../st/truncator';
+import { diffMvu, MvuObserver, readMvuSnapshot, type MvuSnapshot } from '../st/mvuObserver';
+import { registerCommands, syncQuickReplies } from '../st/commands';
+
+interface Job {
+  id: string; chatId: string; floorId: number; swipeId: number; force: boolean;
+  info: ExtractionJobInfo; promise: Promise<void>; resolve: () => void; reject: (reason: unknown) => void;
+}
+export class MemoGraphRuntimeController implements MemoGraphController {
+  readonly ready: Promise<void>;
+  private state: MemoGraphRuntimeState;
+  private readonly listeners = new Set<(state: MemoGraphRuntimeState) => void>();
+  private deltas: FloorDelta[] = [];
+  private loadedChatId: string | null = null;
+  private readonly pendingMvuFollowup = new Map<string, string>();
+  private readonly followupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private generationType?: string;
+  private regenerationRemoved = false;
+  private disposed = false;
+  private unloading = false;
+  private overrides: ManualGraphOverrides = createEmptyManualOverrides();
+  private readonly jobs = new Map<string, Job>();
+  private queue: Job[] = [];
+  private running = false;
+  private currentAbort?: AbortController;
+  private currentJob?: Job;
+  private readonly logger: DevLogger;
+  private recallAbort?: AbortController;
+  private refreshRevision = 0;
+  private recallRevision = 0;
+  private readonly unsubscribe: Array<() => void> = [];
+  private readonly observer: MvuObserver;
+  private readonly llm: LlmClient;
+  private readonly embeddings: EmbeddingClient;
+  private readonly extractor: Extractor;
+  constructor(private readonly host = new HostBridge(), private readonly storage = new GraphStorage(), dependencies: { llm?: LlmClient; embeddings?: EmbeddingClient; extractor?: Extractor } = {}) {
+    const defaults = createDefaultSettings();
+    const saved = host.extensionSettings.memograph as Partial<MemoGraphSettings> | undefined;
+    const settings = { ...defaults, ...saved, truncation: { ...defaults.truncation, ...saved?.truncation }, budget: { ...defaults.budget, ...saved?.budget }, trigger: { ...defaults.trigger, ...saved?.trigger }, developer: { ...defaults.developer, ...saved?.developer } };
+    this.state = { initialized: false, workbenchOpen: false, activeTab: 'atlas', chatId: null, characterKey: null, characterName: '', settings, projectedGraph: null, chronicle: [], truncationPlan: null, lastRecall: null, activeJobs: [], mvuDetected: false, toasts: [], devLogs: [] };
+    this.logger = new DevLogger(settings.developer);
+    this.registerPresetSecrets(settings);
+    this.unsubscribe.push(this.logger.subscribe(devLogs => this.setState({ devLogs })));
+    this.llm = dependencies.llm ?? new LlmClient(host, undefined, this.logger);
+    this.embeddings = dependencies.embeddings ?? new EmbeddingClient(undefined, this.logger);
+    this.extractor = dependencies.extractor ?? new Extractor(this.llm, this.embeddings, this.logger);
+    this.observer = new MvuObserver(host, () => this.state.settings.trigger.mvuChangeAction === 'debounce_auto' ? this.state.settings.trigger.mvuDebounceSec * 1000 : 0, (floor, snapshot) => this.onMvuChange(floor, snapshot), error => this.reportError(error), this.logger);
+    this.ready = this.initialize();
+  }
+  private async initialize(): Promise<void> {
+    this.host.extensionSettings.memograph = this.state.settings;
+    registerCommands(this.host, this, error => this.reportError(error));
+    this.observer.start();
+    const reload = (event: string, args: unknown[]) => {
+      const floorId = args.find(arg => typeof arg === 'number') as number | undefined;
+      if (event === 'MESSAGE_EDITED') {
+        if (floorId !== undefined) this.cancelFloorWork(this.affectedFloors(floorId));
+      } else { this.cancelActiveJobs(); this.observer.reset(); }
+      this.recallAbort?.abort();
+      this.logger.log('info', 'runtime', '宿主聊天事件', { event, floorId, chatId: this.host.chatId });
+      if (event === 'CHAT_CHANGED' || event === 'CHAT_DELETED') this.clearLoadedChat();
+      if (event === 'MESSAGE_DELETED' && this.generationType === 'regenerate') this.regenerationRemoved = true;
+      this.host.setMemoryPrompt('', this.state.settings);
+      syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { generationType: this.regenerationRemoved ? undefined : this.generationType, logger: this.logger, toolsSupported: this.host.toolCallingSupported });
+      void (async () => {
+        if (floorId !== undefined && event !== 'CHAT_CHANGED' && event !== 'CHAT_DELETED') await this.markDownstreamStale(floorId);
+        await this.refresh();
+      })().catch(error => this.reportError(error));
+    };
+    for (const event of ['CHAT_CHANGED', 'MESSAGE_EDITED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'CHAT_DELETED']) this.unsubscribe.push(this.host.on(event, (...args) => reload(event, args)));
+    this.unsubscribe.push(this.host.on('GENERATION_AFTER_COMMANDS', type => {
+      this.generationType = typeof type === 'string' ? type : undefined;
+      this.regenerationRemoved = false;
+      syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { generationType: this.generationType, logger: this.logger, toolsSupported: this.host.toolCallingSupported });
+    }));
+    for (const event of ['GENERATION_ENDED', 'GENERATION_STOPPED']) this.unsubscribe.push(this.host.on(event, () => {
+      this.generationType = undefined; this.regenerationRemoved = false;
+      syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { logger: this.logger, toolsSupported: this.host.toolCallingSupported });
+    }));
+    if (typeof window !== 'undefined') {
+      const disable = () => { this.unloading = true; disableManagedTruncationRegex(this.host); };
+      window.addEventListener('pagehide', disable); window.addEventListener('beforeunload', disable);
+      this.unsubscribe.push(() => { window.removeEventListener('pagehide', disable); window.removeEventListener('beforeunload', disable); });
+    }
+    for (const event of ['MESSAGE_RECEIVED', 'MESSAGE_SENT']) this.unsubscribe.push(this.host.on(event, (...args) => {
+      void this.onMessage(event, args).catch(error => this.reportError(error));
+    }));
+    try {
+      await this.host.ensureAccountResolved();
+      if (this.disposed || this.unloading) return;
+      await this.syncTruncationRegexNow(); await this.refresh();
+    }
+    catch (error) { this.reportError(error); }
+    if (!this.disposed) this.setState({ initialized: true });
+  }
+  private clearLoadedChat(): void {
+    this.refreshRevision++; this.recallRevision++;
+    this.deltas = []; this.overrides = createEmptyManualOverrides(); this.loadedChatId = null;
+    this.setState({ chatId: null, projectedGraph: null, chronicle: [], truncationPlan: null, lastRecall: null });
+  }
+  clearMemoryPrompt(): void { this.host.setMemoryPrompt('', this.state.settings); }
+  private truncationPlan(generationType?: string, chatCopy?: ReadonlyArray<ChatMessage>): TruncationPlan {
+    return computeTruncationPlan(this.host.chat, this.state.settings, { generationType, chatCopy, toolsSupported: this.host.toolCallingSupported, regexActive: this.host.isManagedRegexActive(MANAGED_TRUNCATION_REGEX_ID) });
+  }
+  getState(): MemoGraphRuntimeState { return this.state; }
+  subscribe(listener: (state: MemoGraphRuntimeState) => void): () => void { this.listeners.add(listener); listener(this.state); return () => this.listeners.delete(listener); }
+  private setState(patch: Partial<MemoGraphRuntimeState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener(this.state);
+  }
+  private toast(level: MemoToast['level'], message: string): void {
+    this.setState({ toasts: [...this.state.toasts.slice(-7), { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, level, message, createdAt: Date.now() }] });
+  }
+  reportError(error: unknown): void { this.toast('error', String(redact(error instanceof Error ? error.message : String(error)))); this.logger.log('error', 'runtime', '运行失败', error); }
+  clearDevLogs(): void { this.logger.clear(); }
+  exportDevLogsText(): string { return this.logger.exportText(); }
+  exportDevLogsJson(): string { return this.logger.exportJson(); }
+  openWorkbench(tab?: WorkbenchTab): void { this.setState({ workbenchOpen: true, activeTab: tab ?? this.state.activeTab }); }
+  closeWorkbench(): void { this.setState({ workbenchOpen: false }); }
+  setActiveTab(activeTab: WorkbenchTab): void { this.setState({ activeTab }); }
+  dismissToast(id: string): void { this.setState({ toasts: this.state.toasts.filter(toast => toast.id !== id) }); }
+  private registerPresetSecrets(settings: MemoGraphSettings): void { registerSecrets([...settings.llmPresets, ...settings.embeddingPresets].map(preset => preset.apiKey)); }
+  async updateSettings(updater: (prev: MemoGraphSettings) => MemoGraphSettings): Promise<void> {
+    const updated = updater(structuredClone(this.state.settings));
+    const settings = { ...updated, developer: { ...createDefaultSettings().developer, ...updated.developer } };
+    this.registerPresetSecrets(settings);
+    if (!Number.isFinite(settings.budget.totalTokens) || settings.budget.totalTokens < 0 || !Number.isFinite(settings.truncation.keepRecentFloors) || settings.truncation.keepRecentFloors < 0) throw new Error('Token 预算和保留楼层必须为非负数');
+    this.cancelActiveJobs(); this.recallAbort?.abort();
+    this.host.extensionSettings.memograph = settings;
+    this.host.saveSettings();
+    this.host.setMemoryPrompt('', settings);
+    this.setState({ settings, lastRecall: null });
+    this.logger.configure(settings.developer);
+    await this.syncTruncationRegexNow(); await this.refresh();
+  }
+  saveLlmPreset(preset: LlmApiPreset): Promise<void> { return this.updateSettings(settings => ({ ...settings, llmPresets: [...settings.llmPresets.filter(p => p.id !== preset.id), preset] })); }
+  deleteLlmPreset(presetId: string): Promise<void> { return this.updateSettings(settings => ({ ...settings, llmPresets: settings.llmPresets.filter(p => p.id !== presetId), activeExtractPresetId: settings.activeExtractPresetId === presetId ? null : settings.activeExtractPresetId, activeRerankPresetId: settings.activeRerankPresetId === presetId ? null : settings.activeRerankPresetId })); }
+  saveEmbeddingPreset(preset: EmbeddingApiPreset): Promise<void> { return this.updateSettings(settings => ({ ...settings, embeddingPresets: [...settings.embeddingPresets.filter(p => p.id !== preset.id), preset] })); }
+  deleteEmbeddingPreset(presetId: string): Promise<void> { return this.updateSettings(settings => ({ ...settings, embeddingPresets: settings.embeddingPresets.filter(p => p.id !== presetId), activeEmbeddingPresetId: settings.activeEmbeddingPresetId === presetId ? null : settings.activeEmbeddingPresetId })); }
+  fetchModelsForLlmPreset(preset: LlmApiPreset): Promise<string[]> { return this.llm.fetchModels(preset); }
+  fetchModelsForEmbeddingPreset(preset: EmbeddingApiPreset): Promise<string[]> { return this.embeddings.fetchModels(preset); }
+  testLlmPreset(preset: LlmApiPreset) { return this.llm.testPreset(preset); }
+  testEmbeddingPreset(preset: EmbeddingApiPreset) { return this.embeddings.testPreset(preset); }
+  listStConnectionProfiles() { return this.host.listProfiles(); }
+  getEffectiveTagRules(): TagCleanRule[] { return this.state.settings.characterRuleOverrides[this.host.characterKey ?? ''] ?? this.state.settings.tagRules; }
+  previewTagCleaning(rawText: string, rulesOverride?: TagCleanRule[]): CleanResult { return cleanTags(rawText, rulesOverride ?? this.getEffectiveTagRules()); }
+  private async refresh(): Promise<void> {
+    if (this.disposed) return;
+    const chatId = this.host.chatId;
+    if (this.loadedChatId !== null && this.loadedChatId !== chatId) this.clearLoadedChat();
+    const revision = ++this.refreshRevision;
+    if (!chatId) { if (this.host.accountError) this.reportError(new Error(this.host.accountError)); this.clearLoadedChat(); this.setState({ chatId: null, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph: null, chronicle: [], truncationPlan: null, lastRecall: null, mvuDetected: false }); return; }
+    const chat = [...this.host.chat];
+    const [deltas, overrides, snapshots] = await Promise.all([this.storage.getDeltas(chatId), this.storage.getOverrides(chatId), Promise.all(chat.map((message, floorId) => readMvuSnapshot(floorId, message, this.logger)))]);
+    if (revision !== this.refreshRevision || chatId !== this.host.chatId) return;
+    const rules = this.getEffectiveTagRules();
+    const plan = this.truncationPlan();
+    this.deltas = deltas; this.overrides = overrides;
+    const activeFloorSwipes = chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 }));
+    const checkedDeltas = deltas.map(delta => {
+      const message = chat[delta.floorId];
+      if (!message || delta.swipeId !== (message.swipe_id ?? 0)) return delta;
+      if (delta.proseHash !== hashText(cleanTags(message.mes, rules).cleanedProse)) return { ...delta, status: 'stale_edit' as const };
+      return (delta.status === 'ok' || delta.status === 'stale_mvu') && snapshots[delta.floorId].valid && delta.mvuHash !== snapshots[delta.floorId].hash ? { ...delta, status: 'stale_mvu' as const } : delta;
+    });
+    const projectedGraph = projectGraph(chatId, activeFloorSwipes, checkedDeltas, overrides, { currentProseHashes: this.currentProseHashes() });
+    const chronicle = chat.map((message, floorId) => {
+      const delta = checkedDeltas.find(d => d.floorId === floorId && d.swipeId === (message.swipe_id ?? 0));
+      return { floorId, swipeId: message.swipe_id ?? 0, role: message.is_user ? 'user' as const : 'assistant' as const, speaker: message.name ?? '', previewText: cleanTags(message.mes, rules).cleanedProse.slice(0, 150), rawText: message.mes, isHidden: !!message.is_system, zone: plan.hiddenFloorIds.includes(floorId) ? 'hidden' as const : plan.sentFloorIds.includes(floorId) ? 'active' as const : plan.bridgeFloorIds.includes(floorId) ? 'bridge' as const : 'far' as const, status: delta?.status ?? 'unextracted' as const, errorMessage: delta?.errorMessage, entityCount: delta?.upsertEntities.length ?? 0, eventCount: delta?.upsertEvents.length ?? 0, edgeCount: delta?.upsertEdges.length ?? 0, hasMvuData: snapshots[floorId].valid, mvuChangedSinceExtract: !!delta && snapshots[floorId].valid && delta.mvuHash !== snapshots[floorId].hash };
+    });
+    let lastRecall = this.state.chatId === chatId ? this.state.lastRecall : await this.storage.getLatestRecall(chatId);
+    if (revision !== this.refreshRevision || chatId !== this.host.chatId) return;
+    this.deltas = checkedDeltas;
+    for (let floorId = 0; floorId < chat.length; floorId++) await this.observer.track(chatId, floorId, chat[floorId].swipe_id ?? 0, snapshots[floorId]);
+    if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
+    if (this.loadedChatId !== chatId) this.logger.log('info', 'runtime', '聊天已加载', { chatId, floors: chat.length, deltas: checkedDeltas.length });
+    this.loadedChatId = chatId;
+    this.setState({ chatId, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph, chronicle, truncationPlan: plan, lastRecall, mvuDetected: snapshots.some(snapshot => snapshot.detected) });
+    this.logger.log('debug', 'mvu', '聊天 MVU 扫描完成', { floors: chat.length, mvuDetectedFloors: snapshots.filter(snapshot => snapshot.detected).length });
+  }
+  private async onMessage(event: string, args: unknown[]): Promise<void> {
+    if (this.disposed) return;
+    syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { generationType: this.regenerationRemoved ? undefined : this.generationType, logger: this.logger, toolsSupported: this.host.toolCallingSupported });
+    await this.refresh();
+    if (this.disposed || !this.state.settings.enabled || this.state.settings.trigger.mode !== 'auto_async') return;
+    const floorId = args.find(arg => typeof arg === 'number') as number | undefined ?? this.host.chat.length - 1;
+    if (event === 'MESSAGE_SENT' && !this.state.settings.trigger.extractUserFloors) return;
+    await this.extractFloor(floorId);
+  }
+  private async onMvuChange(floorId: number, snapshot: MvuSnapshot): Promise<void> {
+    const chatId = this.host.chatId;
+    const message = this.host.chat[floorId];
+    const delta = this.deltas.find(d => d.chatId === chatId && d.floorId === floorId && d.swipeId === (message?.swipe_id ?? 0));
+    if (!chatId || !message || !snapshot.valid) return;
+    const key = `${chatId}::${floorId}::${message.swipe_id ?? 0}`;
+    if (this.jobs.has(key)) { this.pendingMvuFollowup.set(key, snapshot.hash); return; }
+    if (this.followupTimers.has(key)) return;
+    if (!delta || delta.mvuHash === snapshot.hash) return;
+    await this.storage.saveDelta({ ...delta, status: 'stale_mvu' });
+    await this.refresh();
+    if (chatId === this.host.chatId && this.state.settings.enabled && this.state.settings.trigger.mvuChangeAction === 'debounce_auto') await this.extractFloor(floorId, { force: true });
+  }
+  private affectedFloors(floorId: number, source = this.deltas.filter(delta => delta.floorId === floorId)): Set<number> {
+    const producedIds = new Set(source.flatMap(delta => [
+      ...delta.upsertEntities.map(entity => entity.id),
+      ...delta.upsertEvents.map(event => event.id), ...delta.upsertEdges.map(edge => edge.id),
+    ]));
+    const affected = new Set([floorId, floorId + 1, floorId + 2]);
+    for (const delta of this.deltas) {
+      if (delta.chatId !== this.host.chatId || delta.floorId <= floorId) continue;
+      const references = [...delta.upsertEvents.flatMap(event => [...event.actorIds, ...event.targetIds]), ...delta.upsertEdges.flatMap(edge => [edge.fromId, edge.toId]), ...delta.evidenceSpans.flatMap(span => [...span.entityIds, ...span.eventIds]), ...delta.upsertEntities.map(entity => entity.id), ...delta.invalidateEdgeIds.map(patch => patch.edgeId), ...delta.resolveLoopIds.map(patch => patch.eventId)];
+      if (references.some(id => producedIds.has(id))) affected.add(delta.floorId);
+    }
+    return affected;
+  }
+  private async markDownstreamStale(floorId: number, source = this.deltas.filter(delta => delta.floorId === floorId)): Promise<void> {
+    const affected = this.affectedFloors(floorId, source);
+    for (const delta of this.deltas) {
+      if (delta.chatId !== this.host.chatId || delta.floorId <= floorId || delta.status === 'stale_edit' || !affected.has(delta.floorId)) continue;
+      delta.status = 'stale_edit'; await this.storage.saveDelta(delta);
+    }
+  }
+  private cancelFloorWork(floors: ReadonlySet<number>): void {
+    const matches = (job: Job) => job.chatId === this.host.chatId && floors.has(job.floorId);
+    if (this.currentJob && matches(this.currentJob)) this.currentAbort?.abort(new DOMException('正文已编辑', 'AbortError'));
+    for (const job of this.queue.filter(matches)) { this.jobs.delete(job.id); job.reject(new DOMException('正文已编辑', 'AbortError')); }
+    this.queue = this.queue.filter(job => !matches(job));
+    for (const floorId of floors) {
+      const prefix = `${this.host.chatId}::${floorId}::`;
+      for (const key of this.pendingMvuFollowup.keys()) if (key.startsWith(prefix)) this.pendingMvuFollowup.delete(key);
+      for (const [key, timer] of this.followupTimers) if (key.startsWith(prefix)) { clearTimeout(timer); this.followupTimers.delete(key); }
+    }
+    if (this.host.chatId) this.observer.cancelFloors(this.host.chatId, floors);
+    this.setState({ activeJobs: this.state.activeJobs.filter(info => !floors.has(info.floorId)) });
+  }
+  extractFloor(floorId: number, options: { force?: boolean } = {}): Promise<void> {
+    const chatId = this.host.chatId;
+    const message = this.host.chat[floorId];
+    if (this.disposed || !this.state.settings.enabled) return Promise.reject(new Error('MemoGraph 已禁用'));
+    if (!chatId || !message || !Number.isInteger(floorId) || floorId < 0) return Promise.reject(new Error(this.host.accountError ?? '没有可抽取的聊天楼层'));
+    if (floorId === 0 && !this.state.settings.truncation.includeFloor0InGraph) return Promise.resolve();
+    const swipeId = message.swipe_id ?? 0;
+    const id = `${chatId}::${floorId}::${swipeId}`;
+    const previous = this.jobs.get(id);
+    if (previous) return previous.promise;
+    let resolve!: () => void, reject!: (error: unknown) => void;
+    const promise = new Promise<void>((success, failure) => { resolve = success; reject = failure; });
+    const info: ExtractionJobInfo = { floorId, swipeId, stage: 'queued', startedAt: Date.now() };
+    const job: Job = { id, chatId, floorId, swipeId, force: !!options.force, info, promise, resolve, reject };
+    this.jobs.set(id, job); this.queue.push(job);
+    this.setState({ activeJobs: [...this.state.activeJobs, info] });
+    void this.drain();
+    return promise;
+  }
+  private stage(job: Job, stage: ExtractionJobInfo['stage']): void {
+    const nextInfo = { ...job.info, stage };
+    this.setState({ activeJobs: this.state.activeJobs.map(info => info === job.info ? nextInfo : info) });
+    job.info = nextInfo;
+  }
+  private async drain(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      while (this.queue.length) {
+        const job = this.queue.shift()!;
+        const abort = new AbortController(); this.currentAbort = abort; this.currentJob = job;
+        try { await this.performExtraction(job, abort.signal); job.resolve(); }
+        catch (error) {
+          if (!abort.signal.aborted) {
+            this.reportError(error);
+            const message = this.host.chat[job.floorId];
+            if (message && this.host.chatId === job.chatId && (message.swipe_id ?? 0) === job.swipeId) {
+              const old = this.deltas.find(delta => delta.key === job.id);
+              const prose = this.previewTagCleaning(message.mes).cleanedProse;
+              const failure: FloorDelta = { key: job.id, chatId: job.chatId, floorId: job.floorId, swipeId: job.swipeId, proseHash: hashText(prose), mvuHash: '', inputHash: '', extractedAt: Date.now(), upsertEntities: [], upsertEvents: [], upsertEdges: [], evidenceSpans: [], invalidateEdgeIds: [], resolveLoopIds: [], ...old, status: 'error', errorMessage: redactText(String(error)) };
+              await this.storage.saveDelta(failure).then(() => this.refresh()).catch(storageError => this.reportError(storageError));
+            }
+          }
+          job.reject(error);
+        } finally {
+          if (this.jobs.get(job.id) === job) this.jobs.delete(job.id);
+          this.setState({ activeJobs: this.state.activeJobs.filter(info => info !== job.info) });
+          if (this.currentAbort === abort) { this.currentAbort = undefined; this.currentJob = undefined; }
+          if (this.pendingMvuFollowup.delete(job.id) && !abort.signal.aborted && job.chatId === this.host.chatId && this.state.settings.enabled && this.state.settings.trigger.mvuChangeAction === 'debounce_auto') {
+            this.followupTimers.set(job.id, setTimeout(() => {
+              this.followupTimers.delete(job.id);
+              if (job.chatId === this.host.chatId && (this.host.chat[job.floorId]?.swipe_id ?? 0) === job.swipeId) void this.extractFloor(job.floorId, { force: true }).catch(error => this.reportError(error));
+            }, Math.max(0, this.state.settings.trigger.mvuDebounceSec * 1000)));
+          }
+        }
+      }
+    } finally { this.running = false; }
+  }
+  private async performExtraction(job: Job, signal: AbortSignal): Promise<void> {
+    await this.ready;
+    signal.throwIfAborted();
+    if (job.chatId !== this.host.chatId) throw new Error('聊天已切换，抽取取消');
+    const settings = this.state.settings;
+    const preset = settings.llmPresets.find(item => item.id === settings.activeExtractPresetId);
+    if (!preset) throw new Error('请先选择抽取 API 预设');
+    const embedding = settings.embeddingPresets.find(item => item.id === settings.activeEmbeddingPresetId);
+    const message = this.host.chat[job.floorId];
+    if (!message || (message.swipe_id ?? 0) !== job.swipeId) throw new Error('楼层或 Swipe 已改变');
+    if (settings.trigger.mode === 'auto_async' && settings.trigger.autoWaitMvu) {
+      const initial = await readMvuSnapshot(job.floorId, message, this.logger);
+      if (initial.detected) { this.stage(job, 'waiting_mvu'); await this.observer.waitForUpdate(job.chatId, job.floorId, job.swipeId, settings.trigger.mvuWaitTimeoutMs, signal); }
+    }
+    this.stage(job, 'cleaning');
+    const cleanedProse = this.previewTagCleaning(message.mes).cleanedProse;
+    const [snapshot, previousSnapshot] = await Promise.all([readMvuSnapshot(job.floorId, message, this.logger), job.floorId ? readMvuSnapshot(job.floorId - 1, this.host.chat[job.floorId - 1], this.logger) : Promise.resolve(null)]);
+    if (snapshot.warning) this.toast('warning', snapshot.warning);
+    await this.observer.track(job.chatId, job.floorId, job.swipeId, snapshot);
+    if (this.pendingMvuFollowup.get(job.id) === snapshot.hash) this.pendingMvuFollowup.delete(job.id);
+    const inputHash = hashInput(cleanedProse, snapshot.value);
+    const previous = this.deltas.find(delta => delta.key === job.id);
+    if (!job.force && previous?.status === 'ok' && previous.inputHash === inputHash) return;
+    const graph = this.graphBefore(job.floorId);
+    const delta = await this.extractor.extract({ chatId: job.chatId, floorId: job.floorId, swipeId: job.swipeId, cleanedProse, previousProse: this.host.chat.slice(Math.max(0, job.floorId - 2), job.floorId).map(item => this.previewTagCleaning(item.mes).cleanedProse), mvuSnapshot: snapshot.value, previousDelta: previous, mvuDiff: snapshot.valid ? diffMvu(previousSnapshot?.value ?? null, snapshot.value) : '', graph, role: message.is_user ? 'user' : 'assistant', speaker: message.name ?? '' }, preset, embedding, signal, stage => this.stage(job, stage));
+    signal.throwIfAborted();
+    const current = this.host.chat[job.floorId];
+    if (this.host.chatId !== job.chatId || !current || (current.swipe_id ?? 0) !== job.swipeId) throw new Error('抽取结果已过期，未写入');
+    const latestMvu = await readMvuSnapshot(job.floorId, current, this.logger);
+    signal.throwIfAborted();
+    if (hashInput(this.previewTagCleaning(current.mes).cleanedProse, latestMvu.value) !== inputHash) {
+      if (latestMvu.hash !== snapshot.hash) {
+        this.pendingMvuFollowup.set(job.id, latestMvu.hash);
+        await this.storage.saveDelta({ ...(previous ?? delta), status: 'stale_mvu' });
+        await this.refresh(); this.toast('warning', `第 ${job.floorId} 楼 MVU 在抽取期间改变，记忆已标为过期`); return;
+      }
+      throw new Error('正文在抽取期间改变，请重新抽取');
+    }
+    if (this.pendingMvuFollowup.get(job.id) === snapshot.hash) this.pendingMvuFollowup.delete(job.id);
+    this.stage(job, 'saving');
+    await this.storage.saveDelta(delta);
+    if (!previous || hashJsonExtraction(previous) !== hashJsonExtraction(delta)) await this.markDownstreamStale(job.floorId, [...(previous ? [previous] : []), delta]);
+    if (job.chatId !== this.host.chatId) return;
+    this.host.chatMetadata.memograph = { version: 1, chatId: job.chatId, lastExtractedFloor: job.floorId, updatedAt: Date.now() };
+    await this.host.saveMetadata();
+    await this.refresh();
+    this.toast('success', `第 ${job.floorId} 楼记忆已同步`);
+  }
+  private currentProseHashes(): Map<number, string> { return new Map(this.host.chat.map((message, floorId) => [floorId, hashText(this.previewTagCleaning(message.mes).cleanedProse)])); }
+  private graphBefore(floorId: number): ProjectedGraph {
+    const graph = this.state.projectedGraph;
+    return projectGraph(this.host.chatId!, this.host.chat.slice(0, floorId).map((message, id) => ({ floorId: id, swipeId: message.swipe_id ?? 0 })), this.deltas, graph?.manualOverrides ?? this.overrides, { currentProseHashes: this.currentProseHashes() });
+  }
+  async extractPendingFloors(): Promise<{ processed: number; failed: number }> {
+    await this.ready; await this.refresh();
+    const floors = this.state.chronicle.filter(item => item.status !== 'ok' && (item.floorId !== 0 || this.state.settings.truncation.includeFloor0InGraph) && (item.role !== 'user' || this.state.settings.trigger.extractUserFloors));
+    const outcomes = await Promise.allSettled(floors.map(item => this.extractFloor(item.floorId)));
+    return { processed: outcomes.filter(result => result.status === 'fulfilled').length, failed: outcomes.filter(result => result.status === 'rejected').length };
+  }
+  reextractFloor(floorId: number): Promise<void> { return this.extractFloor(floorId, { force: true }); }
+  cancelActiveJobs(): void {
+    this.currentAbort?.abort(new DOMException('抽取已取消', 'AbortError'));
+    for (const job of this.queue) { this.jobs.delete(job.id); job.reject(new DOMException('抽取已取消', 'AbortError')); }
+    this.queue = []; this.jobs.clear(); this.pendingMvuFollowup.clear();
+    for (const timer of this.followupTimers.values()) clearTimeout(timer);
+    this.followupTimers.clear();
+    this.setState({ activeJobs: [] });
+  }
+  async syncTruncationRegexNow(): Promise<void> { if (this.disposed) { disableManagedTruncationRegex(this.host); return; } syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { enable: true, logger: this.logger, toolsSupported: this.host.toolCallingSupported }); }
+  syncQuickRepliesNow(): Promise<{ ok: boolean; message: string }> { return syncQuickReplies(this.host); }
+  async runRecallPreview(queryOverride?: string): Promise<RecallSnapshot | null> {
+    await this.ready; await this.refresh();
+    const plan = this.state.truncationPlan;
+    if (!plan || !this.state.projectedGraph) return null;
+    return this.computeRecall(queryOverride, plan);
+  }
+  private async computeRecall(queryOverride: string | undefined, plan: TruncationPlan): Promise<RecallSnapshot | null> {
+    const projected = this.state.projectedGraph;
+    if (!projected) return null;
+    const historical = new Set(plan.truncatedFloorIds);
+    const firstTruncatedFloor = Math.min(Infinity, ...historical);
+    const entityOnlyFloors = new Set(plan.sentFloorIds.filter(floorId => historical.size > 0 && floorId < firstTruncatedFloor));
+    const paths = this.host.chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 })).filter(path => historical.has(path.floorId) || entityOnlyFloors.has(path.floorId));
+    const graph = projectGraph(projected.chatId, paths, this.deltas, this.overrides, { currentProseHashes: this.currentProseHashes(), entityOnlyFloors });
+    const revision = ++this.recallRevision;
+    const chatId = this.host.chatId;
+    this.recallAbort?.abort();
+    const abort = new AbortController(); this.recallAbort = abort;
+    const queryText = queryOverride ?? this.previewTagCleaning([...this.host.chat].reverse().find(message => message.is_user)?.mes ?? this.host.chat.at(-1)?.mes ?? '').cleanedProse;
+    const recentTexts = plan.sentFloorIds.slice(-2).map(id => this.previewTagCleaning(this.host.chat[id]?.mes ?? '').cleanedProse);
+    const preset = this.state.settings.embeddingPresets.find(item => item.id === this.state.settings.activeEmbeddingPresetId);
+    let queryEmbedding: number[] | undefined;
+    if (preset) {
+      try { queryEmbedding = (await this.embeddings.embed(preset, [[queryText, ...recentTexts].join('\n')], abort.signal))[0]; }
+      catch (error) { abort.signal.throwIfAborted(); this.logger.log('warn', 'recall', 'Embedding 不可用，降级为 BM25/PPR', error); this.toast('warning', `Embedding 不可用，已使用关键词召回：${String(error)}`); }
+    }
+    this.logger.log('debug', 'recall', '查询向量状态', { configured: !!preset, available: !!queryEmbedding });
+    abort.signal.throwIfAborted();
+    if (revision !== this.recallRevision || chatId !== this.host.chatId) return null;
+    const budget = this.state.settings.budget;
+    const totalBudget = Math.max(0, Math.floor(budget.totalTokens));
+    let encodingBudget = totalBudget;
+    let snapshot = recall(graph, { queryText, recentTexts, queryEmbedding, truncationPlan: plan, budget }, this.logger);
+    while (snapshot.wireText) {
+      const hostTokens = await this.host.countTokens(snapshot.wireText);
+      const realTokens = Math.max(estimateTokens(snapshot.wireText), hostTokens ?? 0);
+      abort.signal.throwIfAborted();
+      if (realTokens <= totalBudget) break;
+      this.logger.log('warn', 'recall', '收缩 Wire 预算', { hostTokens, estimatedTokens: estimateTokens(snapshot.wireText), totalBudget, encodingBudget });
+      encodingBudget = Math.max(0, Math.min(encodingBudget - 1, Math.floor(encodingBudget * totalBudget / realTokens * 0.9)));
+      snapshot = recall(graph, { queryText, recentTexts, queryEmbedding, truncationPlan: plan, budget: { ...budget, totalTokens: encodingBudget } }, this.logger);
+    }
+    snapshot.tokenUsage.totalBudget = totalBudget;
+    try { await this.storage.saveRecall(snapshot); }
+    catch (error) { this.toast('warning', `召回快照保存失败，仍继续注入记忆：${String(error)}`); }
+    if (revision !== this.recallRevision || chatId !== this.host.chatId) return null;
+    this.setState({ lastRecall: snapshot });
+    return snapshot;
+  }
+  async generateInterceptor(chatCopy: ChatMessage[], generationType?: string): Promise<void> {
+    await this.ready;
+    const settings = this.state.settings;
+    this.host.setMemoryPrompt('', settings);
+    if (!settings.enabled || this.disposed) return;
+    if (chatCopy === this.host.chat && settings.truncation.mode !== 'disabled') throw new Error('宿主传入原始 chat；MemoGraph 拒绝修改原始记录');
+    await this.refresh();
+    if (!this.state.truncationPlan) return;
+    const plan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
+    this.logger.log('info', 'truncator', '生成拦截计划', { generationType, sent: plan.sentFloorIds, truncated: plan.truncatedFloorIds, bridge: plan.bridgeFloorIds, far: plan.farTruncatedFloorIds });
+    this.setState({ truncationPlan: plan });
+    const chatId = this.host.chatId;
+    if (settings.truncation.mode === 'interceptor') {
+      const result = applyInterceptorTruncation(chatCopy, settings, this.host.chat, plan, this.host.toolCallingSupported);
+      chatCopy.splice(0, chatCopy.length, ...result);
+    }
+    if (settings.truncation.mode === 'regex') {
+      const floorIds = mapInterceptorFloors(chatCopy, this.host.chat, this.host.toolCallingSupported);
+      for (let index = 0; index < chatCopy.length; index++) {
+        const message = chatCopy[index], floorId = floorIds[index];
+        if (!plan.truncatedFloorIds.includes(floorId)) continue;
+        const extra = { ...message.extra };
+        const hasAttachments = !!(extra.file || extra.files || extra.media || extra.tool_invocations || extra.display_text);
+        for (const key of ['file', 'files', 'fileLength', 'media', 'tool_invocations', 'display_text']) delete extra[key];
+        chatCopy[index] = { ...message, mes: '', extra };
+        if (hasAttachments) this.logger.log('warn', 'truncator', '已清除截断楼层在 Regex 后拼入的附件文本与临时引用', { floorId });
+      }
+    }
+    const snapshot = await this.computeRecall(undefined, plan);
+    if (chatId !== this.host.chatId || settings !== this.state.settings) return;
+    this.host.setMemoryPrompt(snapshot?.wireText ?? '', settings);
+  }
+  async applyManualOverride(action: ManualOverrideAction): Promise<void> {
+    await this.ready;
+    const graph = this.state.projectedGraph;
+    const chatId = this.host.chatId;
+    if (!graph || !chatId || this.loadedChatId === null || this.loadedChatId !== chatId || graph.chatId !== this.loadedChatId) throw new Error('聊天尚未加载完成或已切换，拒绝写入人工修正');
+    const overrides = structuredClone(this.overrides);
+    const snapshots = overrides.lockedSnapshots ??= { entities: {}, events: {}, edges: {} };
+    const toggle = <T extends EntityNode | EventNode | GraphEdge>(kind: 'entities' | 'events' | 'edges', node: T | undefined, saved: Record<string, T>, patches: Record<string, Partial<T>>) => {
+      if (!node) throw new Error('节点不存在');
+      if (saved[node.id] || node.locked || patches[node.id]?.locked) {
+        delete saved[node.id];
+        const patch = patches[node.id];
+        if (patch && 'locked' in patch) {
+          // Old v1 locks stored complete nodes in patches; those fields belong to the lock.
+          const full = kind === 'entities' ? 'firstFloor' in patch && 'lastFloor' in patch && 'summary' in patch
+            : kind === 'events' ? 'floorId' in patch && 'swipeId' in patch && 'atom' in patch
+              : 'sourceFloor' in patch && 'sourceSwipeId' in patch && 'label' in patch;
+          if (patch.locked && full) delete patches[node.id];
+          else { delete patch.locked; if (Object.keys(patch).every(key => key === 'id')) delete patches[node.id]; }
+        }
+      } else saved[node.id] = captureLockedSnapshot(kind, node, graph.activeFloorSwipes, this.deltas, overrides.mergedEntities);
+    };
+    switch (action.type) {
+      case 'patch_entity': overrides.entityPatches[action.entityId] = { ...overrides.entityPatches[action.entityId], ...action.patch, id: action.entityId }; break;
+      case 'patch_event': overrides.eventPatches[action.eventId] = { ...overrides.eventPatches[action.eventId], ...action.patch, id: action.eventId }; break;
+      case 'patch_edge': overrides.edgePatches[action.edgeId] = { ...overrides.edgePatches[action.edgeId], ...action.patch, id: action.edgeId }; break;
+      case 'delete_entity': overrides.deletedEntityIds = [...new Set([...overrides.deletedEntityIds, action.entityId])]; break;
+      case 'delete_event': overrides.deletedEventIds = [...new Set([...overrides.deletedEventIds, action.eventId])]; break;
+      case 'delete_edge': overrides.deletedEdgeIds = [...new Set([...overrides.deletedEdgeIds, action.edgeId])]; break;
+      case 'merge_entities': {
+        if (action.sourceEntityId === action.targetEntityId || !graph.entities.has(action.sourceEntityId) || !graph.entities.has(action.targetEntityId)) throw new Error('请选择两个不同且存在的实体');
+        let target = action.targetEntityId;
+        const seen = new Set([action.sourceEntityId]);
+        while (overrides.mergedEntities[target]) { if (seen.has(target)) throw new Error('实体合并形成循环'); seen.add(target); target = overrides.mergedEntities[target]; }
+        if (seen.has(target)) throw new Error('实体合并形成循环');
+        overrides.mergedEntities[action.sourceEntityId] = target; break;
+      }
+      case 'toggle_lock_entity': toggle('entities', graph.entities.get(action.entityId), snapshots.entities, overrides.entityPatches); break;
+      case 'toggle_lock_event': toggle('events', graph.events.get(action.eventId), snapshots.events, overrides.eventPatches); break;
+      case 'toggle_lock_edge': toggle('edges', graph.edges.get(action.edgeId), snapshots.edges, overrides.edgePatches); break;
+    }
+    await this.storage.saveOverrides(chatId, overrides);
+    await this.refresh();
+  }
+  jumpToFloor(floorId: number): void {
+    this.closeWorkbench();
+    const execute = this.host.getContext()?.executeSlashCommandsWithOptions;
+    if (execute && this.host.hasCommand('chat-jump')) { void execute(`/chat-jump ${Math.max(0, Math.floor(floorId))}`).catch(error => this.reportError(error)); return; }
+    if (typeof document === 'undefined') return;
+    document.querySelector(`[mesid="${Math.max(0, Math.floor(floorId))}"]`)?.scrollIntoView({ behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
+  }
+  async exportChatMemoryJson(): Promise<string> { await this.ready; await this.host.ensureAccountResolved(); if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天'); return this.storage.exportJson(this.host.chatId); }
+  async importChatMemoryJson(jsonText: string): Promise<void> {
+    await this.ready; await this.host.ensureAccountResolved();
+    if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天');
+    this.cancelActiveJobs(); this.recallAbort?.abort();
+    await this.storage.importJson(jsonText, this.host.chatId);
+    this.host.setMemoryPrompt('', this.state.settings); this.setState({ lastRecall: null });
+    await this.refresh(); this.toast('success', '聊天记忆已导入');
+  }
+  dispose(): void {
+    this.disposed = true; this.refreshRevision++; this.recallRevision++;
+    this.clearMemoryPrompt();
+    disableManagedTruncationRegex(this.host);
+    this.cancelActiveJobs(); this.recallAbort?.abort(); this.observer.stop();
+    for (const unsubscribe of this.unsubscribe) unsubscribe();
+    this.listeners.clear();
+  }
+}
+export const createMemoGraphController = (host?: HostBridge, storage?: GraphStorage): MemoGraphRuntimeController => new MemoGraphRuntimeController(host, storage);
+
+function hashJsonExtraction(delta: FloorDelta): string {
+  return hashJson([delta.upsertEntities, delta.upsertEvents, delta.upsertEdges, delta.invalidateEdgeIds, delta.resolveLoopIds]);
+}

@@ -1,0 +1,17 @@
+{
+  "display_name": "MemoGraph",
+  "loading_order": 15,
+  "requires": [],
+  "optional": [],
+  "js": "dist/index.js",
+  "css": "dist/style.css",
+  "author": "memograph",
+  "version": "0.1.0",
+  "homePage": "https://github.com/ZZZdragondYNGPHX/memograph",
+  "generate_interceptor": "memographGenerateInterceptor",
+  "hooks": {
+    "disable": "onDisable",
+    "delete": "onUninstall"
+  },
+  "auto_update": false
+}

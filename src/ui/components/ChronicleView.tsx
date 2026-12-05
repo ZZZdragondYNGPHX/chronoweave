@@ -1,0 +1,369 @@
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  ExternalLink,
+  Loader2,
+  Play,
+  RefreshCw,
+  Scissors,
+  Square,
+} from 'lucide-preact';
+import { useMemo, useState } from 'preact/hooks';
+import type {
+  ExtractionJobInfo,
+  FloorChronicleItem,
+  FloorZone,
+  MemoGraphController,
+  TruncationPlan,
+} from '../../types';
+import { DELTA_STATUS_LABELS, FLOOR_ZONE_LABELS, JOB_STAGE_LABELS } from './labels';
+
+interface ChronicleViewProps {
+  chronicle: FloorChronicleItem[];
+  truncationPlan: TruncationPlan | null;
+  activeJobs: ExtractionJobInfo[];
+  controller: MemoGraphController;
+}
+
+export function ChronicleView({
+  chronicle,
+  truncationPlan,
+  activeJobs,
+  controller,
+}: ChronicleViewProps) {
+  const [zoneFilter, setZoneFilter] = useState<FloorZone | 'all'>('all');
+  const [onlyNeedsAction, setOnlyNeedsAction] = useState(false);
+  const [syncingRegex, setSyncingRegex] = useState(false);
+  const [batchRunning, setBatchRunning] = useState(false);
+
+  const activeJobByFloor = useMemo(() => {
+    const map = new Map<number, ExtractionJobInfo>();
+    for (const j of activeJobs) {
+      map.set(j.floorId, j);
+    }
+    return map;
+  }, [activeJobs]);
+
+  const metrics = useMemo(() => {
+    let active = 0;
+    let bridge = 0;
+    let far = 0;
+    let extracted = 0;
+    let staleMvu = 0;
+    let pendingNeedsWork = 0;
+
+    for (const item of chronicle) {
+      if (item.zone === 'active') active += 1;
+      else if (item.zone === 'bridge') bridge += 1;
+      else if (item.zone === 'far') far += 1;
+
+      if (item.status === 'ok') extracted += 1;
+      if (item.status === 'stale_mvu' || item.mvuChangedSinceExtract) staleMvu += 1;
+      if (
+        item.status === 'unextracted' ||
+        item.status === 'stale_mvu' ||
+        item.status === 'stale_edit' ||
+        item.status === 'error'
+      ) {
+        pendingNeedsWork += 1;
+      }
+    }
+
+    return {
+      total: chronicle.length,
+      active: truncationPlan ? truncationPlan.sentFloorIds.length : active,
+      bridge: truncationPlan ? truncationPlan.bridgeFloorIds.length : bridge,
+      far: truncationPlan ? truncationPlan.farTruncatedFloorIds.length : far,
+      extracted,
+      staleMvu,
+      pendingNeedsWork,
+    };
+  }, [chronicle, truncationPlan]);
+
+  const filteredFloors = useMemo(() => {
+    return chronicle
+      .filter((item) => {
+        if (zoneFilter !== 'all' && item.zone !== zoneFilter) return false;
+        if (onlyNeedsAction) {
+          return (
+            item.status !== 'ok' ||
+            item.mvuChangedSinceExtract
+          );
+        }
+        return true;
+      })
+      .slice()
+      .reverse(); // Latest floors on top for convenient operations
+  }, [chronicle, zoneFilter, onlyNeedsAction]);
+
+  const handleBatchExtract = async () => {
+    setBatchRunning(true);
+    try {
+      await controller.extractPendingFloors();
+    } finally {
+      setBatchRunning(false);
+    }
+  };
+
+  const handleSyncRegex = async () => {
+    setSyncingRegex(true);
+    try {
+      await controller.syncTruncationRegexNow();
+    } finally {
+      setSyncingRegex(false);
+    }
+  };
+
+  const renderStatusBadge = (item: FloorChronicleItem) => {
+    const liveJob = activeJobByFloor.get(item.floorId);
+    if (liveJob || item.status === 'pending') {
+      return (
+        <span class="mg-badge mg-badge--loop">
+          <Loader2 size={11} class="mg-spin" />
+          {liveJob ? JOB_STAGE_LABELS[liveJob.stage] ?? '处理中' : '抽取中'}
+        </span>
+      );
+    }
+    if (item.status === 'stale_mvu' || item.mvuChangedSinceExtract) {
+      return (
+        <span class="mg-badge mg-badge--warning">
+          <AlertTriangle size={11} />
+          MVU 已变更·待重抽
+        </span>
+      );
+    }
+    if (item.status === 'stale_edit') {
+      return (
+        <span class="mg-badge mg-badge--warning">
+          <AlertTriangle size={11} />
+          正文已改·待同步
+        </span>
+      );
+    }
+    if (item.status === 'error') {
+      return (
+        <span class="mg-badge mg-badge--danger" title={item.errorMessage}>
+          <AlertCircle size={11} />
+          抽取失败
+        </span>
+      );
+    }
+    if (item.status === 'ok') {
+      return (
+        <span class="mg-badge mg-badge--success">
+          <CheckCircle2 size={11} />
+          已入图
+        </span>
+      );
+    }
+    return <span class="mg-badge">{DELTA_STATUS_LABELS[item.status]}</span>;
+  };
+
+  const renderZoneBadge = (zone: FloorZone) => {
+    if (zone === 'active') {
+      return <span class="mg-badge mg-badge--entity">{FLOOR_ZONE_LABELS[zone]}</span>;
+    }
+    if (zone === 'bridge') {
+      return <span class="mg-badge mg-badge--loop">{FLOOR_ZONE_LABELS[zone]}</span>;
+    }
+    if (zone === 'far') {
+      return <span class="mg-badge mg-badge--event">{FLOOR_ZONE_LABELS[zone]}</span>;
+    }
+    return <span class="mg-badge">{FLOOR_ZONE_LABELS[zone]}</span>;
+  };
+
+  return (
+    <div class="mg-page">
+      {/* Top Summary Metrics */}
+      <div class="mg-metrics-grid">
+        <div class="mg-metric-card">
+          <span class="mg-metric-label">总楼层</span>
+          <span class="mg-metric-value">{metrics.total}</span>
+        </div>
+        <div class="mg-metric-card">
+          <span class="mg-metric-label" style={{ color: 'var(--mg-entity)' }}>
+            活跃发送窗
+          </span>
+          <span class="mg-metric-value" style={{ color: 'var(--mg-entity)' }}>
+            {metrics.active}
+          </span>
+        </div>
+        <div class="mg-metric-card">
+          <span class="mg-metric-label" style={{ color: 'var(--mg-loop)' }}>
+            截断桥接区
+          </span>
+          <span class="mg-metric-value" style={{ color: 'var(--mg-loop)' }}>
+            {metrics.bridge}
+          </span>
+        </div>
+        <div class="mg-metric-card">
+          <span class="mg-metric-label" style={{ color: 'var(--mg-event)' }}>
+            远期图谱区
+          </span>
+          <span class="mg-metric-value" style={{ color: 'var(--mg-event)' }}>
+            {metrics.far}
+          </span>
+        </div>
+        <div class="mg-metric-card">
+          <span class="mg-metric-label" style={{ color: 'var(--mg-success)' }}>
+            已抽取入图
+          </span>
+          <span class="mg-metric-value" style={{ color: 'var(--mg-success)' }}>
+            {metrics.extracted}
+          </span>
+        </div>
+        <div class="mg-metric-card">
+          <span class="mg-metric-label" style={{ color: 'var(--mg-warning)' }}>
+            MVU 变更待刷新
+          </span>
+          <span class="mg-metric-value" style={{ color: 'var(--mg-warning)' }}>
+            {metrics.staleMvu}
+          </span>
+        </div>
+      </div>
+
+      {/* Batch Actions & Zone Filters */}
+      <div class="mg-toolbar">
+        <div class="mg-toolbar-group">
+          <button
+            type="button"
+            class="mg-btn mg-btn--accent"
+            disabled={batchRunning || metrics.pendingNeedsWork === 0}
+            onClick={handleBatchExtract}
+          >
+            {batchRunning ? <Loader2 size={14} class="mg-spin" /> : <Play size={14} />}
+            抽取全部未处理/已变脏 ({metrics.pendingNeedsWork})
+          </button>
+
+          {activeJobs.length > 0 && (
+            <button
+              type="button"
+              class="mg-btn mg-btn--danger"
+              onClick={() => controller.cancelActiveJobs()}
+            >
+              <Square size={13} />
+              取消进行中任务 ({activeJobs.length})
+            </button>
+          )}
+
+          <button
+            type="button"
+            class="mg-btn"
+            disabled={syncingRegex}
+            onClick={handleSyncRegex}
+          >
+            <Scissors size={14} />
+            {syncingRegex ? '同步中…' : '一键同步截断正则'}
+          </button>
+        </div>
+
+        <div class="mg-toolbar-group">
+          {(['all', 'active', 'bridge', 'far', 'hidden'] as const).map((z) => (
+            <button
+              key={z}
+              type="button"
+              class={`mg-chip ${zoneFilter === z ? 'mg-chip--active' : ''}`}
+              onClick={() => setZoneFilter(z)}
+            >
+              {z === 'all' ? '全部分区' : FLOOR_ZONE_LABELS[z]}
+            </button>
+          ))}
+          <button
+            type="button"
+            class={`mg-chip ${onlyNeedsAction ? 'mg-chip--event-active' : ''}`}
+            onClick={() => setOnlyNeedsAction((v) => !v)}
+          >
+            仅看待处理
+          </button>
+        </div>
+      </div>
+
+      {/* Chronicle List */}
+      {filteredFloors.length === 0 ? (
+        <div class="mg-card" style={{ padding: '40px 24px', textAlign: 'center' }}>
+          <div class="mg-serif" style={{ fontSize: '16px', fontWeight: 700, marginBottom: '6px' }}>
+            {chronicle.length === 0 ? '当前对话暂无楼层记录' : '当前筛选条件下无匹配楼层'}
+          </div>
+          <div class="mg-hint">
+            {chronicle.length === 0
+              ? '在 SillyTavern 打开任意对话后，楼层手记与截断区间将自动在此呈现。'
+              : '可切换上方分区筛选或取消「仅看待处理」。'}
+          </div>
+        </div>
+      ) : (
+        <div class="mg-chronicle-list">
+          {filteredFloors.map((item) => {
+            const isBusy = activeJobByFloor.has(item.floorId) || item.status === 'pending';
+            return (
+              <div
+                key={`${item.floorId}-${item.swipeId}`}
+                class={`mg-floor-card mg-floor-card--${item.zone}`}
+              >
+                <div class="mg-floor-main">
+                  <div class="mg-floor-top">
+                    <span class="mg-mono" style={{ fontWeight: 700, fontSize: '13px' }}>
+                      #{item.floorId}
+                    </span>
+                    <span class="mg-hint mg-mono">Swipe #{item.swipeId}</span>
+                    <strong style={{ fontSize: '13px' }}>{item.speaker}</strong>
+                    <span class="mg-badge">
+                      {item.role === 'user' ? '用户' : '角色/AI'}
+                    </span>
+                    {renderZoneBadge(item.zone)}
+                    {renderStatusBadge(item)}
+                    {item.hasMvuData && (
+                      <span class="mg-badge mg-mono" title="该楼层检测到 MVU 变量快照">
+                        MVU
+                      </span>
+                    )}
+                    {(item.entityCount > 0 || item.eventCount > 0 || item.edgeCount > 0) && (
+                      <span class="mg-hint mg-mono" style={{ marginLeft: 'auto' }}>
+                        实体 {item.entityCount} · 事件 {item.eventCount} · 边 {item.edgeCount}
+                      </span>
+                    )}
+                  </div>
+
+                  <div class="mg-floor-preview">
+                    {item.previewText || '（空白正文或已被完全隐藏）'}
+                  </div>
+
+                  {item.errorMessage && (
+                    <div class="mg-hint" style={{ color: 'var(--mg-danger)' }}>
+                      错误详情：{item.errorMessage}
+                    </div>
+                  )}
+                </div>
+
+                <div class="mg-floor-actions">
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--sm"
+                    disabled={isBusy}
+                    title={item.status === 'ok' ? '重新抽取此楼层' : '抽取此楼层进入记忆图谱'}
+                    onClick={() =>
+                      item.status === 'ok'
+                        ? controller.reextractFloor(item.floorId)
+                        : controller.extractFloor(item.floorId)
+                    }
+                  >
+                    <RefreshCw size={13} class={isBusy ? 'mg-spin' : ''} />
+                    {item.status === 'ok' ? '重抽' : '抽取'}
+                  </button>
+                  <button
+                    type="button"
+                    class="mg-icon-btn"
+                    title="跳转到 SillyTavern 对应楼层"
+                    onClick={() => controller.jumpToFloor(item.floorId)}
+                  >
+                    <ExternalLink size={14} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,158 @@
+import type {
+  EntityNode,
+  EventNode,
+  FloorDeltaStatus,
+  GraphEdge,
+  ProjectedGraph,
+} from './graph';
+import type { RecallSnapshot, TruncationPlan } from './recall';
+import type {
+  CleanResult,
+  EmbeddingApiPreset,
+  LlmApiPreset,
+  MemoGraphSettings,
+  TagCleanRule,
+} from './settings';
+
+export type WorkbenchTab = 'atlas' | 'chronicle' | 'xray' | 'atelier';
+
+export type FloorZone = 'active' | 'bridge' | 'far' | 'hidden';
+
+export interface FloorChronicleItem {
+  floorId: number;
+  swipeId: number;
+  role: 'user' | 'assistant';
+  speaker: string;
+  previewText: string;
+  rawText: string;
+  isHidden: boolean;
+  zone: FloorZone;
+  status: FloorDeltaStatus;
+  errorMessage?: string;
+  entityCount: number;
+  eventCount: number;
+  edgeCount: number;
+  hasMvuData: boolean;
+  mvuChangedSinceExtract: boolean;
+}
+
+export interface ExtractionJobInfo {
+  floorId: number;
+  swipeId: number;
+  stage: 'queued' | 'waiting_mvu' | 'cleaning' | 'calling_llm' | 'embedding' | 'saving';
+  startedAt: number;
+}
+
+export interface MemoToast {
+  id: string;
+  level: 'info' | 'success' | 'warning' | 'error';
+  message: string;
+  createdAt: number;
+}
+
+export type DevLogLevel = 'debug' | 'info' | 'warn' | 'error';
+export type DevLogScope =
+  | 'llm'
+  | 'embed'
+  | 'extract'
+  | 'recall'
+  | 'mvu'
+  | 'truncator'
+  | 'storage'
+  | 'host'
+  | 'runtime'
+  | 'ui';
+
+export interface DevLogEntry {
+  id: string;
+  timestamp: number;
+  level: DevLogLevel;
+  scope: DevLogScope;
+  message: string;
+  detail?: unknown;
+}
+
+export interface StProfileOption {
+  id: string;
+  name: string;
+}
+
+export type ManualOverrideAction =
+  | { type: 'patch_entity'; entityId: string; patch: Partial<EntityNode> }
+  | { type: 'patch_event'; eventId: string; patch: Partial<EventNode> }
+  | { type: 'patch_edge'; edgeId: string; patch: Partial<GraphEdge> }
+  | { type: 'delete_entity'; entityId: string }
+  | { type: 'delete_event'; eventId: string }
+  | { type: 'delete_edge'; edgeId: string }
+  | { type: 'merge_entities'; sourceEntityId: string; targetEntityId: string }
+  | { type: 'toggle_lock_entity'; entityId: string }
+  | { type: 'toggle_lock_event'; eventId: string }
+  | { type: 'toggle_lock_edge'; edgeId: string };
+
+export interface MemoGraphRuntimeState {
+  initialized: boolean;
+  workbenchOpen: boolean;
+  activeTab: WorkbenchTab;
+  chatId: string | null;
+  characterKey: string | null;
+  characterName: string;
+  settings: MemoGraphSettings;
+  projectedGraph: ProjectedGraph | null;
+  chronicle: FloorChronicleItem[];
+  truncationPlan: TruncationPlan | null;
+  lastRecall: RecallSnapshot | null;
+  activeJobs: ExtractionJobInfo[];
+  mvuDetected: boolean;
+  toasts: MemoToast[];
+  devLogs: DevLogEntry[];
+}
+
+export interface PresetTestResult {
+  ok: boolean;
+  latencyMs: number;
+  detail: string;
+  dimensions?: number;
+}
+
+export interface MemoGraphController {
+  getState(): MemoGraphRuntimeState;
+  subscribe(listener: (state: MemoGraphRuntimeState) => void): () => void;
+
+  openWorkbench(tab?: WorkbenchTab): void;
+  closeWorkbench(): void;
+  setActiveTab(tab: WorkbenchTab): void;
+  dismissToast(id: string): void;
+
+  updateSettings(updater: (prev: MemoGraphSettings) => MemoGraphSettings): Promise<void>;
+  saveLlmPreset(preset: LlmApiPreset): Promise<void>;
+  deleteLlmPreset(presetId: string): Promise<void>;
+  saveEmbeddingPreset(preset: EmbeddingApiPreset): Promise<void>;
+  deleteEmbeddingPreset(presetId: string): Promise<void>;
+
+  fetchModelsForLlmPreset(preset: LlmApiPreset): Promise<string[]>;
+  fetchModelsForEmbeddingPreset(preset: EmbeddingApiPreset): Promise<string[]>;
+  testLlmPreset(preset: LlmApiPreset): Promise<PresetTestResult>;
+  testEmbeddingPreset(preset: EmbeddingApiPreset): Promise<PresetTestResult>;
+  listStConnectionProfiles(): StProfileOption[];
+
+  previewTagCleaning(rawText: string, rulesOverride?: TagCleanRule[]): CleanResult;
+  getEffectiveTagRules(): TagCleanRule[];
+
+  extractFloor(floorId: number, options?: { force?: boolean }): Promise<void>;
+  extractPendingFloors(): Promise<{ processed: number; failed: number }>;
+  reextractFloor(floorId: number): Promise<void>;
+  cancelActiveJobs(): void;
+
+  syncTruncationRegexNow(): Promise<void>;
+  syncQuickRepliesNow(): Promise<{ ok: boolean; message: string }>;
+  runRecallPreview(queryOverride?: string): Promise<RecallSnapshot | null>;
+
+  applyManualOverride(action: ManualOverrideAction): Promise<void>;
+  jumpToFloor(floorId: number): void;
+  exportChatMemoryJson(): Promise<string>;
+  importChatMemoryJson(jsonText: string): Promise<void>;
+
+  clearDevLogs(): void;
+  exportDevLogsText(): string;
+  exportDevLogsJson(): string;
+}

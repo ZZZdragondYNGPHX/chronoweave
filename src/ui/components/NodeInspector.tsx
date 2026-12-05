@@ -1,0 +1,735 @@
+import {
+  AlertTriangle,
+  ArrowRight,
+  Bookmark,
+  ExternalLink,
+  GitMerge,
+  Lock,
+  Plus,
+  Quote,
+  Save,
+  Trash2,
+  Unlock,
+  X,
+} from 'lucide-preact';
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import type {
+  EdgeKind,
+  EntityKind,
+  EventModality,
+  MemoGraphController,
+  ProjectedGraph,
+} from '../../types';
+import type { GraphSelection } from './GraphCanvas';
+import {
+  EDGE_KIND_LABELS,
+  ENTITY_KIND_LABELS,
+  EVENT_MODALITY_LABELS,
+  TOM_EDGE_KINDS,
+} from './labels';
+
+interface NodeInspectorProps {
+  selection: GraphSelection;
+  graph: ProjectedGraph | null;
+  controller: MemoGraphController;
+  onSelect: (sel: GraphSelection) => void;
+  onClose: () => void;
+}
+
+export function NodeInspector({
+  selection,
+  graph,
+  controller,
+  onSelect,
+  onClose,
+}: NodeInspectorProps) {
+  const [saving, setSaving] = useState(false);
+
+  // Entity edit state
+  const [entName, setEntName] = useState('');
+  const [entKind, setEntKind] = useState<EntityKind>('character');
+  const [entSummary, setEntSummary] = useState('');
+  const [entAliases, setEntAliases] = useState<string[]>([]);
+  const [newAlias, setNewAlias] = useState('');
+  const [mergeTargetId, setMergeTargetId] = useState('');
+
+  // Event edit state
+  const [evModality, setEvModality] = useState<EventModality>('FACT');
+  const [evAtom, setEvAtom] = useState('');
+  const [evCausal, setEvCausal] = useState('');
+  const [evSceneTag, setEvSceneTag] = useState('');
+  const [evQuotes, setEvQuotes] = useState<string[]>([]);
+  const [newQuote, setNewQuote] = useState('');
+
+  // Edge edit state
+  const [edgeKind, setEdgeKind] = useState<EdgeKind>('STATE');
+  const [edgeLabel, setEdgeLabel] = useState('');
+  const [edgeDetail, setEdgeDetail] = useState('');
+  const [edgeInvalidFloor, setEdgeInvalidFloor] = useState('');
+
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const entity =
+    selection?.kind === 'entity' && graph ? graph.entities.get(selection.id) : undefined;
+  const event =
+    selection?.kind === 'event' && graph ? graph.events.get(selection.id) : undefined;
+  const edge =
+    selection?.kind === 'edge' && graph ? graph.edges.get(selection.id) : undefined;
+
+  useEffect(() => {
+    setConfirmDelete(false);
+    setMergeTargetId('');
+    setNewAlias('');
+    setNewQuote('');
+    if (entity) {
+      setEntName(entity.name);
+      setEntKind(entity.kind);
+      setEntSummary(entity.summary);
+      setEntAliases([...entity.aliases]);
+    } else if (event) {
+      setEvModality(event.modality);
+      setEvAtom(event.atom);
+      setEvCausal(event.causalNotes ?? '');
+      setEvSceneTag(event.sceneTag ?? '');
+      setEvQuotes([...event.verbatimQuotes]);
+    } else if (edge) {
+      setEdgeKind(edge.kind);
+      setEdgeLabel(edge.label);
+      setEdgeDetail(edge.detail ?? '');
+      setEdgeInvalidFloor(
+        edge.invalidAtFloor !== undefined ? String(edge.invalidAtFloor) : '',
+      );
+    }
+  }, [selection?.kind, selection?.id, entity, event, edge]);
+
+  const relatedForEntity = useMemo(() => {
+    if (!entity || !graph) return { events: [], tomEdges: [], otherEdges: [] };
+    const events = Array.from(graph.events.values())
+      .filter((ev) => ev.actorIds.includes(entity.id) || ev.targetIds.includes(entity.id))
+      .sort((a, b) => b.floorId - a.floorId);
+
+    const allEdges = Array.from(graph.edges.values()).filter(
+      (e) => e.fromId === entity.id || e.toId === entity.id,
+    );
+    const tomEdges = allEdges.filter((e) => TOM_EDGE_KINDS.has(e.kind));
+    const otherEdges = allEdges.filter((e) => !TOM_EDGE_KINDS.has(e.kind));
+    return { events, tomEdges, otherEdges };
+  }, [entity, graph]);
+
+  if (!selection || !graph || (!entity && !event && !edge)) {
+    return null;
+  }
+
+  const resolveNodeLabel = (id: string): { kind: 'entity' | 'event'; label: string } => {
+    const e = graph.entities.get(id);
+    if (e) return { kind: 'entity', label: e.name };
+    const ev = graph.events.get(id);
+    if (ev) return { kind: 'event', label: `#${ev.floorId} ${ev.atom.slice(0, 28)}` };
+    return { kind: 'entity', label: id };
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      if (entity) {
+        await controller.applyManualOverride({
+          type: 'patch_entity',
+          entityId: entity.id,
+          patch: {
+            name: entName.trim() || entity.name,
+            kind: entKind,
+            summary: entSummary.trim(),
+            aliases: entAliases.map((a) => a.trim()).filter(Boolean),
+          },
+        });
+      } else if (event) {
+        await controller.applyManualOverride({
+          type: 'patch_event',
+          eventId: event.id,
+          patch: {
+            modality: evModality,
+            atom: evAtom.trim() || event.atom,
+            causalNotes: evCausal.trim() || undefined,
+            sceneTag: evSceneTag.trim() || undefined,
+            verbatimQuotes: evQuotes.map((q) => q.trim()).filter(Boolean),
+          },
+        });
+      } else if (edge) {
+        const parsedInvalid =
+          edgeInvalidFloor.trim() === '' ? undefined : Number(edgeInvalidFloor);
+        await controller.applyManualOverride({
+          type: 'patch_edge',
+          edgeId: edge.id,
+          patch: {
+            kind: edgeKind,
+            label: edgeLabel.trim() || edge.label,
+            detail: edgeDetail.trim() || undefined,
+            invalidAtFloor:
+              parsedInvalid !== undefined && !Number.isNaN(parsedInvalid)
+                ? parsedInvalid
+                : undefined,
+          },
+        });
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleLock = async () => {
+    if (entity) {
+      await controller.applyManualOverride({
+        type: 'toggle_lock_entity',
+        entityId: entity.id,
+      });
+    } else if (event) {
+      await controller.applyManualOverride({
+        type: 'toggle_lock_event',
+        eventId: event.id,
+      });
+    } else if (edge) {
+      await controller.applyManualOverride({
+        type: 'toggle_lock_edge',
+        edgeId: edge.id,
+      });
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
+    if (entity) {
+      await controller.applyManualOverride({ type: 'delete_entity', entityId: entity.id });
+    } else if (event) {
+      await controller.applyManualOverride({ type: 'delete_event', eventId: event.id });
+    } else if (edge) {
+      await controller.applyManualOverride({ type: 'delete_edge', edgeId: edge.id });
+    }
+    onClose();
+  };
+
+  const handleMergeEntity = async () => {
+    if (!entity || !mergeTargetId || mergeTargetId === entity.id) return;
+    await controller.applyManualOverride({
+      type: 'merge_entities',
+      sourceEntityId: entity.id,
+      targetEntityId: mergeTargetId,
+    });
+    onSelect({ kind: 'entity', id: mergeTargetId });
+  };
+
+  const isLocked = Boolean(entity?.locked ?? event?.locked ?? edge?.locked);
+
+  return (
+    <aside class="mg-inspector" aria-label="手稿档案检查抽屉">
+      <div class="mg-inspector-header">
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div class="mg-row" style={{ flexWrap: 'wrap', gap: '6px' }}>
+            {entity && (
+              <>
+                <span class="mg-badge mg-badge--entity">
+                  实体 · {ENTITY_KIND_LABELS[entity.kind]}
+                </span>
+                <span class="mg-mono mg-hint">{entity.id}</span>
+                <span class="mg-mono mg-hint">
+                  #{entity.firstFloor}–#{entity.lastFloor}
+                </span>
+              </>
+            )}
+            {event && (
+              <>
+                <span class="mg-badge mg-badge--event">
+                  事件 · {EVENT_MODALITY_LABELS[event.modality]}
+                </span>
+                <button
+                  type="button"
+                  class="mg-badge mg-mono"
+                  title="点击跳回 SillyTavern 原对话楼层"
+                  onClick={() => controller.jumpToFloor(event.floorId)}
+                >
+                  #{event.floorId} · Swipe #{event.swipeId}
+                  <ExternalLink size={10} />
+                </button>
+              </>
+            )}
+            {edge && (
+              <>
+                <span
+                  class={`mg-badge ${TOM_EDGE_KINDS.has(edge.kind) ? 'mg-badge--tom' : ''}`}
+                >
+                  关系边 · {EDGE_KIND_LABELS[edge.kind]}
+                </span>
+                <span class="mg-mono mg-hint">
+                  #{edge.validFromFloor} →{' '}
+                  {edge.invalidAtFloor !== undefined ? `#${edge.invalidAtFloor}` : '至今有效'}
+                </span>
+              </>
+            )}
+            {isLocked && (
+              <span class="mg-badge mg-badge--loop">
+                <Lock size={10} />
+                已锁定
+              </span>
+            )}
+          </div>
+          <h3 class="mg-inspector-title">
+            {entity ? entity.name : event ? event.atom : edge ? edge.label : ''}
+          </h3>
+        </div>
+        <button type="button" class="mg-icon-btn" title="关闭档案抽屉" onClick={onClose}>
+          <X size={15} />
+        </button>
+      </div>
+
+      <div class="mg-inspector-body">
+        {/* ================= ENTITY INSPECTOR ================= */}
+        {entity && (
+          <>
+            <div class="mg-form-grid">
+              <div class="mg-field">
+                <label class="mg-label">规范名</label>
+                <input
+                  type="text"
+                  class="mg-input"
+                  value={entName}
+                  onInput={(e) => setEntName((e.target as HTMLInputElement).value)}
+                />
+              </div>
+              <div class="mg-field">
+                <label class="mg-label">实体类型</label>
+                <select
+                  class="mg-select"
+                  value={entKind}
+                  onChange={(e) => setEntKind((e.target as HTMLSelectElement).value as EntityKind)}
+                >
+                  {(Object.keys(ENTITY_KIND_LABELS) as EntityKind[]).map((k) => (
+                    <option key={k} value={k}>
+                      {ENTITY_KIND_LABELS[k]} ({k})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div class="mg-field">
+              <label class="mg-label">核心特征摘要</label>
+              <textarea
+                class="mg-textarea"
+                rows={3}
+                value={entSummary}
+                onInput={(e) => setEntSummary((e.target as HTMLTextAreaElement).value)}
+              />
+            </div>
+
+            <div class="mg-field">
+              <label class="mg-label">别名归一（Aliases）</label>
+              <div class="mg-tag-list">
+                {entAliases.map((alias, idx) => (
+                  <span key={`${alias}-${idx}`} class="mg-tag-pill">
+                    {alias}
+                    <button
+                      type="button"
+                      title="移除别名"
+                      onClick={() => setEntAliases((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+                {entAliases.length === 0 && <span class="mg-hint">暂无别名</span>}
+              </div>
+              <div class="mg-row" style={{ marginTop: '4px' }}>
+                <input
+                  type="text"
+                  class="mg-input"
+                  placeholder="输入别名后回车或点击添加…"
+                  value={newAlias}
+                  onInput={(e) => setNewAlias((e.target as HTMLInputElement).value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newAlias.trim()) {
+                      e.preventDefault();
+                      if (!entAliases.includes(newAlias.trim())) {
+                        setEntAliases((prev) => [...prev, newAlias.trim()]);
+                      }
+                      setNewAlias('');
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--sm"
+                  onClick={() => {
+                    if (newAlias.trim() && !entAliases.includes(newAlias.trim())) {
+                      setEntAliases((prev) => [...prev, newAlias.trim()]);
+                      setNewAlias('');
+                    }
+                  }}
+                >
+                  <Plus size={13} />
+                </button>
+              </div>
+            </div>
+
+            <hr class="mg-divider" />
+
+            {/* Merge Entity */}
+            <div class="mg-field">
+              <label class="mg-label">
+                <span>合并到另一规范实体</span>
+                <span class="mg-hint">解决同一人物重名分裂</span>
+              </label>
+              <div class="mg-row">
+                <select
+                  class="mg-select"
+                  value={mergeTargetId}
+                  onChange={(e) => setMergeTargetId((e.target as HTMLSelectElement).value)}
+                >
+                  <option value="">选择合并目标实体…</option>
+                  {Array.from(graph.entities.values())
+                    .filter((other) => other.id !== entity.id)
+                    .map((other) => (
+                      <option key={other.id} value={other.id}>
+                        {other.name} ({other.id})
+                      </option>
+                    ))}
+                </select>
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--sm"
+                  disabled={!mergeTargetId}
+                  onClick={handleMergeEntity}
+                >
+                  <GitMerge size={13} />
+                  合并
+                </button>
+              </div>
+            </div>
+
+            {/* ToM Cognitive Gap edges */}
+            {relatedForEntity.tomEdges.length > 0 && (
+              <div class="mg-col" style={{ gap: '6px' }}>
+                <span class="mg-label">心智与认知差关系 ({relatedForEntity.tomEdges.length})</span>
+                {relatedForEntity.tomEdges.map((e) => {
+                  const otherId = e.fromId === entity.id ? e.toId : e.fromId;
+                  const other = resolveNodeLabel(otherId);
+                  return (
+                    <button
+                      key={e.id}
+                      type="button"
+                      class="mg-rel-item"
+                      onClick={() => onSelect({ kind: 'edge', id: e.id })}
+                    >
+                      <div class="mg-row-between">
+                        <span class="mg-badge mg-badge--tom">{EDGE_KIND_LABELS[e.kind]}</span>
+                        <span class="mg-mono mg-hint">#{e.validFromFloor}</span>
+                      </div>
+                      <span style={{ fontSize: '12.5px', fontWeight: 500 }}>{e.label}</span>
+                      <span class="mg-hint">关联：{other.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Related Events */}
+            <div class="mg-col" style={{ gap: '6px' }}>
+              <span class="mg-label">关联事件记录 ({relatedForEntity.events.length})</span>
+              {relatedForEntity.events.length === 0 ? (
+                <span class="mg-hint">暂无直接关联的事件节点</span>
+              ) : (
+                relatedForEntity.events.map((ev) => (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    class="mg-rel-item"
+                    onClick={() => onSelect({ kind: 'event', id: ev.id })}
+                  >
+                    <div class="mg-row-between">
+                      <span class="mg-badge mg-badge--event mg-mono">#{ev.floorId}</span>
+                      <span class="mg-hint">{EVENT_MODALITY_LABELS[ev.modality]}</span>
+                    </div>
+                    <span style={{ fontSize: '12.5px', color: 'var(--mg-ink)' }}>{ev.atom}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </>
+        )}
+
+        {/* ================= EVENT INSPECTOR ================= */}
+        {event && (
+          <>
+            {event.mvuDiscrepancy && (
+              <div class="mg-alert mg-alert--warning">
+                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div>
+                  <strong>正文与 MVU 状态存在冲突</strong>
+                  <div style={{ marginTop: '2px' }}>{event.mvuDiscrepancy}</div>
+                </div>
+              </div>
+            )}
+
+            {event.openLoop && (
+              <div class="mg-loop-card">
+                <div class="mg-row-between">
+                  <span class="mg-row" style={{ gap: '5px', fontWeight: 600, color: 'var(--mg-loop)' }}>
+                    <Bookmark size={13} />
+                    伏笔 / 未决悬念
+                  </span>
+                  <span class="mg-badge mg-badge--loop">
+                    {event.openLoop.status === 'open'
+                      ? '未决 Open'
+                      : event.openLoop.status === 'resolved'
+                        ? `已回收 #${event.openLoop.resolvedAtFloor ?? '?'}`
+                        : '已打破 Broken'}
+                  </span>
+                </div>
+                <div style={{ fontSize: '12.5px', color: 'var(--mg-ink)' }}>
+                  {event.openLoop.description}
+                </div>
+                {event.openLoop.triggerCondition && (
+                  <div class="mg-hint">触发条件：{event.openLoop.triggerCondition}</div>
+                )}
+              </div>
+            )}
+
+            <div class="mg-form-grid">
+              <div class="mg-field">
+                <label class="mg-label">事件模态</label>
+                <select
+                  class="mg-select"
+                  value={evModality}
+                  onChange={(e) =>
+                    setEvModality((e.target as HTMLSelectElement).value as EventModality)
+                  }
+                >
+                  {(Object.keys(EVENT_MODALITY_LABELS) as EventModality[]).map((m) => (
+                    <option key={m} value={m}>
+                      {m} · {EVENT_MODALITY_LABELS[m]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div class="mg-field">
+                <label class="mg-label">场景短标记</label>
+                <input
+                  type="text"
+                  class="mg-input"
+                  placeholder="如：旧书房·雨夜"
+                  value={evSceneTag}
+                  onInput={(e) => setEvSceneTag((e.target as HTMLInputElement).value)}
+                />
+              </div>
+            </div>
+
+            <div class="mg-field">
+              <label class="mg-label">高密度原子陈述（指代消解后）</label>
+              <textarea
+                class="mg-textarea"
+                rows={3}
+                value={evAtom}
+                onInput={(e) => setEvAtom((e.target as HTMLTextAreaElement).value)}
+              />
+            </div>
+
+            <div class="mg-field">
+              <label class="mg-label">因果注释（动机 / 条件 / 后果）</label>
+              <textarea
+                class="mg-textarea"
+                rows={2}
+                placeholder="补充此事件的因果脉络…"
+                value={evCausal}
+                onInput={(e) => setEvCausal((e.target as HTMLTextAreaElement).value)}
+              />
+            </div>
+
+            {event.mvuDiffNotes && event.mvuDiffNotes.length > 0 && (
+              <div class="mg-field">
+                <label class="mg-label">关联 MVU 变量变动</label>
+                <div class="mg-tag-list">
+                  {event.mvuDiffNotes.map((note, idx) => (
+                    <span key={idx} class="mg-tag-pill mg-mono" style={{ fontSize: '11.5px' }}>
+                      {note}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Verbatim Quotes in Archival Serif Block */}
+            <div class="mg-field">
+              <label class="mg-label">
+                <span class="mg-row" style={{ gap: '5px' }}>
+                  <Quote size={13} />
+                  原文精确引文锚点
+                </span>
+                <span class="mg-mono mg-hint">{evQuotes.length} 句</span>
+              </label>
+              <div class="mg-col" style={{ gap: '8px' }}>
+                {evQuotes.map((quote, idx) => (
+                  <div key={idx} class="mg-quote-block">
+                    <div style={{ paddingRight: '20px' }}>“{quote}”</div>
+                    <button
+                      type="button"
+                      title="删除此引文"
+                      style={{ position: 'absolute', top: '8px', right: '8px', color: 'var(--mg-ink-muted)' }}
+                      onClick={() => setEvQuotes((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+                {evQuotes.length === 0 && <span class="mg-hint">尚未记录原文引文锚点</span>}
+              </div>
+              <div class="mg-row" style={{ marginTop: '4px' }}>
+                <input
+                  type="text"
+                  class="mg-input"
+                  placeholder="补充一句关键原话…"
+                  value={newQuote}
+                  onInput={(e) => setNewQuote((e.target as HTMLInputElement).value)}
+                />
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--sm"
+                  onClick={() => {
+                    if (newQuote.trim()) {
+                      setEvQuotes((prev) => [...prev, newQuote.trim()]);
+                      setNewQuote('');
+                    }
+                  }}
+                >
+                  <Plus size={13} />
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* ================= EDGE INSPECTOR ================= */}
+        {edge && (
+          <>
+            <div class="mg-card" style={{ padding: '10px 12px' }}>
+              <div class="mg-hint" style={{ marginBottom: '6px' }}>
+                起止连接节点（点击跳转档案）
+              </div>
+              <div class="mg-row" style={{ flexWrap: 'wrap', gap: '6px' }}>
+                {(() => {
+                  const from = resolveNodeLabel(edge.fromId);
+                  const to = resolveNodeLabel(edge.toId);
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        class={`mg-badge ${from.kind === 'entity' ? 'mg-badge--entity' : 'mg-badge--event'}`}
+                        onClick={() => onSelect({ kind: from.kind, id: edge.fromId })}
+                      >
+                        {from.label}
+                      </button>
+                      <ArrowRight size={13} style={{ color: 'var(--mg-ink-muted)' }} />
+                      <button
+                        type="button"
+                        class={`mg-badge ${to.kind === 'entity' ? 'mg-badge--entity' : 'mg-badge--event'}`}
+                        onClick={() => onSelect({ kind: to.kind, id: edge.toId })}
+                      >
+                        {to.label}
+                      </button>
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+
+            <div class="mg-form-grid">
+              <div class="mg-field">
+                <label class="mg-label">关系类型</label>
+                <select
+                  class="mg-select"
+                  value={edgeKind}
+                  onChange={(e) => setEdgeKind((e.target as HTMLSelectElement).value as EdgeKind)}
+                >
+                  {(Object.keys(EDGE_KIND_LABELS) as EdgeKind[]).map((k) => (
+                    <option key={k} value={k}>
+                      {EDGE_KIND_LABELS[k]} ({k})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div class="mg-field">
+                <label class="mg-label">失效楼层（留空=仍有效）</label>
+                <input
+                  type="number"
+                  class="mg-input mg-mono"
+                  placeholder="仍有效"
+                  value={edgeInvalidFloor}
+                  onInput={(e) => setEdgeInvalidFloor((e.target as HTMLInputElement).value)}
+                />
+              </div>
+            </div>
+
+            <div class="mg-field">
+              <label class="mg-label">紧凑语义标签</label>
+              <input
+                type="text"
+                class="mg-input"
+                value={edgeLabel}
+                onInput={(e) => setEdgeLabel((e.target as HTMLInputElement).value)}
+              />
+            </div>
+
+            <div class="mg-field">
+              <label class="mg-label">详细说明</label>
+              <textarea
+                class="mg-textarea"
+                rows={3}
+                placeholder="可选：补充该状态/心智差的详细背景…"
+                value={edgeDetail}
+                onInput={(e) => setEdgeDetail((e.target as HTMLTextAreaElement).value)}
+              />
+            </div>
+
+            <div class="mg-row-between mg-hint mg-mono">
+              <span>生效区间：#{edge.validFromFloor} → {edge.invalidAtFloor ?? '∞'}</span>
+              <span>来源楼层：#{edge.sourceFloor} (权重 {edge.weight.toFixed(2)})</span>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Footer Actions: Lock / Save / Delete */}
+      <div class="mg-inspector-footer">
+        <div class="mg-row" style={{ gap: '6px' }}>
+          <button
+            type="button"
+            class={`mg-btn mg-btn--sm ${isLocked ? 'mg-btn--xray' : ''}`}
+            title="锁定后，后续重抽楼层不会覆写此条目"
+            onClick={handleToggleLock}
+          >
+            {isLocked ? <Lock size={13} /> : <Unlock size={13} />}
+            {isLocked ? '已防覆写' : '锁定'}
+          </button>
+          <button
+            type="button"
+            class="mg-btn mg-btn--sm mg-btn--danger"
+            onClick={handleDelete}
+          >
+            <Trash2 size={13} />
+            {confirmDelete ? '确认删除' : '删除'}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="mg-btn mg-btn--sm mg-btn--primary"
+          disabled={saving}
+          onClick={handleSave}
+        >
+          <Save size={13} />
+          {saving ? '保存中…' : '保存修改'}
+        </button>
+      </div>
+    </aside>
+  );
+}

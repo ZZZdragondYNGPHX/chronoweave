@@ -1,0 +1,303 @@
+export type ThinkingEffort =
+  | 'auto'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
+export const THINKING_EFFORT_OPTIONS: readonly ThinkingEffort[] = [
+  'auto',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const;
+
+export type ApiProtocol = 'openai' | 'gemini' | 'anthropic' | 'st_profile';
+
+/**
+ * 独立副 API 渠道预设（完整覆盖 10 项核心配置参数）
+ */
+export interface LlmApiPreset {
+  id: string;
+  name: string; // 1. 渠道名
+  protocol: ApiProtocol; // 请求协议（含 st_profile 作为 CORS 兜底通道）
+  stProfileId?: string;
+  baseUrl: string; // 2. API 地址
+  apiKey: string; // 3. API 密钥
+  model: string; // 4. 模型（支持拉取选项）
+  temperature: number | null; // 5. 温度
+  maxTokens: number; // 6. 最大 token
+  timeoutSec: number; // 7. 超时(s)
+  thinkingEffort: ThinkingEffort; // 8. 思考强度
+  stream: boolean; // 9. 流式传输开关
+  excludedParams: string; // 10. 排除参数（逗号分隔）
+}
+
+export interface EmbeddingApiPreset {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  timeoutSec: number;
+  excludedParams: string;
+  dimensions?: number | null;
+}
+
+export type TagAction = 'drop_block' | 'unwrap_keep' | 'extract_channel';
+
+export interface TagCleanRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  builtIn?: boolean;
+  mode: 'tag_name' | 'custom_regex';
+  tagName?: string;
+  pattern?: string;
+  flags?: string;
+  action: TagAction;
+  channelName?: string;
+  replaceWith?: string;
+  order: number;
+}
+
+export interface RemovedSegment {
+  ruleId: string;
+  ruleName: string;
+  action: TagAction;
+  channelName?: string;
+  raw: string;
+  content: string;
+}
+
+export interface CleanResult {
+  raw: string;
+  cleanedProse: string;
+  channels: Record<string, string[]>;
+  removedSegments: RemovedSegment[];
+  appliedRuleIds: string[];
+  warnings: string[];
+}
+
+export type TruncationMode = 'regex' | 'interceptor' | 'disabled';
+export type TriggerMode = 'manual_qr' | 'auto_async';
+export type ManuscriptTheme = 'warm_parchment' | 'night_study';
+
+export interface MemoGraphSettings {
+  enabled: boolean;
+  theme: ManuscriptTheme;
+
+  llmPresets: LlmApiPreset[];
+  embeddingPresets: EmbeddingApiPreset[];
+  activeExtractPresetId: string | null;
+  activeEmbeddingPresetId: string | null;
+  activeRerankPresetId: string | null;
+
+  tagRules: TagCleanRule[];
+  characterRuleOverrides: Record<string, TagCleanRule[]>;
+
+  truncation: {
+    mode: TruncationMode;
+    keepRecentFloors: number; // minDepth = X（0-indexed，保留最近 X 条消息）
+    alwaysKeepFloor0: boolean;
+    includeFloor0InGraph: boolean;
+    managedRegexId: string;
+  };
+
+  budget: {
+    totalTokens: number;
+    bridgeRatio: number;
+    graphRatio: number;
+    quoteRatio: number;
+    bridgeMaxFloors: number;
+    injectPosition: 'in_chat' | 'before_prompt' | 'after_prompt';
+    injectDepth: number;
+    injectRole: 'system' | 'user' | 'assistant';
+  };
+
+  trigger: {
+    mode: TriggerMode;
+    autoWaitMvu: boolean;
+    mvuWaitTimeoutMs: number;
+    mvuChangeAction: 'mark_stale' | 'debounce_auto';
+    mvuDebounceSec: number;
+    extractUserFloors: boolean;
+  };
+
+  developer: {
+    debugLogging: boolean;
+    mirrorToConsole: boolean;
+    maxLogEntries: number;
+  };
+}
+
+export const MANAGED_TRUNCATION_REGEX_ID = 'memograph-managed-truncate-regex';
+
+export const DEFAULT_TAG_RULES: TagCleanRule[] = [
+  {
+    id: 'builtin-drop-think',
+    name: '排除 <think> 推理块',
+    enabled: true,
+    builtIn: true,
+    mode: 'tag_name',
+    tagName: 'think',
+    action: 'drop_block',
+    order: 10,
+  },
+  {
+    id: 'builtin-drop-thinking',
+    name: '排除 <thinking> 推理块',
+    enabled: true,
+    builtIn: true,
+    mode: 'tag_name',
+    tagName: 'thinking',
+    action: 'drop_block',
+    order: 20,
+  },
+  {
+    id: 'builtin-drop-thought',
+    name: '排除 <thought> 推理块',
+    enabled: true,
+    builtIn: true,
+    mode: 'tag_name',
+    tagName: 'thought',
+    action: 'drop_block',
+    order: 30,
+  },
+  {
+    id: 'builtin-channel-update-variable',
+    name: '分流 <UpdateVariable> 变量更新块',
+    enabled: true,
+    builtIn: true,
+    mode: 'tag_name',
+    tagName: 'UpdateVariable',
+    action: 'extract_channel',
+    channelName: 'mvu',
+    order: 40,
+  },
+  {
+    id: 'builtin-channel-update-variable-snake',
+    name: '分流 <update_variable> 变量更新块',
+    enabled: true,
+    builtIn: true,
+    mode: 'tag_name',
+    tagName: 'update_variable',
+    action: 'extract_channel',
+    channelName: 'mvu',
+    order: 45,
+  },
+  {
+    id: 'builtin-channel-status',
+    name: '分流 <status> 状态面板块',
+    enabled: true,
+    builtIn: true,
+    mode: 'tag_name',
+    tagName: 'status',
+    action: 'extract_channel',
+    channelName: 'status',
+    order: 50,
+  },
+  {
+    id: 'builtin-unwrap-content',
+    name: '去壳保留 <content> 正文',
+    enabled: true,
+    builtIn: true,
+    mode: 'tag_name',
+    tagName: 'content',
+    action: 'unwrap_keep',
+    order: 60,
+  },
+  {
+    id: 'builtin-drop-status-placeholder',
+    name: '移除 <StatusPlaceHolderImpl/> 占位符',
+    enabled: true,
+    builtIn: true,
+    mode: 'custom_regex',
+    pattern: '<StatusPlaceHolderImpl\\s*/?>',
+    flags: 'gi',
+    action: 'drop_block',
+    replaceWith: '',
+    order: 70,
+  },
+];
+
+export function createDefaultLlmPreset(id = 'preset-default-llm'): LlmApiPreset {
+  return {
+    id,
+    name: '默认副模型渠道',
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: '',
+    model: 'gpt-4o-mini',
+    temperature: 0.2,
+    maxTokens: 2048,
+    timeoutSec: 60,
+    thinkingEffort: 'auto',
+    stream: true,
+    excludedParams: '',
+  };
+}
+
+export function createDefaultEmbeddingPreset(
+  id = 'preset-default-embed',
+): EmbeddingApiPreset {
+  return {
+    id,
+    name: '默认 Embedding 渠道',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: '',
+    model: 'text-embedding-3-small',
+    timeoutSec: 30,
+    excludedParams: '',
+    dimensions: null,
+  };
+}
+
+export function createDefaultSettings(): MemoGraphSettings {
+  return {
+    enabled: true,
+    theme: 'warm_parchment',
+    llmPresets: [],
+    embeddingPresets: [],
+    activeExtractPresetId: null,
+    activeEmbeddingPresetId: null,
+    activeRerankPresetId: null,
+    tagRules: DEFAULT_TAG_RULES.map((r) => ({ ...r })),
+    characterRuleOverrides: {},
+    truncation: {
+      mode: 'regex',
+      keepRecentFloors: 8,
+      alwaysKeepFloor0: true,
+      includeFloor0InGraph: true,
+      managedRegexId: MANAGED_TRUNCATION_REGEX_ID,
+    },
+    budget: {
+      totalTokens: 3200,
+      bridgeRatio: 0.35,
+      graphRatio: 0.45,
+      quoteRatio: 0.2,
+      bridgeMaxFloors: 10,
+      injectPosition: 'in_chat',
+      injectDepth: 1,
+      injectRole: 'system',
+    },
+    trigger: {
+      mode: 'manual_qr',
+      autoWaitMvu: true,
+      mvuWaitTimeoutMs: 8000,
+      mvuChangeAction: 'mark_stale',
+      mvuDebounceSec: 8,
+      extractUserFloors: false,
+    },
+    developer: {
+      debugLogging: false,
+      mirrorToConsole: true,
+      maxLogEntries: 500,
+    },
+  };
+}

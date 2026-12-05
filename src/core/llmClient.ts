@@ -1,0 +1,241 @@
+import type { EmbeddingApiPreset, LlmApiPreset, ThinkingEffort } from '../types/settings';
+import type { PresetTestResult } from '../types/runtime';
+import { HostBridge } from '../st/hostBridge';
+import { devLogger, redactText, registerSecrets, type DevLogger } from './devLogger';
+
+export interface LlmMessage { role: 'system' | 'user' | 'assistant'; content: string }
+type Payload = Record<string, unknown>;
+const budgets: Record<Exclude<ThinkingEffort, 'auto'>, number> = { minimal: 128, low: 1024, medium: 4096, high: 8192, xhigh: 16384, max: 32768 };
+export function excludeParams(payload: Payload, excluded: string): Payload {
+  const result = structuredClone(payload);
+  const keys = excluded.split(',').map(key => key.trim()).filter(Boolean);
+  for (const key of keys) {
+    const path = key.split('.');
+    if (path.length > 1) {
+      let parent: unknown = result;
+      for (const segment of path.slice(0, -1)) parent = parent && typeof parent === 'object' ? (parent as Payload)[segment] : undefined;
+      if (parent && typeof parent === 'object') delete (parent as Payload)[path.at(-1)!];
+    } else {
+      const remove = (value: unknown) => {
+        if (!value || typeof value !== 'object') return;
+        if (!Array.isArray(value)) delete (value as Payload)[key];
+        for (const [field, child] of Object.entries(value)) {
+          // Never interpret conversational content as request configuration.
+          if (field !== 'messages' && field !== 'contents' && field !== 'input') remove(child);
+        }
+      };
+      remove(result);
+    }
+  }
+  return result;
+}
+export function buildLlmPayload(preset: LlmApiPreset, messages: LlmMessage[]): Payload {
+  let payload: Payload;
+  if (preset.protocol === 'gemini') {
+    const config: Payload = { maxOutputTokens: preset.maxTokens };
+    if (preset.temperature !== null) config.temperature = preset.temperature;
+    if (preset.thinkingEffort !== 'auto') config.thinkingConfig = { thinkingBudget: budgets[preset.thinkingEffort] };
+    payload = { contents: messages.filter(m => m.role !== 'system').map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })), generationConfig: config };
+    const system = messages.filter(m => m.role === 'system').map(m => m.content).join('\n');
+    if (system) payload.systemInstruction = { parts: [{ text: system }] };
+  } else if (preset.protocol === 'anthropic') {
+    payload = { model: preset.model, messages: messages.filter(m => m.role !== 'system'), max_tokens: preset.maxTokens, stream: preset.stream };
+    if (preset.temperature !== null) payload.temperature = preset.temperature;
+    const system = messages.filter(m => m.role === 'system').map(m => m.content).join('\n');
+    if (system) payload.system = system;
+    if (preset.thinkingEffort !== 'auto') {
+      // Anthropic requires >=1024 thinking tokens and a strictly larger output limit.
+      if (preset.maxTokens <= 1024) throw new Error('Anthropic 思考模式需要 maxTokens > 1024');
+      payload.thinking = { type: 'enabled', budget_tokens: Math.min(Math.max(1024, budgets[preset.thinkingEffort]), preset.maxTokens - 1) };
+      delete payload.temperature;
+    }
+  } else {
+    const tokenLimit = /^(o\d|gpt-[5-9])/i.test(preset.model) || preset.thinkingEffort !== 'auto' ? 'max_completion_tokens' : 'max_tokens';
+    payload = { model: preset.model, messages, [tokenLimit]: preset.maxTokens, stream: preset.stream };
+    if (preset.temperature !== null) payload.temperature = preset.temperature;
+    if (preset.thinkingEffort !== 'auto') payload.reasoning_effort = preset.thinkingEffort;
+  }
+  return excludeParams(payload, preset.excludedParams);
+}
+const endpoint = (baseUrl: string, suffix: string) => `${baseUrl.replace(/\/+$/, '')}/${suffix}`;
+function headers(preset: LlmApiPreset | EmbeddingApiPreset): Record<string, string> {
+  if ('protocol' in preset && preset.protocol === 'gemini') return { 'Content-Type': 'application/json', 'x-goog-api-key': preset.apiKey };
+  if ('protocol' in preset && preset.protocol === 'anthropic') return { 'Content-Type': 'application/json', 'x-api-key': preset.apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' };
+  return { 'Content-Type': 'application/json', ...(preset.apiKey ? { Authorization: `Bearer ${preset.apiKey}` } : {}) };
+}
+async function withTimeout<T>(seconds: number, external: AbortSignal | undefined, action: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const abort = () => controller.abort(external?.reason ?? new DOMException('已取消', 'AbortError'));
+  external?.addEventListener('abort', abort, { once: true });
+  if (external?.aborted) abort();
+  const timer = setTimeout(() => controller.abort(new DOMException(`请求超时 (${seconds}s)`, 'TimeoutError')), Math.max(1, seconds * 1000));
+  let aborted: (() => void) | undefined;
+  try {
+    controller.signal.throwIfAborted();
+    const cancellation = new Promise<never>((_, reject) => {
+      aborted = () => reject(controller.signal.reason);
+      controller.signal.addEventListener('abort', aborted, { once: true });
+      if (controller.signal.aborted) aborted();
+    });
+    return await Promise.race([cancellation, action(controller.signal)]);
+  } finally {
+    clearTimeout(timer);
+    external?.removeEventListener('abort', abort);
+    if (aborted) controller.signal.removeEventListener('abort', aborted);
+  }
+}
+async function checkedResponse(response: Response): Promise<Response> {
+  if (!response.ok) throw new Error(`API HTTP ${response.status}: ${redactText(await response.text()).slice(0, 500)}`);
+  return response;
+}
+function contentFrom(data: unknown, delta = false): string {
+  if (!data || typeof data !== 'object') return '';
+  const value = data as Record<string, any>;
+  if (value.error) throw new Error(redactText(`API: ${value.error.message ?? JSON.stringify(value.error)}`));
+  const openai = value.choices?.[0]?.[delta ? 'delta' : 'message']?.content;
+  if (typeof openai === 'string') return openai;
+  if (Array.isArray(openai)) return openai.filter((p: any) => p.type === 'text').map((p: any) => p.text ?? '').join('');
+  if (value.candidates) return (value.candidates[0]?.content?.parts ?? []).filter((p: any) => !p.thought).map((p: any) => p.text ?? '').join('');
+  if (delta && value.delta?.type === 'text_delta') return value.delta.text ?? '';
+  if (delta && value.type === 'content_block_start' && value.content_block?.type === 'text') return value.content_block.text ?? '';
+  if (Array.isArray(value.content)) return value.content.filter((p: any) => p.type === 'text').map((p: any) => p.text ?? '').join('');
+  return typeof value.content === 'string' ? value.content : '';
+}
+export async function readSse(response: Response, signal?: AbortSignal): Promise<string> {
+  if (!response.body) throw new Error('流式响应没有正文');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '', output = '', doneMarker = false, pendingCr = false;
+  const abort = () => { void reader.cancel(signal?.reason); };
+  signal?.addEventListener('abort', abort, { once: true });
+  const consume = (event: string) => {
+    const data = event.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+    if (!data) return;
+    if (data.trim() === '[DONE]') { doneMarker = true; return; }
+    output += contentFrom(JSON.parse(data), true);
+  };
+  try {
+    while (!doneMarker) {
+      const chunk = await reader.read();
+      const decoded = decoder.decode(chunk.value, { stream: !chunk.done });
+      for (const char of decoded) {
+        if (pendingCr && char === '\n') { pendingCr = false; continue; }
+        pendingCr = char === '\r';
+        buffer += char === '\r' ? '\n' : char;
+      }
+      let boundary: number;
+      while ((boundary = buffer.indexOf('\n\n')) >= 0) { consume(buffer.slice(0, boundary)); buffer = buffer.slice(boundary + 2); if (doneMarker) break; }
+      if (chunk.done) { if (buffer.trim() && !doneMarker) consume(buffer); break; }
+    }
+    signal?.throwIfAborted();
+    return output;
+  } finally { signal?.removeEventListener('abort', abort); await reader.cancel(); reader.releaseLock(); }
+}
+
+export class LlmClient {
+  constructor(private readonly host = new HostBridge(), private readonly fetcher: typeof fetch = (...args) => fetch(...args), private readonly logger: DevLogger = devLogger) {}
+  async complete(preset: LlmApiPreset, messages: LlmMessage[], signal?: AbortSignal): Promise<string> {
+    registerSecrets([preset.apiKey]);
+    const started = Date.now();
+    const metadata = { channel: preset.name, protocol: preset.protocol, model: preset.model, stream: preset.stream, thinkingEffort: preset.thinkingEffort, excludedParams: preset.excludedParams };
+    let phase = 'payload', httpStatus: number | undefined;
+    this.logger.log('info', 'llm', 'LLM 请求开始', metadata);
+    try {
+      const payload = buildLlmPayload(preset, messages);
+      const result = await withTimeout(preset.timeoutSec, signal, async requestSignal => {
+        if (preset.protocol === 'st_profile') {
+          phase = 'st_profile';
+          const service = await this.host.getConnectionService();
+          if (!service || !preset.stProfileId) throw new Error('未配置可用的 ST Connection Profile');
+          const excluded = preset.excludedParams.split(',').map(k => k.trim());
+          // Explicit undefined overrides suppress fields otherwise reintroduced by the host profile.
+          const override = { ...payload };
+          for (const key of excluded.filter(k => k && !k.includes('.'))) override[key] = undefined;
+          const response = await service.sendRequest(preset.stProfileId, messages, preset.maxTokens, { stream: preset.stream, signal: requestSignal, extractData: true, includePreset: false }, override);
+          if (typeof response === 'function') {
+            let output = '';
+            for await (const chunk of response() as AsyncIterable<{ text?: string }>) { requestSignal.throwIfAborted(); if (typeof chunk.text === 'string') output = chunk.text; }
+            return output;
+          }
+          if (typeof response === 'string') return response;
+          return contentFrom(response);
+        }
+        const path = preset.protocol === 'gemini' ? `models/${preset.model.replace(/^models\//, '')}:${preset.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}` : preset.protocol === 'anthropic' ? 'messages' : 'chat/completions';
+        phase = 'http';
+        const rawResponse = await this.fetcher(endpoint(preset.baseUrl, path), { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal });
+        httpStatus = rawResponse.status;
+        const response = await checkedResponse(rawResponse);
+        phase = preset.stream && !response.headers.get('content-type')?.includes('application/json') ? 'sse' : 'json';
+        this.logger.log('debug', 'llm', 'LLM HTTP 响应', { httpStatus, phase });
+        if (preset.stream && phase === 'json') this.logger.log('warn', 'llm', '流式请求返回 JSON，改用非流式响应解析', metadata);
+        return phase === 'sse' ? readSse(response, requestSignal) : contentFrom(await response.json());
+      });
+      this.logger.log('info', 'llm', 'LLM 请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus, responseLength: result.length });
+      return result;
+    } catch (error) { this.logger.log('error', 'llm', 'LLM 请求失败', { ...metadata, phase, durationMs: Date.now() - started, httpStatus, error }); throw error; }
+  }
+  async fetchModels(preset: LlmApiPreset): Promise<string[]> {
+    return fetchModelIds(preset, this.fetcher, this.logger);
+  }
+  async testPreset(preset: LlmApiPreset): Promise<PresetTestResult> {
+    const started = Date.now();
+    try {
+      const text = await this.complete(preset, [{ role: 'user', content: 'Reply with OK.' }]);
+      return { ok: !!text.trim(), latencyMs: Date.now() - started, detail: text.trim() ? text.slice(0, 200) : 'API 返回空内容' };
+    } catch (error) { return { ok: false, latencyMs: Date.now() - started, detail: redactText(String(error)) }; }
+  }
+}
+async function fetchModelIds(preset: LlmApiPreset | EmbeddingApiPreset, fetcher: typeof fetch, logger: DevLogger): Promise<string[]> {
+  registerSecrets([preset.apiKey]);
+  const started = Date.now(), scope = 'protocol' in preset ? 'llm' : 'embed';
+  const metadata = { channel: preset.name, protocol: 'protocol' in preset ? preset.protocol : 'openai', model: preset.model, stream: false, excludedParams: preset.excludedParams };
+  let httpStatus: number | undefined, responseLength: number | undefined;
+  logger.log('debug', scope, '模型列表请求开始', metadata);
+  try {
+    return await withTimeout(preset.timeoutSec, undefined, async signal => {
+      const response = await fetcher(endpoint(preset.baseUrl, 'models'), { headers: headers(preset), signal });
+      httpStatus = response.status;
+      await checkedResponse(response);
+      const responseText = await response.text(); responseLength = responseText.length;
+      const data = JSON.parse(responseText) as { data?: Array<{ id: string }>; models?: Array<{ name: string }> };
+      const ids = data.data?.map(m => m.id) ?? data.models?.map(m => m.name.replace(/^models\//, ''));
+      if (!ids || ids.some(id => typeof id !== 'string')) throw new Error('模型列表格式无效');
+      logger.log('info', scope, '模型列表请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus, responseLength, models: ids.length });
+      return [...new Set(ids)].sort();
+    });
+  } catch (error) { logger.log('error', scope, '模型列表请求或 JSON 解析失败', { ...metadata, durationMs: Date.now() - started, httpStatus, responseLength, error }); throw error; }
+}
+
+export class EmbeddingClient {
+  constructor(private readonly fetcher: typeof fetch = (...args) => fetch(...args), private readonly logger: DevLogger = devLogger) {}
+  async embed(preset: EmbeddingApiPreset, input: string[], signal?: AbortSignal): Promise<number[][]> {
+    registerSecrets([preset.apiKey]);
+    if (!input.length) return [];
+    const started = Date.now();
+    const metadata = { channel: preset.name, protocol: 'openai', model: preset.model, stream: false, excludedParams: preset.excludedParams, inputCount: input.length };
+    let httpStatus: number | undefined;
+    this.logger.log('info', 'embed', 'Embedding 请求开始', metadata);
+    try {
+      const payload = excludeParams({ model: preset.model, input, ...(preset.dimensions != null ? { dimensions: preset.dimensions } : {}) }, preset.excludedParams);
+      const result = await withTimeout(preset.timeoutSec, signal, async requestSignal => {
+        const rawResponse = await this.fetcher(endpoint(preset.baseUrl, 'embeddings'), { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal });
+        httpStatus = rawResponse.status;
+        const response = await checkedResponse(rawResponse);
+        const responseText = await response.text();
+        this.logger.log('debug', 'embed', 'Embedding HTTP 响应', { httpStatus, responseLength: responseText.length });
+        const data = JSON.parse(responseText) as { data?: Array<{ index: number; embedding: number[] }> };
+        const rows = data.data?.sort((a, b) => a.index - b.index);
+        if (!rows || rows.length !== input.length || rows.some((row, index) => row.index !== index || !Array.isArray(row.embedding) || !row.embedding.length || row.embedding.some(n => !Number.isFinite(n))) || rows.some(row => row.embedding.length !== rows[0].embedding.length)) throw new Error('Embedding 返回格式或维度无效');
+        return rows.map(row => row.embedding);
+      });
+      this.logger.log('info', 'embed', 'Embedding 请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus, vectors: result.length, dimensions: result[0]?.length });
+      return result;
+    } catch (error) { this.logger.log('error', 'embed', 'Embedding 请求或 JSON 解析失败', { ...metadata, durationMs: Date.now() - started, httpStatus, error }); throw error; }
+  }
+  fetchModels(preset: EmbeddingApiPreset): Promise<string[]> { return fetchModelIds(preset, this.fetcher, this.logger); }
+  async testPreset(preset: EmbeddingApiPreset): Promise<PresetTestResult> {
+    const started = Date.now();
+    try { const [vector] = await this.embed(preset, ['MemoGraph 测试']); return { ok: true, latencyMs: Date.now() - started, detail: 'Embedding 连通成功', dimensions: vector.length }; }
+    catch (error) { return { ok: false, latencyMs: Date.now() - started, detail: redactText(String(error)) }; }
+  }
+}

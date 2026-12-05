@@ -1,0 +1,2253 @@
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  Copy,
+  Cpu,
+  Database,
+  Download,
+  Eye,
+  EyeOff,
+  Filter,
+  FlaskConical,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Save,
+  Scissors,
+  Sparkles,
+  Terminal,
+  Trash2,
+  Upload,
+  Wifi,
+  Zap,
+} from 'lucide-preact';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import {
+  THINKING_EFFORT_OPTIONS,
+  createDefaultEmbeddingPreset,
+  createDefaultLlmPreset,
+  type ApiProtocol,
+  type DevLogEntry,
+  type EmbeddingApiPreset,
+  type FloorChronicleItem,
+  type LlmApiPreset,
+  type MemoGraphController,
+  type MemoGraphSettings,
+  type PresetTestResult,
+  type TagAction,
+  type TagCleanRule,
+  type ThinkingEffort,
+  type TriggerMode,
+  type TruncationMode,
+} from '../../types';
+import { DevLogsPanel } from './DevLogsPanel';
+import { TAG_ACTION_LABELS, THINKING_EFFORT_LABELS } from './labels';
+
+export type AtelierSection = 'llm' | 'embedding' | 'tags' | 'truncation' | 'devlogs';
+
+interface SettingsViewProps {
+  settings: MemoGraphSettings;
+  characterKey: string | null;
+  characterName: string;
+  chronicle: FloorChronicleItem[];
+  devLogs: DevLogEntry[];
+  activeSection?: AtelierSection;
+  onSectionChange?: (section: AtelierSection) => void;
+  controller: MemoGraphController;
+}
+
+function createId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function SettingsView({
+  settings,
+  characterKey,
+  characterName,
+  chronicle,
+  devLogs,
+  activeSection,
+  onSectionChange,
+  controller,
+}: SettingsViewProps) {
+  const [localSection, setLocalSection] = useState<AtelierSection>(activeSection ?? 'llm');
+  const section = activeSection ?? localSection;
+  const setSection = (next: AtelierSection) => {
+    setLocalSection(next);
+    onSectionChange?.(next);
+  };
+
+  const devLogAlertCount = useMemo(() => {
+    let errors = 0;
+    let warns = 0;
+    for (const entry of devLogs) {
+      if (entry.level === 'error') errors += 1;
+      else if (entry.level === 'warn') warns += 1;
+    }
+    return { errors, warns };
+  }, [devLogs]);
+
+  // ================= 1. LLM Presets State =================
+  const [selectedLlmId, setSelectedLlmId] = useState<string | null>(
+    settings.activeExtractPresetId ?? settings.llmPresets[0]?.id ?? null,
+  );
+  const [llmDraft, setLlmDraft] = useState<LlmApiPreset | null>(null);
+  const [showLlmKey, setShowLlmKey] = useState(false);
+  const [llmModels, setLlmModels] = useState<string[]>([]);
+  const [fetchingLlmModels, setFetchingLlmModels] = useState(false);
+  const [testingLlm, setTestingLlm] = useState(false);
+  const [llmTestResult, setLlmTestResult] = useState<PresetTestResult | null>(null);
+  const [llmModelFilter, setLlmModelFilter] = useState('');
+
+  // ================= 2. Embedding Presets State =================
+  const [selectedEmbId, setSelectedEmbId] = useState<string | null>(
+    settings.activeEmbeddingPresetId ?? settings.embeddingPresets[0]?.id ?? null,
+  );
+  const [embDraft, setEmbDraft] = useState<EmbeddingApiPreset | null>(null);
+  const [showEmbKey, setShowEmbKey] = useState(false);
+  const [embModels, setEmbModels] = useState<string[]>([]);
+  const [fetchingEmbModels, setFetchingEmbModels] = useState(false);
+  const [testingEmb, setTestingEmb] = useState(false);
+  const [embTestResult, setEmbTestResult] = useState<PresetTestResult | null>(null);
+
+  // ================= 3. Tag Cleaning & Sandbox State =================
+  const [ruleScope, setRuleScope] = useState<'global' | 'character'>('global');
+  const [addRuleTab, setAddRuleTab] = useState<'tag_name' | 'custom_regex'>('tag_name');
+  const [newRuleName, setNewRuleName] = useState('');
+  const [newTagName, setNewTagName] = useState('');
+  const [newRuleAction, setNewRuleAction] = useState<TagAction>('drop_block');
+  const [newChannelName, setNewChannelName] = useState('');
+  const [newRegexPattern, setNewRegexPattern] = useState('');
+  const [newRegexFlags, setNewRegexFlags] = useState('gis');
+  const [newRegexReplace, setNewRegexReplace] = useState('');
+  const [sandboxRaw, setSandboxRaw] = useState(
+    `<think>\n主角此刻心里暗自盘算着隐瞒怀表的事情。\n</think>\n<content>\n沈辞轻轻合上怀表盖，不动声色地放回大衣内袋：“昨晚我一直在书房整理旧信，没见过那把钥匙。”\n</content>\n<UpdateVariable>\n{"沈辞.信任度": 42, "怀表.位置": "大衣内袋"}\n</UpdateVariable>\n<ooc>（这里安排一个伏笔）</ooc>`,
+  );
+
+  // ================= 4. Truncation / QR / Backup State =================
+  const [syncingRegex, setSyncingRegex] = useState(false);
+  const [syncingQr, setSyncingQr] = useState(false);
+  const [qrMessage, setQrMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
+
+  const stProfiles = useMemo(() => controller.listStConnectionProfiles(), [controller, section]);
+
+  const resolvedLlmPreset =
+    settings.llmPresets.find((p) => p.id === selectedLlmId) ??
+    settings.llmPresets[0] ??
+    null;
+  const resolvedLlmId = resolvedLlmPreset?.id ?? null;
+  const resolvedLlmSnapshot = resolvedLlmPreset ? JSON.stringify(resolvedLlmPreset) : '';
+  const prevLlmIdRef = useRef<string | null>(resolvedLlmId);
+
+  // Keep selected LLM draft synced only when selection or saved preset content changes
+  useEffect(() => {
+    if (selectedLlmId !== resolvedLlmId) {
+      setSelectedLlmId(resolvedLlmId);
+    }
+    setLlmDraft(resolvedLlmSnapshot ? (JSON.parse(resolvedLlmSnapshot) as LlmApiPreset) : null);
+    if (prevLlmIdRef.current !== resolvedLlmId) {
+      prevLlmIdRef.current = resolvedLlmId;
+      setLlmTestResult(null);
+      setLlmModels([]);
+    }
+  }, [resolvedLlmId, resolvedLlmSnapshot]);
+
+  const resolvedEmbPreset =
+    settings.embeddingPresets.find((p) => p.id === selectedEmbId) ??
+    settings.embeddingPresets[0] ??
+    null;
+  const resolvedEmbId = resolvedEmbPreset?.id ?? null;
+  const resolvedEmbSnapshot = resolvedEmbPreset ? JSON.stringify(resolvedEmbPreset) : '';
+  const prevEmbIdRef = useRef<string | null>(resolvedEmbId);
+
+  // Keep selected Embedding draft synced only when selection or saved preset content changes
+  useEffect(() => {
+    if (selectedEmbId !== resolvedEmbId) {
+      setSelectedEmbId(resolvedEmbId);
+    }
+    setEmbDraft(
+      resolvedEmbSnapshot ? (JSON.parse(resolvedEmbSnapshot) as EmbeddingApiPreset) : null,
+    );
+    if (prevEmbIdRef.current !== resolvedEmbId) {
+      prevEmbIdRef.current = resolvedEmbId;
+      setEmbTestResult(null);
+      setEmbModels([]);
+    }
+  }, [resolvedEmbId, resolvedEmbSnapshot]);
+
+  // Active tag rules based on selected scope
+  const hasCharOverride = Boolean(
+    characterKey && settings.characterRuleOverrides[characterKey],
+  );
+  const scopedRules: TagCleanRule[] = useMemo(() => {
+    const list =
+      ruleScope === 'character' && characterKey && settings.characterRuleOverrides[characterKey]
+        ? settings.characterRuleOverrides[characterKey]
+        : settings.tagRules;
+    return [...list].sort((a, b) => a.order - b.order);
+  }, [ruleScope, characterKey, settings.tagRules, settings.characterRuleOverrides]);
+
+  const sandboxResult = useMemo(() => {
+    return controller.previewTagCleaning(sandboxRaw, scopedRules);
+  }, [controller, sandboxRaw, scopedRules]);
+
+  const updateScopedRules = async (nextRules: TagCleanRule[]) => {
+    const normalized = nextRules.map((r, idx) => ({ ...r, order: (idx + 1) * 10 }));
+    await controller.updateSettings((prev) => {
+      if (ruleScope === 'character' && characterKey) {
+        return {
+          ...prev,
+          characterRuleOverrides: {
+            ...prev.characterRuleOverrides,
+            [characterKey]: normalized,
+          },
+        };
+      }
+      return { ...prev, tagRules: normalized };
+    });
+  };
+
+  // ================= LLM Preset Handlers =================
+  const handleAddLlmPreset = async () => {
+    const next = createDefaultLlmPreset(createId('llm'));
+    next.name = `副模型渠道 ${settings.llmPresets.length + 1}`;
+    await controller.saveLlmPreset(next);
+    if (!settings.activeExtractPresetId) {
+      await controller.updateSettings((prev) => ({
+        ...prev,
+        activeExtractPresetId: next.id,
+      }));
+    }
+    setSelectedLlmId(next.id);
+  };
+
+  const handleDuplicateLlmPreset = async (preset: LlmApiPreset) => {
+    const copy: LlmApiPreset = {
+      ...preset,
+      id: createId('llm'),
+      name: `${preset.name} (副本)`,
+    };
+    await controller.saveLlmPreset(copy);
+    setSelectedLlmId(copy.id);
+  };
+
+  const handleSaveLlmDraft = async () => {
+    if (!llmDraft) return;
+    await controller.saveLlmPreset(llmDraft);
+  };
+
+  const handleFetchLlmModels = async () => {
+    if (!llmDraft) return;
+    setFetchingLlmModels(true);
+    try {
+      const models = await controller.fetchModelsForLlmPreset(llmDraft);
+      setLlmModels(models);
+      setLlmModelFilter('');
+    } finally {
+      setFetchingLlmModels(false);
+    }
+  };
+
+  const handleTestLlm = async () => {
+    if (!llmDraft) return;
+    setTestingLlm(true);
+    setLlmTestResult(null);
+    try {
+      const res = await controller.testLlmPreset(llmDraft);
+      setLlmTestResult(res);
+    } finally {
+      setTestingLlm(false);
+    }
+  };
+
+  // ================= Embedding Preset Handlers =================
+  const handleAddEmbPreset = async () => {
+    const next = createDefaultEmbeddingPreset(createId('emb'));
+    next.name = `Embedding 渠道 ${settings.embeddingPresets.length + 1}`;
+    await controller.saveEmbeddingPreset(next);
+    if (!settings.activeEmbeddingPresetId) {
+      await controller.updateSettings((prev) => ({
+        ...prev,
+        activeEmbeddingPresetId: next.id,
+      }));
+    }
+    setSelectedEmbId(next.id);
+  };
+
+  const handleSaveEmbDraft = async () => {
+    if (!embDraft) return;
+    await controller.saveEmbeddingPreset(embDraft);
+  };
+
+  const handleFetchEmbModels = async () => {
+    if (!embDraft) return;
+    setFetchingEmbModels(true);
+    try {
+      const models = await controller.fetchModelsForEmbeddingPreset(embDraft);
+      setEmbModels(models);
+    } finally {
+      setFetchingEmbModels(false);
+    }
+  };
+
+  const handleTestEmb = async () => {
+    if (!embDraft) return;
+    setTestingEmb(true);
+    setEmbTestResult(null);
+    try {
+      const res = await controller.testEmbeddingPreset(embDraft);
+      setEmbTestResult(res);
+    } finally {
+      setTestingEmb(false);
+    }
+  };
+
+  // ================= Tag Rule Handlers =================
+  const handleAddCustomRule = async () => {
+    if (addRuleTab === 'tag_name') {
+      const cleanTag = newTagName.trim().replace(/^<|>$/g, '').replace(/^\//, '');
+      if (!cleanTag) return;
+      const rule: TagCleanRule = {
+        id: createId('rule'),
+        name:
+          newRuleName.trim() ||
+          `${TAG_ACTION_LABELS[newRuleAction]} <${cleanTag}>`,
+        enabled: true,
+        builtIn: false,
+        mode: 'tag_name',
+        tagName: cleanTag,
+        action: newRuleAction,
+        channelName:
+          newRuleAction === 'extract_channel'
+            ? newChannelName.trim() || cleanTag.toLowerCase()
+            : undefined,
+        order: (scopedRules.length + 1) * 10,
+      };
+      await updateScopedRules([...scopedRules, rule]);
+      setNewRuleName('');
+      setNewTagName('');
+      setNewChannelName('');
+    } else {
+      if (!newRegexPattern.trim()) return;
+      const rule: TagCleanRule = {
+        id: createId('rule'),
+        name: newRuleName.trim() || `自定义正则 /${newRegexPattern.slice(0, 18)}/`,
+        enabled: true,
+        builtIn: false,
+        mode: 'custom_regex',
+        pattern: newRegexPattern,
+        flags: newRegexFlags.trim() || 'gis',
+        action: newRuleAction,
+        channelName:
+          newRuleAction === 'extract_channel'
+            ? newChannelName.trim() || 'custom'
+            : undefined,
+        replaceWith: newRegexReplace.length > 0 ? newRegexReplace : undefined,
+        order: (scopedRules.length + 1) * 10,
+      };
+      await updateScopedRules([...scopedRules, rule]);
+      setNewRuleName('');
+      setNewRegexPattern('');
+      setNewRegexReplace('');
+      setNewChannelName('');
+    }
+  };
+
+  const handleMoveRule = async (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= scopedRules.length) return;
+    const copy = [...scopedRules];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(target, 0, moved);
+    await updateScopedRules(copy);
+  };
+
+  // ================= Export / Import Handlers =================
+  const handleExportJson = async () => {
+    const json = await controller.exportChatMemoryJson();
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `memograph-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportFile = async (e: Event) => {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    await controller.importChatMemoryJson(text);
+    input.value = '';
+  };
+
+  const filteredLlmModels = useMemo(() => {
+    const q = llmModelFilter.trim().toLowerCase();
+    if (!q) return llmModels;
+    return llmModels.filter((m) => m.toLowerCase().includes(q));
+  }, [llmModels, llmModelFilter]);
+
+  return (
+    <div class="mg-atelier">
+      {/* Sub-Navigation Sidebar */}
+      <nav class="mg-atelier-sidebar" aria-label="配置分组导航">
+        <div
+          class="mg-serif"
+          style={{
+            fontSize: '12px',
+            color: 'var(--mg-ink-muted)',
+            padding: '0 10px 8px',
+            letterSpacing: '0.06em',
+          }}
+        >
+          ATELIER · 工作间配置
+        </div>
+
+        <button
+          type="button"
+          class={`mg-atelier-nav-btn ${section === 'llm' ? 'mg-atelier-nav-btn--active' : ''}`}
+          onClick={() => setSection('llm')}
+        >
+          <Cpu size={15} />
+          <span>副 API 预设库</span>
+        </button>
+
+        <button
+          type="button"
+          class={`mg-atelier-nav-btn ${section === 'embedding' ? 'mg-atelier-nav-btn--active' : ''}`}
+          onClick={() => setSection('embedding')}
+        >
+          <Database size={15} />
+          <span>Embedding 预设库</span>
+        </button>
+
+        <button
+          type="button"
+          class={`mg-atelier-nav-btn ${section === 'tags' ? 'mg-atelier-nav-btn--active' : ''}`}
+          onClick={() => setSection('tags')}
+        >
+          <Filter size={15} />
+          <span>标签清洗与沙盒</span>
+        </button>
+
+        <button
+          type="button"
+          class={`mg-atelier-nav-btn ${section === 'truncation' ? 'mg-atelier-nav-btn--active' : ''}`}
+          onClick={() => setSection('truncation')}
+        >
+          <Scissors size={15} />
+          <span>截断、预算与快捷入口</span>
+        </button>
+
+        <button
+          type="button"
+          class={`mg-atelier-nav-btn ${section === 'devlogs' ? 'mg-atelier-nav-btn--active' : ''}`}
+          onClick={() => setSection('devlogs')}
+        >
+          <Terminal size={15} />
+          <span>开发者日志</span>
+          {(devLogAlertCount.errors > 0 || devLogAlertCount.warns > 0) && (
+            <span
+              class={`mg-atelier-nav-count mg-mono ${
+                devLogAlertCount.errors > 0
+                  ? 'mg-atelier-nav-count--error'
+                  : 'mg-atelier-nav-count--warn'
+              }`}
+              title={`${devLogAlertCount.errors} 条错误 · ${devLogAlertCount.warns} 条警告`}
+            >
+              {devLogAlertCount.errors > 0
+                ? devLogAlertCount.errors
+                : devLogAlertCount.warns}
+            </span>
+          )}
+        </button>
+
+        <div style={{ marginTop: 'auto', padding: '12px 10px 4px' }}>
+          <div class="mg-row-between">
+            <span class="mg-hint">插件总开关</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.enabled}
+              class={`mg-switch ${settings.enabled ? 'mg-switch--on' : ''}`}
+              onClick={() =>
+                controller.updateSettings((prev) => ({ ...prev, enabled: !prev.enabled }))
+              }
+            >
+              <span class="mg-switch-thumb" />
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      {/* Main Content Area */}
+      <div class="mg-atelier-content">
+        {/* ============================================================
+            SECTION 1: 副 API 预设库 (完整 10 项参数 + 协议选择)
+           ============================================================ */}
+        {section === 'llm' && (
+          <>
+            <div class="mg-row-between" style={{ flexWrap: 'wrap' }}>
+              <div>
+                <h2 class="mg-section-heading">独立副 API 预设库</h2>
+                <p class="mg-hint" style={{ margin: 0 }}>
+                  用于异步抽取记忆图谱，完全独立于 SillyTavern 正文对话模型。
+                </p>
+              </div>
+              <button
+                type="button"
+                class="mg-btn mg-btn--accent"
+                onClick={handleAddLlmPreset}
+              >
+                <Plus size={14} />
+                新增副模型预设
+              </button>
+            </div>
+
+            <div class="mg-preset-layout">
+              {/* Preset Cards List */}
+              <div class="mg-col">
+                {settings.llmPresets.length === 0 ? (
+                  <div class="mg-card" style={{ padding: '20px 16px', textAlign: 'center' }}>
+                    <div class="mg-serif" style={{ fontWeight: 700, marginBottom: '6px' }}>
+                      尚未添加副模型渠道
+                    </div>
+                    <p class="mg-hint" style={{ margin: '0 0 12px' }}>
+                      建议配置响应快、性价比高的独立模型（如 DeepSeek / Gemini Flash / GPT-4o-mini）。
+                    </p>
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--sm mg-btn--accent"
+                      onClick={handleAddLlmPreset}
+                    >
+                      <Plus size={13} />
+                      创建首个预设
+                    </button>
+                  </div>
+                ) : (
+                  settings.llmPresets.map((preset) => {
+                    const isExtract = settings.activeExtractPresetId === preset.id;
+                    const isSelected = selectedLlmId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        class={`mg-preset-card ${isSelected ? 'mg-preset-card--selected' : ''}`}
+                        onClick={() => setSelectedLlmId(preset.id)}
+                      >
+                        <div class="mg-row-between">
+                          <strong style={{ fontSize: '13.5px' }}>{preset.name}</strong>
+                          <span class="mg-badge mg-mono">{preset.protocol}</span>
+                        </div>
+                        <div
+                          class="mg-mono mg-hint"
+                          style={{
+                            fontSize: '11.5px',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {preset.model || '未选择模型'}
+                        </div>
+                        {isExtract && (
+                          <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap', marginTop: '2px' }}>
+                            <span class="mg-badge mg-badge--entity">当前抽取模型</span>
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Preset Detail Editor (All 10 Parameters + Protocol) */}
+              {llmDraft ? (
+                <div class="mg-card" style={{ padding: '18px 20px' }}>
+                  <div class="mg-row-between" style={{ marginBottom: '14px', flexWrap: 'wrap' }}>
+                    <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        class={`mg-btn mg-btn--xs ${
+                          settings.activeExtractPresetId === llmDraft.id
+                            ? 'mg-btn--primary'
+                            : ''
+                        }`}
+                        onClick={() =>
+                          controller.updateSettings((prev) => ({
+                            ...prev,
+                            activeExtractPresetId: llmDraft.id,
+                          }))
+                        }
+                      >
+                        <Sparkles size={12} />
+                        {settings.activeExtractPresetId === llmDraft.id
+                          ? '已设为抽取模型'
+                          : '设为抽取模型'}
+                      </button>
+                    </div>
+
+                    <div class="mg-row" style={{ gap: '6px' }}>
+                      <button
+                        type="button"
+                        class="mg-btn mg-btn--xs"
+                        onClick={() => handleDuplicateLlmPreset(llmDraft)}
+                      >
+                        <Copy size={12} />
+                        复制
+                      </button>
+                      <button
+                        type="button"
+                        class="mg-btn mg-btn--xs mg-btn--danger"
+                        onClick={() => controller.deleteLlmPreset(llmDraft.id)}
+                      >
+                        <Trash2 size={12} />
+                        删除
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="mg-form-grid">
+                    {/* 1. 渠道名 */}
+                    <div class="mg-field">
+                      <label class="mg-label">1. 渠道名</label>
+                      <input
+                        type="text"
+                        class="mg-input"
+                        value={llmDraft.name}
+                        onInput={(e) =>
+                          setLlmDraft({ ...llmDraft, name: (e.target as HTMLInputElement).value })
+                        }
+                      />
+                    </div>
+
+                    {/* 协议选择 */}
+                    <div class="mg-field">
+                      <label class="mg-label">请求协议</label>
+                      <select
+                        class="mg-select"
+                        value={llmDraft.protocol}
+                        onChange={(e) =>
+                          setLlmDraft({
+                            ...llmDraft,
+                            protocol: (e.target as HTMLSelectElement).value as ApiProtocol,
+                          })
+                        }
+                      >
+                        <option value="openai">OpenAI 兼容（/v1/chat/completions）</option>
+                        <option value="gemini">Google Gemini 原生协议</option>
+                        <option value="anthropic">Anthropic Messages 协议</option>
+                        <option value="st_profile">ST Connection Profile（CORS 跨域兜底）</option>
+                      </select>
+                    </div>
+
+                    {llmDraft.protocol === 'st_profile' && (
+                      <div class="mg-field mg-form-span-2">
+                        <label class="mg-label">绑定 SillyTavern Connection Profile</label>
+                        <select
+                          class="mg-select"
+                          value={llmDraft.stProfileId ?? ''}
+                          onChange={(e) =>
+                            setLlmDraft({
+                              ...llmDraft,
+                              stProfileId: (e.target as HTMLSelectElement).value || undefined,
+                            })
+                          }
+                        >
+                          <option value="">选择宿主 Connection Profile…</option>
+                          {stProfiles.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({p.id})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {/* 2. API 地址 */}
+                    <div class="mg-field mg-form-span-2">
+                      <label class="mg-label">2. API 地址（Base URL）</label>
+                      <input
+                        type="text"
+                        class="mg-input mg-mono"
+                        placeholder="https://api.openai.com/v1"
+                        value={llmDraft.baseUrl}
+                        onInput={(e) =>
+                          setLlmDraft({
+                            ...llmDraft,
+                            baseUrl: (e.target as HTMLInputElement).value,
+                          })
+                        }
+                      />
+                    </div>
+
+                    {/* 3. API 密钥 */}
+                    <div class="mg-field mg-form-span-2">
+                      <label class="mg-label">3. API 密钥</label>
+                      <div class="mg-row">
+                        <input
+                          type={showLlmKey ? 'text' : 'password'}
+                          class="mg-input mg-mono"
+                          placeholder="sk-..."
+                          value={llmDraft.apiKey}
+                          onInput={(e) =>
+                            setLlmDraft({
+                              ...llmDraft,
+                              apiKey: (e.target as HTMLInputElement).value,
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          class="mg-icon-btn"
+                          title={showLlmKey ? '隐藏密钥' : '显示密钥'}
+                          onClick={() => setShowLlmKey((v) => !v)}
+                        >
+                          {showLlmKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 4. 模型 + 拉取列表 */}
+                    <div class="mg-field mg-form-span-2">
+                      <label class="mg-label">
+                        <span>4. 模型</span>
+                        <span class="mg-hint">可手填或一键拉取远端可用模型</span>
+                      </label>
+                      <div class="mg-row">
+                        <input
+                          type="text"
+                          class="mg-input mg-mono"
+                          placeholder="gpt-4o-mini / gemini-2.5-flash / deepseek-chat"
+                          value={llmDraft.model}
+                          onInput={(e) =>
+                            setLlmDraft({
+                              ...llmDraft,
+                              model: (e.target as HTMLInputElement).value,
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          class="mg-btn mg-btn--sm"
+                          disabled={fetchingLlmModels}
+                          onClick={handleFetchLlmModels}
+                        >
+                          <RefreshCw size={13} class={fetchingLlmModels ? 'mg-spin' : ''} />
+                          拉取模型列表
+                        </button>
+                      </div>
+                      {llmModels.length > 0 && (
+                        <div class="mg-col" style={{ gap: '6px', marginTop: '6px' }}>
+                          <div class="mg-row">
+                            <input
+                              type="text"
+                              class="mg-input"
+                              placeholder={`筛选已拉取的 ${llmModels.length} 个模型…`}
+                              value={llmModelFilter}
+                              onInput={(e) =>
+                                setLlmModelFilter((e.target as HTMLInputElement).value)
+                              }
+                            />
+                            <select
+                              class="mg-select mg-mono"
+                              value={llmDraft.model}
+                              onChange={(e) =>
+                                setLlmDraft({
+                                  ...llmDraft,
+                                  model: (e.target as HTMLSelectElement).value,
+                                })
+                              }
+                            >
+                              <option value="">从列表快速选用…</option>
+                              {filteredLlmModels.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 5. 温度 */}
+                    <div class="mg-field">
+                      <label class="mg-label">
+                        <span>5. 温度（Temperature）</span>
+                        <span class="mg-hint">留空则不传</span>
+                      </label>
+                      <input
+                        type="number"
+                        step="0.05"
+                        min="0"
+                        max="2"
+                        class="mg-input mg-mono"
+                        placeholder="留空不传"
+                        value={llmDraft.temperature === null ? '' : llmDraft.temperature}
+                        onInput={(e) => {
+                          const raw = (e.target as HTMLInputElement).value.trim();
+                          setLlmDraft({
+                            ...llmDraft,
+                            temperature: raw === '' ? null : Number(raw),
+                          });
+                        }}
+                      />
+                    </div>
+
+                    {/* 6. 最大 token */}
+                    <div class="mg-field">
+                      <label class="mg-label">6. 最大 Token</label>
+                      <input
+                        type="number"
+                        min="128"
+                        step="128"
+                        class="mg-input mg-mono"
+                        value={llmDraft.maxTokens}
+                        onInput={(e) =>
+                          setLlmDraft({
+                            ...llmDraft,
+                            maxTokens: Math.max(128, Number((e.target as HTMLInputElement).value) || 2048),
+                          })
+                        }
+                      />
+                    </div>
+
+                    {/* 7. 超时(s) */}
+                    <div class="mg-field">
+                      <label class="mg-label">7. 超时（秒）</label>
+                      <input
+                        type="number"
+                        min="5"
+                        max="600"
+                        class="mg-input mg-mono"
+                        value={llmDraft.timeoutSec}
+                        onInput={(e) =>
+                          setLlmDraft({
+                            ...llmDraft,
+                            timeoutSec: Math.max(5, Number((e.target as HTMLInputElement).value) || 60),
+                          })
+                        }
+                      />
+                    </div>
+
+                    {/* 8. 思考强度 */}
+                    <div class="mg-field">
+                      <label class="mg-label">8. 思考强度</label>
+                      <select
+                        class="mg-select"
+                        value={llmDraft.thinkingEffort}
+                        onChange={(e) =>
+                          setLlmDraft({
+                            ...llmDraft,
+                            thinkingEffort: (e.target as HTMLSelectElement)
+                              .value as ThinkingEffort,
+                          })
+                        }
+                      >
+                        {THINKING_EFFORT_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {THINKING_EFFORT_LABELS[opt]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* 9. 流式传输开关 */}
+                    <div class="mg-field mg-form-span-2">
+                      <div class="mg-row-between">
+                        <div>
+                          <div class="mg-label">9. 流式传输（Stream SSE）</div>
+                          <div class="mg-hint">
+                            推荐开启，避免长 JSON 图谱抽取触发反代网关 524 超时，且自动过滤推理思维链。
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={llmDraft.stream}
+                          class={`mg-switch ${llmDraft.stream ? 'mg-switch--on' : ''}`}
+                          onClick={() => setLlmDraft({ ...llmDraft, stream: !llmDraft.stream })}
+                        >
+                          <span class="mg-switch-thumb" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 10. 排除参数 */}
+                    <div class="mg-field mg-form-span-2">
+                      <label class="mg-label">
+                        <span>10. 排除参数（逗号分隔）</span>
+                        <span class="mg-hint">发送前自动从请求体剥离对应键</span>
+                      </label>
+                      <input
+                        type="text"
+                        class="mg-input mg-mono"
+                        placeholder="temperature, reasoning_effort, thinking"
+                        value={llmDraft.excludedParams}
+                        onInput={(e) =>
+                          setLlmDraft({
+                            ...llmDraft,
+                            excludedParams: (e.target as HTMLInputElement).value,
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  {llmTestResult && (
+                    <div
+                      class={`mg-alert ${llmTestResult.ok ? 'mg-alert--success' : 'mg-alert--danger'}`}
+                      style={{ marginTop: '14px' }}
+                    >
+                      {llmTestResult.ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+                      <div>
+                        <strong>
+                          {llmTestResult.ok ? '连通测试通过' : '连通测试失败'} ·{' '}
+                          <span class="mg-mono">{llmTestResult.latencyMs}ms</span>
+                        </strong>
+                        <div>{llmTestResult.detail}</div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div class="mg-row-between" style={{ marginTop: '16px' }}>
+                    <button
+                      type="button"
+                      class="mg-btn"
+                      disabled={testingLlm}
+                      onClick={handleTestLlm}
+                    >
+                      {testingLlm ? <Loader2 size={14} class="mg-spin" /> : <Wifi size={14} />}
+                      测试连通性
+                    </button>
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--primary"
+                      onClick={handleSaveLlmDraft}
+                    >
+                      <Save size={14} />
+                      保存此副 API 预设
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div class="mg-card" style={{ padding: '28px', color: 'var(--mg-ink-muted)' }}>
+                  请在左侧新增或选择一个副模型渠道预设进行编辑。
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* ============================================================
+            SECTION 2: Embedding 预设库
+           ============================================================ */}
+        {section === 'embedding' && (
+          <>
+            <div class="mg-row-between" style={{ flexWrap: 'wrap' }}>
+              <div>
+                <h2 class="mg-section-heading">独立 Embedding 向量预设库</h2>
+                <p class="mg-hint" style={{ margin: 0 }}>
+                  为实体、事件与原句片段生成语义向量，与 BM25 + 异构图 PPR 共同驱动远期多跳召回；未配置时自动平滑退化为纯词法 + 图扩散。
+                </p>
+              </div>
+              <button
+                type="button"
+                class="mg-btn mg-btn--accent"
+                onClick={handleAddEmbPreset}
+              >
+                <Plus size={14} />
+                新增 Embedding 预设
+              </button>
+            </div>
+
+            <div class="mg-preset-layout">
+              <div class="mg-col">
+                {settings.embeddingPresets.length === 0 ? (
+                  <div class="mg-card" style={{ padding: '20px 16px', textAlign: 'center' }}>
+                    <div class="mg-serif" style={{ fontWeight: 700, marginBottom: '6px' }}>
+                      尚未配置向量渠道（可选）
+                    </div>
+                    <p class="mg-hint" style={{ margin: '0 0 12px' }}>
+                      配置后可显著提升远期同义语义召回精度。
+                    </p>
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--sm mg-btn--accent"
+                      onClick={handleAddEmbPreset}
+                    >
+                      <Plus size={13} />
+                      新增渠道
+                    </button>
+                  </div>
+                ) : (
+                  settings.embeddingPresets.map((preset) => {
+                    const isActive = settings.activeEmbeddingPresetId === preset.id;
+                    const isSelected = selectedEmbId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        class={`mg-preset-card ${isSelected ? 'mg-preset-card--selected' : ''}`}
+                        onClick={() => setSelectedEmbId(preset.id)}
+                      >
+                        <div class="mg-row-between">
+                          <strong style={{ fontSize: '13.5px' }}>{preset.name}</strong>
+                          {isActive && <span class="mg-badge mg-badge--entity">已激活</span>}
+                        </div>
+                        <div class="mg-mono mg-hint" style={{ fontSize: '11.5px' }}>
+                          {preset.model || '未填写模型'}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {embDraft ? (
+                <div class="mg-card" style={{ padding: '18px 20px' }}>
+                  <div class="mg-row-between" style={{ marginBottom: '14px' }}>
+                    <button
+                      type="button"
+                      class={`mg-btn mg-btn--xs ${
+                        settings.activeEmbeddingPresetId === embDraft.id
+                          ? 'mg-btn--primary'
+                          : ''
+                      }`}
+                      onClick={() =>
+                        controller.updateSettings((prev) => ({
+                          ...prev,
+                          activeEmbeddingPresetId:
+                            prev.activeEmbeddingPresetId === embDraft.id ? null : embDraft.id,
+                        }))
+                      }
+                    >
+                      <Zap size={12} />
+                      {settings.activeEmbeddingPresetId === embDraft.id
+                        ? '已激活（点击停用）'
+                        : '设为当前 Embedding 渠道'}
+                    </button>
+
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs mg-btn--danger"
+                      onClick={() => controller.deleteEmbeddingPreset(embDraft.id)}
+                    >
+                      <Trash2 size={12} />
+                      删除
+                    </button>
+                  </div>
+
+                  <div class="mg-form-grid">
+                    <div class="mg-field mg-form-span-2">
+                      <label class="mg-label">渠道名</label>
+                      <input
+                        type="text"
+                        class="mg-input"
+                        value={embDraft.name}
+                        onInput={(e) =>
+                          setEmbDraft({ ...embDraft, name: (e.target as HTMLInputElement).value })
+                        }
+                      />
+                    </div>
+
+                    <div class="mg-field mg-form-span-2">
+                      <label class="mg-label">API 地址（Base URL）</label>
+                      <input
+                        type="text"
+                        class="mg-input mg-mono"
+                        placeholder="https://api.openai.com/v1"
+                        value={embDraft.baseUrl}
+                        onInput={(e) =>
+                          setEmbDraft({
+                            ...embDraft,
+                            baseUrl: (e.target as HTMLInputElement).value,
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div class="mg-field mg-form-span-2">
+                      <label class="mg-label">API 密钥</label>
+                      <div class="mg-row">
+                        <input
+                          type={showEmbKey ? 'text' : 'password'}
+                          class="mg-input mg-mono"
+                          placeholder="sk-..."
+                          value={embDraft.apiKey}
+                          onInput={(e) =>
+                            setEmbDraft({
+                              ...embDraft,
+                              apiKey: (e.target as HTMLInputElement).value,
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          class="mg-icon-btn"
+                          onClick={() => setShowEmbKey((v) => !v)}
+                        >
+                          {showEmbKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="mg-field mg-form-span-2">
+                      <label class="mg-label">Embedding 模型</label>
+                      <div class="mg-row">
+                        <input
+                          type="text"
+                          class="mg-input mg-mono"
+                          placeholder="text-embedding-3-small / BAAI/bge-m3"
+                          value={embDraft.model}
+                          onInput={(e) =>
+                            setEmbDraft({
+                              ...embDraft,
+                              model: (e.target as HTMLInputElement).value,
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          class="mg-btn mg-btn--sm"
+                          disabled={fetchingEmbModels}
+                          onClick={handleFetchEmbModels}
+                        >
+                          <RefreshCw size={13} class={fetchingEmbModels ? 'mg-spin' : ''} />
+                          拉取模型
+                        </button>
+                      </div>
+                      {embModels.length > 0 && (
+                        <select
+                          class="mg-select mg-mono"
+                          style={{ marginTop: '6px' }}
+                          value={embDraft.model}
+                          onChange={(e) =>
+                            setEmbDraft({
+                              ...embDraft,
+                              model: (e.target as HTMLSelectElement).value,
+                            })
+                          }
+                        >
+                          <option value="">选择拉取到的模型…</option>
+                          {embModels.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    <div class="mg-field">
+                      <label class="mg-label">超时（秒）</label>
+                      <input
+                        type="number"
+                        min="5"
+                        max="300"
+                        class="mg-input mg-mono"
+                        value={embDraft.timeoutSec}
+                        onInput={(e) =>
+                          setEmbDraft({
+                            ...embDraft,
+                            timeoutSec: Math.max(
+                              5,
+                              Number((e.target as HTMLInputElement).value) || 30,
+                            ),
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div class="mg-field">
+                      <label class="mg-label">
+                        <span>可选维度（Dimensions）</span>
+                        <span class="mg-hint">留空默认</span>
+                      </label>
+                      <input
+                        type="number"
+                        min="64"
+                        step="64"
+                        class="mg-input mg-mono"
+                        placeholder="如 1024 / 1536"
+                        value={embDraft.dimensions ?? ''}
+                        onInput={(e) => {
+                          const raw = (e.target as HTMLInputElement).value.trim();
+                          setEmbDraft({
+                            ...embDraft,
+                            dimensions: raw === '' ? null : Number(raw),
+                          });
+                        }}
+                      />
+                    </div>
+
+                    <div class="mg-field mg-form-span-2">
+                      <label class="mg-label">排除参数（逗号分隔）</label>
+                      <input
+                        type="text"
+                        class="mg-input mg-mono"
+                        placeholder="dimensions, encoding_format"
+                        value={embDraft.excludedParams}
+                        onInput={(e) =>
+                          setEmbDraft({
+                            ...embDraft,
+                            excludedParams: (e.target as HTMLInputElement).value,
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  {embTestResult && (
+                    <div
+                      class={`mg-alert ${embTestResult.ok ? 'mg-alert--success' : 'mg-alert--danger'}`}
+                      style={{ marginTop: '14px' }}
+                    >
+                      {embTestResult.ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+                      <div>
+                        <strong>
+                          {embTestResult.ok ? '向量连通正常' : '连通失败'} ·{' '}
+                          <span class="mg-mono">{embTestResult.latencyMs}ms</span>
+                          {embTestResult.dimensions ? (
+                            <span class="mg-badge mg-badge--entity mg-mono" style={{ marginLeft: '8px' }}>
+                              返回维度 {embTestResult.dimensions}
+                            </span>
+                          ) : null}
+                        </strong>
+                        <div>{embTestResult.detail}</div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div class="mg-row-between" style={{ marginTop: '16px' }}>
+                    <button
+                      type="button"
+                      class="mg-btn"
+                      disabled={testingEmb}
+                      onClick={handleTestEmb}
+                    >
+                      {testingEmb ? <Loader2 size={14} class="mg-spin" /> : <Wifi size={14} />}
+                      测试连通性
+                    </button>
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--primary"
+                      onClick={handleSaveEmbDraft}
+                    >
+                      <Save size={14} />
+                      保存 Embedding 预设
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div class="mg-card" style={{ padding: '28px', color: 'var(--mg-ink-muted)' }}>
+                  请在左侧新增或选择一个 Embedding 预设进行配置。
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* ============================================================
+            SECTION 3: 标签清洗与自定义保险规则 + 实时清洗预览沙盒
+           ============================================================ */}
+        {section === 'tags' && (
+          <>
+            <div class="mg-row-between" style={{ flexWrap: 'wrap' }}>
+              <div>
+                <h2 class="mg-section-heading">标签清洗、自定义保险规则与实时沙盒</h2>
+                <p class="mg-hint" style={{ margin: 0 }}>
+                  自动容错未闭合标签与嵌套结构，绝不修改原始聊天记录；抽取前剥离思维链/OOC 并安全分流变量块。
+                </p>
+              </div>
+
+              {/* Scope Switcher: Global vs Character Override */}
+              <div class="mg-row" style={{ gap: '6px' }}>
+                <button
+                  type="button"
+                  class={`mg-btn mg-btn--sm ${ruleScope === 'global' ? 'mg-btn--primary' : ''}`}
+                  onClick={() => setRuleScope('global')}
+                >
+                  全局默认规则
+                </button>
+                <button
+                  type="button"
+                  class={`mg-btn mg-btn--sm ${ruleScope === 'character' ? 'mg-btn--primary' : ''}`}
+                  disabled={!characterKey}
+                  title={characterKey ? `编辑角色「${characterName}」专属覆盖` : '当前未加载角色卡'}
+                  onClick={() => setRuleScope('character')}
+                >
+                  当前角色覆盖{characterName ? ` · ${characterName}` : ''}
+                </button>
+              </div>
+            </div>
+
+            {ruleScope === 'character' && characterKey && !hasCharOverride && (
+              <div class="mg-alert mg-alert--info">
+                <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap' }}>
+                  <span>
+                    角色「{characterName}」当前继承全局规则。您可以派生一份专属规则覆盖（例如针对特殊角色卡自定义标签）。
+                  </span>
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--sm mg-btn--primary"
+                    onClick={() =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        characterRuleOverrides: {
+                          ...prev.characterRuleOverrides,
+                          [characterKey]: prev.tagRules.map((r) => ({ ...r })),
+                        },
+                      }))
+                    }
+                  >
+                    从全局规则派生专属覆盖
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {ruleScope === 'character' && characterKey && hasCharOverride && (
+              <div class="mg-row-between">
+                <span class="mg-badge mg-badge--loop">
+                  正在编辑角色「{characterName}」专属规则覆盖
+                </span>
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--xs mg-btn--danger"
+                  onClick={() =>
+                    controller.updateSettings((prev) => {
+                      const nextOverrides = { ...prev.characterRuleOverrides };
+                      delete nextOverrides[characterKey];
+                      return { ...prev, characterRuleOverrides: nextOverrides };
+                    })
+                  }
+                >
+                  移除角色覆盖（恢复继承全局）
+                </button>
+              </div>
+            )}
+
+            {/* Rules List */}
+            <div class="mg-col" style={{ gap: '8px' }}>
+              {scopedRules.map((rule, idx) => (
+                <div key={rule.id} class="mg-rule-row">
+                  <div class="mg-row" style={{ gap: '10px', flex: 1, minWidth: 0 }}>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={rule.enabled}
+                      class={`mg-switch ${rule.enabled ? 'mg-switch--on' : ''}`}
+                      onClick={() =>
+                        updateScopedRules(
+                          scopedRules.map((r) =>
+                            r.id === rule.id ? { ...r, enabled: !r.enabled } : r,
+                          ),
+                        )
+                      }
+                    >
+                      <span class="mg-switch-thumb" />
+                    </button>
+
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: '13px' }}>{rule.name}</strong>
+                        {rule.builtIn ? (
+                          <span class="mg-badge">内置</span>
+                        ) : (
+                          <span class="mg-badge mg-badge--loop">自定义保险</span>
+                        )}
+                        <span
+                          class={`mg-badge ${
+                            rule.action === 'drop_block'
+                              ? 'mg-badge--event'
+                              : rule.action === 'extract_channel'
+                                ? 'mg-badge--tom'
+                                : 'mg-badge--entity'
+                          }`}
+                        >
+                          {TAG_ACTION_LABELS[rule.action]}
+                          {rule.action === 'extract_channel' && rule.channelName
+                            ? ` → ${rule.channelName}`
+                            : ''}
+                        </span>
+                      </div>
+                      <div class="mg-mono mg-hint" style={{ fontSize: '11.5px', marginTop: '2px' }}>
+                        {rule.mode === 'tag_name'
+                          ? `<${rule.tagName}>…</${rule.tagName}>（容错大小写/属性/未闭合）`
+                          : `/${rule.pattern}/${rule.flags ?? 'gis'}${rule.replaceWith ? ` → "${rule.replaceWith}"` : ''}`}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mg-row" style={{ gap: '4px', flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      class="mg-icon-btn"
+                      title="上移优先级"
+                      disabled={idx === 0}
+                      onClick={() => handleMoveRule(idx, -1)}
+                    >
+                      <ArrowUp size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      class="mg-icon-btn"
+                      title="下移优先级"
+                      disabled={idx === scopedRules.length - 1}
+                      onClick={() => handleMoveRule(idx, 1)}
+                    >
+                      <ArrowDown size={13} />
+                    </button>
+                    {!rule.builtIn && (
+                      <button
+                        type="button"
+                        class="mg-icon-btn"
+                        title="删除自定义规则"
+                        style={{ color: 'var(--mg-danger)' }}
+                        onClick={() =>
+                          updateScopedRules(scopedRules.filter((r) => r.id !== rule.id))
+                        }
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Quick Add Custom Insurance Rule Panel */}
+            <div class="mg-card" style={{ padding: '16px 18px' }}>
+              <div class="mg-row-between" style={{ marginBottom: '12px', flexWrap: 'wrap' }}>
+                <span class="mg-serif" style={{ fontSize: '15px', fontWeight: 700 }}>
+                  快捷添加自定义保险规则
+                </span>
+                <div class="mg-row" style={{ gap: '6px' }}>
+                  <button
+                    type="button"
+                    class={`mg-chip ${addRuleTab === 'tag_name' ? 'mg-chip--active' : ''}`}
+                    onClick={() => setAddRuleTab('tag_name')}
+                  >
+                    按标签名添加
+                  </button>
+                  <button
+                    type="button"
+                    class={`mg-chip ${addRuleTab === 'custom_regex' ? 'mg-chip--active' : ''}`}
+                    onClick={() => setAddRuleTab('custom_regex')}
+                  >
+                    按自定义正则添加
+                  </button>
+                </div>
+              </div>
+
+              <div class="mg-form-grid">
+                <div class="mg-field">
+                  <label class="mg-label">规则名称（可选）</label>
+                  <input
+                    type="text"
+                    class="mg-input"
+                    placeholder="如：排除 OOC 旁白块"
+                    value={newRuleName}
+                    onInput={(e) => setNewRuleName((e.target as HTMLInputElement).value)}
+                  />
+                </div>
+
+                <div class="mg-field">
+                  <label class="mg-label">处理动作</label>
+                  <select
+                    class="mg-select"
+                    value={newRuleAction}
+                    onChange={(e) =>
+                      setNewRuleAction((e.target as HTMLSelectElement).value as TagAction)
+                    }
+                  >
+                    <option value="drop_block">整块排除（不进入正文抽取）</option>
+                    <option value="unwrap_keep">去壳保留正文（仅剥离外层标签）</option>
+                    <option value="extract_channel">分流至专用通道</option>
+                  </select>
+                </div>
+
+                {addRuleTab === 'tag_name' ? (
+                  <div class="mg-field">
+                    <label class="mg-label">标签名（无需写尖括号）</label>
+                    <input
+                      type="text"
+                      class="mg-input mg-mono"
+                      placeholder="例如：ooc、inner_monologue、cot"
+                      value={newTagName}
+                      onInput={(e) => setNewTagName((e.target as HTMLInputElement).value)}
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <div class="mg-field mg-form-span-2">
+                      <label class="mg-label">正则表达式源码</label>
+                      <input
+                        type="text"
+                        class="mg-input mg-mono"
+                        placeholder="例如：\\[OOC:[^\\]]*\\]"
+                        value={newRegexPattern}
+                        onInput={(e) => setNewRegexPattern((e.target as HTMLInputElement).value)}
+                      />
+                    </div>
+                    <div class="mg-field">
+                      <label class="mg-label">Flags</label>
+                      <input
+                        type="text"
+                        class="mg-input mg-mono"
+                        placeholder="gis"
+                        value={newRegexFlags}
+                        onInput={(e) => setNewRegexFlags((e.target as HTMLInputElement).value)}
+                      />
+                    </div>
+                    <div class="mg-field">
+                      <label class="mg-label">替换文本（默认留空）</label>
+                      <input
+                        type="text"
+                        class="mg-input mg-mono"
+                        placeholder="留空即移除"
+                        value={newRegexReplace}
+                        onInput={(e) => setNewRegexReplace((e.target as HTMLInputElement).value)}
+                      />
+                    </div>
+                  </>
+                )}
+
+                {newRuleAction === 'extract_channel' && (
+                  <div class="mg-field">
+                    <label class="mg-label">分流通道名</label>
+                    <input
+                      type="text"
+                      class="mg-input mg-mono"
+                      placeholder="如：mvu / status / lore"
+                      value={newChannelName}
+                      onInput={(e) => setNewChannelName((e.target as HTMLInputElement).value)}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--sm mg-btn--accent"
+                  onClick={handleAddCustomRule}
+                >
+                  <Plus size={13} />
+                  添加到当前规则集
+                </button>
+              </div>
+            </div>
+
+            {/* Live Cleaning Preview Sandbox */}
+            <div class="mg-card" style={{ padding: '16px 18px' }}>
+              <div class="mg-row-between" style={{ marginBottom: '10px', flexWrap: 'wrap' }}>
+                <div class="mg-row" style={{ gap: '7px' }}>
+                  <FlaskConical size={15} style={{ color: 'var(--mg-event)' }} />
+                  <span class="mg-serif" style={{ fontSize: '15px', fontWeight: 700 }}>
+                    实时清洗预览沙盒
+                  </span>
+                </div>
+
+                {chronicle.length > 0 && (
+                  <select
+                    class="mg-select"
+                    style={{ width: 'auto', minWidth: '210px', padding: '5px 8px', fontSize: '12px' }}
+                    value=""
+                    onChange={(e) => {
+                      const floorNum = Number((e.target as HTMLSelectElement).value);
+                      const found = chronicle.find((c) => c.floorId === floorNum);
+                      if (found) setSandboxRaw(found.rawText);
+                    }}
+                  >
+                    <option value="">一键载入当前聊天楼层原文…</option>
+                    {chronicle
+                      .slice()
+                      .reverse()
+                      .map((c) => (
+                        <option key={`${c.floorId}-${c.swipeId}`} value={c.floorId}>
+                          #{c.floorId} {c.speaker}: {c.previewText.slice(0, 24)}
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </div>
+
+              <div class="mg-field" style={{ marginBottom: '12px' }}>
+                <label class="mg-label">待清洗原始文本（可手贴测试，绝不影响原聊天）</label>
+                <textarea
+                  class="mg-textarea mg-mono"
+                  rows={4}
+                  style={{ fontSize: '12px' }}
+                  value={sandboxRaw}
+                  onInput={(e) => setSandboxRaw((e.target as HTMLTextAreaElement).value)}
+                />
+              </div>
+
+              {sandboxResult.warnings.length > 0 && (
+                <div class="mg-alert mg-alert--warning" style={{ marginBottom: '12px' }}>
+                  <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <div>
+                    {sandboxResult.warnings.map((w, i) => (
+                      <div key={i}>{w}</div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div class="mg-sandbox-grid">
+                <div class="mg-panel">
+                  <div class="mg-panel-header">
+                    <span class="mg-panel-title" style={{ fontSize: '13px' }}>
+                      送入抽取的纯净正文
+                    </span>
+                    <span class="mg-hint mg-mono">{sandboxResult.cleanedProse.length} 字</span>
+                  </div>
+                  <div
+                    class="mg-panel-body mg-serif"
+                    style={{
+                      whiteSpace: 'pre-wrap',
+                      fontSize: '13px',
+                      minHeight: '110px',
+                      maxHeight: '220px',
+                    }}
+                  >
+                    {sandboxResult.cleanedProse || '（清洗后正文为空）'}
+                  </div>
+                </div>
+
+                <div class="mg-panel">
+                  <div class="mg-panel-header">
+                    <span class="mg-panel-title" style={{ fontSize: '13px' }}>
+                      被排除 / 分流的标签块
+                    </span>
+                    <span class="mg-hint mg-mono">
+                      命中 {sandboxResult.removedSegments.length} 处
+                    </span>
+                  </div>
+                  <div
+                    class="mg-panel-body"
+                    style={{ minHeight: '110px', maxHeight: '220px', gap: '8px' }}
+                  >
+                    {sandboxResult.removedSegments.length === 0 ? (
+                      <span class="mg-hint">未命中任何规则</span>
+                    ) : (
+                      sandboxResult.removedSegments.map((seg, i) => (
+                        <div
+                          key={i}
+                          class="mg-card"
+                          style={{ padding: '8px 10px', fontSize: '12px' }}
+                        >
+                          <div class="mg-row" style={{ gap: '6px', marginBottom: '4px', flexWrap: 'wrap' }}>
+                            <strong>{seg.ruleName}</strong>
+                            <span
+                              class={`mg-badge ${
+                                seg.action === 'extract_channel'
+                                  ? 'mg-badge--tom'
+                                  : seg.action === 'drop_block'
+                                    ? 'mg-badge--event'
+                                    : 'mg-badge--entity'
+                              }`}
+                            >
+                              {TAG_ACTION_LABELS[seg.action]}
+                              {seg.channelName ? ` · ${seg.channelName}` : ''}
+                            </span>
+                          </div>
+                          <div
+                            class="mg-mono mg-hint"
+                            style={{
+                              whiteSpace: 'pre-wrap',
+                              wordBreak: 'break-all',
+                              fontSize: '11px',
+                            }}
+                          >
+                            {seg.raw.slice(0, 220)}
+                            {seg.raw.length > 220 ? '…' : ''}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* ============================================================
+            SECTION 4: 截断、预算、触发与快捷入口
+           ============================================================ */}
+        {section === 'truncation' && (
+          <>
+            {/* Truncation Control Card */}
+            <div class="mg-card" style={{ padding: '18px 20px' }}>
+              <div class="mg-row-between" style={{ marginBottom: '12px', flexWrap: 'wrap' }}>
+                <div>
+                  <h2 class="mg-section-heading">远楼层截断控制器</h2>
+                  <p class="mg-hint" style={{ margin: 0 }}>
+                    绝不删除原聊天记录；召回引擎精准避开活跃发送窗，只从已截断楼层补齐远期高保真记忆。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--sm"
+                  disabled={syncingRegex}
+                  onClick={async () => {
+                    setSyncingRegex(true);
+                    try {
+                      await controller.syncTruncationRegexNow();
+                    } finally {
+                      setSyncingRegex(false);
+                    }
+                  }}
+                >
+                  <Scissors size={13} />
+                  {syncingRegex ? '同步中…' : '一键同步受管正则'}
+                </button>
+              </div>
+
+              <div class="mg-mode-cards" style={{ marginBottom: '16px' }}>
+                {(
+                  [
+                    {
+                      mode: 'regex' as TruncationMode,
+                      title: '受管隐藏不发送正则（默认推荐）',
+                      desc: '作用于用户输入与AI输出，minDepth=X，仅格式提示词开启、仅格式显示关闭，/.*/s 替换为空。',
+                    },
+                    {
+                      mode: 'interceptor' as TruncationMode,
+                      title: '非破坏性 Interceptor 裁剪',
+                      desc: '发送前在内存副本直接切片保留最近 X 楼，不留空消息占位，不改动磁盘聊天。',
+                    },
+                    {
+                      mode: 'disabled' as TruncationMode,
+                      title: '禁用插件截断',
+                      desc: '自动停用受管正则；若你手动 /hide 楼层，MemoGraph 仍会自动识别并召回。',
+                    },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.mode}
+                    type="button"
+                    class={`mg-mode-card ${
+                      settings.truncation.mode === item.mode ? 'mg-mode-card--active' : ''
+                    }`}
+                    onClick={() =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        truncation: { ...prev.truncation, mode: item.mode },
+                      }))
+                    }
+                  >
+                    <strong style={{ fontSize: '13px' }}>{item.title}</strong>
+                    <span class="mg-hint">{item.desc}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div class="mg-form-grid">
+                <div class="mg-field mg-form-span-2">
+                  <label class="mg-label">
+                    <span>截断深度 X（保留最近几楼作为活跃发送窗）</span>
+                    <span class="mg-mono" style={{ fontWeight: 700 }}>
+                      最近 {settings.truncation.keepRecentFloors} 楼
+                    </span>
+                  </label>
+                  <div class="mg-row">
+                    <input
+                      type="range"
+                      class="mg-range"
+                      min={2}
+                      max={40}
+                      step={1}
+                      value={settings.truncation.keepRecentFloors}
+                      onInput={(e) =>
+                        controller.updateSettings((prev) => ({
+                          ...prev,
+                          truncation: {
+                            ...prev.truncation,
+                            keepRecentFloors: Number((e.target as HTMLInputElement).value),
+                          },
+                        }))
+                      }
+                    />
+                    <input
+                      type="number"
+                      class="mg-input mg-mono"
+                      style={{ width: '78px' }}
+                      min={1}
+                      max={200}
+                      value={settings.truncation.keepRecentFloors}
+                      onInput={(e) =>
+                        controller.updateSettings((prev) => ({
+                          ...prev,
+                          truncation: {
+                            ...prev.truncation,
+                            keepRecentFloors: Math.max(
+                              1,
+                              Number((e.target as HTMLInputElement).value) || 8,
+                            ),
+                          },
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div class="mg-row-between">
+                  <div>
+                    <div class="mg-label">始终保留第 0 楼开场白</div>
+                    <div class="mg-hint">自动动态放过第 0 楼，防止角色卡开场设定丢失</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.truncation.alwaysKeepFloor0}
+                    class={`mg-switch ${settings.truncation.alwaysKeepFloor0 ? 'mg-switch--on' : ''}`}
+                    onClick={() =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        truncation: {
+                          ...prev.truncation,
+                          alwaysKeepFloor0: !prev.truncation.alwaysKeepFloor0,
+                        },
+                      }))
+                    }
+                  >
+                    <span class="mg-switch-thumb" />
+                  </button>
+                </div>
+
+                <div class="mg-row-between">
+                  <div>
+                    <div class="mg-label">第 0 楼纳入图谱初始化</div>
+                    <div class="mg-hint">抽取第 0 楼作为初始人物与背景设定节点</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.truncation.includeFloor0InGraph}
+                    class={`mg-switch ${
+                      settings.truncation.includeFloor0InGraph ? 'mg-switch--on' : ''
+                    }`}
+                    onClick={() =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        truncation: {
+                          ...prev.truncation,
+                          includeFloor0InGraph: !prev.truncation.includeFloor0InGraph,
+                        },
+                      }))
+                    }
+                  >
+                    <span class="mg-switch-thumb" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Token Budget & Injection Card */}
+            <div class="mg-card" style={{ padding: '18px 20px' }}>
+              <h2 class="mg-section-heading">Token 预算分桶与 Prompt 注入</h2>
+              <p class="mg-hint" style={{ margin: '0 0 14px' }}>
+                任一通道未用完的预算将自动按「多跳图谱 → 连续桥 → 原句锚点」回收利用，严格不超总预算。
+              </p>
+
+              <div class="mg-form-grid">
+                <div class="mg-field mg-form-span-2">
+                  <label class="mg-label">
+                    <span>上下文记忆总预算（Tokens）</span>
+                    <span class="mg-mono" style={{ fontWeight: 700 }}>
+                      {settings.budget.totalTokens} tokens
+                    </span>
+                  </label>
+                  <div class="mg-row">
+                    <input
+                      type="range"
+                      class="mg-range"
+                      min={600}
+                      max={12000}
+                      step={200}
+                      value={settings.budget.totalTokens}
+                      onInput={(e) =>
+                        controller.updateSettings((prev) => ({
+                          ...prev,
+                          budget: {
+                            ...prev.budget,
+                            totalTokens: Number((e.target as HTMLInputElement).value),
+                          },
+                        }))
+                      }
+                    />
+                    <input
+                      type="number"
+                      class="mg-input mg-mono"
+                      style={{ width: '92px' }}
+                      min={300}
+                      max={32000}
+                      step={100}
+                      value={settings.budget.totalTokens}
+                      onInput={(e) =>
+                        controller.updateSettings((prev) => ({
+                          ...prev,
+                          budget: {
+                            ...prev.budget,
+                            totalTokens: Math.max(
+                              300,
+                              Number((e.target as HTMLInputElement).value) || 3200,
+                            ),
+                          },
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                {/* Three-Channel Ratios */}
+                <div class="mg-field">
+                  <label class="mg-label">
+                    <span>截断连续桥占比</span>
+                    <span class="mg-mono">
+                      {Math.round(settings.budget.bridgeRatio * 100)}% (≈
+                      {Math.round(settings.budget.totalTokens * settings.budget.bridgeRatio)}t)
+                    </span>
+                  </label>
+                  <input
+                    type="range"
+                    class="mg-range"
+                    min={0.1}
+                    max={0.7}
+                    step={0.05}
+                    value={settings.budget.bridgeRatio}
+                    onInput={(e) =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        budget: {
+                          ...prev.budget,
+                          bridgeRatio: Number((e.target as HTMLInputElement).value),
+                        },
+                      }))
+                    }
+                  />
+                </div>
+
+                <div class="mg-field">
+                  <label class="mg-label">
+                    <span>远期多跳图谱占比</span>
+                    <span class="mg-mono">
+                      {Math.round(settings.budget.graphRatio * 100)}% (≈
+                      {Math.round(settings.budget.totalTokens * settings.budget.graphRatio)}t)
+                    </span>
+                  </label>
+                  <input
+                    type="range"
+                    class="mg-range"
+                    min={0.1}
+                    max={0.75}
+                    step={0.05}
+                    value={settings.budget.graphRatio}
+                    onInput={(e) =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        budget: {
+                          ...prev.budget,
+                          graphRatio: Number((e.target as HTMLInputElement).value),
+                        },
+                      }))
+                    }
+                  />
+                </div>
+
+                <div class="mg-field">
+                  <label class="mg-label">
+                    <span>关键原句锚点占比</span>
+                    <span class="mg-mono">
+                      {Math.round(settings.budget.quoteRatio * 100)}% (≈
+                      {Math.round(settings.budget.totalTokens * settings.budget.quoteRatio)}t)
+                    </span>
+                  </label>
+                  <input
+                    type="range"
+                    class="mg-range"
+                    min={0.05}
+                    max={0.5}
+                    step={0.05}
+                    value={settings.budget.quoteRatio}
+                    onInput={(e) =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        budget: {
+                          ...prev.budget,
+                          quoteRatio: Number((e.target as HTMLInputElement).value),
+                        },
+                      }))
+                    }
+                  />
+                </div>
+
+                <div class="mg-field">
+                  <label class="mg-label">连续桥最大回溯楼层数</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    class="mg-input mg-mono"
+                    value={settings.budget.bridgeMaxFloors}
+                    onInput={(e) =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        budget: {
+                          ...prev.budget,
+                          bridgeMaxFloors: Math.max(
+                            1,
+                            Number((e.target as HTMLInputElement).value) || 10,
+                          ),
+                        },
+                      }))
+                    }
+                  />
+                </div>
+
+                <div class="mg-field">
+                  <label class="mg-label">Prompt 注入位置</label>
+                  <select
+                    class="mg-select"
+                    value={settings.budget.injectPosition}
+                    onChange={(e) =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        budget: {
+                          ...prev.budget,
+                          injectPosition: (e.target as HTMLSelectElement)
+                            .value as MemoGraphSettings['budget']['injectPosition'],
+                        },
+                      }))
+                    }
+                  >
+                    <option value="in_chat">In-Chat 指定深度注入</option>
+                    <option value="before_prompt">主提示词之前（Before Prompt）</option>
+                    <option value="after_prompt">主提示词之后（After Prompt）</option>
+                  </select>
+                </div>
+
+                <div class="mg-field">
+                  <label class="mg-label">注入深度 / 角色</label>
+                  <div class="mg-row">
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      class="mg-input mg-mono"
+                      style={{ width: '80px' }}
+                      disabled={settings.budget.injectPosition !== 'in_chat'}
+                      value={settings.budget.injectDepth}
+                      onInput={(e) =>
+                        controller.updateSettings((prev) => ({
+                          ...prev,
+                          budget: {
+                            ...prev.budget,
+                            injectDepth: Math.max(
+                              0,
+                              Number((e.target as HTMLInputElement).value) || 0,
+                            ),
+                          },
+                        }))
+                      }
+                    />
+                    <select
+                      class="mg-select"
+                      value={settings.budget.injectRole}
+                      onChange={(e) =>
+                        controller.updateSettings((prev) => ({
+                          ...prev,
+                          budget: {
+                            ...prev.budget,
+                            injectRole: (e.target as HTMLSelectElement)
+                              .value as MemoGraphSettings['budget']['injectRole'],
+                          },
+                        }))
+                      }
+                    >
+                      <option value="system">System</option>
+                      <option value="user">User</option>
+                      <option value="assistant">Assistant</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Trigger & MVU Strategy + Quick Reply & Backup */}
+            <div class="mg-card" style={{ padding: '18px 20px' }}>
+              <h2 class="mg-section-heading">抽取触发策略、Quick Reply 与备份</h2>
+              <div class="mg-form-grid" style={{ marginTop: '12px' }}>
+                <div class="mg-field">
+                  <label class="mg-label">触发模式</label>
+                  <select
+                    class="mg-select"
+                    value={settings.trigger.mode}
+                    onChange={(e) =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        trigger: {
+                          ...prev.trigger,
+                          mode: (e.target as HTMLSelectElement).value as TriggerMode,
+                        },
+                      }))
+                    }
+                  >
+                    <option value="manual_qr">Quick Reply 手动异步抽取（默认零干扰）</option>
+                    <option value="auto_async">AI 回复后自动异步抽取 + MVU 变更检测</option>
+                  </select>
+                </div>
+
+                <div class="mg-field">
+                  <label class="mg-label">MVU 重试/补变量后的动作</label>
+                  <select
+                    class="mg-select"
+                    value={settings.trigger.mvuChangeAction}
+                    onChange={(e) =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        trigger: {
+                          ...prev.trigger,
+                          mvuChangeAction: (e.target as HTMLSelectElement).value as
+                            | 'mark_stale'
+                            | 'debounce_auto',
+                        },
+                      }))
+                    }
+                  >
+                    <option value="mark_stale">仅标黄提示待同步（推荐，省 Token）</option>
+                    <option value="debounce_auto">防抖等待后自动重抽</option>
+                  </select>
+                </div>
+
+                <div class="mg-field">
+                  <label class="mg-label">MVU 防抖秒数（s）</label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={60}
+                    class="mg-input mg-mono"
+                    value={settings.trigger.mvuDebounceSec}
+                    onInput={(e) =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        trigger: {
+                          ...prev.trigger,
+                          mvuDebounceSec: Math.max(
+                            2,
+                            Number((e.target as HTMLInputElement).value) || 8,
+                          ),
+                        },
+                      }))
+                    }
+                  />
+                </div>
+
+                <div class="mg-row-between">
+                  <div>
+                    <div class="mg-label">自动等待 MVU 写入完成</div>
+                    <div class="mg-hint">自动模式抽取前最多等待 {settings.trigger.mvuWaitTimeoutMs}ms</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.trigger.autoWaitMvu}
+                    class={`mg-switch ${settings.trigger.autoWaitMvu ? 'mg-switch--on' : ''}`}
+                    onClick={() =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        trigger: {
+                          ...prev.trigger,
+                          autoWaitMvu: !prev.trigger.autoWaitMvu,
+                        },
+                      }))
+                    }
+                  >
+                    <span class="mg-switch-thumb" />
+                  </button>
+                </div>
+              </div>
+
+              <hr class="mg-divider" style={{ margin: '16px 0' }} />
+
+              <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '10px' }}>
+                <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--accent"
+                    disabled={syncingQr}
+                    onClick={async () => {
+                      setSyncingQr(true);
+                      setQrMessage(null);
+                      try {
+                        const res = await controller.syncQuickRepliesNow();
+                        setQrMessage({ ok: res.ok, text: res.message });
+                      } finally {
+                        setSyncingQr(false);
+                      }
+                    }}
+                  >
+                    {syncingQr ? <Loader2 size={14} class="mg-spin" /> : <Sparkles size={14} />}
+                    一键创建/同步「MemoGraph」Quick Reply 按钮组
+                  </button>
+                </div>
+
+                <div class="mg-row" style={{ gap: '8px' }}>
+                  <button type="button" class="mg-btn" onClick={handleExportJson}>
+                    <Download size={14} />
+                    导出当前对话记忆 JSON
+                  </button>
+                  <button
+                    type="button"
+                    class="mg-btn"
+                    onClick={() => importInputRef.current?.click()}
+                  >
+                    <Upload size={14} />
+                    导入备份 JSON
+                  </button>
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    style={{ display: 'none' }}
+                    onChange={handleImportFile}
+                  />
+                </div>
+              </div>
+
+              {qrMessage && (
+                <div
+                  class={`mg-alert ${qrMessage.ok ? 'mg-alert--success' : 'mg-alert--warning'}`}
+                  style={{ marginTop: '12px' }}
+                >
+                  <span>{qrMessage.text}</span>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* ============================================================
+            SECTION 5: 开发者日志 (Dev Logs)
+           ============================================================ */}
+        {section === 'devlogs' && (
+          <DevLogsPanel
+            logs={devLogs}
+            developer={settings.developer}
+            controller={controller}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,161 @@
+export type EntityKind = 'character' | 'item' | 'location' | 'faction' | 'concept';
+
+export type EventModality = 'FACT' | 'CLAIM' | 'BELIEF' | 'PLAN';
+
+export type EdgeKind =
+  | 'STATE'
+  | 'CAUSES'
+  | 'ENABLES'
+  | 'FULFILLS'
+  | 'CONTRADICTS'
+  | 'KNOWS'
+  | 'UNAWARE_OF'
+  | 'MISBELIEVES'
+  | 'CONCEALS'
+  | 'SYNONYM';
+
+export interface EntityNode {
+  id: string;
+  name: string;
+  kind: EntityKind;
+  aliases: string[];
+  summary: string;
+  firstFloor: number;
+  lastFloor: number;
+  locked?: boolean;
+  embedding?: number[];
+}
+
+export interface OpenLoopInfo {
+  id: string;
+  description: string;
+  triggerCondition: string;
+  status: 'open' | 'resolved' | 'broken';
+  resolvedAtFloor?: number;
+}
+
+export interface EventNode {
+  id: string;
+  floorId: number;
+  swipeId: number;
+  modality: EventModality;
+  actorIds: string[];
+  targetIds: string[];
+  atom: string;
+  causalNotes?: string;
+  sceneTag?: string;
+  verbatimQuotes: string[];
+  openLoop?: OpenLoopInfo;
+  mvuDiffNotes?: string[];
+  mvuDiscrepancy?: string;
+  salience: number;
+  locked?: boolean;
+  embedding?: number[];
+}
+
+export interface GraphEdge {
+  id: string;
+  kind: EdgeKind;
+  fromId: string;
+  toId: string;
+  label: string;
+  detail?: string;
+  validFromFloor: number;
+  invalidAtFloor?: number;
+  sourceFloor: number;
+  sourceSwipeId: number;
+  weight: number;
+  locked?: boolean;
+}
+
+export interface EvidenceSpan {
+  id: string;
+  floorId: number;
+  swipeId: number;
+  role: 'user' | 'assistant';
+  speaker: string;
+  text: string;
+  entityIds: string[];
+  eventIds: string[];
+  embedding?: number[];
+}
+
+export type FloorDeltaStatus =
+  | 'unextracted'
+  | 'pending'
+  | 'ok'
+  | 'stale_mvu'
+  | 'stale_edit'
+  | 'error';
+
+export interface FloorDelta {
+  key: string; // `${chatId}::${floorId}::${swipeId}`
+  chatId: string;
+  floorId: number;
+  swipeId: number;
+  inputHash: string;
+  proseHash: string;
+  mvuHash: string;
+  extractedAt: number;
+  status: Exclude<FloorDeltaStatus, 'unextracted'>;
+  errorMessage?: string;
+  upsertEntities: EntityNode[];
+  upsertEvents: EventNode[];
+  upsertEdges: GraphEdge[];
+  invalidateEdgeIds: Array<{ edgeId: string; invalidAtFloor: number }>;
+  resolveLoopIds: Array<{
+    eventId: string;
+    status: 'resolved' | 'broken';
+    resolvedAtFloor: number;
+  }>;
+  evidenceSpans: EvidenceSpan[];
+}
+
+export interface LockedSnapshots {
+  entities: Record<string, EntityNode>;
+  events: Record<string, EventNode>;
+  edges: Record<string, GraphEdge>;
+}
+
+export interface ManualGraphOverrides {
+  entityPatches: Record<string, Partial<EntityNode>>;
+  eventPatches: Record<string, Partial<EventNode>>;
+  edgePatches: Record<string, Partial<GraphEdge>>;
+  lockedSnapshots?: LockedSnapshots;
+  deletedEntityIds: string[];
+  deletedEventIds: string[];
+  deletedEdgeIds: string[];
+  mergedEntities: Record<string, string>; // sourceEntityId -> canonicalEntityId
+}
+
+export function createEmptyManualOverrides(): ManualGraphOverrides {
+  return {
+    entityPatches: {},
+    eventPatches: {},
+    edgePatches: {},
+    lockedSnapshots: { entities: {}, events: {}, edges: {} },
+    deletedEntityIds: [],
+    deletedEventIds: [],
+    deletedEdgeIds: [],
+    mergedEntities: {},
+  };
+}
+
+export interface ProjectedGraph {
+  chatId: string;
+  activeFloorSwipes: Array<{ floorId: number; swipeId: number }>;
+  entities: Map<string, EntityNode>;
+  events: Map<string, EventNode>;
+  edges: Map<string, GraphEdge>;
+  spans: Map<string, EvidenceSpan>;
+  floorDeltaStatus: Map<number, FloorDeltaStatus>;
+  manualOverrides: ManualGraphOverrides;
+}
+
+export interface GraphExportBundle {
+  version: 1;
+  exportedAt: number;
+  chatId: string;
+  deltas: FloorDelta[];
+  manualOverrides: ManualGraphOverrides;
+}

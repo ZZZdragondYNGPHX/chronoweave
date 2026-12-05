@@ -1,0 +1,168 @@
+import { createEmptyManualOverrides } from '../types/graph';
+import type { EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
+
+type LockKind = 'entities' | 'events' | 'edges';
+type LockNode = EntityNode | EventNode | GraphEdge;
+type LockPath = ProjectedGraph['activeFloorSwipes'];
+export type PathLocked<T> = T & { lockPath?: LockPath };
+const updatesNode = (delta: FloorDelta, kind: LockKind, id: string): boolean => kind === 'entities'
+  ? delta.upsertEntities.some(node => node.id === id)
+  : kind === 'events' ? delta.upsertEvents.some(node => node.id === id) || delta.resolveLoopIds.some(patch => patch.eventId === id)
+    : delta.upsertEdges.some(node => node.id === id) || delta.invalidateEdgeIds.some(patch => patch.edgeId === id);
+function snapshotFloors(kind: LockKind, node: LockNode): number[] {
+  if (kind === 'entities') { const entity = node as EntityNode; return [entity.firstFloor, entity.lastFloor]; }
+  if (kind === 'events') { const event = node as EventNode; return [event.floorId, event.openLoop?.resolvedAtFloor ?? event.floorId]; }
+  const edge = node as GraphEdge; return [edge.sourceFloor, edge.invalidAtFloor ?? edge.sourceFloor];
+}
+/** Keep provenance with the saved snapshot, without adding runtime fields to graph nodes. */
+export function captureLockedSnapshot<T extends LockNode>(kind: LockKind, node: T, paths: LockPath, deltas: FloorDelta[], mergedEntities: ManualGraphOverrides['mergedEntities'] = {}): PathLocked<T> {
+  const floors = new Set(snapshotFloors(kind, node));
+  const entityIds = new Set([node.id]);
+  if (kind === 'entities') for (const sourceId of Object.keys(mergedEntities)) {
+    let targetId = sourceId;
+    const visited = new Set<string>();
+    while (mergedEntities[targetId] && !visited.has(targetId)) { visited.add(targetId); targetId = mergedEntities[targetId]; }
+    if (targetId === node.id) entityIds.add(sourceId);
+  }
+  const activePaths = new Map(paths.map(path => [path.floorId, path.swipeId]));
+  for (const delta of deltas) {
+    if (activePaths.get(delta.floorId) !== delta.swipeId) continue;
+    if (kind === 'entities' && (delta.floorId < (node as EntityNode).firstFloor || delta.floorId > (node as EntityNode).lastFloor)) continue;
+    if (kind === 'entities' ? delta.upsertEntities.some(entity => entityIds.has(entity.id)) : updatesNode(delta, kind, node.id)) floors.add(delta.floorId);
+  }
+  return structuredClone({ ...node, locked: true, lockPath: paths.filter(path => floors.has(path.floorId)) });
+}
+
+export interface ProjectionOptions { currentProseHashes?: ReadonlyMap<number, string>; entityOnlyFloors?: ReadonlySet<number> }
+
+export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['activeFloorSwipes'], deltas: FloorDelta[], manualOverrides: ManualGraphOverrides = createEmptyManualOverrides(), options: ProjectionOptions = {}): ProjectedGraph {
+  const graph: ProjectedGraph = { chatId, activeFloorSwipes: [...activeFloorSwipes].sort((a, b) => a.floorId - b.floorId), entities: new Map(), events: new Map(), edges: new Map(), spans: new Map(), floorDeltaStatus: new Map(), manualOverrides: structuredClone(manualOverrides) };
+  const newest = new Map<string, FloorDelta>();
+  for (const delta of deltas.filter(d => d.chatId === chatId)) {
+    const key = `${delta.floorId}:${delta.swipeId}`;
+    if (!newest.has(key) || newest.get(key)!.extractedAt <= delta.extractedAt) newest.set(key, delta);
+  }
+  function upsert<T extends LockNode>(map: Map<string, T>, values: T[]) {
+    for (const value of values) {
+      const existing = map.get(value.id);
+      if (existing && 'aliases' in existing && 'aliases' in value) {
+        const mergedAliases = [...new Set([...existing.aliases, ...value.aliases])];
+        map.set(value.id, structuredClone({ ...value, aliases: mergedAliases, firstFloor: Math.min(existing.firstFloor, value.firstFloor), locked: value.locked ?? false }));
+      } else {
+        map.set(value.id, structuredClone({ ...value, locked: value.locked ?? false }));
+      }
+    }
+  }
+  const blockedFloors = new Set<number>();
+  for (const path of graph.activeFloorSwipes) {
+    const delta = newest.get(`${path.floorId}:${path.swipeId}`);
+    graph.floorDeltaStatus.set(path.floorId, delta?.status ?? 'unextracted');
+    if (!delta) continue;
+    if (options.currentProseHashes?.has(path.floorId) && delta.proseHash !== options.currentProseHashes.get(path.floorId)) { graph.floorDeltaStatus.set(path.floorId, 'stale_edit'); blockedFloors.add(path.floorId); continue; }
+    upsert(graph.entities, delta.upsertEntities);
+    if (options.entityOnlyFloors?.has(path.floorId)) continue;
+    upsert(graph.events, delta.upsertEvents);
+    upsert(graph.edges, delta.upsertEdges);
+    for (const span of delta.evidenceSpans) graph.spans.set(span.id, structuredClone(span));
+    for (const patch of delta.invalidateEdgeIds) {
+      const edge = graph.edges.get(patch.edgeId);
+      if (edge) edge.invalidAtFloor = patch.invalidAtFloor;
+    }
+    for (const patch of delta.resolveLoopIds) {
+      const event = graph.events.get(patch.eventId);
+      if (event?.openLoop) Object.assign(event.openLoop, { status: patch.status, resolvedAtFloor: patch.resolvedAtFloor });
+    }
+  }
+  const activePaths = new Map(activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
+  const pathValid = (path: LockPath[number], kind: LockKind) => activePaths.get(path.floorId) === path.swipeId
+    && newest.has(`${path.floorId}:${path.swipeId}`) && !blockedFloors.has(path.floorId)
+    && (kind === 'entities' || !options.entityOnlyFloors?.has(path.floorId));
+  const mergedSourcesOf = (targetId: string): Set<string> => {
+    const ids = new Set([targetId]);
+    for (const sourceId of Object.keys(manualOverrides.mergedEntities)) {
+      let current = sourceId;
+      const visited = new Set<string>();
+      while (manualOverrides.mergedEntities[current] && !visited.has(current)) { visited.add(current); current = manualOverrides.mergedEntities[current]; }
+      if (current === targetId) ids.add(sourceId);
+    }
+    return ids;
+  };
+  function snapshotValid(kind: LockKind, node: LockNode): boolean {
+    const floors = snapshotFloors(kind, node);
+    const recorded = (node as PathLocked<LockNode>).lockPath;
+    const min = Math.min(...floors), max = Math.max(...floors);
+    const mergedSourceFloorsOk = (): boolean => {
+      if (kind !== 'entities') return true;
+      const sourceIds = mergedSourcesOf(node.id);
+      if (sourceIds.size <= 1) return true;
+      return deltas
+        .filter(delta => delta.chatId === chatId && delta.floorId >= min && delta.floorId <= max && delta.upsertEntities.some(entity => entity.id !== node.id && sourceIds.has(entity.id)))
+        .every(delta => pathValid(delta, kind));
+    };
+    if (recorded) return floors.every(floor => recorded.some(path => path.floorId === floor)) && recorded.every(path => pathValid(path, kind)) && mergedSourceFloorsOk();
+    // Legacy snapshots have no provenance. Reject ambiguous swipe histories rather than
+    // letting an update from another swipe overwrite the current projection.
+    if (!floors.every(floor => activePaths.has(floor) && pathValid({ floorId: floor, swipeId: activePaths.get(floor)! }, kind))) return false;
+    const entityIds = kind === 'entities' ? mergedSourcesOf(node.id) : new Set([node.id]);
+    return deltas.filter(delta => delta.chatId === chatId && delta.floorId >= min && delta.floorId <= max && (kind === 'entities' ? delta.upsertEntities.some(entity => entityIds.has(entity.id)) : updatesNode(delta, kind, node.id))).every(delta => pathValid(delta, kind));
+  }
+  function patches<T extends LockNode>(map: Map<string, T>, patchMap: Record<string, Partial<T>>, kind: LockKind) {
+    for (const [id, patch] of Object.entries(patchMap)) if (map.has(id)) {
+      const complete = kind === 'entities' ? 'firstFloor' in patch && 'lastFloor' in patch : kind === 'events' ? 'floorId' in patch && 'swipeId' in patch : 'sourceFloor' in patch && 'sourceSwipeId' in patch;
+      if (patch.locked && complete && !snapshotValid(kind, patch as T)) continue;
+      map.set(id, { ...map.get(id)!, ...structuredClone(patch), id });
+    }
+  }
+  patches(graph.entities, manualOverrides.entityPatches, 'entities');
+  patches(graph.events, manualOverrides.eventPatches, 'events');
+  patches(graph.edges, manualOverrides.edgePatches, 'edges');
+  const restore = <T extends LockNode>(map: Map<string, T>, snapshot: T) => {
+    const { lockPath: _path, ...node } = snapshot as PathLocked<T>;
+    map.set(snapshot.id, structuredClone({ ...node, locked: true }) as T);
+  };
+  for (const snapshot of Object.values(manualOverrides.lockedSnapshots?.entities ?? {})) {
+    if (snapshotValid('entities', snapshot)) restore(graph.entities, snapshot);
+  }
+  for (const snapshot of Object.values(manualOverrides.lockedSnapshots?.events ?? {})) {
+    if (activePaths.get(snapshot.floorId) === snapshot.swipeId && snapshotValid('events', snapshot)) restore(graph.events, snapshot);
+  }
+  for (const snapshot of Object.values(manualOverrides.lockedSnapshots?.edges ?? {})) {
+    if (activePaths.get(snapshot.sourceFloor) === snapshot.sourceSwipeId && snapshotValid('edges', snapshot)) restore(graph.edges, snapshot);
+  }
+
+  const canonical = (id: string): string => {
+    const originalId = id;
+    const visited: string[] = [];
+    while (manualOverrides.mergedEntities[id] && !visited.includes(id)) { visited.push(id); id = manualOverrides.mergedEntities[id]; }
+    // A malformed imported cycle has one deterministic representative.
+    const resolved = visited.includes(id) ? [...visited.slice(visited.indexOf(id))].sort()[0] : id;
+    return graph.entities.has(resolved) ? resolved : originalId;
+  };
+  for (const [id, entity] of graph.entities) {
+    const targetId = canonical(id);
+    if (targetId === id) continue;
+    const target = graph.entities.get(targetId);
+    if (!target) continue;
+    target.aliases = [...new Set([...target.aliases, entity.name, ...entity.aliases])].filter(a => a !== target.name);
+    target.firstFloor = Math.min(target.firstFloor, entity.firstFloor);
+    target.lastFloor = Math.max(target.lastFloor, entity.lastFloor);
+    graph.entities.delete(id);
+  }
+  const deletedEntities = new Set(manualOverrides.deletedEntityIds.map(canonical));
+  for (const id of deletedEntities) graph.entities.delete(id);
+  for (const id of manualOverrides.deletedEventIds) graph.events.delete(id);
+  for (const event of graph.events.values()) {
+    event.actorIds = [...new Set(event.actorIds.map(canonical))].filter(id => graph.entities.has(id));
+    event.targetIds = [...new Set(event.targetIds.map(canonical))].filter(id => graph.entities.has(id));
+  }
+  const exists = (id: string) => graph.entities.has(id) || graph.events.has(id);
+  for (const [id, edge] of graph.edges) {
+    edge.fromId = canonical(edge.fromId); edge.toId = canonical(edge.toId);
+    if (manualOverrides.deletedEdgeIds.includes(id) || !exists(edge.fromId) || !exists(edge.toId)) graph.edges.delete(id);
+  }
+  for (const span of graph.spans.values()) {
+    span.entityIds = [...new Set(span.entityIds.map(canonical))].filter(id => graph.entities.has(id));
+    span.eventIds = span.eventIds.filter(id => graph.events.has(id));
+  }
+  return graph;
+}
