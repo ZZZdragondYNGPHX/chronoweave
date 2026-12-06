@@ -4,7 +4,7 @@ import { createDefaultEmbeddingPreset, createDefaultLlmPreset, THINKING_EFFORT_O
 import { HostBridge } from '../src/st/hostBridge';
 import { DevLogger } from '../src/core/devLogger';
 const messages = [{ role: 'user' as const, content: 'Return JSON' }];
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 describe('LLM protocol client', () => {
   it('uses all ten preset options at their request or runtime boundaries', async () => {
     const preset = { ...createDefaultLlmPreset(), name: '副模型', baseUrl: 'https://example.test/v1/', apiKey: 'test-key', model: 'model-a', temperature: 0.4, maxTokens: 4000, timeoutSec: 2, thinkingEffort: 'high' as const, stream: false, excludedParams: 'temperature' };
@@ -104,7 +104,7 @@ describe('LLM protocol client', () => {
   });
 });
 describe('embedding client', () => {
-  it('keeps the reduced batch limit after a gateway timeout for the rest of one embed call', async () => {
+  it('remembers the reduced batch limit for later calls on the same channel', async () => {
     const input = Array.from({ length: 14 }, (_, index) => String(index));
     const sizes: number[] = [];
     const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
@@ -115,10 +115,252 @@ describe('embedding client', () => {
     });
     const client = new EmbeddingClient(fetcher);
     expect(await client.embed(createDefaultEmbeddingPreset(), input)).toEqual(input.map(text => [Number(text)]));
-    expect(sizes).toEqual([6, 3, 3, 3, 3, 2]);
+    expect(sizes.slice(0, 3)).toEqual([6, 6, 2]);
+    expect(sizes.slice(3)).toEqual([3, 3, 3, 3]);
     sizes.length = 0;
     expect(await client.embed(createDefaultEmbeddingPreset(), input.slice(0, 6))).toEqual(input.slice(0, 6).map(text => [Number(text)]));
-    expect(sizes).toEqual([6, 3, 3]);
+    expect(sizes).toEqual([3, 3]);
+  });
+  it('normalizes channel URLs and isolates batch limits by URL, model and dimensions', async () => {
+    const preset = createDefaultEmbeddingPreset();
+    const input = ['0', '1', '2', '3', '4', '5'];
+    let degrade = true;
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      if (degrade && input.length > 3) return new Response('Gateway Timeout', { status: 504 });
+      return Response.json({ data: input.map((text, index) => ({ index, embedding: [Number(text)] })) });
+    });
+    const client = new EmbeddingClient(fetcher);
+    await client.embed(preset, input);
+    degrade = false;
+    fetcher.mockClear();
+    await client.embed({ ...preset, id: 'renamed', name: 'renamed', baseUrl: `${preset.baseUrl}///` }, input);
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input.length)).toEqual([3, 3]);
+    for (const channel of [
+      { ...preset, baseUrl: 'https://other.test/v1' },
+      { ...preset, model: 'another-model' },
+      { ...preset, dimensions: 2 },
+    ]) {
+      fetcher.mockClear();
+      await client.embed(channel, input);
+      expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input.length)).toEqual([6]);
+    }
+    fetcher.mockClear();
+    await client.embed(preset, input);
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input.length)).toEqual([3, 3]);
+  });
+  it('restores the maximum batch size after ten minutes without refreshing the TTL on cache hits', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const preset = createDefaultEmbeddingPreset();
+    const input = ['0', '1', '2', '3', '4', '5'];
+    let degrade = true;
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      if (degrade && input.length > 3) return new Response('Gateway Timeout', { status: 504 });
+      return Response.json({ data: input.map((text, index) => ({ index, embedding: [Number(text)] })) });
+    });
+    const client = new EmbeddingClient(fetcher);
+    await client.embed(preset, input);
+    degrade = false;
+    vi.setSystemTime(Date.now() + 10 * 60 * 1000 - 1);
+    fetcher.mockClear();
+    await client.embed(preset, input);
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input.length)).toEqual([3, 3]);
+    vi.setSystemTime(Date.now() + 2);
+    fetcher.mockClear();
+    await client.embed(preset, input);
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input.length)).toEqual([6]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('remembers smaller batches after a request timeout and aborts the timed-out request before retrying', async () => {
+    vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    const input = ['0', '1', '2', '3', '4', '5'];
+    const preset = { ...createDefaultEmbeddingPreset(), timeoutSec: 1 };
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      if (input.length > 3) return new Promise<Response>((_resolve, reject) => {
+        const signal = init!.signal!;
+        signals.push(signal);
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      expect(signals[0].aborted).toBe(true);
+      return Response.json({ data: input.map((text, index) => ({ index, embedding: [Number(text)] })) });
+    });
+    const client = new EmbeddingClient(fetcher);
+    const request = client.embed(preset, input);
+    const assertion = expect(request).resolves.toEqual(input.map(text => [Number(text)]));
+    await vi.advanceTimersByTimeAsync(1000);
+    await assertion;
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input.length)).toEqual([6, 3, 3]);
+    fetcher.mockClear();
+    await client.embed(preset, input);
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input.length)).toEqual([3, 3]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(['batches', 'split', 'mixed'])('runs %s concurrently within one shared limit and preserves out-of-order results', async mode => {
+    vi.useFakeTimers();
+    const input = Array.from({ length: mode === 'split' ? 6 : 25 }, (_, index) => String(index));
+    let active = 0, peak = 0;
+    const completed: number[] = [];
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      active++; peak = Math.max(peak, active);
+      try {
+        const split = mode !== 'batches' && input.length > 2;
+        await new Promise(resolve => setTimeout(resolve, split ? 1 : 100 - Number(input[0])));
+        if (split) return new Response('Gateway Timeout', { status: 504 });
+        completed.push(Number(input[0]));
+        return Response.json({ data: input.map((text, index) => ({ index, embedding: [Number(text)] })).reverse() });
+      } finally { active--; }
+    });
+    const request = new EmbeddingClient(fetcher).embed(createDefaultEmbeddingPreset(), input);
+    const assertion = expect(request).resolves.toEqual(input.map(text => [Number(text)]));
+    await vi.runAllTimersAsync();
+    await assertion;
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(3);
+    expect(active).toBe(0);
+    expect(completed).not.toEqual([...completed].sort((a, b) => a - b));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(['batches', 'split'])('shares three request permits across simultaneous embed calls with %s', async mode => {
+    vi.useFakeTimers();
+    const inputs = [0, 100].map(start => Array.from({ length: 18 }, (_, index) => String(start + index)));
+    let active = 0, peak = 0;
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      active++; peak = Math.max(peak, active);
+      try {
+        const split = mode === 'split' && input.length > 2;
+        await new Promise(resolve => setTimeout(resolve, split ? 1 : 100 - Number(input[0]) % 100));
+        if (split) return new Response('Gateway Timeout', { status: 504 });
+        return Response.json({ data: input.map((text, index) => ({ index, embedding: [Number(text)] })).reverse() });
+      } finally { active--; }
+    });
+    const client = new EmbeddingClient(fetcher);
+    const requests = inputs.map(input => client.embed(createDefaultEmbeddingPreset(), input));
+    const assertion = expect(Promise.all(requests)).resolves.toEqual(inputs.map(input => input.map(text => [Number(text)])));
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    await vi.runAllTimersAsync();
+    await assertion;
+    expect(peak).toBe(3);
+    expect(active).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('immediately cancels a queued embed call without releasing another call\'s permits or leaking listeners', async () => {
+    vi.useFakeTimers();
+    const inputs = [0, 100, 200].map(start => Array.from({ length: 18 }, (_, index) => String(start + index)));
+    const signals: AbortSignal[] = [];
+    let active = 0, peak = 0;
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      signals.push(init!.signal!);
+      active++; peak = Math.max(peak, active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return Response.json({ data: input.map((text, index) => ({ index, embedding: [Number(text)] })) });
+      } finally { active--; }
+    });
+    const client = new EmbeddingClient(fetcher);
+    const first = client.embed(createDefaultEmbeddingPreset(), inputs[0]);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    const added = vi.spyOn(AbortSignal.prototype, 'addEventListener');
+    const removed = vi.spyOn(AbortSignal.prototype, 'removeEventListener');
+    const abort = new AbortController(), original = new Error('cancel queued embedding');
+    const queued = client.embed(createDefaultEmbeddingPreset(), inputs[1], abort.signal);
+    const cancelled = expect(queued).rejects.toBe(original);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    abort.abort(original);
+    await cancelled;
+    expect(active).toBe(3);
+    expect(signals.every(signal => !signal.aborted)).toBe(true);
+    for (const [index, [type, listener]] of added.mock.calls.entries()) {
+      expect(removed.mock.calls.some(([removedType, removedListener], removedIndex) => removedType === type && removedListener === listener && removed.mock.contexts[removedIndex] === added.mock.contexts[index])).toBe(true);
+    }
+    const subsequent = client.embed(createDefaultEmbeddingPreset(), inputs[2]);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    const completed = expect(Promise.all([first, subsequent])).resolves.toEqual([inputs[0], inputs[2]].map(input => input.map(text => [Number(text)])));
+    await vi.runAllTimersAsync();
+    await completed;
+    expect(fetcher).toHaveBeenCalledTimes(6);
+    expect(peak).toBe(3);
+    expect(active).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(['fatal', 'http', 'dimensions'])('aborts in-flight siblings immediately on %s errors and preserves the original error', async mode => {
+    const original = new Error('embedding fatal');
+    const requests: Array<{ signal: AbortSignal; resolve: (response: Response) => void; reject: (error: unknown) => void }> = [];
+    const input = Array.from({ length: mode === 'dimensions' ? 18 : 30 }, (_, index) => String(index));
+    let ready!: () => void;
+    const started = new Promise<void>(resolve => { ready = resolve; });
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => new Promise<Response>((resolve, reject) => {
+      const signal = init!.signal!;
+      const abort = () => {
+        signal.removeEventListener('abort', abort);
+        reject(new DOMException('内部请求已取消', 'AbortError'));
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      requests.push({ signal, resolve: response => { signal.removeEventListener('abort', abort); resolve(response); }, reject: error => { signal.removeEventListener('abort', abort); reject(error); } });
+      if (requests.length === 3) ready();
+    }));
+    const client = new EmbeddingClient(fetcher);
+    const request = client.embed(createDefaultEmbeddingPreset(), input);
+    const assertion = mode === 'fatal' ? expect(request).rejects.toBe(original) : expect(request).rejects.toThrow(mode === 'http' ? 'API HTTP 401: bad key' : 'Embedding 分批返回维度不一致');
+    await started;
+    if (mode === 'fatal') requests[1].reject(original);
+    else if (mode === 'http') requests[1].resolve(new Response('bad key', { status: 401 }));
+    else {
+      requests[0].resolve(Response.json({ data: Array.from({ length: 6 }, (_, index) => ({ index, embedding: [index] })) }));
+      requests[1].resolve(Response.json({ data: Array.from({ length: 6 }, (_, index) => ({ index, embedding: [index, 0] })) }));
+    }
+    await assertion;
+    expect(requests[2].signal.aborted).toBe(true);
+    if (mode !== 'dimensions') expect(requests[0].signal.aborted).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    // A fatal call must not dispose the client or poison subsequent calls.
+    fetcher.mockImplementation(async () => Response.json({ data: [{ index: 0, embedding: [1] }] }));
+    expect(await client.embed(createDefaultEmbeddingPreset(), ['a'])).toEqual([[1]]);
+  });
+  it.each(['abort', 'dispose'])('cancels in-flight and queued split requests on %s and removes every abort listener', async action => {
+    vi.useFakeTimers();
+    const added = vi.spyOn(AbortSignal.prototype, 'addEventListener');
+    const removed = vi.spyOn(AbortSignal.prototype, 'removeEventListener');
+    const abort = new AbortController();
+    const signals: AbortSignal[] = [];
+    let ready!: () => void;
+    const started = new Promise<void>(resolve => { ready = resolve; });
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      if (input.length > 2) return new Response('Gateway Timeout', { status: 504 });
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init!.signal!;
+        const onAbort = () => {
+          signal.removeEventListener('abort', onAbort);
+          reject(new DOMException('内部请求已取消', 'AbortError'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        signals.push(signal);
+        if (signals.length === 3) ready();
+      });
+    });
+    const client = new EmbeddingClient(fetcher);
+    const original = new Error('cancel embedding');
+    const request = client.embed(createDefaultEmbeddingPreset(), Array<string>(30).fill('a'), abort.signal);
+    const assertion = action === 'abort' ? expect(request).rejects.toBe(original) : expect(request).rejects.toThrow('客户端已销毁');
+    await started;
+    const attempts = fetcher.mock.calls.length;
+    if (action === 'abort') abort.abort(original);
+    else client.dispose();
+    await assertion;
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    expect(signals).toHaveLength(3);
+    expect(fetcher).toHaveBeenCalledTimes(attempts);
+    for (const [index, [type, listener]] of added.mock.calls.entries()) {
+      expect(removed.mock.calls.some(([removedType, removedListener], removedIndex) => removedType === type && removedListener === listener && removed.mock.contexts[removedIndex] === added.mock.contexts[index])).toBe(true);
+    }
+    expect(vi.getTimerCount()).toBe(0);
   });
   it('limits embedding requests to six inputs and preserves output ordering', async () => {
     const input = Array.from({ length: 13 }, (_, index) => String(index));
@@ -138,7 +380,7 @@ describe('embedding client', () => {
       return Response.json({ data: input.map((text, index) => ({ index, embedding: [Number(text)] })) });
     });
     expect(await new EmbeddingClient(fetcher).embed(createDefaultEmbeddingPreset(), ['0', '1', '2', '3', '4', '5'])).toEqual([[0], [1], [2], [3], [4], [5]]);
-    expect(sizes).toEqual([6, 3, 2, 1, 3, 2, 1]);
+    expect(sizes).toEqual([6, 3, 3, 2, 1, 2, 1]);
   });
   it('splits batches on cross-realm fetch TypeError and recovers vectors in order', async () => {
     const { runInNewContext } = await vi.importActual<{ runInNewContext(source: string): unknown }>('node:vm');
@@ -161,7 +403,7 @@ describe('embedding client', () => {
     expect(fetcher).not.toHaveBeenCalled();
     expect(log.mock.calls.some(([level]) => level === 'warn')).toBe(false);
   });
-  it.each(['split', 'sequential'])('rejects inconsistent vector dimensions across %s batches', async mode => {
+  it.each(['split', 'concurrent'])('rejects inconsistent vector dimensions across %s batches', async mode => {
     const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
       const { input } = JSON.parse(String(init?.body)) as { input: string[] };
       if (mode === 'split' && input.length > 1) return new Response('Gateway Timeout', { status: 504 });
