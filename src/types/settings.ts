@@ -118,6 +118,10 @@ export interface MemoGraphSettings {
   };
 
   retrieval: {
+    decisionEnabled: boolean;
+    decisionPresetId: string | null;
+    decisionMaxCandidates: number;
+    decisionAllowSkipRecall: boolean;
     queryRewriteEnabled: boolean;
     queryRewritePresetId: string | null;
   };
@@ -316,7 +320,7 @@ export function createDefaultSettings(): MemoGraphSettings {
     embeddingPresets: [],
     rerankPresets: [],
     compaction: { autoChapterEnabled: false, autoChapterInterval: 40, spanVectorKeepRecentFloors: 100 },
-    retrieval: { queryRewriteEnabled: false, queryRewritePresetId: null },
+    retrieval: { queryRewriteEnabled: false, queryRewritePresetId: null, decisionEnabled: false, decisionPresetId: null, decisionMaxCandidates: 30, decisionAllowSkipRecall: false },
     activeExtractPresetId: null,
     activeEmbeddingPresetId: null,
     activeRerankPresetId: null,

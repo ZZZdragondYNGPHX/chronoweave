@@ -16,7 +16,9 @@ import {
   Eye,
   EyeOff,
   Filter,
+  Layers,
   Minus,
+  Orbit,
   Plus,
   RotateCcw,
   Search,
@@ -27,6 +29,7 @@ import {
 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
+  ChapterSummaryNode,
   EdgeKind,
   EntityKind,
   EntityNode,
@@ -36,6 +39,28 @@ import type {
   ProjectedGraph,
   RecallSnapshot,
 } from '../../types';
+import {
+  computeStrataZMap,
+  createDefaultCamera3D,
+  fitCamera3D,
+  hitTestLinks3D,
+  hitTestNodes3D,
+  orbitCamera3D,
+  panCamera3D,
+  projectPoint3D,
+  selectVisibleLabels3D,
+  sortNodesBackToFront,
+  stepCloudZLayout,
+  zoomCamera3D,
+  type Camera3D,
+  type ChapterStratumInput,
+  type ChapterStratumPlane,
+  type Graph3DLayoutMode,
+  type LabelCandidate3D,
+  type Link3DInput,
+  type Node3DInput,
+  type ProjectedNode3D,
+} from './graph3d';
 import { ENTITY_KIND_LABELS, TOM_GAP_EDGE_KINDS } from './labels';
 
 export type GraphSelection =
@@ -45,6 +70,37 @@ export type GraphSelection =
   | null;
 
 type GraphViewMode = 'auto' | 'focused' | 'entities' | 'ego' | 'all';
+type DimensionMode = '2d' | '3d';
+
+interface ProjectedNode3DRender extends ProjectedNode3D {
+  radius: number;
+  visualRadius: number;
+  simNode: SimNode;
+}
+
+interface ProjectedLink3DRender {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  depth: number;
+  scale: number;
+  depthAlpha: number;
+  isParticipation?: boolean;
+  simLink: SimLink;
+}
+
+interface FocusAnim3D {
+  startTime: number;
+  duration: number;
+  fromX: number;
+  fromY: number;
+  fromZ: number;
+  toX: number;
+  toY: number;
+  toZ: number;
+}
 
 const AUTO_FOCUS_THRESHOLD = 250;
 const FOCUSED_RECENT_FLOORS = 40;
@@ -145,6 +201,7 @@ function getPalette(theme: ManuscriptTheme): CanvasPalette {
 
 interface GraphCanvasProps {
   graph: ProjectedGraph | null;
+  chapters?: ChapterSummaryNode[];
   theme: ManuscriptTheme;
   maxFloor: number | null;
   selection: GraphSelection;
@@ -231,9 +288,760 @@ function drawRoundedDiamond(
   ctx.closePath();
 }
 
+function clamp(value: number, min: number, max: number): number {
+  return value < min ? min : value > max ? max : value;
+}
+
 function truncateText(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
   return `${text.slice(0, maxLen - 1)}…`;
+}
+
+function render3DCanvas(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  time: number,
+  pal: CanvasPalette,
+  cam3d: Camera3D,
+  layout3dMode: Graph3DLayoutMode,
+  nodes: SimNode[],
+  links: SimLink[],
+  zMap: ReadonlyMap<string, number>,
+  strataPlanes: ReadonlyArray<ChapterStratumPlane>,
+  strataBounds: { minFloor: number; maxFloor: number },
+  spot: {
+    primaryId: string;
+    hop1Nodes: Set<string>;
+    hop2Nodes: Set<string>;
+    hotEdges: Set<string>;
+  } | null,
+  sel: GraphSelection,
+  hov: { id: string | null; kind: 'node' | 'edge' | null },
+  xray: {
+    enabled: boolean;
+    sets: { seeds: Set<string>; activeNodes: Set<string>; activeEdges: Set<string> };
+  },
+): {
+  projectedNodes: ProjectedNode3DRender[];
+  projectedLinks: ProjectedLink3DRender[];
+  hasVisibleAnimation: boolean;
+} {
+  const viewport = { width: w, height: h };
+  const pulse = 0.5 + 0.5 * Math.sin(time * 0.0024);
+  let hasVisibleAnimation = false;
+
+  // 1. Parchment paper base + soft manuscript vignette (no 2D dot-grid)
+  ctx.fillStyle = pal.bg;
+  ctx.fillRect(0, 0, w, h);
+
+  const vig = ctx.createRadialGradient(
+    w * 0.5,
+    h * 0.48,
+    Math.min(w, h) * 0.25,
+    w * 0.5,
+    h * 0.5,
+    Math.max(w, h) * 0.72,
+  );
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, pal.vignette);
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, w, h);
+
+  // Compute scene XY center & ring radius for 3D strata / horizon reference
+  let sumX = 0;
+  let sumY = 0;
+  let positionedCount = 0;
+  for (const n of nodes) {
+    if (n.x !== undefined && n.y !== undefined) {
+      sumX += n.x;
+      sumY += n.y;
+      positionedCount += 1;
+    }
+  }
+  const centerX = positionedCount > 0 ? sumX / positionedCount : 0;
+  const centerY = positionedCount > 0 ? sumY / positionedCount : 0;
+
+  let maxR = 140;
+  let minNodeZ = Infinity;
+  let maxNodeZ = -Infinity;
+  for (const n of nodes) {
+    if (n.x !== undefined && n.y !== undefined) {
+      const d = Math.hypot(n.x - centerX, n.y - centerY);
+      if (d > maxR) maxR = d;
+    }
+    const nz = zMap.get(n.id) ?? 0;
+    if (nz < minNodeZ) minNodeZ = nz;
+    if (nz > maxNodeZ) maxNodeZ = nz;
+  }
+  if (!Number.isFinite(minNodeZ)) {
+    minNodeZ = 0;
+    maxNodeZ = 0;
+  }
+  const ringR = clamp(maxR + 36, 170, 900);
+
+  const drawRing3D = (
+    z: number,
+    alpha: number,
+    dash: number[],
+    lineWidth: number,
+  ): {
+    rightmost: { sx: number; sy: number; depthAlpha: number } | null;
+  } => {
+    const segments = 36;
+    const pts: Array<{ sx: number; sy: number; visible: boolean; depthAlpha: number }> = [];
+    let rightmost: { sx: number; sy: number; depthAlpha: number } | null = null;
+    for (let i = 0; i < segments; i += 1) {
+      const theta = (i / segments) * Math.PI * 2;
+      const px = centerX + Math.cos(theta) * ringR;
+      const py = centerY + Math.sin(theta) * ringR;
+      const p = projectPoint3D(px, py, z, cam3d, viewport);
+      pts.push(p);
+      if (
+        p.visible &&
+        p.sx >= 16 &&
+        p.sx <= w - 16 &&
+        p.sy >= 24 &&
+        p.sy <= h - 24 &&
+        (!rightmost || p.sx > rightmost.sx)
+      ) {
+        rightmost = { sx: p.sx, sy: p.sy, depthAlpha: p.depthAlpha };
+      }
+    }
+
+    ctx.save();
+    ctx.strokeStyle = pal.inkMuted;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = lineWidth;
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    let drawing = false;
+    for (let i = 0; i <= segments; i += 1) {
+      const p = pts[i % segments];
+      if (!p.visible) {
+        drawing = false;
+        continue;
+      }
+      if (!drawing) {
+        ctx.moveTo(p.sx, p.sy);
+        drawing = true;
+      } else {
+        ctx.lineTo(p.sx, p.sy);
+      }
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    return { rightmost };
+  };
+
+  // 2. 3D Spatial Reference / Time Strata Ruler & Chapter Rings
+  if (nodes.length > 0) {
+    if (layout3dMode === 'strata') {
+      type StratumDrawItem = {
+        z: number;
+        label: string;
+        emphasized: boolean;
+        depth: number;
+        depthAlpha: number;
+      };
+      const rawItems: Array<{ z: number; label: string; emphasized: boolean }> = [];
+      if (strataPlanes.length > 0) {
+        for (const ch of strataPlanes) {
+          const rangeText =
+            ch.floorStart === ch.floorEnd
+              ? `#${ch.floorStart}`
+              : `#${ch.floorStart}-${ch.floorEnd}`;
+          const titlePart = ch.title ? ` ${truncateText(ch.title, 12)}` : '';
+          rawItems.push({
+            z: ch.z,
+            label: `${rangeText}${titlePart}`,
+            emphasized: true,
+          });
+        }
+      } else if (maxNodeZ - minNodeZ > 8) {
+        const midFloor = Math.round((strataBounds.minFloor + strataBounds.maxFloor) * 0.5);
+        rawItems.push(
+          { z: minNodeZ, label: `早期 · #${strataBounds.minFloor}`, emphasized: false },
+          { z: (minNodeZ + maxNodeZ) * 0.5, label: `中期 · #${midFloor}`, emphasized: false },
+          { z: maxNodeZ, label: `近期 · #${strataBounds.maxFloor}`, emphasized: true },
+        );
+      } else {
+        rawItems.push({
+          z: minNodeZ,
+          label: `时间基准 · #${strataBounds.minFloor}`,
+          emphasized: false,
+        });
+      }
+
+      // Faint vertical time spine connecting earliest to latest plane
+      if (rawItems.length >= 2) {
+        const firstZ = Math.min(...rawItems.map((it) => it.z));
+        const lastZ = Math.max(...rawItems.map((it) => it.z));
+        if (lastZ - firstZ > 6) {
+          const p0 = projectPoint3D(centerX, centerY, firstZ, cam3d, viewport);
+          const p1 = projectPoint3D(centerX, centerY, lastZ, cam3d, viewport);
+          if (p0.visible && p1.visible) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(p0.sx, p0.sy);
+            ctx.lineTo(p1.sx, p1.sy);
+            ctx.strokeStyle = pal.inkMuted;
+            ctx.globalAlpha = 0.2;
+            ctx.lineWidth = 1;
+            ctx.setLineDash([3, 5]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+          }
+        }
+      }
+
+      const strataItems: StratumDrawItem[] = rawItems.map((it) => {
+        const cp = projectPoint3D(centerX, centerY, it.z, cam3d, viewport);
+        return {
+          ...it,
+          depth: cp.depth,
+          depthAlpha: cp.depthAlpha,
+        };
+      });
+
+      const sortedStrata = sortNodesBackToFront(strataItems);
+      const placedLabelYs: number[] = [];
+
+      for (const item of sortedStrata) {
+        const ringAlpha = clamp(item.depthAlpha * (item.emphasized ? 0.34 : 0.24), 0.09, 0.38);
+        const { rightmost } = drawRing3D(item.z, ringAlpha, [4, 5], item.emphasized ? 1.05 : 0.85);
+        if (!rightmost) continue;
+
+        const tooClose = placedLabelYs.some((py) => Math.abs(py - rightmost.sy) < 16);
+        if (tooClose) continue;
+        placedLabelYs.push(rightmost.sy);
+
+        ctx.save();
+        ctx.font = `500 10px 'JetBrains Mono', -apple-system, BlinkMacSystemFont, 'PingFang SC', monospace`;
+        const tw = ctx.measureText(item.label).width;
+        const pillW = tw + 10;
+        const pillH = 16;
+        const lx = Math.min(w - pillW - 12, rightmost.sx + 8);
+        const ly = clamp(rightmost.sy, 22, h - 22);
+
+        // Rim tick dot
+        ctx.fillStyle = pal.inkMuted;
+        ctx.globalAlpha = clamp(rightmost.depthAlpha * 0.55, 0.2, 0.65);
+        ctx.beginPath();
+        ctx.arc(rightmost.sx, rightmost.sy, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Backing pill
+        ctx.fillStyle = pal.bg;
+        ctx.globalAlpha = clamp(rightmost.depthAlpha * 0.78, 0.35, 0.85);
+        ctx.beginPath();
+        ctx.roundRect(lx, ly - pillH * 0.5, pillW, pillH, 4);
+        ctx.fill();
+        ctx.strokeStyle = pal.inkMuted;
+        ctx.globalAlpha = clamp(rightmost.depthAlpha * 0.26, 0.12, 0.32);
+        ctx.lineWidth = 0.75;
+        ctx.stroke();
+
+        ctx.fillStyle = pal.inkMuted;
+        ctx.globalAlpha = clamp(rightmost.depthAlpha * 0.88, 0.35, 0.9);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(item.label, lx + 5, ly + 0.5);
+        ctx.restore();
+      }
+    } else {
+      // Cloud mode: subtle equatorial astrolabe ring + 4 cardinal ticks at z = 0
+      drawRing3D(0, 0.16, [3, 6], 0.9);
+      const tickAngles = [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5];
+      ctx.save();
+      ctx.strokeStyle = pal.inkMuted;
+      ctx.globalAlpha = 0.22;
+      ctx.lineWidth = 1;
+      for (const ang of tickAngles) {
+        const inner = projectPoint3D(
+          centerX + Math.cos(ang) * (ringR - 10),
+          centerY + Math.sin(ang) * (ringR - 10),
+          0,
+          cam3d,
+          viewport,
+        );
+        const outer = projectPoint3D(
+          centerX + Math.cos(ang) * (ringR + 6),
+          centerY + Math.sin(ang) * (ringR + 6),
+          0,
+          cam3d,
+          viewport,
+        );
+        if (inner.visible && outer.visible) {
+          ctx.beginPath();
+          ctx.moveTo(inner.sx, inner.sy);
+          ctx.lineTo(outer.sx, outer.sy);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  // 3. Project all visible nodes & links
+  const projectedNodes: ProjectedNode3DRender[] = [];
+  const projById = new Map<string, ProjectedNode3DRender>();
+
+  for (const node of nodes) {
+    if (node.x === undefined || node.y === undefined) continue;
+    const z = zMap.get(node.id) ?? 0;
+    const proj = projectPoint3D(node.x, node.y, z, cam3d, viewport);
+    const visualRadius = proj.visible ? clamp(node.radius * proj.scale, 3.5, 42) : 0;
+    const hitRadiusInput =
+      proj.visible && proj.scale > 0 ? visualRadius / proj.scale : node.radius;
+    const item: ProjectedNode3DRender = {
+      id: node.id,
+      sx: proj.sx,
+      sy: proj.sy,
+      depth: proj.depth,
+      scale: proj.scale,
+      visible: proj.visible,
+      depthAlpha: proj.depthAlpha,
+      radius: hitRadiusInput,
+      visualRadius,
+      simNode: node,
+    };
+    projectedNodes.push(item);
+    projById.set(node.id, item);
+  }
+
+  const projectedLinks: ProjectedLink3DRender[] = [];
+  for (const link of links) {
+    const ps = projById.get(link.sourceId);
+    const pt = projById.get(link.targetId);
+    if (!ps || !pt || !ps.visible || !pt.visible) continue;
+    projectedLinks.push({
+      id: link.id,
+      x1: ps.sx,
+      y1: ps.sy,
+      x2: pt.sx,
+      y2: pt.sy,
+      depth: (ps.depth + pt.depth) * 0.5,
+      scale: (ps.scale + pt.scale) * 0.5,
+      depthAlpha: (ps.depthAlpha + pt.depthAlpha) * 0.5,
+      isParticipation: link.isParticipation,
+      simLink: link,
+    });
+  }
+
+  // 4. Draw Links Back-to-Front
+  const sortedLinks = sortNodesBackToFront(projectedLinks);
+  for (const pl of sortedLinks) {
+    if (
+      Math.max(pl.x1, pl.x2) < -60 ||
+      Math.min(pl.x1, pl.x2) > w + 60 ||
+      Math.max(pl.y1, pl.y2) < -60 ||
+      Math.min(pl.y1, pl.y2) > h + 60
+    ) {
+      continue;
+    }
+
+    const link = pl.simLink;
+    const depthScale = clamp(pl.scale, 0.35, 1.8);
+
+    if (link.isParticipation) {
+      const inSpot = !spot || spot.hotEdges.has(link.id);
+      const bothXrayActive =
+        xray.enabled &&
+        xray.sets.activeNodes.has(link.sourceId) &&
+        xray.sets.activeNodes.has(link.targetId);
+
+      if (pl.scale < 0.45 && !(spot && inSpot) && !bothXrayActive) continue;
+
+      let alpha = spot ? (inSpot ? 0.65 : 0.05) : 0.28;
+      if (xray.enabled) {
+        alpha = bothXrayActive ? Math.max(alpha, 0.42) : Math.min(alpha, 0.07);
+      }
+      alpha *= pl.depthAlpha;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      ctx.moveTo(pl.x1, pl.y1);
+      ctx.lineTo(pl.x2, pl.y2);
+      ctx.strokeStyle = pal.inkMuted;
+      ctx.setLineDash([2.5, 4]);
+      ctx.lineWidth = (spot && inSpot ? 1.2 : 0.9) * depthScale;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+      continue;
+    }
+
+    const isSelected = sel?.kind === 'edge' && sel.id === link.id;
+    const isHovered = hov.kind === 'edge' && hov.id === link.id;
+    const isXrayEdge = xray.enabled && xray.sets.activeEdges.has(link.id);
+    const inSpot = !spot || spot.hotEdges.has(link.id);
+
+    if (isXrayEdge) {
+      hasVisibleAnimation = true;
+    }
+
+    let alpha = inSpot ? 0.88 : 0.12;
+    if (xray.enabled && !isXrayEdge && !isSelected && !isHovered) {
+      alpha = Math.min(alpha, 0.14);
+    }
+    if (link.isInvalid && !isSelected && !isHovered) {
+      alpha *= 0.62;
+    }
+    alpha *=
+      isSelected || isHovered || isXrayEdge ? Math.max(pl.depthAlpha, 0.72) : pl.depthAlpha;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    if (isXrayEdge) {
+      ctx.beginPath();
+      ctx.moveTo(pl.x1, pl.y1);
+      ctx.lineTo(pl.x2, pl.y2);
+      ctx.strokeStyle = pal.xrayGlow;
+      ctx.lineWidth = (6.5 + pulse * 2.2) * depthScale;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    ctx.beginPath();
+    ctx.moveTo(pl.x1, pl.y1);
+    ctx.lineTo(pl.x2, pl.y2);
+
+    if (isXrayEdge) {
+      ctx.strokeStyle = pal.xray;
+      ctx.lineWidth = 2.2 * depthScale;
+    } else if (link.isInvalid) {
+      ctx.strokeStyle = pal.invalid;
+      ctx.setLineDash([4, 5]);
+      ctx.lineWidth = 1.2 * depthScale;
+    } else if (link.isTomGap) {
+      ctx.strokeStyle = pal.tom;
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = (isSelected || isHovered ? 2.3 : 1.65) * depthScale;
+    } else if (link.edge?.kind === 'CONTRADICTS') {
+      ctx.strokeStyle = pal.event;
+      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = (isSelected || isHovered ? 2.3 : 1.55) * depthScale;
+    } else {
+      ctx.strokeStyle = isSelected || isHovered ? pal.ink : pal.edgeDefault;
+      ctx.lineWidth = (isSelected || isHovered ? 2.2 : 1.35) * depthScale;
+    }
+
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Nib-pen arrowhead pulled back to target node rim
+    const ps = projById.get(link.sourceId);
+    const pt = projById.get(link.targetId);
+    const segDx = pl.x2 - pl.x1;
+    const segDy = pl.y2 - pl.y1;
+    const segLen = Math.hypot(segDx, segDy);
+    const srcR = ps?.visualRadius ?? 0;
+    const dstR = pt?.visualRadius ?? 0;
+    if (segLen > srcR + dstR + 10) {
+      const ux = segDx / segLen;
+      const uy = segDy / segLen;
+      const ax = pl.x2 - ux * (dstR + 3);
+      const ay = pl.y2 - uy * (dstR + 3);
+      const angle = Math.atan2(segDy, segDx);
+      const arrowLen = clamp((isSelected || isXrayEdge ? 8.2 : 6.6) * depthScale, 4, 11);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(
+        ax - arrowLen * Math.cos(angle - Math.PI / 6.5),
+        ay - arrowLen * Math.sin(angle - Math.PI / 6.5),
+      );
+      ctx.lineTo(
+        ax - arrowLen * Math.cos(angle + Math.PI / 6.5),
+        ay - arrowLen * Math.sin(angle + Math.PI / 6.5),
+      );
+      ctx.closePath();
+      ctx.fillStyle = isXrayEdge
+        ? pal.xray
+        : link.isInvalid
+          ? pal.invalid
+          : link.isTomGap
+            ? pal.tom
+            : pal.edgeDefault;
+      ctx.fill();
+    }
+
+    // Edge semantic label for focused / xray edges
+    if ((isSelected || isHovered || isXrayEdge) && link.edge?.label) {
+      const lx = (pl.x1 + pl.x2) * 0.5;
+      const ly = (pl.y1 + pl.y2) * 0.5;
+      const labelText = truncateText(link.edge.label, 18);
+      ctx.font = `500 10.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif`;
+      const tw = ctx.measureText(labelText).width;
+      const px = 5;
+      const ph = 16;
+      ctx.fillStyle = pal.surface;
+      ctx.globalAlpha = Math.min(0.95, alpha + 0.14);
+      ctx.beginPath();
+      ctx.roundRect(lx - tw * 0.5 - px, ly - ph * 0.5, tw + px * 2, ph, 4);
+      ctx.fill();
+      ctx.strokeStyle = isXrayEdge
+        ? pal.xray
+        : link.isTomGap
+          ? pal.tom
+          : pal.invalid;
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+
+      ctx.fillStyle = isXrayEdge ? pal.ink : link.isTomGap ? pal.tom : pal.inkMuted;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(labelText, lx, ly + 0.5);
+    }
+
+    ctx.restore();
+  }
+
+  // 5. Draw Nodes Back-to-Front
+  const sortedNodes = sortNodesBackToFront(projectedNodes);
+  const labelCandidates: LabelCandidate3D[] = [];
+  const labelMetaById = new Map<
+    string,
+    { caption: string; font: string; alpha: number; sx: number; sy: number; tw: number; accent: boolean }
+  >();
+
+  for (const pn of sortedNodes) {
+    if (!pn.visible) continue;
+    const r = pn.visualRadius;
+    if (
+      pn.sx + r + 32 < 0 ||
+      pn.sx - r - 32 > w ||
+      pn.sy + r + 32 < 0 ||
+      pn.sy - r - 32 > h
+    ) {
+      continue;
+    }
+
+    const node = pn.simNode;
+    const isSelected = sel !== null && sel.kind !== 'edge' && sel.id === node.id;
+    const isHovered = hov.kind === 'node' && hov.id === node.id;
+    const isXraySeed = xray.enabled && xray.sets.seeds.has(node.id);
+    const isXrayActive = xray.enabled && xray.sets.activeNodes.has(node.id);
+
+    if (node.hasOpenLoop || isXraySeed || isXrayActive) {
+      hasVisibleAnimation = true;
+    }
+
+    let alpha = 1;
+    if (spot) {
+      if (spot.hop1Nodes.has(node.id)) {
+        alpha = 1;
+      } else if (spot.hop2Nodes.has(node.id)) {
+        alpha = 0.55;
+      } else {
+        alpha = 0.14;
+      }
+    }
+    if (xray.enabled && !isXrayActive && !isXraySeed && !isSelected && !isHovered) {
+      alpha = Math.min(alpha, 0.2);
+    }
+    const depthFade =
+      isSelected || isHovered || isXraySeed ? Math.max(pn.depthAlpha, 0.78) : pn.depthAlpha;
+    alpha *= depthFade;
+
+    const strokeScale = clamp(pn.scale, 0.5, 1.5);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // X-Ray warm gold halo
+    if (isXraySeed || isXrayActive) {
+      const glowR = r + (isXraySeed ? 10 + pulse * 4 : 6.5 + pulse * 2.5) * strokeScale;
+      const grad = ctx.createRadialGradient(pn.sx, pn.sy, r * 0.4, pn.sx, pn.sy, glowR);
+      grad.addColorStop(0, pal.xrayGlow);
+      grad.addColorStop(1, 'rgba(212, 148, 36, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(pn.sx, pn.sy, glowR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Open-loop breathing amber dashed halo
+    if (node.hasOpenLoop) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(pn.sx, pn.sy, r + (5.5 + pulse * 2.8) * strokeScale, 0, Math.PI * 2);
+      ctx.strokeStyle = pal.loop;
+      ctx.globalAlpha = alpha * (0.45 + pulse * 0.45);
+      ctx.lineWidth = clamp(1.7 * strokeScale, 1, 2.4);
+      ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (node.nodeType === 'entity') {
+      ctx.beginPath();
+      ctx.arc(pn.sx, pn.sy, r, 0, Math.PI * 2);
+      ctx.fillStyle = pal.entityFill;
+      ctx.fill();
+      ctx.lineWidth = clamp((isSelected || isHovered ? 2.5 : 1.8) * strokeScale, 1, 3.2);
+      ctx.strokeStyle = isXraySeed ? pal.xray : pal.entity;
+      ctx.stroke();
+
+      if (r >= 8) {
+        ctx.beginPath();
+        ctx.arc(pn.sx, pn.sy, Math.max(3, r - clamp(3.4 * strokeScale, 2, 4.5)), 0, Math.PI * 2);
+        ctx.lineWidth = 0.8;
+        ctx.strokeStyle = pal.entity;
+        ctx.globalAlpha = alpha * 0.48;
+        ctx.stroke();
+        ctx.globalAlpha = alpha;
+      }
+
+      if (r >= 9.5) {
+        const glyph = node.label.slice(0, 1).toUpperCase();
+        ctx.font = `700 ${Math.round(r * 0.66)}px 'Noto Serif SC', Georgia, serif`;
+        ctx.fillStyle = pal.entity;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(glyph, pn.sx, pn.sy + 0.5);
+      }
+    } else {
+      drawRoundedDiamond(ctx, pn.sx, pn.sy, r);
+      ctx.fillStyle = pal.eventFill;
+      ctx.fill();
+
+      const mod = node.event?.modality ?? 'FACT';
+      if (mod === 'BELIEF') {
+        ctx.setLineDash([2.5, 2.5]);
+      } else if (mod === 'PLAN') {
+        ctx.setLineDash([5, 3]);
+      }
+      ctx.lineWidth = clamp(
+        (isSelected || isHovered ? 2.4 : mod === 'FACT' ? 1.9 : 1.45) * strokeScale,
+        1,
+        3,
+      );
+      ctx.strokeStyle = isXraySeed ? pal.xray : pal.event;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (mod === 'FACT' && r >= 9) {
+        drawRoundedDiamond(ctx, pn.sx, pn.sy, Math.max(3.5, r - clamp(3.2 * strokeScale, 2, 4.2)));
+        ctx.lineWidth = 0.75;
+        ctx.globalAlpha = alpha * 0.42;
+        ctx.strokeStyle = pal.event;
+        ctx.stroke();
+        ctx.globalAlpha = alpha;
+      }
+
+      if (r >= 11.5) {
+        const fontPx = Math.round(clamp(r * 0.54, 7.5, 11));
+        ctx.font = `600 ${fontPx}px 'JetBrains Mono', monospace`;
+        ctx.fillStyle = pal.event;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(node.sublabel ?? '', pn.sx, pn.sy + 0.5);
+      }
+    }
+
+    // Selection ring
+    if (isSelected) {
+      ctx.beginPath();
+      ctx.arc(pn.sx, pn.sy, r + clamp(4.5 * strokeScale, 2.5, 7), 0, Math.PI * 2);
+      ctx.strokeStyle = pal.selectionRing;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+
+    // Locked gold wax-seal dot
+    if (node.locked && r >= 6) {
+      const lx = pn.sx + r * 0.72;
+      const ly = pn.sy - r * 0.72;
+      ctx.beginPath();
+      ctx.arc(lx, ly, clamp(4.6 * strokeScale, 2.2, 6), 0, Math.PI * 2);
+      ctx.fillStyle = pal.loop;
+      ctx.fill();
+      ctx.strokeStyle = pal.surface;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // Collect 3D label candidates for screen-space AABB collision culling
+    const alwaysShow = isSelected || isHovered || isXraySeed;
+    if (alwaysShow || (alpha >= 0.24 && r >= 5.5)) {
+      const caption = truncateText(node.label, node.nodeType === 'entity' ? 14 : 16);
+      const font =
+        node.nodeType === 'entity'
+          ? `600 11.5px 'Noto Serif SC', 'Songti SC', serif`
+          : `500 10.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif`;
+      ctx.font = font;
+      const tw = ctx.measureText(caption).width;
+      const ly = pn.sy + r + 10;
+      const basePriority =
+        node.nodeType === 'entity'
+          ? 40 + Math.min(node.degree * 4, 40)
+          : 20 + (node.event?.salience ?? 0.5) * 20 + (node.hasOpenLoop ? 15 : 0);
+      const priority =
+        basePriority +
+        (isXrayActive ? 30 : 0) +
+        (spot && spot.hop1Nodes.has(node.id) ? 25 : 0);
+
+      labelCandidates.push({
+        id: node.id,
+        sx: pn.sx,
+        sy: ly,
+        width: tw + 10,
+        height: 17,
+        depth: pn.depth,
+        priority,
+        alwaysShow,
+      });
+      labelMetaById.set(node.id, {
+        caption,
+        font,
+        alpha,
+        sx: pn.sx,
+        sy: ly,
+        tw,
+        accent: isSelected || isHovered || isXraySeed,
+      });
+    }
+  }
+
+  // 6. Draw AABB-culled Chinese node labels back-to-front
+  const visibleLabelIds = selectVisibleLabels3D(labelCandidates, 44);
+  for (const pn of sortedNodes) {
+    if (!visibleLabelIds.has(pn.id)) continue;
+    const meta = labelMetaById.get(pn.id);
+    if (!meta) continue;
+
+    ctx.save();
+    ctx.font = meta.font;
+    ctx.fillStyle = pal.bg;
+    ctx.globalAlpha = clamp(meta.alpha * 0.86, 0.35, 0.92);
+    ctx.beginPath();
+    ctx.roundRect(meta.sx - meta.tw * 0.5 - 4.5, meta.sy - 7.5, meta.tw + 9, 15, 4);
+    ctx.fill();
+
+    if (meta.accent) {
+      ctx.strokeStyle = pal.selectionRing;
+      ctx.globalAlpha = clamp(meta.alpha * 0.42, 0.2, 0.55);
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    }
+
+    ctx.globalAlpha = clamp(meta.alpha, 0.32, 1);
+    ctx.fillStyle = pal.ink;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(meta.caption, meta.sx, meta.sy + 0.5);
+    ctx.restore();
+  }
+
+  return { projectedNodes: sortedNodes, projectedLinks: sortedLinks, hasVisibleAnimation };
 }
 
 function assignDeterministicRingPositions(
@@ -282,6 +1090,7 @@ function assignDeterministicRingPositions(
 
 export function GraphCanvas({
   graph,
+  chapters,
   theme,
   maxFloor,
   selection,
@@ -298,6 +1107,9 @@ export function GraphCanvas({
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
+  const [dimensionMode, setDimensionMode] = useState<DimensionMode>('2d');
+  const [layout3dMode, setLayout3dMode] = useState<Graph3DLayoutMode>('strata');
+  const [show3dHint, setShow3dHint] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<GraphViewMode>('auto');
   const [layoutVersion, setLayoutVersion] = useState(0);
@@ -319,6 +1131,26 @@ export function GraphCanvas({
     Map<string, { x: number; y: number; fx?: number | null; fy?: number | null }>
   >(new Map());
   const cameraRef = useRef<Camera>({ x: 0, y: 0, k: 1 });
+  const camera3dRef = useRef<Camera3D>(createDefaultCamera3D('strata'));
+  const zMapRef = useRef<Map<string, number>>(new Map());
+  const strataPlanesRef = useRef<ChapterStratumPlane[]>([]);
+  const strataFloorBoundsRef = useRef<{ minFloor: number; maxFloor: number }>({
+    minFloor: 0,
+    maxFloor: 0,
+  });
+  const projected3dRef = useRef<{
+    nodes: ProjectedNode3DRender[];
+    links: ProjectedLink3DRender[];
+  }>({ nodes: [], links: [] });
+  const hasFitted3DRef = useRef(false);
+  const prevLayout3dModeRef = useRef<Graph3DLayoutMode>('strata');
+  const focusAnim3dRef = useRef<FocusAnim3D | null>(null);
+  const show3dHintRef = useRef(show3dHint);
+  show3dHintRef.current = show3dHint;
+  const dimensionModeRef = useRef<DimensionMode>(dimensionMode);
+  dimensionModeRef.current = dimensionMode;
+  const layout3dModeRef = useRef<Graph3DLayoutMode>(layout3dMode);
+  layout3dModeRef.current = layout3dMode;
   const sizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const needsDrawRef = useRef(true);
   const scheduleDrawRef = useRef<() => void>(() => {});
@@ -904,10 +1736,160 @@ export function GraphCanvas({
     setViewMode(nextMode);
     userInteractedCameraRef.current = false;
     hasCenteredRef.current = false;
+    hasFitted3DRef.current = false;
+  };
+
+  const dismiss3dHint = () => {
+    if (show3dHintRef.current) {
+      show3dHintRef.current = false;
+      setShow3dHint(false);
+    }
+  };
+
+  const sync3DCoordinates = (
+    nodes: SimNode[],
+    links: SimLink[],
+    mode: Graph3DLayoutMode,
+    currentChapters: ChapterSummaryNode[] | undefined,
+    currentMaxFloor: number | null,
+  ) => {
+    const nodeInputs: Node3DInput[] = nodes.map((n) => {
+      let floorMin = 0;
+      let floorMax = 0;
+      if (n.nodeType === 'event' && n.event) {
+        floorMin = n.event.floorId;
+        floorMax = n.event.floorId;
+      } else if (n.nodeType === 'entity' && n.entity) {
+        floorMin = n.entity.firstFloor;
+        floorMax =
+          currentMaxFloor !== null
+            ? Math.max(floorMin, Math.min(n.entity.lastFloor, currentMaxFloor))
+            : Math.max(floorMin, n.entity.lastFloor);
+      }
+      return {
+        id: n.id,
+        nodeType: n.nodeType,
+        x: n.x ?? 0,
+        y: n.y ?? 0,
+        z: zMapRef.current.get(n.id),
+        radius: n.radius,
+        floorMin,
+        floorMax,
+        degree: n.degree,
+      };
+    });
+
+    if (mode === 'strata') {
+      const validChapters: ChapterStratumInput[] = [];
+      for (const ch of currentChapters ?? []) {
+        if (ch.status !== 'ok') continue;
+        if (currentMaxFloor !== null && ch.floorStart > currentMaxFloor) continue;
+        const clampedEnd =
+          currentMaxFloor !== null ? Math.min(ch.floorEnd, currentMaxFloor) : ch.floorEnd;
+        if (clampedEnd < ch.floorStart) continue;
+        validChapters.push({
+          id: ch.id,
+          title: ch.title,
+          floorStart: ch.floorStart,
+          floorEnd: clampedEnd,
+          storyTimeSpan: ch.storyTimeSpan,
+        });
+      }
+      const res = computeStrataZMap(nodeInputs, validChapters);
+      zMapRef.current = res.zById;
+      strataPlanesRef.current = res.strataPlanes;
+      strataFloorBoundsRef.current = { minFloor: res.minFloor, maxFloor: res.maxFloor };
+    } else {
+      const linkInputs: Link3DInput[] = links.map((l) => ({
+        id: l.id,
+        sourceId: l.sourceId,
+        targetId: l.targetId,
+        isParticipation: l.isParticipation,
+      }));
+      zMapRef.current = stepCloudZLayout(nodeInputs, linkInputs, zMapRef.current);
+      strataPlanesRef.current = [];
+    }
+  };
+
+  const fitCamera3DToNodes = (resetAngles = true, modeOverride?: Graph3DLayoutMode) => {
+    const mode = modeOverride ?? layout3dModeRef.current;
+    const { w, h } = sizeRef.current;
+    const nodes = nodesRef.current;
+    focusAnim3dRef.current = null;
+    const baseCam = resetAngles ? createDefaultCamera3D(mode) : camera3dRef.current;
+    if (nodes.length === 0 || w <= 0 || h <= 0) {
+      camera3dRef.current = baseCam;
+      requestDraw();
+      return;
+    }
+    const pts = nodes.map((n) => ({
+      x: n.x ?? 0,
+      y: n.y ?? 0,
+      z: zMapRef.current.get(n.id) ?? 0,
+    }));
+    camera3dRef.current = fitCamera3D(pts, { width: w, height: h }, baseCam);
+    hasFitted3DRef.current = true;
+    requestDraw();
+  };
+
+  const focusOn3DPoint = (tx: number, ty: number, tz: number) => {
+    userInteractedCameraRef.current = true;
+    dismiss3dHint();
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const cam = camera3dRef.current;
+    if (reducedMotion) {
+      focusAnim3dRef.current = null;
+      camera3dRef.current = { ...cam, targetX: tx, targetY: ty, targetZ: tz };
+      requestDraw();
+      return;
+    }
+    focusAnim3dRef.current = {
+      startTime: -1,
+      duration: 260,
+      fromX: cam.targetX,
+      fromY: cam.targetY,
+      fromZ: cam.targetZ,
+      toX: tx,
+      toY: ty,
+      toZ: tz,
+    };
+    requestDraw();
+  };
+
+  const handleChangeDimensionMode = (nextMode: DimensionMode) => {
+    if (nextMode === dimensionModeRef.current) return;
+    focusAnim3dRef.current = null;
+    setIsDraggingCanvas(false);
+    setHoveredId(null);
+    setHoveredKind(null);
+    dimensionModeRef.current = nextMode;
+    setDimensionMode(nextMode);
+    if (nextMode === '2d') {
+      if (!hasCenteredRef.current && nodesRef.current.length > 0 && sizeRef.current.w > 0 && sizeRef.current.h > 0) {
+        fitToView();
+        hasCenteredRef.current = true;
+      } else {
+        requestDraw();
+      }
+    }
+  };
+
+  const handleChangeLayout3dMode = (nextMode: Graph3DLayoutMode) => {
+    if (nextMode === layout3dModeRef.current) return;
+    focusAnim3dRef.current = null;
+    layout3dModeRef.current = nextMode;
+    setLayout3dMode(nextMode);
   };
 
   // Fit viewport to current nodes
   const fitToView = () => {
+    if (dimensionModeRef.current === '3d') {
+      fitCamera3DToNodes(true);
+      return;
+    }
     const nodes = nodesRef.current;
     const { w, h } = sizeRef.current;
     if (nodes.length === 0 || w === 0 || h === 0) {
@@ -940,6 +1922,7 @@ export function GraphCanvas({
       y: (h - (isNarrow ? 36 : 56)) * 0.5 - cy * k,
       k,
     };
+    hasCenteredRef.current = true;
     requestDraw();
   };
 
@@ -947,6 +1930,13 @@ export function GraphCanvas({
     const { w, h } = sizeRef.current;
     if (w <= 0 || h <= 0) return;
     userInteractedCameraRef.current = true;
+    if (dimensionModeRef.current === '3d') {
+      focusAnim3dRef.current = null;
+      dismiss3dHint();
+      camera3dRef.current = zoomCamera3D(camera3dRef.current, factor > 0 ? 1 / factor : 1);
+      requestDraw();
+      return;
+    }
     const cx = w * 0.5;
     const cy = h * 0.5;
     const cam = cameraRef.current;
@@ -978,8 +1968,13 @@ export function GraphCanvas({
     if (prevChatIdRef.current !== currentChatId) {
       prevChatIdRef.current = currentChatId;
       posCacheRef.current.clear();
+      zMapRef.current.clear();
+      strataPlanesRef.current = [];
+      projected3dRef.current = { nodes: [], links: [] };
+      focusAnim3dRef.current = null;
       hasPrewarmedRef.current = false;
       hasCenteredRef.current = false;
+      hasFitted3DRef.current = false;
       prevNodeCountRef.current = 0;
       userInteractedCameraRef.current = false;
     }
@@ -1069,14 +2064,15 @@ export function GraphCanvas({
         userInteractedCameraRef.current = false;
       }
 
-      if (!hasCenteredRef.current && sizeRef.current.w > 0 && sizeRef.current.h > 0) {
+      if (dimensionModeRef.current === '2d' && !hasCenteredRef.current && sizeRef.current.w > 0 && sizeRef.current.h > 0) {
         fitToView();
         hasCenteredRef.current = true;
       }
 
-      if (isFreshGraph || !hasCenteredRef.current) {
+      if (dimensionModeRef.current === '2d' && (isFreshGraph || !hasCenteredRef.current)) {
         settleFitTimer = window.setTimeout(() => {
           if (
+            dimensionModeRef.current === '2d' &&
             !userInteractedCameraRef.current &&
             nodesRef.current.length > 0 &&
             sizeRef.current.w > 0 &&
@@ -1091,7 +2087,7 @@ export function GraphCanvas({
       // Large graph (> 120 nodes): never block main thread; chunked rAF micro-step prewarm
       const shouldChunkPrewarm = isFreshGraph || uncachedCount > 20;
 
-      if (!hasCenteredRef.current && sizeRef.current.w > 0 && sizeRef.current.h > 0) {
+      if (dimensionModeRef.current === '2d' && !hasCenteredRef.current && sizeRef.current.w > 0 && sizeRef.current.h > 0) {
         fitToView();
         hasCenteredRef.current = true;
       }
@@ -1141,8 +2137,15 @@ export function GraphCanvas({
               sizeRef.current.w > 0 &&
               sizeRef.current.h > 0
             ) {
-              fitToView();
-              hasCenteredRef.current = true;
+              if (dimensionModeRef.current === '3d') {
+                if (layout3dModeRef.current === 'cloud') {
+                  sync3DCoordinates(nodesRef.current, linksRef.current, 'cloud', chapters, maxFloor);
+                }
+                fitCamera3DToNodes(true);
+              } else {
+                fitToView();
+                hasCenteredRef.current = true;
+              }
             }
             if (sim.alpha() > 0.08) {
               sim.alphaMin(0.03).restart();
@@ -1173,10 +2176,34 @@ export function GraphCanvas({
     };
   }, [graph?.chatId, visibleNodes, visibleLinks, layoutVersion]);
 
-  // Trigger redraw on theme/selection/hover/xray change
+  // Sync 3D Z coordinates & strata planes when in 3D mode
+  useEffect(() => {
+    if (dimensionMode !== '3d') return;
+    const layoutChanged = prevLayout3dModeRef.current !== layout3dMode;
+    prevLayout3dModeRef.current = layout3dMode;
+
+    if (visibleNodes.length === 0) {
+      zMapRef.current.clear();
+      strataPlanesRef.current = [];
+      projected3dRef.current = { nodes: [], links: [] };
+      hasFitted3DRef.current = false;
+      requestDraw();
+      return;
+    }
+
+    sync3DCoordinates(visibleNodes, visibleLinks, layout3dMode, chapters, maxFloor);
+
+    if ((!hasFitted3DRef.current || layoutChanged) && sizeRef.current.w > 0 && sizeRef.current.h > 0) {
+      fitCamera3DToNodes(true, layout3dMode);
+    } else {
+      requestDraw();
+    }
+  }, [dimensionMode, layout3dMode, visibleNodes, visibleLinks, chapters, maxFloor, layoutVersion]);
+
+  // Trigger redraw on theme/selection/hover/xray/dimension change
   useEffect(() => {
     requestDraw();
-  }, [theme, selection, hoveredId, hoveredKind, xrayOverlay, lastRecall]);
+  }, [theme, selection, hoveredId, hoveredKind, xrayOverlay, lastRecall, dimensionMode, layout3dMode]);
 
   // ResizeObserver & On-Demand High-DPI Canvas Renderer (0% idle spin)
   useEffect(() => {
@@ -1216,7 +2243,11 @@ export function GraphCanvas({
       canvas.height = Math.max(1, Math.floor(h * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (w > 0 && h > 0) {
-        if (!hasCenteredRef.current && nodesRef.current.length > 0) {
+        if (dimensionModeRef.current === '3d') {
+          if (!hasFitted3DRef.current && nodesRef.current.length > 0) {
+            fitCamera3DToNodes(true);
+          }
+        } else if (!hasCenteredRef.current && nodesRef.current.length > 0) {
           fitToView();
           hasCenteredRef.current = true;
         } else if (cameraRef.current.x === 0 && cameraRef.current.y === 0) {
@@ -1243,11 +2274,69 @@ export function GraphCanvas({
       needsDrawRef.current = false;
 
       const pal = getPalette(themeRef.current);
-      const cam = cameraRef.current;
       const spot = spotlightRef.current;
       const sel = selectionRef.current;
       const hov = hoveredRef.current;
       const xray = xrayRef.current;
+
+      if (dimensionModeRef.current === '3d') {
+        const anim = focusAnim3dRef.current;
+        if (anim) {
+          if (anim.startTime < 0) anim.startTime = time;
+          const t = clamp((time - anim.startTime) / anim.duration, 0, 1);
+          const ease = 1 - (1 - t) * (1 - t) * (1 - t);
+          camera3dRef.current = {
+            ...camera3dRef.current,
+            targetX: anim.fromX + (anim.toX - anim.fromX) * ease,
+            targetY: anim.fromY + (anim.toY - anim.fromY) * ease,
+            targetZ: anim.fromZ + (anim.toZ - anim.fromZ) * ease,
+          };
+          if (t < 1) {
+            needsDrawRef.current = true;
+          } else {
+            focusAnim3dRef.current = null;
+          }
+        }
+
+        const res3d = render3DCanvas(
+          ctx,
+          w,
+          h,
+          time,
+          pal,
+          camera3dRef.current,
+          layout3dModeRef.current,
+          nodesRef.current,
+          linksRef.current,
+          zMapRef.current,
+          strataPlanesRef.current,
+          strataFloorBoundsRef.current,
+          spot,
+          sel,
+          hov,
+          xray,
+        );
+        projected3dRef.current = {
+          nodes: res3d.projectedNodes,
+          links: res3d.projectedLinks,
+        };
+
+        lastFrameHadVisibleAnim = res3d.hasVisibleAnimation;
+        if (needsDrawRef.current) {
+          scheduleFrame();
+        } else if (res3d.hasVisibleAnimation && document.visibilityState === 'visible') {
+          animTimerId = window.setTimeout(() => {
+            animTimerId = null;
+            if (!disposed && document.visibilityState === 'visible') {
+              needsDrawRef.current = true;
+              scheduleFrame();
+            }
+          }, ANIMATION_INTERVAL_MS);
+        }
+        return;
+      }
+
+      const cam = cameraRef.current;
 
       // 1. Parchment paper base
       ctx.fillStyle = pal.bg;
@@ -1778,6 +2867,27 @@ export function GraphCanvas({
     return null;
   };
 
+  const hitTest3D = (
+    sx: number,
+    sy: number,
+    isTouch = false,
+  ): { kind: 'node'; node: SimNode } | { kind: 'edge'; link: SimLink } | null => {
+    const snap = projected3dRef.current;
+    const nodePadPx = isTouch ? 14 : 5;
+    const hitNodeId = hitTestNodes3D(sx, sy, snap.nodes, nodePadPx);
+    if (hitNodeId) {
+      const found = snap.nodes.find((n) => n.id === hitNodeId);
+      if (found) return { kind: 'node', node: found.simNode };
+    }
+    const edgeThreshold = isTouch ? 16 : 8;
+    const hitLinkId = hitTestLinks3D(sx, sy, snap.links, edgeThreshold);
+    if (hitLinkId) {
+      const found = snap.links.find((l) => l.id === hitLinkId);
+      if (found) return { kind: 'edge', link: found.simLink };
+    }
+    return null;
+  };
+
   // Multi-touch pointer tracking for Pinch-to-Zoom & Centroid Pan
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{
@@ -1788,7 +2898,7 @@ export function GraphCanvas({
 
   // Pointer interaction state
   const pointerRef = useRef<{
-    mode: 'none' | 'pan' | 'drag-node' | 'pinch';
+    mode: 'none' | 'pan' | 'drag-node' | 'pinch' | 'orbit3d' | 'pan3d';
     pointerId: number | null;
     pointerType: string;
     startX: number;
@@ -1879,6 +2989,7 @@ export function GraphCanvas({
 
     // Second finger landed: switch immediately into multi-touch pinch-to-zoom + centroid pan
     if (activePointersRef.current.size >= 2) {
+      focusAnim3dRef.current = null;
       restoreUnmovedDraggedNode();
       setIsDraggingCanvas(false);
       if (hoveredId !== null) {
@@ -1899,6 +3010,26 @@ export function GraphCanvas({
         origFy: undefined,
       };
       initPinchFromActivePointers();
+      return;
+    }
+
+    if (dimensionModeRef.current === '3d') {
+      focusAnim3dRef.current = null;
+      const isPanGesture = e.button === 2 || e.button === 1 || (e.button === 0 && e.shiftKey);
+      pointerRef.current = {
+        mode: isPanGesture ? 'pan3d' : 'orbit3d',
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        startX: sx,
+        startY: sy,
+        lastX: sx,
+        lastY: sy,
+        moved: false,
+        node: null,
+        origFx: undefined,
+        origFy: undefined,
+      };
+      setIsDraggingCanvas(true);
       return;
     }
 
@@ -1959,18 +3090,50 @@ export function GraphCanvas({
       const prev = pinchRef.current;
       if (prev) {
         userInteractedCameraRef.current = true;
-        const cam = cameraRef.current;
-        const scaleFactor = dist / prev.lastDist;
-        const nextK = Math.max(0.25, Math.min(3.2, cam.k * scaleFactor));
-        const ratio = nextK / cam.k;
-        cameraRef.current = {
-          x: midX - (prev.lastMidX - cam.x) * ratio,
-          y: midY - (prev.lastMidY - cam.y) * ratio,
-          k: nextK,
-        };
-        requestDraw();
+        if (dimensionModeRef.current === '3d') {
+          dismiss3dHint();
+          const dx = midX - prev.lastMidX;
+          const dy = midY - prev.lastMidY;
+          let nextCam = panCamera3D(camera3dRef.current, dx, dy);
+          nextCam = zoomCamera3D(nextCam, prev.lastDist / dist);
+          camera3dRef.current = nextCam;
+          requestDraw();
+        } else {
+          const cam = cameraRef.current;
+          const scaleFactor = dist / prev.lastDist;
+          const nextK = Math.max(0.25, Math.min(3.2, cam.k * scaleFactor));
+          const ratio = nextK / cam.k;
+          cameraRef.current = {
+            x: midX - (prev.lastMidX - cam.x) * ratio,
+            y: midY - (prev.lastMidY - cam.y) * ratio,
+            k: nextK,
+          };
+          requestDraw();
+        }
       }
       pinchRef.current = { lastMidX: midX, lastMidY: midY, lastDist: dist };
+      return;
+    }
+
+    if ((p.mode === 'orbit3d' || p.mode === 'pan3d') && p.pointerId === e.pointerId) {
+      const dx = sx - p.lastX;
+      const dy = sy - p.lastY;
+      const threshold = p.pointerType === 'touch' ? 6 : 4;
+      if (!p.moved) {
+        if (Math.hypot(sx - p.startX, sy - p.startY) <= threshold) {
+          return;
+        }
+        p.moved = true;
+        userInteractedCameraRef.current = true;
+        dismiss3dHint();
+      }
+      camera3dRef.current =
+        p.mode === 'orbit3d'
+          ? orbitCamera3D(camera3dRef.current, dx, dy)
+          : panCamera3D(camera3dRef.current, dx, dy);
+      p.lastX = sx;
+      p.lastY = sy;
+      requestDraw();
       return;
     }
 
@@ -2013,7 +3176,7 @@ export function GraphCanvas({
 
     // Hover detection (skip touch to prevent sticky hover spotlight)
     if (e.pointerType === 'touch') return;
-    const hit = hitTest(sx, sy, false);
+    const hit = dimensionModeRef.current === '3d' ? hitTest3D(sx, sy, false) : hitTest(sx, sy, false);
     if (hit?.kind === 'node') {
       if (hoveredId !== hit.node.id || hoveredKind !== 'node') {
         setHoveredId(hit.node.id);
@@ -2054,7 +3217,7 @@ export function GraphCanvas({
       if (activePointersRef.current.size === 1) {
         const [remId, remPos] = Array.from(activePointersRef.current.entries())[0];
         pointerRef.current = {
-          mode: 'pan',
+          mode: dimensionModeRef.current === '3d' ? 'orbit3d' : 'pan',
           pointerId: remId,
           pointerType: e.pointerType,
           startX: remPos.x,
@@ -2079,6 +3242,22 @@ export function GraphCanvas({
     }
 
     const isTouch = e.pointerType === 'touch';
+
+    if (p.mode === 'orbit3d' || p.mode === 'pan3d') {
+      setIsDraggingCanvas(false);
+      if (!p.moved && p.mode === 'orbit3d') {
+        const hit = hitTest3D(sx, sy, isTouch);
+        if (hit?.kind === 'node') {
+          onSelect({ kind: hit.node.nodeType, id: hit.node.id });
+        } else if (hit?.kind === 'edge') {
+          onSelect({ kind: 'edge', id: hit.link.id });
+        } else {
+          onSelect(null);
+        }
+      }
+      resetPointerState();
+      return;
+    }
 
     if (p.mode === 'drag-node') {
       if (p.moved) {
@@ -2130,7 +3309,7 @@ export function GraphCanvas({
       if (activePointersRef.current.size === 1) {
         const [remId, remPos] = Array.from(activePointersRef.current.entries())[0];
         pointerRef.current = {
-          mode: 'pan',
+          mode: dimensionModeRef.current === '3d' ? 'orbit3d' : 'pan',
           pointerId: remId,
           pointerType: e.pointerType,
           startX: remPos.x,
@@ -2151,6 +3330,12 @@ export function GraphCanvas({
     }
 
     if (p.pointerId !== null && p.pointerId !== e.pointerId) {
+      return;
+    }
+
+    if (p.mode === 'orbit3d' || p.mode === 'pan3d') {
+      setIsDraggingCanvas(false);
+      resetPointerState();
       return;
     }
 
@@ -2187,6 +3372,17 @@ export function GraphCanvas({
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+    if (dimensionModeRef.current === '3d') {
+      const hit = hitTest3D(sx, sy, false);
+      if (hit?.kind === 'node' && hit.node.x !== undefined && hit.node.y !== undefined) {
+        const tz = zMapRef.current.get(hit.node.id) ?? 0;
+        focusOn3DPoint(hit.node.x, hit.node.y, tz);
+        onSelect({ kind: hit.node.nodeType, id: hit.node.id });
+      } else {
+        fitToView();
+      }
+      return;
+    }
     const hit = hitTest(sx, sy);
     if (hit?.kind === 'node' && hit.node.x !== undefined && hit.node.y !== undefined) {
       focusOnWorldPoint(hit.node.x, hit.node.y, Math.max(cameraRef.current.k, 1.3));
@@ -2201,6 +3397,14 @@ export function GraphCanvas({
     const canvas = canvasRef.current;
     if (!canvas) return;
     userInteractedCameraRef.current = true;
+    if (dimensionModeRef.current === '3d') {
+      focusAnim3dRef.current = null;
+      dismiss3dHint();
+      const factor = e.deltaY < 0 ? 0.89 : 1.12;
+      camera3dRef.current = zoomCamera3D(camera3dRef.current, factor);
+      requestDraw();
+      return;
+    }
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -2219,8 +3423,12 @@ export function GraphCanvas({
   const handleResetLayout = () => {
     userInteractedCameraRef.current = false;
     posCacheRef.current.clear();
+    zMapRef.current.clear();
+    strataPlanesRef.current = [];
+    focusAnim3dRef.current = null;
     hasPrewarmedRef.current = false;
     hasCenteredRef.current = false;
+    hasFitted3DRef.current = false;
     for (const n of nodesRef.current) {
       n.fx = null;
       n.fy = null;
@@ -2291,6 +3499,11 @@ export function GraphCanvas({
         onLostPointerCapture={handleLostPointerCapture}
         onDblClick={handleDoubleClick}
         onWheel={handleWheel}
+        onContextMenu={(e) => {
+          if (dimensionModeRef.current === '3d') {
+            e.preventDefault();
+          }
+        }}
       />
 
       {/* Top-Left Compact Archival Legend & Node Counts (Desktop) + Mobile Search/Filter Capsule */}
@@ -2316,20 +3529,48 @@ export function GraphCanvas({
 
         {/* Mobile Top-Left Compact Search & Filter Pill + Popover (<= 768px) */}
         <div class="mg-atlas-mobile-filter-wrap">
-          <button
-            type="button"
-            class={`mg-atlas-mobile-pill ${mobileFilterOpen || hasActiveFilters ? 'mg-atlas-mobile-pill--active' : ''}`}
-            aria-expanded={mobileFilterOpen}
-            onClick={() => setMobileFilterOpen((v) => !v)}
-          >
-            <Search size={13} />
-            <Filter size={13} />
-            <span>筛选</span>
-            <span class="mg-mono mg-atlas-mobile-pill-stat">
-              {stats.entities + stats.events}
-            </span>
-            {hasActiveFilters && <span class="mg-atlas-filter-dot" />}
-          </button>
+          <div class="mg-atlas-mobile-top-row">
+            <button
+              type="button"
+              class={`mg-atlas-mobile-pill ${mobileFilterOpen || hasActiveFilters ? 'mg-atlas-mobile-pill--active' : ''}`}
+              aria-expanded={mobileFilterOpen}
+              onClick={() => setMobileFilterOpen((v) => !v)}
+            >
+              <Search size={13} />
+              <Filter size={13} />
+              <span>筛选</span>
+              <span class="mg-mono mg-atlas-mobile-pill-stat">
+                {stats.entities + stats.events}
+              </span>
+              {hasActiveFilters && <span class="mg-atlas-filter-dot" />}
+            </button>
+
+            {dimensionMode === '3d' && !mobileFilterOpen && (
+              <div
+                class="mg-3d-submode mg-atlas-3d-mobile-pill"
+                role="group"
+                aria-label="3D 空间布局模式"
+                title="单指旋转 · 双指缩放/平移 · 双击聚焦"
+              >
+                <button
+                  type="button"
+                  class={`mg-3d-submode-btn ${layout3dMode === 'strata' ? 'mg-3d-submode-btn--active' : ''}`}
+                  onClick={() => handleChangeLayout3dMode('strata')}
+                >
+                  <Layers size={11} />
+                  时间地层
+                </button>
+                <button
+                  type="button"
+                  class={`mg-3d-submode-btn ${layout3dMode === 'cloud' ? 'mg-3d-submode-btn--active' : ''}`}
+                  onClick={() => handleChangeLayout3dMode('cloud')}
+                >
+                  <Orbit size={11} />
+                  自由星云
+                </button>
+              </div>
+            )}
+          </div>
 
           {mobileFilterOpen && (
             <div class="mg-atlas-mobile-popover">
@@ -2510,26 +3751,119 @@ export function GraphCanvas({
         )}
       </div>
 
-      {/* Top-Right Recall X-Ray Overlay Toggle (Desktop) */}
+      {/* Top-Right 2D/3D Mode Toggle & Recall X-Ray Overlay Toggle (Desktop) */}
       <div class="mg-atlas-top-right">
-        <button
-          type="button"
-          class={`mg-btn mg-btn--sm ${xrayOverlay ? 'mg-btn--xray' : ''}`}
-          disabled={!lastRecall}
-          title={
-            lastRecall
-              ? '将上次召回的种子节点与多跳扩散路径以暖金墨水晕染点亮'
-              : '请先在「召回透视」或对话发送后生成一次召回快照'
-          }
-          onClick={onToggleXray}
-        >
-          <Zap size={14} />
-          召回 X 光{xrayOverlay ? ' · 已开启' : ''}
-        </button>
+        <div class="mg-atlas-top-right-row">
+          <div class="mg-dim-toggle" role="group" aria-label="视图维度切换">
+            <button
+              type="button"
+              class={`mg-dim-btn ${dimensionMode === '2d' ? 'mg-dim-btn--active' : ''}`}
+              aria-pressed={dimensionMode === '2d'}
+              title="经典 2D 平面手稿星图"
+              onClick={() => handleChangeDimensionMode('2d')}
+            >
+              2D
+            </button>
+            <button
+              type="button"
+              class={`mg-dim-btn ${dimensionMode === '3d' ? 'mg-dim-btn--active' : ''}`}
+              aria-pressed={dimensionMode === '3d'}
+              title="3D 透视星图（时间地层 / 自由星云）"
+              onClick={() => handleChangeDimensionMode('3d')}
+            >
+              3D
+            </button>
+          </div>
+
+          <button
+            type="button"
+            class={`mg-btn mg-btn--sm ${xrayOverlay ? 'mg-btn--xray' : ''}`}
+            disabled={!lastRecall}
+            title={
+              lastRecall
+                ? '将上次召回的种子节点与多跳扩散路径以暖金墨水晕染点亮'
+                : '请先在「召回透视」或对话发送后生成一次召回快照'
+            }
+            onClick={onToggleXray}
+          >
+            <Zap size={14} />
+            召回 X 光{xrayOverlay ? ' · 已开启' : ''}
+          </button>
+        </div>
+
+        {dimensionMode === '3d' && (
+          <>
+            <div
+              class="mg-atlas-3d-bar"
+              role="region"
+              aria-label="3D 空间布局与视角控制"
+              title="左键旋转 · 右键/Shift 平移 · 滚轮缩放 · 双击聚焦"
+            >
+              <div class="mg-3d-submode" role="group" aria-label="3D 布局模式">
+                <button
+                  type="button"
+                  class={`mg-3d-submode-btn ${layout3dMode === 'strata' ? 'mg-3d-submode-btn--active' : ''}`}
+                  aria-pressed={layout3dMode === 'strata'}
+                  title="2.5D 时间地层：沿楼层与章节纵向展开时间深度"
+                  onClick={() => handleChangeLayout3dMode('strata')}
+                >
+                  <Layers size={12} />
+                  时间地层
+                </button>
+                <button
+                  type="button"
+                  class={`mg-3d-submode-btn ${layout3dMode === 'cloud' ? 'mg-3d-submode-btn--active' : ''}`}
+                  aria-pressed={layout3dMode === 'cloud'}
+                  title="自由星云：按连接引力与排斥力展开 3D 空间分布"
+                  onClick={() => handleChangeLayout3dMode('cloud')}
+                >
+                  <Orbit size={12} />
+                  自由星云
+                </button>
+              </div>
+              <button
+                type="button"
+                class="mg-3d-reset-btn"
+                title="重置 3D 视角并居中适配全部节点"
+                aria-label="重置 3D 视角并居中适配"
+                onClick={() => fitToView()}
+              >
+                <Crosshair size={12} />
+              </button>
+            </div>
+
+            {show3dHint && (
+              <div class="mg-atlas-3d-hint">
+                左键旋转 · 右键/Shift 平移 · 滚轮缩放 · 双击聚焦
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* Top-Right Compact Vertical Micro-Capsule Rail (Mobile <= 768px) */}
       <div class="mg-atlas-mobile-rail" aria-label="星图快捷缩放与透视工具">
+        <div class="mg-mobile-dim-toggle" role="group" aria-label="视图维度切换">
+          <button
+            type="button"
+            class={`mg-mobile-rail-dim-btn ${dimensionMode === '2d' ? 'mg-mobile-rail-dim-btn--active' : ''}`}
+            aria-pressed={dimensionMode === '2d'}
+            aria-label="切换至 2D 星图"
+            onClick={() => handleChangeDimensionMode('2d')}
+          >
+            2D
+          </button>
+          <button
+            type="button"
+            class={`mg-mobile-rail-dim-btn ${dimensionMode === '3d' ? 'mg-mobile-rail-dim-btn--active' : ''}`}
+            aria-pressed={dimensionMode === '3d'}
+            aria-label="切换至 3D 星图"
+            onClick={() => handleChangeDimensionMode('3d')}
+          >
+            3D
+          </button>
+        </div>
+        <div class="mg-mobile-rail-sep" />
         <button
           type="button"
           class={`mg-mobile-rail-btn ${xrayOverlay ? 'mg-mobile-rail-btn--xray' : ''}`}
@@ -2563,8 +3897,8 @@ export function GraphCanvas({
         <button
           type="button"
           class="mg-mobile-rail-btn"
-          title="居中适配全部节点"
-          aria-label="居中适配全部节点"
+          title={dimensionMode === '3d' ? '重置 3D 视角并居中适配' : '居中适配全部节点'}
+          aria-label={dimensionMode === '3d' ? '重置 3D 视角并居中适配' : '居中适配全部节点'}
           onClick={() => fitToView()}
         >
           <Crosshair size={15} />
@@ -2694,7 +4028,7 @@ export function GraphCanvas({
             <button
               type="button"
               class="mg-icon-btn"
-              title="居中适配全部节点"
+              title={dimensionMode === '3d' ? '重置 3D 视角并居中适配全部节点' : '居中适配全部节点'}
               onClick={() => fitToView()}
             >
               <Crosshair size={14} />

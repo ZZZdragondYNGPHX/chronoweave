@@ -401,6 +401,7 @@ export function App({ controller }: AppProps) {
                 <div class="mg-atlas-stage">
                   <GraphCanvas
                     graph={state.projectedGraph}
+                    chapters={state.chapters}
                     theme={state.settings.theme}
                     maxFloor={scrubberFloor}
                     selection={selection}
@@ -457,8 +458,13 @@ export function App({ controller }: AppProps) {
                   lastRecall={state.lastRecall}
                   graph={state.projectedGraph}
                   chapters={state.chapters}
+                  settings={state.settings}
                   controller={controller}
                   onInspectInAtlas={handleInspectRecallInAtlas}
+                  onOpenRetrievalSettings={() => {
+                    setAtelierSection('embedding');
+                    controller.setActiveTab('atelier');
+                  }}
                 />
               )}
 

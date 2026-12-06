@@ -9,13 +9,16 @@ import {
   Info,
   Loader2,
   Radar,
+  SlidersHorizontal,
   Sparkles,
   Zap,
 } from 'lucide-preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { detectMemoryMode, getMemoryModeLabel } from '../../core/memoryMode';
 import type {
   ChapterSummaryNode,
   MemoGraphController,
+  MemoGraphSettings,
   ProjectedGraph,
   RecallSnapshot,
 } from '../../types';
@@ -25,16 +28,20 @@ interface RecallXRayViewProps {
   lastRecall: RecallSnapshot | null;
   graph: ProjectedGraph | null;
   chapters: ChapterSummaryNode[];
+  settings?: MemoGraphSettings;
   controller: MemoGraphController;
   onInspectInAtlas: () => void;
+  onOpenRetrievalSettings?: () => void;
 }
 
 export function RecallXRayView({
   lastRecall,
   graph,
   chapters,
+  settings,
   controller,
   onInspectInAtlas,
+  onOpenRetrievalSettings,
 }: RecallXRayViewProps) {
   const [queryInput, setQueryInput] = useState('');
   const [running, setRunning] = useState(false);
@@ -82,6 +89,11 @@ export function RecallXRayView({
     }
     return map;
   }, [chapters]);
+
+  const memoryModeLabel = useMemo(
+    () => (settings ? getMemoryModeLabel(detectMemoryMode(settings)) : null),
+    [settings],
+  );
 
   const resolveName = (id: string): string => {
     const ch = chapterById.get(id);
@@ -132,12 +144,26 @@ export function RecallXRayView({
     activeAnchorIds.length > 0 ||
     Boolean(lastRecall?.usedQueryRewrite) ||
     Boolean(lastRecall?.usedEmbedding) ||
-    Boolean(lastRecall?.usedRerank);
+    Boolean(lastRecall?.usedRerank) ||
+    Boolean(lastRecall?.usedDecision);
+
+  const decisionLatencyLabel =
+    typeof lastRecall?.decisionLatencyMs === 'number' &&
+    Number.isFinite(lastRecall.decisionLatencyMs)
+      ? ` · ${Math.round(lastRecall.decisionLatencyMs)}ms`
+      : '';
+  const decisionRationaleText = lastRecall?.decisionRationale?.trim() ?? '';
+  const hasDecisionNotice = Boolean(
+    lastRecall?.usedDecision && (decisionRationaleText || lastRecall.decisionSkippedFar),
+  );
 
   const showAnchorCol = Boolean(
     lastRecall?.seedScores.some((row) => (row.anchorScore ?? 0) > 0),
   );
   const showRerankCol = Boolean(lastRecall?.usedRerank);
+  const showDecisionCol = Boolean(
+    lastRecall?.seedScores.some((row) => row.decisionRank !== undefined),
+  );
 
   const renderWireLines = (wireText: string) => {
     return wireText.split('\n').map((line, i) => {
@@ -189,6 +215,22 @@ export function RecallXRayView({
         </div>
 
         <div class="mg-toolbar-group mg-xray-actions">
+          {memoryModeLabel && (
+            <button
+              type="button"
+              class="mg-btn mg-btn--sm mg-xray-mode-pill"
+              disabled={!onOpenRetrievalSettings}
+              title={
+                onOpenRetrievalSettings
+                  ? '点击前往「预设与规则 → 检索与召回增强」切换记忆模式'
+                  : `当前记忆模式：${memoryModeLabel}`
+              }
+              onClick={onOpenRetrievalSettings}
+            >
+              <SlidersHorizontal size={13} />
+              <span>模式：{memoryModeLabel}</span>
+            </button>
+          )}
           <button
             type="button"
             class="mg-btn mg-btn--xray mg-xray-atlas-btn"
@@ -255,6 +297,16 @@ export function RecallXRayView({
                   )}
                   {lastRecall.usedRerank && (
                     <span class="mg-badge mg-badge--event">Rerank 重排</span>
+                  )}
+                  {lastRecall.usedDecision && (
+                    <span
+                      class={`mg-badge ${
+                        lastRecall.decisionSkippedFar ? 'mg-badge--loop' : 'mg-badge--success'
+                      }`}
+                    >
+                      {lastRecall.decisionSkippedFar ? 'Decision · 跳过远期' : 'Decision 裁决'}
+                      {decisionLatencyLabel}
+                    </span>
                   )}
                   {!hasAnyEnhancement && !isNoTruncated && (
                     <span class="mg-badge">BM25 + PPR 词法图谱</span>
@@ -376,8 +428,8 @@ export function RecallXRayView({
                       style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-entity)' }}
                     />
                     <div>
-                      已截断楼层全部位于连续桥范围内，已无损注入连续桥并自动跳过远期 Query 重写与
-                      Rerank。
+                      已截断楼层全部位于连续桥范围内，已无损注入连续桥并自动跳过远期 Query 重写、
+                      Rerank 与 Decision。
                     </div>
                   </div>
                 )}
@@ -385,7 +437,8 @@ export function RecallXRayView({
                 {(effectiveQueryText ||
                   rewrittenQueries.length > 0 ||
                   anchoredEntityIds.length > 0 ||
-                  activatedChapterIds.length > 0) && (
+                  activatedChapterIds.length > 0 ||
+                  hasDecisionNotice) && (
                   <div class="mg-alert mg-alert--info mg-xray-query-context">
                     {effectiveQueryText && (
                       <>
@@ -509,6 +562,21 @@ export function RecallXRayView({
                         </div>
                       </div>
                     )}
+
+                    {hasDecisionNotice && (
+                      <div class="mg-xray-query-sub">
+                        <div class="mg-hint" style={{ marginBottom: '2px' }}>
+                          {lastRecall.decisionSkippedFar ? 'Decision 裁决结果' : 'Decision 裁决理由'}
+                        </div>
+                        <div>
+                          {lastRecall.decisionSkippedFar
+                            ? decisionRationaleText
+                              ? `模型判定本轮无需远期记忆，已仅保留连续桥（${decisionRationaleText}）`
+                              : '模型判定本轮无需远期记忆，已仅保留连续桥'
+                            : decisionRationaleText}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -522,6 +590,7 @@ export function RecallXRayView({
                       <span class="mg-hint mg-mono">
                         BM25 / 向量{showAnchorCol ? ' / 锚点' : ''} / 融合 / PPR
                         {showRerankCol ? ' / 重排' : ''}
+                        {showDecisionCol ? ' / 决策顺位' : ''}
                       </span>
                     </div>
                     {lastRecall.seedScores.length === 0 ? (
@@ -543,6 +612,7 @@ export function RecallXRayView({
                               <th>融合</th>
                               <th>PPR</th>
                               {showRerankCol && <th>重排</th>}
+                              {showDecisionCol && <th>决策顺位</th>}
                             </tr>
                           </thead>
                           <tbody>
@@ -597,6 +667,14 @@ export function RecallXRayView({
                                     {row.rerankScore !== undefined
                                       ? row.rerankScore.toFixed(3)
                                       : '—'}
+                                  </td>
+                                )}
+                                {showDecisionCol && (
+                                  <td
+                                    class="mg-mono"
+                                    style={{ color: 'var(--mg-success)', fontWeight: 600 }}
+                                  >
+                                    {row.decisionRank !== undefined ? `#${row.decisionRank}` : '—'}
                                   </td>
                                 )}
                               </tr>

@@ -10,7 +10,17 @@ export interface TruncationPlan {
   alwaysKeptFloor0: boolean;
 }
 
+export interface RecallDecisionResult {
+  skipFarRecall: boolean;
+  selectedEventIds: string[];
+  selectedChapterIds: string[];
+  triggeredLoopIds: string[];
+  rationale: string;
+  latencyMs: number;
+}
+
 export interface RecallSeedScore {
+  decisionRank?: number;
   nodeId: string;
   nodeType: 'entity' | 'event' | 'span' | 'chapter';
   lexicalScore: number;
@@ -45,6 +55,10 @@ export interface RecallSnapshot {
   chatId: string;
   queryText: string;
   usedEmbedding: boolean;
+  usedDecision?: boolean;
+  decisionSkippedFar?: boolean;
+  decisionRationale?: string;
+  decisionLatencyMs?: number;
   effectiveQueryText?: string;
   rewrittenQueries?: string[];
   plannerEntityIds?: string[];
@@ -68,6 +82,8 @@ export interface RecallSnapshot {
 }
 
 export interface RecallRequest {
+  decisionResult?: RecallDecisionResult;
+  decisionAllowSkipRecall?: boolean;
   chapters?: ChapterSummaryNode[];
   queryText: string;
   recentTexts: string[];

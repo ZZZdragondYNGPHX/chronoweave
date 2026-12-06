@@ -53,6 +53,13 @@ import {
   type TriggerMode,
   type TruncationMode,
 } from '../../types';
+import {
+  MEMORY_MODE_DESCRIPTORS,
+  applyMemoryMode,
+  detectMemoryMode,
+  getMemoryModeLabel,
+  type SelectableMemoryRecallMode,
+} from '../../core/memoryMode';
 import { DevLogsPanel } from './DevLogsPanel';
 import { ENTITY_KIND_LABELS, TAG_ACTION_LABELS, THINKING_EFFORT_LABELS } from './labels';
 
@@ -133,7 +140,12 @@ export function SettingsView({
   const [llmModelFilter, setLlmModelFilter] = useState('');
 
   // ================= 2. Retrieval & Recall Enhancement State =================
-  const [retrievalTab, setRetrievalTab] = useState<'embedding' | 'rerank' | 'rewrite'>('embedding');
+  const [retrievalTab, setRetrievalTab] = useState<'embedding' | 'rerank' | 'rewrite' | 'decision'>(
+    'embedding',
+  );
+  const [decisionMaxCandidatesInput, setDecisionMaxCandidatesInput] = useState(() =>
+    String(settings.retrieval.decisionMaxCandidates),
+  );
   const [selectedEmbId, setSelectedEmbId] = useState<string | null>(
     settings.activeEmbeddingPresetId ?? settings.embeddingPresets[0]?.id ?? null,
   );
@@ -223,6 +235,10 @@ export function SettingsView({
   useEffect(() => {
     setSpanVectorKeepInput(String(settings.compaction.spanVectorKeepRecentFloors));
   }, [settings.compaction.spanVectorKeepRecentFloors]);
+
+  useEffect(() => {
+    setDecisionMaxCandidatesInput(String(settings.retrieval.decisionMaxCandidates));
+  }, [settings.retrieval.decisionMaxCandidates]);
 
   useEffect(() => {
     setHandoverFeedback(null);
@@ -817,6 +833,90 @@ export function SettingsView({
     settings.activeExtractPresetId,
     settings.llmPresets,
   ]);
+  const effectiveDecisionPreset = useMemo(() => {
+    const targetId = settings.retrieval.decisionPresetId ?? settings.activeExtractPresetId;
+    if (!targetId) return null;
+    return settings.llmPresets.find((p) => p.id === targetId) ?? null;
+  }, [
+    settings.retrieval.decisionPresetId,
+    settings.activeExtractPresetId,
+    settings.llmPresets,
+  ]);
+  const hasHeavyDecisionThinking = Boolean(
+    effectiveDecisionPreset &&
+      (effectiveDecisionPreset.thinkingEffort === 'medium' ||
+        effectiveDecisionPreset.thinkingEffort === 'high' ||
+        effectiveDecisionPreset.thinkingEffort === 'xhigh' ||
+        effectiveDecisionPreset.thinkingEffort === 'max'),
+  );
+
+  const currentMemoryMode = useMemo(() => detectMemoryMode(settings), [settings]);
+  const [memoryModeNotice, setMemoryModeNotice] = useState<{
+    text: string;
+    focusTab?: 'embedding' | 'rerank' | 'rewrite' | 'decision' | 'llm';
+  } | null>(null);
+  const suppressModeNoticeClearRef = useRef(false);
+
+  useEffect(() => {
+    if (suppressModeNoticeClearRef.current) {
+      suppressModeNoticeClearRef.current = false;
+      return;
+    }
+    setMemoryModeNotice(null);
+  }, [currentMemoryMode]);
+
+  useEffect(() => {
+    if (!memoryModeNotice?.focusTab) return;
+    if (memoryModeNotice.focusTab === 'rerank') {
+      if (hasActiveRerankPreset) setMemoryModeNotice(null);
+      return;
+    }
+    if (currentMemoryMode === 'custom') return;
+    const latest = applyMemoryMode(settings, currentMemoryMode);
+    if (!latest.notice) {
+      setMemoryModeNotice(null);
+    } else if (
+      latest.notice !== memoryModeNotice.text ||
+      latest.focusTab !== memoryModeNotice.focusTab
+    ) {
+      setMemoryModeNotice({ text: latest.notice, focusTab: latest.focusTab });
+    }
+  }, [
+    memoryModeNotice,
+    currentMemoryMode,
+    hasActiveRerankPreset,
+    effectiveDecisionPreset,
+    effectiveRewritePreset,
+    settings,
+  ]);
+
+  const handleSelectMemoryMode = (mode: SelectableMemoryRecallMode) => {
+    const result = applyMemoryMode(settings, mode);
+    const nextMode = detectMemoryMode(result.settings);
+    const changed =
+      result.settings.retrieval.queryRewriteEnabled !== settings.retrieval.queryRewriteEnabled ||
+      result.settings.retrieval.decisionEnabled !== settings.retrieval.decisionEnabled ||
+      result.settings.activeRerankPresetId !== settings.activeRerankPresetId;
+    if (changed) {
+      void controller.updateSettings((prev) => applyMemoryMode(prev, mode).settings);
+    }
+    if (result.notice) {
+      if (nextMode !== currentMemoryMode) {
+        suppressModeNoticeClearRef.current = true;
+      }
+      setMemoryModeNotice({ text: result.notice, focusTab: result.focusTab });
+      if (
+        result.focusTab === 'rerank' ||
+        result.focusTab === 'decision' ||
+        result.focusTab === 'rewrite'
+      ) {
+        setRetrievalTab(result.focusTab);
+      }
+    } else {
+      suppressModeNoticeClearRef.current = false;
+      setMemoryModeNotice(null);
+    }
+  };
 
   return (
     <div class="mg-atelier">
@@ -1382,10 +1482,93 @@ export function SettingsView({
         )}
 
         {/* ============================================================
-            SECTION 2: 检索与召回增强（Embedding / Rerank / Query 重写）
+            SECTION 2: 检索与召回增强（Embedding / Rerank / Query 重写 / Decision 决策裁判）
            ============================================================ */}
         {section === 'embedding' && (
           <>
+            <div class="mg-card mg-mode-panel">
+              <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                <div>
+                  <h2 class="mg-section-heading" style={{ marginBottom: '2px' }}>
+                    记忆模式
+                  </h2>
+                  <p class="mg-hint" style={{ margin: 0 }}>
+                    一键切换常用召回组合，下方子标签仍可随时精细微调
+                  </p>
+                </div>
+                <span
+                  class={`mg-badge ${
+                    currentMemoryMode === 'custom' ? 'mg-badge--loop' : 'mg-badge--entity'
+                  }`}
+                >
+                  当前：{getMemoryModeLabel(currentMemoryMode)}
+                </span>
+              </div>
+
+              <div class="mg-mode-grid" role="group" aria-label="记忆模式选择">
+                {MEMORY_MODE_DESCRIPTORS.map((descriptor) => {
+                  const isSelected = currentMemoryMode === descriptor.id;
+                  return (
+                    <button
+                      key={descriptor.id}
+                      type="button"
+                      aria-pressed={isSelected}
+                      class={`mg-mode-card ${isSelected ? 'mg-mode-card--active' : ''}`}
+                      onClick={() => handleSelectMemoryMode(descriptor.id)}
+                    >
+                      <div class="mg-mode-card-head">
+                        <span class="mg-mode-card-title">{descriptor.label}</span>
+                        <span
+                          class={`mg-badge ${
+                            isSelected ? 'mg-badge--success' : 'mg-mode-card-tag'
+                          }`}
+                        >
+                          {descriptor.tag}
+                        </span>
+                      </div>
+                      <div class="mg-mode-card-desc">{descriptor.summary}</div>
+                      <div class="mg-mode-card-meta mg-mono">{descriptor.latencyHint}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {memoryModeNotice && (
+                <div
+                  class={`mg-alert ${
+                    memoryModeNotice.focusTab ? 'mg-alert--warning' : 'mg-alert--info'
+                  }`}
+                  style={{
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div class="mg-row" style={{ gap: '8px', flex: 1, minWidth: '200px' }}>
+                    <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                    <span>{memoryModeNotice.text}</span>
+                  </div>
+                  {memoryModeNotice.focusTab === 'llm' && (
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--sm"
+                      onClick={() => {
+                        setMemoryModeNotice(null);
+                        setSection('llm');
+                      }}
+                    >
+                      前往副 API 预设库
+                      <ArrowRight size={13} />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <p class="mg-hint mg-mode-footnote">
+                已激活的 Embedding 向量渠道在以上全部模式中均会自动参与语义检索，切换模式不会删除任何已保存预设。
+              </p>
+            </div>
+
             <div class="mg-subtabs" role="tablist" aria-label="检索与召回增强子模块">
               <button
                 type="button"
@@ -1438,6 +1621,33 @@ export function SettingsView({
                     settings.retrieval.queryRewriteEnabled
                       ? effectiveRewritePreset
                         ? `已启用 · 使用 ${effectiveRewritePreset.name}`
+                        : '已启用开关但缺少可用副模型预设'
+                      : '未启用（可选）'
+                  }
+                />
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={retrievalTab === 'decision'}
+                class={`mg-subtab ${retrievalTab === 'decision' ? 'mg-subtab--active' : ''}`}
+                onClick={() => setRetrievalTab('decision')}
+              >
+                <Zap size={14} />
+                <span>Decision 决策裁判</span>
+                <span
+                  class={`mg-subtab-dot ${
+                    settings.retrieval.decisionEnabled
+                      ? effectiveDecisionPreset
+                        ? 'mg-subtab-dot--on'
+                        : 'mg-subtab-dot--warn'
+                      : ''
+                  }`}
+                  title={
+                    settings.retrieval.decisionEnabled
+                      ? effectiveDecisionPreset
+                        ? `已启用 · 使用 ${effectiveDecisionPreset.name}`
                         : '已启用开关但缺少可用副模型预设'
                       : '未启用（可选）'
                   }
@@ -2269,6 +2479,280 @@ export function SettingsView({
                     </div>
                   </div>
                 </div>
+              </>
+            )}
+
+            {retrievalTab === 'decision' && (
+              <>
+                <div>
+                  <h2 class="mg-section-heading">Decision 记忆决策裁判（可选）</h2>
+                  <p class="mg-hint" style={{ margin: 0 }}>
+                    在粗召回候选池基础上由快速模型做最终挑选，仅筛选记忆 ID 与触发伏笔、绝不改写原文；无远期截断时自动跳过。
+                  </p>
+                </div>
+
+                <div class="mg-card" style={{ padding: '18px 20px' }}>
+                  <div class="mg-col" style={{ gap: '14px' }}>
+                    <div class="mg-row-between">
+                      <div>
+                        <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                          <span class="mg-serif" style={{ fontSize: '15px', fontWeight: 700 }}>
+                            启用 Decision 记忆决策裁判
+                          </span>
+                          {settings.retrieval.decisionEnabled && effectiveDecisionPreset && (
+                            <span class="mg-badge mg-badge--success">生效中</span>
+                          )}
+                        </div>
+                        <div class="mg-hint" style={{ marginTop: '3px' }}>
+                          在本地 BM25/向量 + PPR 粗召回后，由快速模型一次性挑选最贴合当前剧情的远期记忆
+                          ID 与已触发伏笔，绝不改写记忆原文；失败自动降级。
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label="启用 Decision 记忆决策裁判"
+                        aria-checked={settings.retrieval.decisionEnabled}
+                        class={`mg-switch ${
+                          settings.retrieval.decisionEnabled ? 'mg-switch--on' : ''
+                        }`}
+                        onClick={() =>
+                          controller.updateSettings((prev) => ({
+                            ...prev,
+                            retrieval: {
+                              ...prev.retrieval,
+                              decisionEnabled: !prev.retrieval.decisionEnabled,
+                            },
+                          }))
+                        }
+                      >
+                        <span class="mg-switch-thumb" />
+                      </button>
+                    </div>
+
+                    <hr class="mg-divider" />
+
+                    <div class="mg-field">
+                      <label class="mg-label">
+                        <span>Decision 裁判所用副模型预设</span>
+                        <span class="mg-hint">支持 OpenAI / Gemini / Anthropic / ST Profile</span>
+                      </label>
+                      <select
+                        class="mg-select"
+                        value={settings.retrieval.decisionPresetId ?? ''}
+                        onChange={(e) => {
+                          const val = (e.target as HTMLSelectElement).value;
+                          controller.updateSettings((prev) => ({
+                            ...prev,
+                            retrieval: {
+                              ...prev.retrieval,
+                              decisionPresetId: val ? val : null,
+                            },
+                          }));
+                        }}
+                      >
+                        <option value="">
+                          跟随当前抽取副模型预设（默认
+                          {activeExtractPreset ? ` · ${activeExtractPreset.name}` : ''}）
+                        </option>
+                        {settings.llmPresets.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                            {p.model ? ` (${p.model})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {settings.llmPresets.length === 0 && (
+                      <div class="mg-alert mg-alert--warning">
+                        <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                        <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '10px' }}>
+                          <span>
+                            当前尚未配置任何副 API 模型预设，Decision 决策裁判需要复用「副 API
+                            预设库」中的模型渠道。
+                          </span>
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--sm mg-btn--accent"
+                            onClick={() => setSection('llm')}
+                          >
+                            <Cpu size={13} />
+                            前往副 API 预设库
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {settings.llmPresets.length > 0 && !effectiveDecisionPreset && (
+                      <div class="mg-alert mg-alert--info">
+                        <Info size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                        <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '10px' }}>
+                          <span>
+                            {settings.retrieval.decisionPresetId
+                              ? '当前绑定的副模型预设已不存在，请在上方重新选用渠道或切回跟随抽取模型。'
+                              : '当前选择跟随抽取副模型，但尚未指定默认抽取预设；请在上方直接选用渠道，或前往副 API 预设库激活抽取模型。'}
+                          </span>
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--sm"
+                            onClick={() => setSection('llm')}
+                          >
+                            <Cpu size={13} />
+                            查看副 API 预设库
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <hr class="mg-divider" />
+
+                    <div class="mg-field">
+                      <label class="mg-label">
+                        <span>候选记忆池上限</span>
+                        <span class="mg-hint">
+                          推荐 24~32 · 当前{' '}
+                          <strong class="mg-mono">{settings.retrieval.decisionMaxCandidates}</strong>{' '}
+                          条
+                        </span>
+                      </label>
+                      <div class="mg-row">
+                        <input
+                          type="range"
+                          class="mg-range"
+                          min={10}
+                          max={48}
+                          step={1}
+                          value={settings.retrieval.decisionMaxCandidates}
+                          onInput={(e) => {
+                            const next = Math.max(
+                              10,
+                              Math.min(48, Math.round(Number((e.target as HTMLInputElement).value) || 30)),
+                            );
+                            setDecisionMaxCandidatesInput(String(next));
+                            void controller.updateSettings((prev) => ({
+                              ...prev,
+                              retrieval: {
+                                ...prev.retrieval,
+                                decisionMaxCandidates: next,
+                              },
+                            }));
+                          }}
+                        />
+                        <input
+                          type="number"
+                          class="mg-input mg-mono"
+                          style={{ width: '80px' }}
+                          min={10}
+                          max={48}
+                          step={1}
+                          value={decisionMaxCandidatesInput}
+                          onInput={(e) => {
+                            const raw = (e.target as HTMLInputElement).value;
+                            setDecisionMaxCandidatesInput(raw);
+                            const trimmed = raw.trim();
+                            if (trimmed === '') return;
+                            const parsed = Number(trimmed);
+                            if (Number.isInteger(parsed) && parsed >= 10 && parsed <= 48) {
+                              void controller.updateSettings((prev) => ({
+                                ...prev,
+                                retrieval: {
+                                  ...prev.retrieval,
+                                  decisionMaxCandidates: parsed,
+                                },
+                              }));
+                            }
+                          }}
+                          onBlur={() => {
+                            const parsed = Number(decisionMaxCandidatesInput.trim());
+                            const clamped = Number.isFinite(parsed)
+                              ? Math.min(48, Math.max(10, Math.round(parsed)))
+                              : 30;
+                            setDecisionMaxCandidatesInput(String(clamped));
+                            if (clamped !== settings.retrieval.decisionMaxCandidates) {
+                              void controller.updateSettings((prev) => ({
+                                ...prev,
+                                retrieval: {
+                                  ...prev.retrieval,
+                                  decisionMaxCandidates: clamped,
+                                },
+                              }));
+                            }
+                          }}
+                        />
+                      </div>
+                      <div class="mg-hint">
+                        送交裁判模型挑选的远期候选数量上限（范围 10~48，默认 30，推荐 24~32）。
+                      </div>
+                    </div>
+
+                    <hr class="mg-divider" />
+
+                    <div class="mg-row-between">
+                      <div>
+                        <div class="mg-label">允许跳过远期记忆</div>
+                        <div class="mg-hint">
+                          开启后，当模型判定本轮纯局部互动不需要远期历史时可跳过远期注入，但截断连续桥仍会保留。
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label="允许跳过远期记忆"
+                        aria-checked={settings.retrieval.decisionAllowSkipRecall}
+                        class={`mg-switch ${
+                          settings.retrieval.decisionAllowSkipRecall ? 'mg-switch--on' : ''
+                        }`}
+                        onClick={() =>
+                          controller.updateSettings((prev) => ({
+                            ...prev,
+                            retrieval: {
+                              ...prev.retrieval,
+                              decisionAllowSkipRecall: !prev.retrieval.decisionAllowSkipRecall,
+                            },
+                          }))
+                        }
+                      >
+                        <span class="mg-switch-thumb" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mg-alert mg-alert--info">
+                  <Info
+                    size={15}
+                    style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-entity)' }}
+                  />
+                  <div>
+                    <div style={{ fontWeight: 600, marginBottom: '2px' }}>推荐搭配</div>
+                    <div>
+                      日常主力建议「只开 Decision、关闭 Query 重写与独立
+                      Rerank」以保持低延迟；超长对话或极短指令再按需配合 Query 重写。
+                    </div>
+                  </div>
+                </div>
+
+                {(hasActiveRerankPreset || hasHeavyDecisionThinking) && (
+                  <div class="mg-alert mg-alert--info">
+                    <Info
+                      size={15}
+                      style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-entity)' }}
+                    />
+                    <div>
+                      <div style={{ fontWeight: 600, marginBottom: '2px' }}>延迟提醒</div>
+                      <div>
+                        {hasActiveRerankPreset && hasHeavyDecisionThinking && effectiveDecisionPreset
+                          ? `当前同时激活了独立 Rerank，且所选预设「${effectiveDecisionPreset.name}」的思考强度为「${THINKING_EFFORT_LABELS[effectiveDecisionPreset.thinkingEffort]}」，可能明显增加发消息前的等待时间；建议关闭独立 Rerank，改用 Flash / mini 等快模型并将思考强度设为 auto 或 minimal / low。`
+                          : hasActiveRerankPreset
+                            ? '当前同时激活了独立 Rerank 渠道，与 Decision 叠加会增加发消息前的等待时间；日常通常只需开启 Decision，建议关闭独立 Rerank，并选用 Flash / mini 等快模型。'
+                            : effectiveDecisionPreset
+                              ? `当前所选预设「${effectiveDecisionPreset.name}」的思考强度为「${THINKING_EFFORT_LABELS[effectiveDecisionPreset.thinkingEffort]}」，可能增加发消息前的等待时间；建议使用 Flash / mini 等快模型并将思考强度设为 auto 或 minimal / low。`
+                              : ''}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </>

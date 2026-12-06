@@ -130,7 +130,10 @@ export function selectRerankCandidates(graph: ProjectedGraph, request: RecallReq
 export function recall(graph: ProjectedGraph, request: RecallRequest, logger: DevLogger = devLogger, prepared?: PreparedRecallCandidates): RecallSnapshot {
   const allowed = new Set(request.truncationPlan.truncatedFloorIds.filter(id => !request.truncationPlan.sentFloorIds.includes(id)));
   const queries = [...new Set((request.queries?.length ? request.queries : [request.queryText, ...request.recentTexts]).map(text => text.trim()).filter(Boolean))];
+  const decision = request.decisionResult;
   const metadata = {
+    usedDecision: Boolean(decision),
+    ...(decision ? { decisionRationale: decision.rationale, decisionLatencyMs: decision.latencyMs } : {}),
     effectiveQueryText: queries.join('\n'), rewrittenQueries: request.rewrittenQueries ?? [],
     plannerEntityIds: request.plannerEntityIds ?? [], activeAnchorEntityIds: (request.activeEntityAnchors ?? []).map(anchor => anchor.entityId),
     usedQueryRewrite: request.usedQueryRewrite ?? false, usedRerank: request.rerankScores !== undefined,
@@ -142,9 +145,21 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
     truncationPlan: request.truncationPlan, totalCandidateCount: 0, seedScores: [], activatedChapterIds: [], activatedEntityIds: [], activatedEventIds: [], activatedEdgeIds: [], activatedSpanIds: [], bridgeEventIds: [], highlightedPaths: [], wireText: '', humanReadableSummary: '',
     tokenUsage: { totalBudget: request.budget.totalTokens, totalUsed: 0, bridgeUsed: 0, graphUsed: 0, quoteUsed: 0, headerUsed: 0 },
   };
-  const { chapters, events, spans, entities, edgesByNode, documents, queryEmbeddings, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, seedScores: baseSeedScores } = prepared ?? prepareRecallCandidates(graph, request);
+  const { chapters, events, spans, entities, edgesByNode, documents, queryEmbeddings, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores } = prepared ?? prepareRecallCandidates(graph, request);
   const seedScores = baseSeedScores.map(score => ({ ...score, ...(request.rerankScores?.has(score.nodeId) ? { rerankScore: request.rerankScores.get(score.nodeId) } : {}) }));
   const farFloors = new Set(request.truncationPlan.farTruncatedFloorIds);
+  const protectedEvents = new Set(baseProtectedEvents);
+  const isFarEvent = (id: string) => events.has(id) && farFloors.has(events.get(id)!.floorId) && !bridgeIds.has(id) && !request.truncationPlan.bridgeFloorIds.includes(events.get(id)!.floorId);
+  const decisionLoopSet = new Set((decision?.triggeredLoopIds ?? []).filter(id => isFarEvent(id) && events.get(id)?.openLoop?.status === 'open'));
+  const decisionEventSet = new Set([...decisionLoopSet, ...(decision?.selectedEventIds ?? []).filter(isFarEvent)]);
+  const decisionChapterSet = new Set((decision?.selectedChapterIds ?? []).filter(id => chapters.some(c => c.id === id && farFloors.has(c.floorEnd))));
+  const skipFar = Boolean(decision && request.decisionAllowSkipRecall && decision.skipFarRecall && !decisionEventSet.size && !decisionChapterSet.size && !decisionLoopSet.size);
+  const hasSelection = decisionEventSet.size > 0 || decisionChapterSet.size > 0;
+  const decisionRanks = new Map([...decisionEventSet].map((id, index) => [id, index + 1]));
+  for (const [index, id] of [...decisionChapterSet].entries()) decisionRanks.set(id, index + 1);
+  for (const id of decisionLoopSet) protectedEvents.add(id);
+  for (const score of seedScores) if (decisionRanks.has(score.nodeId)) score.decisionRank = decisionRanks.get(score.nodeId);
+  Object.assign(metadata, { decisionSkippedFar: skipFar });
   const threshold = request.rerankThreshold ?? 0.15;
   const passesRerank = (id: string, floorId: number) => !request.rerankScores || !farFloors.has(floorId) || protectedEvents.has(id) || (request.rerankScores.get(id) ?? 0) >= threshold;
   const maxPpr = Math.max(Number.EPSILON, ...ppr.values());
@@ -153,12 +168,18 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
     const event = events.get(id);
     return score * (event && farFloors.has(floorId) && event.salience < 0.35 && event.openLoop?.status !== 'open' && !protectedEvents.has(id) ? 0.7 : 1);
   };
-  const rankedEvents = [...events.values()].filter(e => !bridgeIds.has(e.id) && ((ppr.get(e.id) ?? 0) > 0 || protectedEvents.has(e.id)) && passesRerank(e.id, e.floorId)).sort((a, b) => Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id)) || rank(b.id, b.floorId) - rank(a.id, a.floorId) || b.salience - a.salience).slice(0, 32);
+  const rankedEvents = [...events.values()].filter(e => !bridgeIds.has(e.id) && (skipFar ? false : hasSelection ? decisionEventSet.has(e.id) : ((ppr.get(e.id) ?? 0) > 0 || protectedEvents.has(e.id)) && passesRerank(e.id, e.floorId)))
+    .sort((a, b) => (decisionRanks.get(a.id) ?? Infinity) - (decisionRanks.get(b.id) ?? Infinity) || Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id)) || rank(b.id, b.floorId) - rank(a.id, a.floorId) || b.salience - a.salience).slice(0, hasSelection ? 48 : 32);
   const eventIds = new Set([...bridgeIds, ...rankedEvents.map(e => e.id)]);
-  const chosenEntityIds = new Set([...activeEntities, ...[...bridgeEvents, ...rankedEvents].flatMap(e => [...e.actorIds, ...e.targetIds])]);
+  const chosenEntityIds = new Set([...(skipFar ? [] : activeEntities), ...[...bridgeEvents, ...rankedEvents].flatMap(e => [...e.actorIds, ...e.targetIds])]);
   const chosenEdges: GraphEdge[] = [];
   const chosenEdgeIds = new Set<string>();
-  const addEdge = (edge: GraphEdge) => { if (!chosenEdgeIds.has(edge.id)) { chosenEdges.push(edge); chosenEdgeIds.add(edge.id); } };
+  const isUnselectedFarEvent = (id: string) => isFarEvent(id) && !decisionEventSet.has(id);
+  const addEdge = (edge: GraphEdge) => {
+    if (skipFar && (farFloors.has(edge.sourceFloor) || [edge.fromId, edge.toId].some(id => events.has(id) && !bridgeIds.has(id)))) return;
+    if (hasSelection && [edge.fromId, edge.toId].some(isUnselectedFarEvent)) return;
+    if (!chosenEdgeIds.has(edge.id)) { chosenEdges.push(edge); chosenEdgeIds.add(edge.id); }
+  };
   for (const id of eventIds) for (const edge of edgesByNode.get(id) ?? []) addEdge(edge);
   const requiredKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS', 'STATE']);
   const expanded = new Set<string>();
@@ -169,7 +190,7 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
   };
   for (const id of chosenEntityIds) expand(id);
   for (const id of eventIds) expand(id);
-  for (const edge of protectedEdges) addEdge(edge);
+  if (!skipFar) for (const edge of protectedEdges) addEdge(edge);
   // Visit each endpoint once, including mandatory context of causal endpoints.
   for (let cursor = 0; cursor < chosenEdges.length; cursor++) {
     for (const id of [chosenEdges[cursor].fromId, chosenEdges[cursor].toId]) {
@@ -180,14 +201,26 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
       for (const entityId of [...event.actorIds, ...event.targetIds]) { chosenEntityIds.add(entityId); expand(entityId); }
     }
   }
-  const rankedSpans = [...spans.values()].filter(s => (ppr.get(s.id) ?? 0) > 0 && passesRerank(s.id, s.floorId)).sort((a, b) => rank(b.id, b.floorId) - rank(a.id, a.floorId));
+  const selectedEvents = [...decisionEventSet].map(id => events.get(id)!);
+  const selectedFloors = new Set(selectedEvents.map(e => e.floorId));
+  const selectedEntities = new Set(selectedEvents.flatMap(e => [...e.actorIds, ...e.targetIds]));
+  const alignedSpan = (s: { floorId: number; entityIds: string[]; eventIds: string[] }) =>
+    s.eventIds.length > 0
+      ? s.eventIds.some(id => decisionEventSet.has(id))
+      : (selectedFloors.has(s.floorId) || s.entityIds.some(id => selectedEntities.has(id)));
+  const rankedSpans = [...spans.values()].filter(s => {
+    if (!farFloors.has(s.floorId)) return (ppr.get(s.id) ?? 0) > 0 && passesRerank(s.id, s.floorId);
+    if (skipFar) return false;
+    if (hasSelection) return decisionEventSet.size > 0 && alignedSpan(s);
+    return (ppr.get(s.id) ?? 0) > 0 && passesRerank(s.id, s.floorId);
+  }).sort((a, b) => rank(b.id, b.floorId) - rank(a.id, a.floorId));
   const quotes = [...new Map([...rankedEvents, ...bridgeEvents].flatMap(e => e.verbatimQuotes.map(text => ({ floorId: e.floorId, text }))).concat(rankedSpans.map(s => ({ floorId: s.floorId, speaker: s.speaker, text: s.text }))).map(q => [`${q.floorId}:${q.text}`, q])).values()];
-  const rankedChapters = chapters.filter(chapter => farFloors.has(chapter.floorEnd) && (ppr.get(chapter.id) ?? 0) > 0).sort((a, b) => (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)).slice(0, 3);
+  const rankedChapters = skipFar ? [] : hasSelection ? [...decisionChapterSet].slice(0, 3).map(id => chapters.find(c => c.id === id)!) : chapters.filter(chapter => farFloors.has(chapter.floorEnd) && (ppr.get(chapter.id) ?? 0) > 0).sort((a, b) => (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)).slice(0, 3);
   const wire = encodeWire({ chapters: rankedChapters, sentFloorIds: request.truncationPlan.sentFloorIds, truncatedFloorIds: [...allowed], entities: [...entities.values()].filter(e => chosenEntityIds.has(e.id)), bridgeEvents, recalledEvents: rankedEvents, edges: chosenEdges, verbatimQuotes: quotes, budget: request.budget });
   logger.log('info', 'recall', '混合召回与 Wire 编码完成', { sent: request.truncationPlan.sentFloorIds, truncated: [...allowed], bridge: bridgeFloors, far: [...allowed].filter(id => !bridgeFloors.includes(id)), embeddingUsed: seedScores.some(s => s.vectorScore > 0), bm25Seeds: seedScores.filter(s => s.lexicalScore > 0).length, pprSeeds: seeds.size, activatedEvents: wire.includedBridgeEventIds.length + wire.includedRecalledEventIds.length, tokens: wire.tokenUsage });
   const activatedEdges = new Set(wire.includedEdgeIds);
   const includedEventIds = new Set([...wire.includedBridgeEventIds, ...wire.includedRecalledEventIds]);
   const human = [...includedEventIds].map(id => { const event = events.get(id)!; return `第 ${event.floorId} 楼${event.storyTime ? `（${event.storyTime}）` : ''} · ${event.modality}：${event.atom}${event.causalNotes ? `（${event.causalNotes}）` : ''}`; });
   for (const edge of chosenEdges.filter(e => activatedEdges.has(e.id))) human.push(`${entities.get(edge.fromId)?.name ?? edge.fromId} → ${edge.kind} → ${entities.get(edge.toId)?.name ?? edge.toId}：${edge.label}${edge.invalidAtFloor === undefined ? '' : `（第 ${edge.invalidAtFloor} 楼起失效）`}`);
-  return { id: `recall_${Date.now()}_${hashJson([graph.chatId, request.queryText])}`, timestamp: Date.now(), chatId: graph.chatId, queryText: request.queryText, ...metadata, usedEmbedding: documents.some(document => queryEmbeddings.some(vector => vector.length > 0 && document.embedding?.length === vector.length)), truncationPlan: { ...request.truncationPlan, bridgeFloorIds: bridgeFloors, farTruncatedFloorIds: [...allowed].filter(id => !bridgeFloors.includes(id)).sort((a, b) => a - b) }, totalCandidateCount: documents.length, seedScores: seedScores.length > 60 ? seedScores.slice(0, 60) : seedScores, activatedChapterIds: wire.includedChapterIds ?? [], activatedEntityIds: wire.includedEntityIds, activatedEventIds: [...includedEventIds], activatedEdgeIds: wire.includedEdgeIds, activatedSpanIds: rankedSpans.filter(s => wire.wireText.includes(JSON.stringify(s.text))).map(s => s.id), bridgeEventIds: wire.includedBridgeEventIds, highlightedPaths: chosenEdges.filter(e => activatedEdges.has(e.id)).map(e => ({ edgeId: e.id, fromId: e.fromId, toId: e.toId, kind: e.kind, label: e.label, score: Math.max(ppr.get(e.fromId) ?? 0, ppr.get(e.toId) ?? 0) })), wireText: wire.wireText, humanReadableSummary: human.join('\n'), tokenUsage: wire.tokenUsage };
+  return { id: `recall_${Date.now()}_${hashJson([graph.chatId, request.queryText])}`, timestamp: Date.now(), chatId: graph.chatId, queryText: request.queryText, ...metadata, usedEmbedding: documents.some(document => queryEmbeddings.some(vector => vector.length > 0 && document.embedding?.length === vector.length)), truncationPlan: { ...request.truncationPlan, bridgeFloorIds: bridgeFloors, farTruncatedFloorIds: [...allowed].filter(id => !bridgeFloors.includes(id)).sort((a, b) => a - b) }, totalCandidateCount: documents.length, seedScores: seedScores.sort((a, b) => (a.decisionRank ?? Infinity) - (b.decisionRank ?? Infinity)).slice(0, 60), activatedChapterIds: wire.includedChapterIds ?? [], activatedEntityIds: wire.includedEntityIds, activatedEventIds: [...includedEventIds], activatedEdgeIds: wire.includedEdgeIds, activatedSpanIds: rankedSpans.filter(s => wire.wireText.includes(JSON.stringify(s.text))).map(s => s.id), bridgeEventIds: wire.includedBridgeEventIds, highlightedPaths: chosenEdges.filter(e => activatedEdges.has(e.id)).map(e => ({ edgeId: e.id, fromId: e.fromId, toId: e.toId, kind: e.kind, label: e.label, score: Math.max(ppr.get(e.fromId) ?? 0, ppr.get(e.toId) ?? 0) })), wireText: wire.wireText, humanReadableSummary: human.join('\n'), tokenUsage: wire.tokenUsage };
 }

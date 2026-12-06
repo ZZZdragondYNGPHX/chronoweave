@@ -351,40 +351,55 @@ export class GraphStorage {
     return row?.value ?? createEmptyManualOverrides();
   }
   saveOverrides(chatId: string, value: ManualGraphOverrides): Promise<void> { return this.put('overrides', { chatId, value }); }
-  async saveRecall(snapshot: RecallSnapshot, signal?: AbortSignal): Promise<void> {
+  async saveRecall(snapshot: RecallSnapshot, signal?: AbortSignal, shouldAbort?: () => boolean): Promise<RecallSnapshot[]> {
     signal?.throwIfAborted();
+    if (shouldAbort?.()) throw new DOMException('已取消', 'AbortError');
     const db = await this.open();
     signal?.throwIfAborted();
+    if (shouldAbort?.()) throw new DOMException('已取消', 'AbortError');
     const tx = db.transaction('recalls', 'readwrite');
     const done = transactionDone(tx);
     const abort = () => { try { tx.abort(); } catch { /* Already committed. */ } };
     signal?.addEventListener('abort', abort);
+    const evictedRows: RecallSnapshot[] = [];
     try {
       const store = tx.objectStore('recalls');
       store.put({ ...snapshot, seedScores: snapshot.seedScores.slice(0, 60) });
-      const kept: Array<{ id: string; timestamp: number }> = [];
+      const kept: RecallSnapshot[] = [];
       const cursorRequest = store.index('chatId').openCursor(snapshot.chatId);
       cursorRequest.onsuccess = () => {
+        if (shouldAbort?.()) { abort(); return; }
         const cursor = cursorRequest.result;
         if (!cursor) return;
         const row = cursor.value as RecallSnapshot;
         if (kept.length < 3) {
           if (row.seedScores.length > 60) cursor.update({ ...row, seedScores: row.seedScores.slice(0, 60) });
-          kept.push({ id: row.id, timestamp: row.timestamp });
+          kept.push(row);
           kept.sort((a, b) => b.timestamp - a.timestamp);
         } else if (row.timestamp > kept[2].timestamp) {
           if (row.seedScores.length > 60) cursor.update({ ...row, seedScores: row.seedScores.slice(0, 60) });
           const evicted = kept.pop()!;
           store.delete(evicted.id);
-          kept.push({ id: row.id, timestamp: row.timestamp });
+          if (evicted.id !== snapshot.id) evictedRows.push(evicted);
+          kept.push(row);
           kept.sort((a, b) => b.timestamp - a.timestamp);
         } else {
+          if (row.id !== snapshot.id) evictedRows.push(row);
           cursor.delete();
         }
         cursor.continue();
       };
       await done;
+      return evictedRows;
     } finally { signal?.removeEventListener('abort', abort); }
+  }
+  async rollbackRecall(id: string, restored: ReadonlyArray<RecallSnapshot> = []): Promise<void> {
+    const tx = (await this.open()).transaction('recalls', 'readwrite');
+    const done = transactionDone(tx);
+    const store = tx.objectStore('recalls');
+    store.delete(id);
+    for (const row of restored) store.put(row);
+    await done;
   }
   async getLatestRecall(chatId: string): Promise<RecallSnapshot | null> {
     return (await this.readAll<RecallSnapshot>('recalls', chatId)).sort((a, b) => b.timestamp - a.timestamp)[0] ?? null;

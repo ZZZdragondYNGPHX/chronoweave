@@ -227,7 +227,7 @@ async function runtimeFixture(kind: 'far' | 'bridge' | 'none' = 'far', legacy = 
   saved.llmPresets = [{ ...createDefaultLlmPreset(), stream: false }]; saved.activeExtractPresetId = saved.llmPresets[0].id;
   saved.embeddingPresets = [createDefaultEmbeddingPreset()]; saved.activeEmbeddingPresetId = saved.embeddingPresets[0].id;
   saved.rerankPresets = [createDefaultRerankPreset()]; saved.activeRerankPresetId = saved.rerankPresets[0].id;
-  saved.retrieval = { queryRewriteEnabled: true, queryRewritePresetId: null };
+  saved.retrieval = { ...saved.retrieval, queryRewriteEnabled: true, queryRewritePresetId: null };
   if (legacyRerankEnabled !== undefined) Object.assign(saved.retrieval, { rerankEnabled: legacyRerankEnabled });
   if (legacy) { delete (saved as Partial<typeof saved>).rerankPresets; delete (saved as Partial<typeof saved>).retrieval; }
   const context: StContext = { chatId: 'room', chat: [

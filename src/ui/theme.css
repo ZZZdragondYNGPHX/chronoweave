@@ -968,8 +968,139 @@
   right: 16px;
   z-index: 12;
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+
+#memograph-root .mg-atlas-top-right-row {
+  pointer-events: auto;
+  display: flex;
   align-items: center;
   gap: 8px;
+}
+
+#memograph-root .mg-dim-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--mg-radius-pill);
+  background: color-mix(in srgb, var(--mg-surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--mg-border-strong);
+  box-shadow: var(--mg-shadow-sm);
+}
+
+#memograph-root .mg-dim-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--mg-radius-pill);
+  font-family: var(--mg-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mg-ink-muted);
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+#memograph-root .mg-dim-btn:hover {
+  color: var(--mg-ink);
+  background: var(--mg-surface-hover);
+}
+
+#memograph-root .mg-dim-btn--active {
+  background: var(--mg-entity);
+  color: #FBF7F0;
+}
+
+#memograph-root[data-mg-theme='night_study'] .mg-dim-btn--active {
+  color: #161310;
+}
+
+#memograph-root .mg-dim-btn--active:hover {
+  background: var(--mg-entity);
+  color: #FBF7F0;
+}
+
+#memograph-root[data-mg-theme='night_study'] .mg-dim-btn--active:hover {
+  color: #161310;
+}
+
+#memograph-root .mg-atlas-3d-bar {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 4px;
+  border-radius: var(--mg-radius-pill);
+  background: color-mix(in srgb, var(--mg-surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--mg-border-strong);
+  box-shadow: var(--mg-shadow-sm);
+}
+
+#memograph-root .mg-3d-submode {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+#memograph-root .mg-3d-submode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--mg-radius-pill);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--mg-ink-muted);
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+#memograph-root .mg-3d-submode-btn:hover {
+  color: var(--mg-ink);
+  background: var(--mg-surface-hover);
+}
+
+#memograph-root .mg-3d-submode-btn--active {
+  background: var(--mg-entity-soft);
+  color: var(--mg-entity);
+  font-weight: 600;
+}
+
+#memograph-root .mg-3d-reset-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mg-ink-muted);
+  border-left: 1px solid var(--mg-divider);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+#memograph-root .mg-3d-reset-btn:hover {
+  background: var(--mg-surface-hover);
+  color: var(--mg-ink);
+}
+
+#memograph-root .mg-atlas-3d-hint {
+  pointer-events: none;
+  padding: 3px 9px;
+  border-radius: var(--mg-radius-pill);
+  background: color-mix(in srgb, var(--mg-surface) 84%, transparent);
+  border: 1px solid var(--mg-border);
+  font-size: 10.5px;
+  color: var(--mg-ink-muted);
+  white-space: nowrap;
 }
 
 #memograph-root .mg-atlas-top-left {
@@ -2025,6 +2156,94 @@
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+#memograph-root .mg-mode-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+#memograph-root .mg-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+  gap: 10px;
+}
+
+#memograph-root .mg-mode-grid .mg-mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 11px 13px;
+  text-align: left;
+  border-radius: var(--mg-radius-sm);
+  border: 1px solid var(--mg-border);
+  background: var(--mg-surface-muted);
+  color: var(--mg-ink);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#memograph-root .mg-mode-grid .mg-mode-card:hover {
+  background: var(--mg-surface-hover);
+  border-color: var(--mg-border-strong);
+}
+
+#memograph-root .mg-mode-grid .mg-mode-card:focus-visible {
+  outline: 2px solid var(--mg-entity);
+  outline-offset: 2px;
+}
+
+#memograph-root .mg-mode-grid .mg-mode-card.mg-mode-card--active {
+  background: var(--mg-surface);
+  border-color: var(--mg-entity);
+  box-shadow: 0 0 0 1px var(--mg-entity-border), var(--mg-shadow-sm);
+}
+
+#memograph-root .mg-mode-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#memograph-root .mg-mode-card-title {
+  font-family: var(--mg-font-serif);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--mg-ink);
+}
+
+#memograph-root .mg-mode-card-tag {
+  background: var(--mg-surface);
+  color: var(--mg-ink-muted);
+  border-color: var(--mg-border);
+}
+
+#memograph-root .mg-mode-card-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--mg-ink-secondary);
+  flex: 1;
+}
+
+#memograph-root .mg-mode-card-meta {
+  font-size: 11px;
+  color: var(--mg-ink-muted);
+  padding-top: 6px;
+  border-top: 1px dashed var(--mg-divider);
+}
+
+#memograph-root .mg-mode-footnote {
+  margin: 0;
+  font-size: 11.5px;
+}
+
+#memograph-root .mg-xray-mode-pill {
+  border-radius: var(--mg-radius-pill);
+  white-space: nowrap;
 }
 
 #memograph-root .mg-subtabs {
@@ -3145,6 +3364,30 @@
     max-width: 100%;
   }
 
+  #memograph-root .mg-atlas-mobile-top-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  #memograph-root .mg-atlas-3d-mobile-pill {
+    height: 36px;
+    padding: 3px;
+    border-radius: var(--mg-radius-pill);
+    background: color-mix(in srgb, var(--mg-surface) 92%, transparent);
+    backdrop-filter: blur(10px);
+    border: 1px solid var(--mg-border-strong);
+    box-shadow: var(--mg-shadow-sm);
+  }
+
+  #memograph-root .mg-atlas-3d-mobile-pill .mg-3d-submode-btn {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+
   #memograph-root .mg-atlas-mobile-pill {
     display: inline-flex;
     align-items: center;
@@ -3261,6 +3504,39 @@
   #memograph-root .mg-mobile-rail-btn--xray {
     background: var(--mg-xray-soft);
     color: var(--mg-xray);
+  }
+
+  #memograph-root .mg-mobile-dim-toggle {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--mg-radius-pill);
+    background: var(--mg-surface-muted);
+  }
+
+  #memograph-root .mg-mobile-rail-dim-btn {
+    width: 32px;
+    height: 24px;
+    border-radius: var(--mg-radius-pill);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--mg-font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--mg-ink-muted);
+    transition: background 0.14s ease, color 0.14s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #memograph-root .mg-mobile-rail-dim-btn--active {
+    background: var(--mg-entity);
+    color: #FBF7F0;
+  }
+
+  #memograph-root[data-mg-theme='night_study'] .mg-mobile-rail-dim-btn--active {
+    color: #161310;
   }
 
   #memograph-root .mg-mobile-rail-sep {
@@ -3642,6 +3918,17 @@
     gap: 8px;
   }
 
+  #memograph-root .mg-xray-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  #memograph-root .mg-xray-mode-pill {
+    width: 100%;
+    justify-content: center;
+    min-height: 36px;
+  }
+
   #memograph-root .mg-xray-run-btn,
   #memograph-root .mg-xray-atlas-btn {
     width: 100%;
@@ -3752,6 +4039,16 @@
   #memograph-root .mg-atelier-content {
     padding: 12px 12px 24px;
     gap: 14px;
+  }
+
+  #memograph-root .mg-mode-panel {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  #memograph-root .mg-mode-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
   }
 
   #memograph-root .mg-subtabs {
