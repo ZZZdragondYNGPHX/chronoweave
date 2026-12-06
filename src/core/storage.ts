@@ -12,6 +12,49 @@ const transactionDone = (transaction: IDBTransaction): Promise<void> => new Prom
   transaction.onabort = transaction.onerror = () => reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
 });
 
+interface EmbeddingRecord {
+  key: string; chatId: string; floorKey: string; floorId: number; swipeId: number;
+  kind: 'entity' | 'event' | 'span'; nodeId: string; extractedAt: number; dim: number; buffer: ArrayBuffer;
+}
+export interface StoredEmbedding { vector: Float32Array; extractedAt: number }
+export interface DeltaStatusUpdate {
+  key: string; expectedExtractedAt?: number; status: FloorDelta['status']; invalidateProseHash?: boolean; errorMessage?: string;
+}
+const embeddingGroups = [ ['upsertEntities', 'entity'], ['upsertEvents', 'event'], ['evidenceSpans', 'span'] ] as const;
+const vectorKey = (floorId: number, swipeId: number, kind: string, nodeId: string) => `${floorId}::${swipeId}::${kind}::${nodeId}`;
+const embeddingFloorKey = (delta: FloorDelta) => JSON.stringify([delta.chatId, delta.floorId, delta.swipeId]);
+function splitEmbeddings(delta: FloorDelta): { delta: FloorDelta; embeddings: EmbeddingRecord[] } {
+  const light = { ...delta }, embeddings: EmbeddingRecord[] = [];
+  for (const [group, kind] of embeddingGroups) {
+    const nodes = delta[group].map(node => {
+      const { embedding, ...value } = node;
+      if (embedding !== undefined) {
+        const buffer = new Float32Array(embedding).buffer;
+        embeddings.push({ key: JSON.stringify([delta.chatId, delta.floorId, delta.swipeId, kind, node.id]), chatId: delta.chatId, floorKey: embeddingFloorKey(delta), floorId: delta.floorId, swipeId: delta.swipeId, kind, nodeId: node.id, extractedAt: delta.extractedAt, dim: embedding.length, buffer });
+      }
+      return value;
+    });
+    Object.assign(light, { [group]: nodes });
+  }
+  return { delta: light, embeddings };
+}
+function mergeEmbeddings(deltas: FloorDelta[], vectors: ReadonlyMap<string, StoredEmbedding>): FloorDelta[] {
+  for (const delta of deltas) for (const [group, kind] of embeddingGroups) for (const node of delta[group]) {
+    const record = vectors.get(vectorKey(delta.floorId, delta.swipeId, kind, node.id));
+    if (record?.extractedAt === delta.extractedAt) node.embedding = Array.from(record.vector);
+  }
+  return deltas;
+}
+function collectEmbeddings(deltas: FloorDelta[], rows: EmbeddingRecord[]): Map<string, StoredEmbedding> {
+  const result = new Map<string, StoredEmbedding>();
+  // Legacy inline vectors are a fallback; v2 rows take precedence.
+  for (const delta of deltas) for (const [group, kind] of embeddingGroups) for (const node of delta[group]) {
+    if (node.embedding) result.set(vectorKey(delta.floorId, delta.swipeId, kind, node.id), { vector: new Float32Array(node.embedding), extractedAt: delta.extractedAt });
+  }
+  for (const row of rows) result.set(vectorKey(row.floorId, row.swipeId, row.kind, row.nodeId), { vector: new Float32Array(row.buffer, 0, row.dim), extractedAt: row.extractedAt });
+  return result;
+}
+
 type Validator = (value: unknown) => boolean;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const text: Validator = value => typeof value === 'string';
@@ -101,12 +144,29 @@ export class GraphStorage {
   private open(): Promise<IDBDatabase> {
     if (!this.database) this.database = new Promise((resolve, reject) => {
       if (!this.factory) { reject(new Error('当前环境不支持 IndexedDB')); return; }
-      const request = this.factory.open(this.name, 1);
+      const request = this.factory.open(this.name, 2);
       request.onupgradeneeded = () => {
         const db = request.result;
-        db.createObjectStore('deltas', { keyPath: 'key' }).createIndex('chatId', 'chatId');
-        db.createObjectStore('overrides', { keyPath: 'chatId' });
-        db.createObjectStore('recalls', { keyPath: 'id' }).createIndex('chatId', 'chatId');
+        const existingDeltas = db.objectStoreNames.contains('deltas');
+        if (!existingDeltas) db.createObjectStore('deltas', { keyPath: 'key' }).createIndex('chatId', 'chatId');
+        if (!db.objectStoreNames.contains('overrides')) db.createObjectStore('overrides', { keyPath: 'chatId' });
+        if (!db.objectStoreNames.contains('recalls')) db.createObjectStore('recalls', { keyPath: 'id' }).createIndex('chatId', 'chatId');
+        if (!db.objectStoreNames.contains('embeddings')) {
+          const store = db.createObjectStore('embeddings', { keyPath: 'key' });
+          store.createIndex('chatId', 'chatId'); store.createIndex('floorKey', 'floorKey');
+        }
+        if (!db.objectStoreNames.contains('chapters')) db.createObjectStore('chapters', { keyPath: 'id' }).createIndex('chatId', 'chatId');
+        if (existingDeltas) {
+          const tx = request.transaction!;
+          const cursor = tx.objectStore('deltas').openCursor();
+          cursor.onsuccess = () => {
+            if (!cursor.result) return;
+            const split = splitEmbeddings(cursor.result.value as FloorDelta);
+            cursor.result.update(split.delta);
+            for (const row of split.embeddings) tx.objectStore('embeddings').put(row);
+            cursor.result.continue();
+          };
+        }
       };
       request.onsuccess = () => { request.result.onversionchange = () => request.result.close(); resolve(request.result); };
       request.onerror = () => reject(request.error);
@@ -131,13 +191,86 @@ export class GraphStorage {
       await done;
     } finally { signal?.removeEventListener('abort', abort); }
   }
-  getDeltas(chatId: string): Promise<FloorDelta[]> { return this.readAll('deltas', chatId); }
-  saveDelta(delta: FloorDelta): Promise<void> { return this.put('deltas', delta); }
+  async getDeltas(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<FloorDelta[]> {
+    if (options?.includeEmbeddings === false) {
+      const deltas = await this.readAll<FloorDelta>('deltas', chatId);
+      for (const delta of deltas) for (const [group] of embeddingGroups) for (const node of delta[group]) delete node.embedding;
+      return deltas;
+    }
+    const tx = (await this.open()).transaction(['deltas', 'embeddings'], 'readonly');
+    const [deltas, rows] = await Promise.all([
+      requestResult<FloorDelta[]>(tx.objectStore('deltas').index('chatId').getAll(chatId)),
+      requestResult<EmbeddingRecord[]>(tx.objectStore('embeddings').index('chatId').getAll(chatId)),
+    ]);
+    return mergeEmbeddings(deltas, collectEmbeddings(deltas, rows));
+  }
+  async getEmbeddingsForChat(chatId: string): Promise<Map<string, StoredEmbedding>> {
+    const tx = (await this.open()).transaction(['deltas', 'embeddings'], 'readonly');
+    const [deltas, rows] = await Promise.all([
+      requestResult<FloorDelta[]>(tx.objectStore('deltas').index('chatId').getAll(chatId)),
+      requestResult<EmbeddingRecord[]>(tx.objectStore('embeddings').index('chatId').getAll(chatId)),
+    ]);
+    return collectEmbeddings(deltas, rows);
+  }
+  async updateDeltaStatuses(updates: DeltaStatusUpdate[]): Promise<string[]> {
+    if (!updates.length) return [];
+    const tx = (await this.open()).transaction('deltas', 'readwrite');
+    const done = transactionDone(tx), store = tx.objectStore('deltas'), updated: string[] = [];
+    for (const update of updates) {
+      const request = store.get(update.key);
+      request.onsuccess = () => {
+        const existing = request.result as FloorDelta | undefined;
+        if (!existing || (update.expectedExtractedAt !== undefined && update.expectedExtractedAt !== existing.extractedAt)) return;
+        existing.status = update.status;
+        if (update.invalidateProseHash) existing.proseHash = '';
+        if (update.errorMessage !== undefined) existing.errorMessage = update.errorMessage;
+        store.put(existing); updated.push(update.key);
+      };
+    }
+    await done;
+    return updated;
+  }
+  async saveDeltaIfAbsent(delta: FloorDelta): Promise<boolean> {
+    const tx = (await this.open()).transaction('deltas', 'readwrite');
+    const done = transactionDone(tx), store = tx.objectStore('deltas');
+    let inserted = false;
+    const req = store.get(delta.key);
+    req.onsuccess = () => { if (!req.result) { store.put(splitEmbeddings(delta).delta); inserted = true; } };
+    await done;
+    return inserted;
+  }
+  async invalidateDeltasFromFloor(chatId: string, floorId: number): Promise<string[]> {
+    const tx = (await this.open()).transaction('deltas', 'readwrite');
+    const done = transactionDone(tx), store = tx.objectStore('deltas'), updated: string[] = [];
+    const req = store.index('chatId').openCursor(chatId);
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      const existing = cursor.value as FloorDelta;
+      if (existing.floorId >= floorId) {
+        existing.status = 'stale_edit';
+        existing.proseHash = '';
+        cursor.update(existing);
+        updated.push(existing.key);
+      }
+      cursor.continue();
+    };
+    await done;
+    return updated;
+  }
+  saveDelta(delta: FloorDelta): Promise<void> { return this.saveDeltas([delta]); }
   async saveDeltas(deltas: FloorDelta[]): Promise<void> {
     if (!deltas.length) return;
-    const tx = (await this.open()).transaction('deltas', 'readwrite');
+    const tx = (await this.open()).transaction(['deltas', 'embeddings'], 'readwrite');
     const done = transactionDone(tx);
-    for (const delta of deltas) tx.objectStore('deltas').put(delta);
+    const vectors = tx.objectStore('embeddings');
+    for (const delta of new Map(deltas.map(delta => [delta.key, delta])).values()) {
+      const split = splitEmbeddings(delta);
+      const write = () => { for (const row of split.embeddings) vectors.put(row); };
+      tx.objectStore('deltas').put(split.delta);
+      const keys = vectors.index('floorKey').getAllKeys(embeddingFloorKey(delta));
+      keys.onsuccess = () => { for (const key of keys.result) vectors.delete(key); write(); };
+    }
     await done;
   }
   async getOverrides(chatId: string): Promise<ManualGraphOverrides> {
@@ -185,7 +318,7 @@ export class GraphStorage {
     return (await this.readAll<RecallSnapshot>('recalls', chatId)).sort((a, b) => b.timestamp - a.timestamp)[0] ?? null;
   }
   async exportJson(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<string> {
-    const [deltas, manualOverrides] = await Promise.all([this.getDeltas(chatId), this.getOverrides(chatId)]);
+    const [deltas, manualOverrides] = await Promise.all([this.getDeltas(chatId, { includeEmbeddings: options?.includeEmbeddings === true }), this.getOverrides(chatId)]);
     const exportNode = <T extends { embedding?: number[] }>(node: T) => {
       if (options?.includeEmbeddings) return node;
       const { embedding: _embedding, ...value } = node;
@@ -218,19 +351,22 @@ export class GraphStorage {
     const bundle = parseExportBundle(json);
     const chatId = targetChatId ?? bundle.chatId;
     const db = await this.open();
-    const tx = db.transaction(['deltas', 'overrides', 'recalls'], 'readwrite');
+    const tx = db.transaction(['deltas', 'embeddings', 'overrides', 'recalls'], 'readwrite');
     const done = transactionDone(tx);
-    for (const storeName of ['recalls']) {
+    let cleared = 0;
+    for (const storeName of ['deltas', 'embeddings', 'recalls']) {
       const store = tx.objectStore(storeName);
       const cursor = store.index('chatId').openKeyCursor(chatId);
-      cursor.onsuccess = () => { if (cursor.result) { store.delete(cursor.result.primaryKey); cursor.result.continue(); } };
+      cursor.onsuccess = () => {
+        if (cursor.result) { store.delete(cursor.result.primaryKey); cursor.result.continue(); return; }
+        if (++cleared !== 3) return;
+        for (const imported of bundle.deltas) {
+          const split = splitEmbeddings({ ...imported, chatId, key: `${chatId}::${imported.floorId}::${imported.swipeId}` });
+          tx.objectStore('deltas').put(split.delta);
+          for (const row of split.embeddings) tx.objectStore('embeddings').put(row);
+        }
+      };
     }
-    const store = tx.objectStore('deltas');
-    const replacementCursor = store.index('chatId').openCursor(chatId);
-    replacementCursor.onsuccess = () => {
-      if (replacementCursor.result) { replacementCursor.result.delete(); replacementCursor.result.continue(); return; }
-      for (const delta of bundle.deltas) store.put({ ...delta, chatId, key: `${chatId}::${delta.floorId}::${delta.swipeId}` });
-    };
     tx.objectStore('overrides').put({ chatId, value: bundle.manualOverrides });
     await done;
   }

@@ -153,6 +153,9 @@ export interface ProjectedGraph {
   spans: Map<string, EvidenceSpan>;
   floorDeltaStatus: Map<number, FloorDeltaStatus>;
   manualOverrides: ManualGraphOverrides;
+  embeddingKeys?: Map<string, string>;
+  embeddingVersions?: Map<string, number>;
+  invalidatedEmbeddingIds?: Set<string>;
 }
 
 export interface GraphExportBundle {

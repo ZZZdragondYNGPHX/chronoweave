@@ -36,7 +36,8 @@ export function captureLockedSnapshot<T extends LockNode>(kind: LockKind, node: 
 export interface ProjectionOptions { currentProseHashes?: ReadonlyMap<number, string>; currentPairedUserProseHashes?: ReadonlyMap<number, string>; entityOnlyFloors?: ReadonlySet<number> }
 
 export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['activeFloorSwipes'], deltas: FloorDelta[], manualOverrides: ManualGraphOverrides = createEmptyManualOverrides(), options: ProjectionOptions = {}): ProjectedGraph {
-  const graph: ProjectedGraph = { chatId, activeFloorSwipes: [...activeFloorSwipes].sort((a, b) => a.floorId - b.floorId), entities: new Map(), events: new Map(), edges: new Map(), spans: new Map(), floorDeltaStatus: new Map(), manualOverrides: structuredClone(manualOverrides) };
+  const embeddingKeys = new Map<string, string>(), embeddingVersions = new Map<string, number>(), invalidatedEmbeddingIds = new Set<string>();
+  const graph: ProjectedGraph = { chatId, activeFloorSwipes: [...activeFloorSwipes].sort((a, b) => a.floorId - b.floorId), entities: new Map(), events: new Map(), edges: new Map(), spans: new Map(), floorDeltaStatus: new Map(), manualOverrides: structuredClone(manualOverrides), embeddingKeys, embeddingVersions, invalidatedEmbeddingIds };
   const newest = new Map<string, FloorDelta>();
   for (const delta of deltas.filter(d => d.chatId === chatId)) {
     const key = `${delta.floorId}:${delta.swipeId}`;
@@ -47,9 +48,17 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
       const existing = map.get(value.id);
       if (existing && 'aliases' in existing && 'aliases' in value) {
         const mergedAliases = [...new Set([...existing.aliases, ...value.aliases])];
-        map.set(value.id, structuredClone({ ...value, aliases: mergedAliases, firstFloor: Math.min(existing.firstFloor, value.firstFloor), locked: value.locked ?? false }));
+        map.set(value.id, { ...value, ...(value.embedding !== undefined ? { embedding: [...value.embedding] } : {}), aliases: mergedAliases, firstFloor: Math.min(existing.firstFloor, value.firstFloor), locked: value.locked ?? false });
       } else {
-        map.set(value.id, structuredClone({ ...value, locked: value.locked ?? false }));
+        const node = { ...value, locked: value.locked ?? false };
+        if ('embedding' in node && node.embedding !== undefined) node.embedding = [...node.embedding];
+        if ('aliases' in node) node.aliases = [...node.aliases];
+        if ('actorIds' in node) {
+          node.actorIds = [...node.actorIds]; node.targetIds = [...node.targetIds]; node.verbatimQuotes = [...node.verbatimQuotes];
+          if (node.openLoop) node.openLoop = { ...node.openLoop };
+          if (node.mvuDiffNotes) node.mvuDiffNotes = [...node.mvuDiffNotes];
+        }
+        map.set(value.id, node);
       }
     }
   }
@@ -58,13 +67,20 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     const delta = newest.get(`${path.floorId}:${path.swipeId}`);
     graph.floorDeltaStatus.set(path.floorId, delta?.status ?? 'unextracted');
     if (!delta) continue;
+    if (delta.proseHash === '') { graph.floorDeltaStatus.set(path.floorId, 'stale_edit'); blockedFloors.add(path.floorId); continue; }
     if (options.currentProseHashes?.has(path.floorId) && delta.proseHash !== options.currentProseHashes.get(path.floorId)) { graph.floorDeltaStatus.set(path.floorId, 'stale_edit'); blockedFloors.add(path.floorId); continue; }
     if (delta.pairedUserProseHash !== undefined && options.currentPairedUserProseHashes?.has(path.floorId) && delta.pairedUserProseHash !== options.currentPairedUserProseHashes.get(path.floorId)) { graph.floorDeltaStatus.set(path.floorId, 'stale_edit'); blockedFloors.add(path.floorId); continue; }
     upsert(graph.entities, delta.upsertEntities);
+    for (const entity of delta.upsertEntities) { embeddingKeys.set(entity.id, `${path.floorId}::${path.swipeId}::entity::${entity.id}`); embeddingVersions.set(entity.id, delta.extractedAt); }
     if (options.entityOnlyFloors?.has(path.floorId)) continue;
     upsert(graph.events, delta.upsertEvents);
+    for (const event of delta.upsertEvents) { embeddingKeys.set(event.id, `${path.floorId}::${path.swipeId}::event::${event.id}`); embeddingVersions.set(event.id, delta.extractedAt); }
     upsert(graph.edges, delta.upsertEdges);
-    for (const span of delta.evidenceSpans) graph.spans.set(span.id, structuredClone(span));
+    for (const span of delta.evidenceSpans) {
+      graph.spans.set(span.id, { ...span, ...(span.embedding !== undefined ? { embedding: [...span.embedding] } : {}), entityIds: [...span.entityIds], eventIds: [...span.eventIds] });
+      embeddingKeys.set(span.id, `${path.floorId}::${path.swipeId}::span::${span.id}`);
+      embeddingVersions.set(span.id, delta.extractedAt);
+    }
     for (const patch of delta.invalidateEdgeIds) {
       const edge = graph.edges.get(patch.edgeId);
       if (edge) edge.invalidAtFloor = patch.invalidAtFloor;
@@ -118,7 +134,8 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
         const embeddingTextChanged = previous.atom !== event.atom
           || (previous.causalNotes ?? '') !== (event.causalNotes ?? '')
           || (previous.storyTime?.trim() ?? '') !== (event.storyTime?.trim() ?? '');
-        if (embeddingTextChanged && !Object.prototype.hasOwnProperty.call(patch, 'embedding')) delete event.embedding;
+        if (embeddingTextChanged && !Object.prototype.hasOwnProperty.call(patch, 'embedding')) { delete event.embedding; invalidatedEmbeddingIds.add(id); }
+        if (Object.prototype.hasOwnProperty.call(patch, 'embedding') && !(patch as Partial<EventNode>).embedding) invalidatedEmbeddingIds.add(id);
       }
       map.set(id, merged);
     }
@@ -127,7 +144,11 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   patches(graph.events, manualOverrides.eventPatches, 'events');
   patches(graph.edges, manualOverrides.edgePatches, 'edges');
   const restore = <T extends LockNode>(map: Map<string, T>, snapshot: T) => {
-    const { lockPath: _path, ...node } = snapshot as PathLocked<T>;
+    const { lockPath: _path, ...value } = snapshot as PathLocked<T>;
+    const node = value as T;
+    const previous = map.get(snapshot.id);
+    if (previous && 'atom' in previous && 'atom' in node && !node.embedding && (previous.atom !== node.atom || (previous.causalNotes ?? '') !== (node.causalNotes ?? '') || (previous.storyTime?.trim() ?? '') !== (node.storyTime?.trim() ?? ''))) invalidatedEmbeddingIds.add(snapshot.id);
+    if (previous && 'summary' in previous && 'summary' in node && !node.embedding && (previous.name !== node.name || previous.summary !== node.summary)) invalidatedEmbeddingIds.add(snapshot.id);
     map.set(snapshot.id, structuredClone({ ...node, locked: true }) as T);
   };
   for (const snapshot of Object.values(manualOverrides.lockedSnapshots?.entities ?? {})) {

@@ -2,18 +2,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { selectEntitiesForContext, selectEntityContext, selectExtractionContext } from '../src/core/contextSelector';
 import { buildExtractionPrompt, createFloorDelta, type ExtractionInput } from '../src/core/extractor';
-import { projectGraph } from '../src/core/ledger';
+import { captureLockedSnapshot, projectGraph } from '../src/core/ledger';
 import { planRecallQueries } from '../src/core/queryPlanner';
-import { recall } from '../src/core/recall';
+import { prepareRecallCandidates, recall, selectRerankCandidates } from '../src/core/recall';
+import { BM25Index, cosineSimilarity } from '../src/core/bm25';
+import * as ppr from '../src/core/ppr';
+import { MvuObserver } from '../src/st/mvuObserver';
 import { GraphStorage, parseExportBundle } from '../src/core/storage';
 import { estimateTokens } from '../src/core/wireEncoder';
-import { LlmClient } from '../src/core/llmClient';
+import { EmbeddingClient, LlmClient, RerankClient } from '../src/core/llmClient';
 import { DevLogger } from '../src/core/devLogger';
 import { hashText } from '../src/core/hash';
 import { MemoGraphRuntimeController } from '../src/runtime/controller';
 import { HostBridge, type StContext } from '../src/st/hostBridge';
 import { createEmptyManualOverrides, type EntityNode, type EventNode, type FloorDelta } from '../src/types/graph';
-import { createDefaultLlmPreset, createDefaultSettings } from '../src/types/settings';
+import { createDefaultEmbeddingPreset, createDefaultLlmPreset, createDefaultRerankPreset, createDefaultSettings } from '../src/types/settings';
 import type { RecallSnapshot } from '../src/types/recall';
 
 const chatId = 'alice::chat::scale';
@@ -49,17 +52,20 @@ function deltaAt(floorId: number, swipeId = 0): FloorDelta {
 function openLoop(id: string, floorId: number, actorIds: string[], atom = '等待兑现承诺'): EventNode {
   return { id, floorId, swipeId: 0, modality: 'FACT', actorIds, targetIds: [], atom, verbatimQuotes: [], salience: 1, openLoop: { id: `loop-${id}`, description: '等待兑现', triggerCondition: '重逢', status: 'open' } };
 }
-async function runtimeFixture(deltas: FloorDelta[]) {
+async function runtimeFixture(deltas: FloorDelta[], count = 60) {
   const settings = createDefaultSettings(); settings.developer.mirrorToConsole = false;
-  const context: StContext = { currentUser: { handle: 'alice' }, chatId: 'scale', chat: Array.from({ length: 60 }, () => ({ mes: '正文' })), extensionSettings: { memograph: settings }, chatMetadata: {} };
+  const events = new Map<string, (...args: unknown[]) => void>();
+  const context: StContext = { eventSource: { on: (name, callback) => { events.set(name, callback); }, off: name => { events.delete(name); } }, currentUser: { handle: 'alice' }, chatId: 'scale', chat: Array.from({ length: count }, () => ({ mes: '正文' })), extensionSettings: { memograph: settings }, chatMetadata: {} };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
   const storage = new GraphStorage('scale-regressions', new IDBFactory());
-  const controller = new MemoGraphRuntimeController(new HostBridge(), storage);
+  const host = new HostBridge();
+  const controller = new MemoGraphRuntimeController(host, storage);
   await controller.ready;
+  await storage.saveDeltas(deltas);
   controller['deltas'] = deltas;
-  return { context, storage, controller };
+  return { context, storage, controller, host, events };
 }
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('M1 thousand-floor benchmark', () => {
   it('selects literal aliases, recent mentions, BM25 matches and frequent residents in that order', () => {
@@ -133,6 +139,7 @@ describe('M1 thousand-floor benchmark', () => {
       await controller.ready;
       const deltas = dataset();
       deltas[10].upsertEntities = [{ ...entity(0), lastFloor: 10 }];
+      await storage.saveDeltas(deltas);
       controller['deltas'] = deltas;
       expect([...controller['affectedFloors'](10)]).toEqual([10, 11, 12, 500]);
       const previous = structuredClone(deltas[10]);
@@ -153,7 +160,7 @@ describe('M1 thousand-floor benchmark', () => {
       deltas[18].upsertEntities = [{ ...entity(0), summary: '更晚定义', lastFloor: 18 }];
       const bounded = controller['affectedFloors'](10, [previous, deltas[10]]);
       expect(bounded.has(18)).toBe(true); expect(bounded.has(19)).toBe(false); expect(bounded.has(500)).toBe(true);
-      const single = vi.spyOn(storage, 'saveDelta'), batch = vi.spyOn(storage, 'saveDeltas');
+      const single = vi.spyOn(storage, 'saveDelta'), batch = vi.spyOn(storage, 'updateDeltaStatuses');
       const started = performance.now();
       await controller['markDownstreamStale'](10, [previous, deltas[10]]);
       expect(batch).toHaveBeenCalledTimes(1); expect(single).not.toHaveBeenCalled();
@@ -175,7 +182,7 @@ describe('M1 thousand-floor benchmark', () => {
       const staleKeys = deltas.filter(delta => delta.status === 'stale_edit').map(delta => delta.key);
       expect(staleKeys).toEqual([[11, 0], [11, 1], [12, 0], [40, 1], [50, 0]].map(([floor, swipe]) => `${chatId}::${floor}::${swipe}`));
       expect(deltas.find(delta => delta.floorId === 50 && delta.swipeId === 1)!.status).toBe('ok');
-      expect((await storage.getDeltas(chatId)).map(delta => delta.key).sort()).toEqual([...staleKeys].sort());
+      expect((await storage.getDeltas(chatId)).filter(delta => delta.status === 'stale_edit').map(delta => delta.key).sort()).toEqual([...staleKeys].sort());
     } finally { controller.dispose(); await storage.close(); }
   });
 
@@ -196,6 +203,7 @@ describe('M1 thousand-floor benchmark', () => {
         const next = deltaAt(16); next.upsertEvents = [openLoop('next', 16, ['p0'])];
         const outside = deltaAt(31); outside.upsertEvents = [openLoop('outside', 31, ['p0'])];
         controller['deltas'] = [earlier, source, override, sameFloor, next, outside];
+        await storage.saveDeltas(controller['deltas']);
         const affected = controller['affectedDownstreamDeltas'](10, [previous, source]).map(delta => delta.key);
         expect(affected, scenario).toContain(sameFloor.key);
         expect(affected.includes(next.key), scenario).toBe(scenario !== 'valid' && scenario !== 'stale_mvu');
@@ -218,16 +226,16 @@ describe('M1 thousand-floor benchmark', () => {
     const deltas = [source, deltaAt(11), deltaAt(12), distant, deltaAt(50)];
     const { controller, storage } = await runtimeFixture(deltas);
     try {
-      const save = vi.spyOn(storage, 'saveDeltas').mockRejectedValueOnce(new Error('batch write failed'));
+      const save = vi.spyOn(storage, 'updateDeltaStatuses').mockRejectedValueOnce(new Error('batch write failed'));
       await expect(controller['markDownstreamStale'](10)).rejects.toThrow('batch write failed');
       expect(deltas.every(delta => delta.status === 'ok')).toBe(true);
-      expect(await storage.getDeltas(chatId)).toEqual([]);
+      expect((await storage.getDeltas(chatId)).every(delta => delta.status === 'ok')).toBe(true);
       expect(save.mock.calls[0][0]).toHaveLength(3);
       expect(save.mock.calls[0][0][0]).not.toBe(deltas[1]);
       await controller['markDownstreamStale'](10);
       expect(save).toHaveBeenCalledTimes(2);
       expect(save.mock.calls[1][0]).toEqual(save.mock.calls[0][0]);
-      expect((await storage.getDeltas(chatId)).map(delta => delta.key).sort()).toEqual([deltas[1].key, deltas[2].key, distant.key].sort());
+      expect((await storage.getDeltas(chatId)).filter(delta => delta.status === 'stale_edit').map(delta => delta.key).sort()).toEqual([deltas[1].key, deltas[2].key, distant.key].sort());
       expect(deltas.map(delta => delta.status)).toEqual(['ok', 'stale_edit', 'stale_edit', 'stale_edit', 'ok']);
     } finally { controller.dispose(); await storage.close(); }
   });
@@ -282,7 +290,7 @@ describe('M1 thousand-floor benchmark', () => {
       await storage.saveRecall({ ...saved, id: 'other', chatId: 'other' });
       // Out-of-order timestamps exercise retention by time rather than insertion.
       for (let i = 9; i >= 0; i--) await storage.saveRecall({ ...saved, id: `r${i}`, timestamp: i, seedScores: scores });
-      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = factory.open('scale-recalls', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = factory.open('scale-recalls', 2); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
       try {
         const rows = await new Promise<RecallSnapshot[]>((resolve, reject) => { const request = db.transaction('recalls').objectStore('recalls').getAll(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
         expect(rows.filter(row => row.chatId === chatId).map(row => row.id).sort()).toEqual(['r7', 'r8', 'r9']);
@@ -298,7 +306,7 @@ describe('M1 thousand-floor benchmark', () => {
   it('exports compact lightweight/full backups without mutating stored embeddings and round-trips both', async () => {
     const storage = new GraphStorage('scale-export', new IDBFactory());
     try {
-      const deltas = dataset(), embedding = Array.from({ length: 128 }, (_, i) => (i + 1) / 129);
+      const deltas = dataset(), embedding = Array.from({ length: 128 }, (_, i) => Math.fround((i + 1) / 129));
       for (const delta of deltas) for (const node of [...delta.upsertEntities, ...delta.upsertEvents, ...delta.evidenceSpans]) node.embedding = embedding;
       const overrides = createEmptyManualOverrides();
       overrides.entityPatches.p0 = { summary: '人工摘要', embedding };
@@ -384,5 +392,462 @@ describe('M1 thousand-floor benchmark', () => {
       expect(rows.map(row => row.id).sort()).toEqual(['new-5', 'old-3', 'old-4']);
       expect(rows.every(row => row.seedScores.length === 60)).toBe(true);
     } finally { await legacyStorage.close(); }
+  });
+});
+
+const idbResult = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
+  request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+});
+const idbDone = (tx: IDBTransaction) => new Promise<void>((resolve, reject) => {
+  tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error);
+});
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(success => { resolve = success; });
+  return { promise, resolve };
+}
+
+describe('M2 storage and thousand-floor benchmarks', () => {
+  it('upgrades v1 atomically, separates Float32 buffers, and never opens embeddings for lightweight reads or export', async () => {
+    const factory = new IDBFactory(), name = 'm2-v1-upgrade';
+    const legacy = factory.open(name, 1);
+    legacy.onupgradeneeded = () => {
+      legacy.result.createObjectStore('deltas', { keyPath: 'key' }).createIndex('chatId', 'chatId');
+      legacy.result.createObjectStore('overrides', { keyPath: 'chatId' });
+      legacy.result.createObjectStore('recalls', { keyPath: 'id' }).createIndex('chatId', 'chatId');
+    };
+    const oldDb = await idbResult(legacy), delta = dataset()[0];
+    for (const node of [...delta.upsertEntities, ...delta.upsertEvents, ...delta.evidenceSpans]) node.embedding = [1 / 129, 1, 0];
+    const tx = oldDb.transaction(['deltas', 'overrides'], 'readwrite'), written = idbDone(tx);
+    tx.objectStore('deltas').put(delta);
+    tx.objectStore('overrides').put({ chatId, value: createEmptyManualOverrides() });
+    await written; oldDb.close();
+    const storage = new GraphStorage(name, factory);
+    try {
+      const restored = await storage.getDeltas(chatId), db = await storage['open']();
+      expect(db.version).toBe(2);
+      expect(restored[0].upsertEntities[0].embedding).toEqual([Math.fround(1 / 129), 1, 0]);
+      expect(await idbResult(db.transaction('chapters').objectStore('chapters').getAll())).toEqual([]);
+      const stored = await idbResult<FloorDelta[]>(db.transaction('deltas').objectStore('deltas').getAll());
+      expect(JSON.stringify(stored)).not.toContain('"embedding"');
+      const rows = await idbResult<Array<{ key: string; floorKey: string; dim: number; buffer: ArrayBuffer }>>(db.transaction('embeddings').objectStore('embeddings').getAll());
+      expect(rows).toHaveLength(8);
+      expect(rows[0]).toMatchObject({ floorKey: JSON.stringify([chatId, delta.floorId, delta.swipeId]), extractedAt: delta.extractedAt, dim: 3 });
+      expect(rows.every(row => row.buffer instanceof ArrayBuffer && row.buffer.byteLength === 12)).toBe(true);
+      expect(JSON.parse(rows[0].key).slice(0, 3)).toEqual([chatId, 0, 0]);
+      const accesses = vi.spyOn(db, 'transaction');
+      expect((await storage.getDeltas(chatId, { includeEmbeddings: false }))[0].upsertEntities[0]).not.toHaveProperty('embedding');
+      expect(await storage.exportJson(chatId)).not.toContain('"embedding"');
+      expect(accesses.mock.calls.every(([stores]) => ![stores].flat().includes('embeddings'))).toBe(true);
+      // The fallback also handles an inline record written by an old client after upgrade.
+      const inlineTx = db.transaction('deltas', 'readwrite'), inlineDone = idbDone(inlineTx);
+      const inline = { ...deltaAt(9), upsertEvents: [{ ...openLoop('legacy-inline', 9, []), embedding: [0, 1] }] };
+      inlineTx.objectStore('deltas').put(inline); await inlineDone;
+      accesses.mockClear();
+      expect((await storage.getDeltas(chatId, { includeEmbeddings: false })).find(d => d.floorId === 9)!.upsertEvents[0]).not.toHaveProperty('embedding');
+      expect(accesses.mock.calls.every(([stores]) => ![stores].flat().includes('embeddings'))).toBe(true);
+      expect((await storage.getEmbeddingsForChat(chatId)).get('9::0::event::legacy-inline')).toEqual({ vector: new Float32Array([0, 1]), extractedAt: inline.extractedAt });
+      expect((await storage.getDeltas(chatId)).find(d => d.floorId === 9)!.upsertEvents[0].embedding).toEqual([0, 1]);
+      const inlineLight = (await storage.getDeltas(chatId, { includeEmbeddings: false })).find(d => d.floorId === 9)!;
+      await storage.updateDeltaStatuses([{ key: inlineLight.key, expectedExtractedAt: inlineLight.extractedAt, status: 'stale_edit' }]);
+      expect((await storage.getEmbeddingsForChat(chatId)).get('9::0::event::legacy-inline')).toEqual({ vector: new Float32Array([0, 1]), extractedAt: inline.extractedAt });
+      expect(delta.upsertEntities[0].embedding).toEqual([1 / 129, 1, 0]);
+    } finally { await storage.close(); }
+  });
+
+  it('replaces floor vectors without orphans, preserves them on status writes, and clears all target-chat data on import', async () => {
+    const storage = new GraphStorage('m2-replacement', new IDBFactory());
+    try {
+      const original = dataset()[0], otherSwipe = deltaAt(0, 1);
+      original.upsertEvents[0].embedding = [1, 0]; original.evidenceSpans[0].embedding = [0, 1];
+      otherSwipe.upsertEntities = [{ ...entity(0), embedding: [1, 1] }];
+      await storage.saveDeltas([original, otherSwipe]);
+      const light = (await storage.getDeltas(chatId, { includeEmbeddings: false })).find(d => d.swipeId === 0)!;
+      await storage.updateDeltaStatuses([{ key: light.key, expectedExtractedAt: light.extractedAt, status: 'stale_edit' }]);
+      expect((await storage.getEmbeddingsForChat(chatId)).size).toBe(3);
+      const replaced = { ...original, evidenceSpans: [], upsertEvents: [{ ...original.upsertEvents[0], embedding: [0, 1] }] };
+      await storage.saveDelta(replaced);
+      expect([...(await storage.getEmbeddingsForChat(chatId)).keys()].sort()).toEqual(['0::0::event::v0_0', '0::1::entity::p0']);
+      await storage.saveRecall(snapshot(projectGraph(chatId, [], [])));
+      const bundle = { version: 1, exportedAt: 0, chatId, deltas: [otherSwipe], manualOverrides: createEmptyManualOverrides() };
+      await storage.importJson(JSON.stringify(bundle));
+      expect(await storage.getDeltas(chatId)).toEqual([otherSwipe]);
+      expect([...(await storage.getEmbeddingsForChat(chatId)).keys()]).toEqual(['0::1::entity::p0']);
+      expect(await storage.getLatestRecall(chatId)).toBeNull();
+      await storage.importJson(JSON.stringify({ ...bundle, deltas: [] }));
+      expect((await storage.getEmbeddingsForChat(chatId)).size).toBe(0);
+    } finally { await storage.close(); }
+  });
+
+  it('reuses message cleaning and hashes across a 1000-floor refresh while keeping vectors out of runtime state', async () => {
+    const f = await runtimeFixture([], 1000);
+    try {
+      const body = '人物0继续旅程，寻找归还的钥匙。'.repeat(500);
+      for (const [id, message] of f.context.chat!.entries()) message.mes = `<think>推理${id}</think>${body}<UpdateVariable>隐藏状态</UpdateVariable>`;
+      const deltas = dataset(), embedding = Array.from({ length: 128 }, (_, i) => Math.fround((i + 1) / 129));
+      for (const delta of deltas) {
+        delta.proseHash = hashText(body);
+        for (const node of [...delta.upsertEntities, ...delta.upsertEvents, ...delta.evidenceSpans]) node.embedding = embedding;
+      }
+      await f.storage.saveDeltas(deltas);
+      const cleaning = vi.spyOn(f.controller, 'previewTagCleaning'), vectors = vi.spyOn(f.storage, 'getEmbeddingsForChat');
+      const start = performance.now(); await f.controller['refresh'](); const coldMs = performance.now() - start;
+      expect(cleaning).toHaveBeenCalledTimes(1000); cleaning.mockClear();
+      const warmStart = performance.now(); await f.controller['refresh'](); const warmMs = performance.now() - warmStart;
+      expect(cleaning).not.toHaveBeenCalled(); expect(vectors).not.toHaveBeenCalled();
+      expect(warmMs).toBeLessThan(coldMs * 0.8);
+      expect(f.controller.getState().chronicle).toHaveLength(1000);
+      expect([...f.controller.getState().projectedGraph!.events.values()].every(node => !Object.hasOwn(node, 'embedding'))).toBe(true);
+      expect(f.controller['observer']['tracked'].size).toBe(12);
+      f.context.chat![999].mes += '\u200B';
+      await f.controller['refresh'](); expect(cleaning).toHaveBeenCalledTimes(1);
+      cleaning.mockClear();
+      await f.controller.updateSettings(settings => ({ ...settings, compatibility: { ...settings.compatibility, stripInvisibleChars: false } }));
+      expect(cleaning).toHaveBeenCalledTimes(1000);
+      const stored = await f.storage.getEmbeddingsForChat(chatId);
+      const vectorBytes = [...stored.values()].reduce((sum, record) => sum + record.vector.byteLength, 0);
+      expect(vectorBytes).toBe(7250 * 128 * 4);
+      console.info(`M2 1000-floor refresh: cold=${coldMs.toFixed(1)}ms, cached=${warmMs.toFixed(1)}ms; cleaning=1000->0; Float32 payload=${vectorBytes} bytes vs Float64=${vectorBytes * 2} bytes (50% reduction); runtime vectors=0`);
+    } finally { f.controller.dispose(); await f.storage.close(); }
+  }, 15000);
+
+  it('limits MVU event scans to twelve recent floors plus explicit tracking and waiters', async () => {
+    vi.useFakeTimers();
+    const events = new Map<string, (...args: unknown[]) => void>();
+    const context: StContext = { chatId: 'm2-mvu', chat: paths.map(() => ({ mes: '正文' })), eventSource: { on: (name, callback) => { events.set(name, callback); }, off: name => { events.delete(name); } } };
+    vi.stubGlobal('SillyTavern', { getContext: () => context });
+    const read = vi.fn((_options: { type: 'message'; message_id: number }) => ({ stat_data: { x: 1 } })); vi.stubGlobal('Mvu', { getMvuData: read });
+    const host = new HostBridge(), observer = new MvuObserver(host, () => 0, vi.fn(), error => { throw error; }, logger);
+    try {
+      observer.start();
+      for (let id = 0; id < 1000; id++) await observer.track(host.chatId!, id, 0);
+      expect(observer['tracked'].size).toBe(12); read.mockClear();
+      events.get('VARIABLE_UPDATE_ENDED')!(); await vi.advanceTimersByTimeAsync(300);
+      expect(read).toHaveBeenCalledTimes(49);
+      expect(read.mock.calls.filter(([options]) => options.message_id < 988).map(([options]) => options.message_id)).toEqual([0]);
+      await observer.track(host.chatId!, 0, 0);
+      const waiting = observer.waitForUpdate(host.chatId!, 1, 0, 1000);
+      for (let id = 2; id < 20; id++) await observer.track(host.chatId!, id, 0);
+      read.mockClear(); events.get('VARIABLE_UPDATE_ENDED')!(); await vi.advanceTimersByTimeAsync(300); await waiting;
+      expect(observer.hasCompletedUpdate(host.chatId!, 1, 0)).toBe(true);
+      expect(observer['tracked'].size).toBeLessThanOrEqual(25);
+      expect(read.mock.calls.some(([options]) => options.message_id === 1)).toBe(true);
+      console.info('M2 MVU: 1000 floors, 49 reads/event (12 floors × 4 confirmation passes + 1 historical baseline)');
+    } finally { observer.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('scores BM25 and PPR once through Rerank and repeated controller budget contraction', async () => {
+    const f = await runtimeFixture([], 1000);
+    try {
+      const deltas = dataset(); f.context.chat![999].mes = '旅程'; deltas[999].proseHash = hashText('旅程');
+      await f.storage.saveDeltas(deltas);
+      const preset = createDefaultRerankPreset();
+      await f.controller.updateSettings(settings => ({ ...settings, retrieval: { ...settings.retrieval, queryRewriteEnabled: false }, activeRerankPresetId: preset.id, rerankPresets: [preset], truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, totalTokens: 8000, bridgeMaxFloors: 1 } }));
+      const rerank = vi.spyOn(RerankClient.prototype, 'rerank').mockImplementation(async (_preset, _query, documents) => documents.map((_, index) => ({ index, relevanceScore: 0.9 })));
+      const count = vi.spyOn(f.host, 'countTokens').mockImplementation(async text => estimateTokens(text)).mockResolvedValueOnce(16000).mockResolvedValueOnce(16000);
+      const lexical = vi.spyOn(BM25Index.prototype, 'search'), rank = vi.spyOn(ppr, 'personalizedPageRank');
+      const start = performance.now(), result = await f.controller.runRecallPreview('旅程');
+      expect(result?.usedRerank).toBe(true); expect(rerank).toHaveBeenCalledOnce(); expect(rank).toHaveBeenCalledOnce();
+      expect(lexical).toHaveBeenCalledOnce();
+      expect(count.mock.calls.length).toBeGreaterThan(1);
+      expect(result!.seedScores.some(score => score.rerankScore === 0.9)).toBe(true);
+      expect(result!.tokenUsage.totalUsed).toBeLessThanOrEqual(8000);
+      console.info(`M2 1000-floor recall with rerank + ${count.mock.calls.length - 1} budget contractions: ${(performance.now() - start).toFixed(1)}ms; BM25=1, PPR=1`);
+    } finally { f.controller.dispose(); await f.storage.close(); }
+  });
+
+  it('reuses the BM25 index for the same graph and floor set and preserves prepared scores across encodings', () => {
+    const graph = extractionInput().graph, plan = snapshot(graph).truncationPlan;
+    const request = { queryText: '旅程', recentTexts: [], truncationPlan: plan, budget };
+    const lexical = vi.spyOn(BM25Index.prototype, 'search');
+    const prepared = prepareRecallCandidates(graph, request), before = structuredClone(prepared.seedScores);
+    selectRerankCandidates(graph, request, prepared);
+    recall(graph, { ...request, rerankScores: new Map([['v1_0', 0.9]]) }, logger, prepared);
+    recall(graph, { ...request, budget: { ...budget, totalTokens: 500 } }, logger, prepared);
+    expect(lexical).toHaveBeenCalledOnce(); expect(prepared.seedScores).toEqual(before);
+    prepareRecallCandidates(graph, { ...request, queryText: '其他查询' });
+    expect(lexical.mock.contexts[0]).toBe(lexical.mock.contexts[1]);
+    prepareRecallCandidates(graph, { ...request, truncationPlan: { ...plan, truncatedFloorIds: [0, 1] } });
+    expect(lexical.mock.contexts[2]).not.toBe(lexical.mock.contexts[0]);
+  });
+
+  it('uses the latest active entity vector, isolates swipes, and blocks fallback after manual event text changes', async () => {
+    const f = await runtimeFixture([], 20);
+    try {
+      const early = deltaAt(0), latest = deltaAt(5), inactive = deltaAt(5, 1);
+      early.upsertEntities = [{ ...entity(0), embedding: [1, 0] }];
+      latest.upsertEntities = [{ ...entity(0), lastFloor: 5, embedding: [0, 1] }];
+      latest.upsertEvents = [{ ...openLoop('vector-event', 5, ['p0']), embedding: [0, 1] }];
+      inactive.upsertEntities = [{ ...entity(0), lastFloor: 5, embedding: [1, 0] }];
+      await f.storage.saveDeltas([early, latest, inactive]);
+      const preset = createDefaultEmbeddingPreset();
+      const embed = vi.spyOn(EmbeddingClient.prototype, 'embed').mockResolvedValue([[0, 1]]);
+      await f.controller.updateSettings(settings => ({ ...settings, activeEmbeddingPresetId: preset.id, embeddingPresets: [preset], retrieval: { ...settings.retrieval, queryRewriteEnabled: false }, truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 } }));
+      const result = await f.controller.runRecallPreview('陌生查询');
+      expect(result?.usedEmbedding).toBe(true); expect(embed).toHaveBeenCalledOnce();
+      expect(result!.seedScores.find(score => score.nodeId === 'p0')!.vectorScore).toBe(1);
+      expect(result!.seedScores.find(score => score.nodeId === 'vector-event')!.vectorScore).toBe(1);
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId: 'vector-event', patch: { atom: '人工修正后的不同事实' } });
+      const edited = await f.controller.runRecallPreview('陌生查询');
+      expect(edited!.seedScores.find(score => score.nodeId === 'vector-event')!.vectorScore).toBe(0);
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId: 'vector-event', patch: { embedding: [0, 1] } });
+      expect((await f.controller.runRecallPreview('陌生查询'))!.seedScores.find(score => score.nodeId === 'vector-event')!.vectorScore).toBe(1);
+      f.context.chat![5].swipe_id = 1;
+      const switched = await f.controller.runRecallPreview('陌生查询');
+      expect(switched!.seedScores.some(score => score.nodeId === 'vector-event')).toBe(false);
+      expect(f.controller.getState().projectedGraph!.embeddingKeys!.get('p0')).toBe('5::1::entity::p0');
+      const graph = projectGraph(chatId, [{ floorId: 5, swipeId: 1 }], [inactive]);
+      expect(graph.entities.get('p0')!.embedding).toEqual([1, 0]);
+      expect(cosineSimilarity(new Float32Array([0, 1]), [0, 1])).toBe(1);
+    } finally { f.controller.dispose(); await f.storage.close(); }
+  });
+
+  it('bounds invalidated STATE history to the latest three edges per entity while retaining active, causal and epistemic edges', () => {
+    const delta = deltaAt(0); delta.upsertEntities = [entity(0)];
+    delta.upsertEvents = [openLoop('history-event', 0, ['p0'], '旅程')];
+    delta.upsertEdges = Array.from({ length: 8 }, (_, i) => ({ id: `state-${i}`, kind: 'STATE', fromId: 'p0', toId: 'history-event', label: `状态${i}`, validFromFloor: 0, sourceFloor: i, sourceSwipeId: 0, invalidAtFloor: i + 1, weight: 1 }));
+    delta.upsertEdges.push(...(['STATE', 'CAUSES', 'CONCEALS'] as const).map(kind => ({ id: `active-${kind}`, kind, fromId: 'p0', toId: 'history-event', label: kind, validFromFloor: 0, sourceFloor: 0, sourceSwipeId: 0, weight: 1 })));
+    const graph = projectGraph(chatId, paths, [delta]);
+    const request = { queryText: '旅程', recentTexts: [], truncationPlan: { totalFloors: 1000, sentFloorIds: [999], truncatedFloorIds: paths.slice(0, -1).map(path => path.floorId), bridgeFloorIds: [], farTruncatedFloorIds: paths.slice(0, -1).map(path => path.floorId), hiddenFloorIds: [], alwaysKeptFloor0: false }, budget: { ...budget, totalTokens: 10000 } };
+    const result = recall(graph, request, logger);
+    expect(result.activatedEdgeIds.filter(id => id.startsWith('state-')).sort()).toEqual(['state-5', 'state-6', 'state-7']);
+    expect(result.activatedEdgeIds).toEqual(expect.arrayContaining(['active-STATE', 'active-CAUSES', 'active-CONCEALS']));
+    const locked = captureLockedSnapshot('events', graph.events.get('history-event')!, paths, [delta]);
+    const overrides = createEmptyManualOverrides(); overrides.lockedSnapshots!.events[locked.id] = { ...locked, atom: '锁定的新正文' };
+    const modified = projectGraph(chatId, paths, [delta], overrides);
+    const prepared = prepareRecallCandidates(modified, { ...request, queryEmbedding: [1, 0], nodeEmbeddings: new Map([['history-event', new Float32Array([1, 0])]]) });
+    expect(prepared.seedScores.find(score => score.nodeId === 'history-event')!.vectorScore).toBe(0);
+    graph.events.get('history-event')!.openLoop!.status = 'broken';
+    graph.events.get('history-event')!.actorIds.push('not-in-source');
+    expect(delta.upsertEvents[0].openLoop!.status).toBe('open'); expect(delta.upsertEvents[0].actorIds).toEqual(['p0']);
+  });
+
+  it('detects a middle deletion from message references when MESSAGE_DELETED reports the new length', async () => {
+    const f = await runtimeFixture([], 1000);
+    try {
+      const deltas = paths.map(({ floorId }) => deltaAt(floorId));
+      deltas[20].swipeId = 1; deltas[20].key = `${chatId}::20::1`; f.context.chat![20].swipe_id = 1;
+      await f.storage.saveDeltas(deltas); await f.controller['refresh']();
+      const marked = vi.spyOn(f.controller as unknown as { markDownstreamStale: (floorId: number) => Promise<void> }, 'markDownstreamStale');
+      f.context.chat!.splice(20, 1); f.events.get('MESSAGE_DELETED')!(f.context.chat!.length);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle).toHaveLength(999));
+      expect(marked.mock.calls[0][0]).toBe(20);
+      const rows = await f.storage.getDeltas(chatId, { includeEmbeddings: false });
+      expect(rows.filter(delta => delta.floorId >= 20).every(delta => delta.status === 'stale_edit')).toBe(true);
+      expect(rows.filter(delta => delta.floorId < 20).every(delta => delta.status === 'ok')).toBe(true);
+      expect(f.controller.getState().chronicle.filter(row => row.floorId > 20).every(row => row.status === 'stale_edit')).toBe(true);
+    } finally { f.controller.dispose(); await f.storage.close(); }
+  });
+
+  it('excludes deleted and shifted facts from projection and Wire when neighboring prose, swipes and paired hashes match', async () => {
+    const f = await runtimeFixture([], 6);
+    try {
+      const deltas = Array.from({ length: 6 }, (_, floorId) => ({ ...deltaAt(floorId), pairedUserProseHash: '' }));
+      deltas[1].upsertEvents = [openLoop('kept-key', 1, [], '保留的银钥匙')];
+      deltas[2].upsertEvents = [openLoop('deleted-key', 2, [], '被删除的银钥匙')];
+      deltas[2].status = 'stale_edit';
+      deltas[3].upsertEvents = [openLoop('shifted-key', 3, [], '错位的银钥匙')];
+      const inactive = deltaAt(3, 1);
+      await f.storage.saveDeltas([...deltas, inactive]);
+      await f.controller.updateSettings(settings => ({ ...settings, retrieval: { ...settings.retrieval, queryRewriteEnabled: false }, truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, bridgeMaxFloors: 1 } }));
+      expect((await f.controller.runRecallPreview('银钥匙'))!.wireText).toContain('被删除的银钥匙');
+      f.context.chat!.splice(2, 1); f.events.get('MESSAGE_DELETED')!(f.context.chat!.length);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle).toHaveLength(5));
+      const rows = await f.storage.getDeltas(chatId, { includeEmbeddings: false });
+      expect(rows.filter(delta => delta.floorId >= 2).every(delta => delta.status === 'stale_edit' && delta.proseHash === '')).toBe(true);
+      expect(rows.filter(delta => delta.floorId < 2).every(delta => delta.proseHash === hashText('正文'))).toBe(true);
+      const graph = f.controller.getState().projectedGraph!;
+      expect([...graph.events.keys()]).toEqual(['kept-key']);
+      expect(projectGraph(chatId, graph.activeFloorSwipes, rows).events.has('deleted-key')).toBe(false);
+      const recalled = await f.controller.runRecallPreview('银钥匙');
+      expect(recalled!.wireText).toContain('保留的银钥匙');
+      expect(recalled!.wireText).not.toMatch(/被删除的银钥匙|错位的银钥匙/);
+      expect(recalled!.activatedEventIds).toEqual(['kept-key']);
+      await f.storage.saveDelta({ ...deltas[2], status: 'ok', extractedAt: 100, upsertEvents: [openLoop('reextracted-key', 2, [], '重新抽取的银钥匙')] });
+      expect((await f.controller.runRecallPreview('银钥匙'))!.wireText).toContain('重新抽取的银钥匙');
+    } finally { f.controller.dispose(); await f.storage.close(); }
+  });
+
+  it('skips late status writes for replaced or missing deltas and preserves the latest content and vectors', async () => {
+    const original = deltaAt(1);
+    original.upsertEntities = [{ ...entity(0), embedding: [1, 0] }];
+    original.upsertEvents = [{ ...openLoop('old-event', 1, ['p0'], '旧正文'), embedding: [1, 0] }];
+    const f = await runtimeFixture([original], 4);
+    try {
+      const current = { ...original, extractedAt: 100, proseHash: hashText('新版正文'), upsertEntities: [{ ...entity(0), summary: '新版摘要', embedding: [0, 1] }], upsertEvents: [{ ...openLoop('new-event', 1, ['p0'], '新版正文'), embedding: [0, 1] }] };
+      await f.storage.saveDelta(current);
+      const db = await f.storage['open'](), transactions = vi.spyOn(db, 'transaction');
+      await f.controller['markDownstreamStale'](0, undefined, [original], true);
+      expect(original.status).toBe('ok');
+      expect(await f.storage.updateDeltaStatuses([{ key: deltaAt(2).key, status: 'error' }, { key: original.key, expectedExtractedAt: original.extractedAt, status: 'stale_mvu' }])).toEqual([]);
+      expect(transactions.mock.calls).toEqual([['deltas', 'readwrite'], ['deltas', 'readwrite']]);
+      expect(await f.storage.getDeltas(chatId)).toEqual([current]);
+      expect([...(await f.storage.getEmbeddingsForChat(chatId)).keys()].sort()).toEqual(['1::0::entity::p0', '1::0::event::new-event']);
+      await f.storage.updateDeltaStatuses([{ key: original.key, status: 'stale_mvu' }]);
+      expect(await f.storage.getDeltas(chatId)).toEqual([{ ...current, status: 'stale_mvu' }]);
+      await f.storage.updateDeltaStatuses([{ key: original.key, expectedExtractedAt: current.extractedAt, status: 'stale_edit', invalidateProseHash: true }]);
+      expect(await f.storage.getDeltas(chatId)).toEqual([{ ...current, status: 'stale_edit', proseHash: '' }]);
+    } finally { f.controller.dispose(); await f.storage.close(); }
+  });
+
+  it('never pairs a frozen recall projection with vectors from a reextraction while Query Planner is pending', async () => {
+    const f = await runtimeFixture([], 20), entered = deferred<void>(), gate = deferred<void>();
+    try {
+      const early = deltaAt(0), target = deltaAt(5);
+      early.upsertEntities = [{ ...entity(0), embedding: [0, 1] }];
+      early.upsertEvents = [{ ...openLoop('unchanged', 0, ['p0'], '不变的线索'), embedding: [0, 1] }];
+      target.upsertEntities = [{ ...entity(0), lastFloor: 5, summary: '旧版银钥匙', embedding: [1, 0] }];
+      target.upsertEvents = [{ ...openLoop('versioned-event', 5, ['p0'], '旧版银钥匙'), embedding: [1, 0] }];
+      target.evidenceSpans = [{ id: 'versioned-span', floorId: 5, swipeId: 0, role: 'assistant', speaker: '', text: '旧版银钥匙', entityIds: ['p0'], eventIds: ['versioned-event'], embedding: [1, 0] }];
+      await f.storage.saveDeltas([early, target]);
+      const llm = createDefaultLlmPreset(), embedding = createDefaultEmbeddingPreset();
+      await f.controller.updateSettings(settings => ({ ...settings, llmPresets: [llm], activeExtractPresetId: llm.id, activeEmbeddingPresetId: embedding.id, embeddingPresets: [embedding], retrieval: { ...settings.retrieval, queryRewriteEnabled: true }, truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, bridgeMaxFloors: 1 } }));
+      vi.spyOn(f.controller['llm'], 'complete').mockImplementation(async () => { entered.resolve(); await gate.promise; return '{"queries":["银钥匙"],"entityIds":[],"loopIds":[]}'; });
+      vi.spyOn(f.controller['embeddings'], 'embed').mockResolvedValue([[0, 1]]);
+      const pending = f.controller.runRecallPreview('银钥匙'); await entered.promise;
+      const updated = structuredClone(target); updated.extractedAt = 100;
+      updated.upsertEntities[0].summary = '新版红宝石'; updated.upsertEvents[0].atom = '新版红宝石'; updated.evidenceSpans[0].text = '新版红宝石';
+      for (const node of [...updated.upsertEntities, ...updated.upsertEvents, ...updated.evidenceSpans]) node.embedding = [0, 1];
+      await f.storage.saveDelta(updated); await f.controller['refresh'](); gate.resolve();
+      const result = (await pending)!;
+      expect(result.wireText).toContain('旧版银钥匙'); expect(result.wireText).not.toContain('新版红宝石');
+      expect(result.seedScores.find(score => score.nodeId === 'unchanged')!.vectorScore).toBe(1);
+      for (const id of ['p0', 'versioned-event', 'versioned-span']) expect(result.seedScores.find(score => score.nodeId === id)!.vectorScore, id).toBe(0);
+      const fresh = (await f.controller.runRecallPreview('红宝石'))!;
+      for (const id of ['p0', 'versioned-event', 'versioned-span']) expect(fresh.seedScores.find(score => score.nodeId === id)!.vectorScore, id).toBe(1);
+      expect(fresh.wireText).toContain('新版红宝石');
+    } finally { gate.resolve(); f.controller.dispose(); await f.storage.close(); }
+  });
+
+  it('compares inherited MVU against the nearest valid snapshot across more than twelve sparse floors', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const f = await runtimeFixture([], 13);
+    try {
+      f.context.chat![0].variables = { x: 1 };
+      f.controller['observer'].reset(); await f.controller['refresh']();
+      f.context.chat!.push({ mes: '正文' });
+      const observer = f.controller['observer'], finished = vi.fn();
+      const waiting = observer.waitForUpdate(chatId, 13, 0, 1000).then(finished);
+      await vi.advanceTimersByTimeAsync(0);
+      f.context.chat![13].variables = { x: 1 };
+      f.events.get('VARIABLE_UPDATE_ENDED')!(); await vi.advanceTimersByTimeAsync(110);
+      expect(observer.hasCompletedUpdate(chatId, 13, 0)).toBe(false); expect(finished).not.toHaveBeenCalled();
+      f.context.chat![13].variables = { x: 2 };
+      await vi.advanceTimersByTimeAsync(11); await waiting;
+      expect(finished).toHaveBeenCalledOnce(); expect(observer.hasCompletedUpdate(chatId, 13, 0)).toBe(true);
+    } finally { f.controller.dispose(); await f.storage.close(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([0, 2])('does not confirm an unchanged waiting floor for a change on historical MVU floor %i', async firstMvuFloor => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const f = await runtimeFixture([], 15);
+    try {
+      for (let floorId = firstMvuFloor; floorId < 15; floorId++) f.context.chat![floorId].variables = { x: 1 };
+      const read = vi.fn(({ message_id }: { message_id: number }) => f.context.chat![message_id].variables);
+      vi.stubGlobal('Mvu', { getMvuData: read });
+      const observer = f.controller['observer']; observer.reset(); await f.controller['refresh']();
+      const finished = vi.fn(), waiting = observer.waitForUpdate(chatId, 14, 0, 1000).then(finished);
+      await vi.advanceTimersByTimeAsync(0); read.mockClear();
+      expect([...observer['tracked'].values()].every(item => item.floorId >= 3)).toBe(true);
+      f.context.chat![firstMvuFloor].variables = { x: 2 };
+      f.events.get('VARIABLE_UPDATE_ENDED')!(); await vi.advanceTimersByTimeAsync(300);
+      expect(read).toHaveBeenCalledTimes(49);
+      expect(read.mock.calls.filter(([options]) => options.message_id < 3).map(([options]) => options.message_id)).toEqual([firstMvuFloor]);
+      expect(observer.hasCompletedUpdate(chatId, 14, 0)).toBe(false); expect(finished).not.toHaveBeenCalled();
+      f.context.chat![14].variables = { x: 3 };
+      f.events.get('VARIABLE_UPDATE_ENDED')!(); await vi.advanceTimersByTimeAsync(0); await waiting;
+      expect(finished).toHaveBeenCalledOnce();
+    } finally { f.controller.dispose(); await f.storage.close(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not stale downstream deltas after a semantically identical reextraction with embeddings enabled', async () => {
+    const f = await runtimeFixture([], 15);
+    try {
+      const llm = createDefaultLlmPreset(), embedding = createDefaultEmbeddingPreset();
+      await f.controller.updateSettings(settings => ({ ...settings, llmPresets: [llm], activeExtractPresetId: llm.id, embeddingPresets: [embedding], activeEmbeddingPresetId: embedding.id }));
+      const extract = vi.spyOn(f.controller['extractor'], 'extract').mockImplementation(async input => {
+        const delta = createFloorDelta(input, '{"entities":[{"id":"p0","name":"林","kind":"character","aliases":[],"summary":"保管钥匙"}],"events":[{"id":"key","modality":"FACT","actorIds":["p0"],"targetIds":[],"atom":"林保管银钥匙","verbatimQuotes":[],"salience":1}],"edges":[]}', undefined, logger);
+        for (const node of [...delta.upsertEntities, ...delta.upsertEvents, ...delta.evidenceSpans]) node.embedding = [1, 0];
+        return delta;
+      });
+      await f.controller.extractFloor(10);
+      const downstream = [deltaAt(11), deltaAt(12)];
+      downstream[0].upsertEvents = [openLoop('depends-on-key', 11, [f.controller['deltas'][0].upsertEntities[0].id])];
+      await f.storage.saveDeltas(downstream); await f.controller['refresh']();
+      const previous = f.controller['deltas'].find(delta => delta.floorId === 10)!;
+      expect(previous.upsertEntities[0].embedding).toBeUndefined(); expect(previous.upsertEvents[0].embedding).toBeUndefined();
+      const mark = vi.spyOn(f.controller as unknown as { markDownstreamStale: (floorId: number) => Promise<void> }, 'markDownstreamStale');
+      await f.controller.reextractFloor(10);
+      expect(extract).toHaveBeenCalledTimes(2); expect(mark).not.toHaveBeenCalled();
+      expect((await f.storage.getDeltas(chatId)).filter(delta => delta.floorId > 10).every(delta => delta.status === 'ok')).toBe(true);
+    } finally { f.controller.dispose(); await f.storage.close(); }
+  });
+
+  it('continues BM25 and PPR recall and injects Wire after embedding storage throws UnknownError', async () => {
+    const source = deltaAt(0);
+    source.upsertEntities = [entity(0)]; source.upsertEvents = [openLoop('saved-key', 0, ['p0'], '林保管银钥匙')];
+    const f = await runtimeFixture([source], 5);
+    try {
+      f.context.chat![4].mes = '银钥匙';
+      const embedding = createDefaultEmbeddingPreset();
+      await f.controller.updateSettings(settings => ({ ...settings, embeddingPresets: [embedding], activeEmbeddingPresetId: embedding.id, retrieval: { ...settings.retrieval, queryRewriteEnabled: false }, truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, bridgeMaxFloors: 1 } }));
+      const vectors = vi.spyOn(f.storage, 'getEmbeddingsForChat').mockRejectedValue(new DOMException('vectors unavailable', 'UnknownError'));
+      const embed = vi.spyOn(f.controller['embeddings'], 'embed'), prompt = vi.spyOn(f.host, 'setMemoryPrompt');
+      const lexical = vi.spyOn(BM25Index.prototype, 'search'), rank = vi.spyOn(ppr, 'personalizedPageRank');
+      const copy = structuredClone(f.context.chat!);
+      await expect(f.controller.generateInterceptor(copy)).resolves.toBeUndefined();
+      expect(vectors).toHaveBeenCalledOnce(); expect(embed).not.toHaveBeenCalled(); expect(lexical).toHaveBeenCalledOnce(); expect(rank).toHaveBeenCalledOnce();
+      const result = f.controller.getState().lastRecall!;
+      expect(result.usedEmbedding).toBe(false); expect(result.activatedEventIds).toContain('saved-key');
+      expect(result.wireText).toContain('林保管银钥匙'); expect(prompt).toHaveBeenLastCalledWith(result.wireText, f.controller.getState().settings);
+      expect(copy.length).toBeLessThan(f.context.chat!.length);
+      expect(f.context.chat![0].mes).toBe('正文');
+      expect(f.controller.getState().toasts.some(toast => toast.level === 'warning' && toast.message.includes('UnknownError'))).toBe(true);
+      expect(f.controller.getState().devLogs.some(entry => entry.level === 'warn' && entry.message.includes('向量存储读取失败'))).toBe(true);
+    } finally { f.controller.dispose(); await f.storage.close(); }
+  });
+
+  it('uses unambiguous embedding and floor tuples for chat and node IDs containing double colons', async () => {
+    const storage = new GraphStorage('m2-tuple-collision', new IDBFactory());
+    try {
+      const a = { ...deltaAt(1), chatId: 'room', key: 'room::1::0' };
+      const b = { ...deltaAt(2), chatId: 'room::1::0::event::x', key: 'room::1::0::event::x::2::0' };
+      a.upsertEvents = [{ ...openLoop('x::2::0::event::y', 1, []), embedding: [1, 0] }];
+      b.upsertEvents = [{ ...openLoop('y', 2, []), embedding: [0, 1] }];
+      await storage.saveDeltas([a, b]);
+      expect(await storage.getDeltas(a.chatId)).toEqual([a]); expect(await storage.getDeltas(b.chatId)).toEqual([b]);
+      const db = await storage['open']();
+      const rows = await idbResult<Array<{ key: string; floorKey: string }>>(db.transaction('embeddings').objectStore('embeddings').getAll());
+      expect(rows).toHaveLength(2);
+      expect(rows.map(row => row.key).sort()).toEqual([a, b].map(delta => JSON.stringify([delta.chatId, delta.floorId, delta.swipeId, 'event', delta.upsertEvents[0].id])).sort());
+      expect(rows.map(row => row.floorKey).sort()).toEqual([a, b].map(delta => JSON.stringify([delta.chatId, delta.floorId, delta.swipeId])).sort());
+      await storage.saveDelta({ ...a, upsertEvents: [{ ...a.upsertEvents[0], id: 'replacement::node', embedding: [1, 1] }] });
+      expect((await storage.getEmbeddingsForChat(a.chatId)).size).toBe(1); expect(await storage.getDeltas(b.chatId)).toEqual([b]);
+      await storage.importJson(JSON.stringify({ version: 1, chatId: a.chatId, exportedAt: 0, deltas: [], manualOverrides: createEmptyManualOverrides() }));
+      expect((await storage.getEmbeddingsForChat(a.chatId)).size).toBe(0); expect(await storage.getDeltas(b.chatId)).toEqual([b]);
+    } finally { await storage.close(); }
+  });
+
+  it('copies entity, event and span vectors for each projection without sharing source arrays', () => {
+    const first = deltaAt(0), latest = deltaAt(1);
+    first.upsertEntities = [{ ...entity(0), embedding: [1, 0] }];
+    first.upsertEvents = [{ ...openLoop('vector-copy', 0, ['p0']), embedding: [1, 0] }];
+    first.evidenceSpans = [{ id: 'span-copy', floorId: 0, swipeId: 0, role: 'assistant', speaker: '', text: '正文', entityIds: ['p0'], eventIds: ['vector-copy'], embedding: [1, 0] }];
+    latest.upsertEntities = [{ ...entity(0), lastFloor: 1, embedding: [0, 1] }];
+    const deltas = [first, latest], active = [{ floorId: 0, swipeId: 0 }, { floorId: 1, swipeId: 0 }];
+    const a = projectGraph(chatId, active, deltas), b = projectGraph(chatId, active, deltas);
+    a.entities.get('p0')!.embedding![0] = 99; a.events.get('vector-copy')!.embedding![0] = 99; a.spans.get('span-copy')!.embedding![0] = 99;
+    expect(latest.upsertEntities[0].embedding).toEqual([0, 1]); expect(b.entities.get('p0')!.embedding).toEqual([0, 1]);
+    expect(first.upsertEvents[0].embedding).toEqual([1, 0]); expect(b.events.get('vector-copy')!.embedding).toEqual([1, 0]);
+    expect(first.evidenceSpans[0].embedding).toEqual([1, 0]); expect(b.spans.get('span-copy')!.embedding).toEqual([1, 0]);
+    projectGraph(chatId, active.slice(0, 1), deltas).entities.get('p0')!.embedding![0] = 99;
+    expect(first.upsertEntities[0].embedding).toEqual([1, 0]);
+    const light = structuredClone(first);
+    for (const node of [...light.upsertEntities, ...light.upsertEvents, ...light.evidenceSpans]) delete node.embedding;
+    const graph = projectGraph(chatId, active, [light]);
+    expect([...graph.entities.values(), ...graph.events.values(), ...graph.spans.values()].every(node => !Object.hasOwn(node, 'embedding'))).toBe(true);
   });
 });

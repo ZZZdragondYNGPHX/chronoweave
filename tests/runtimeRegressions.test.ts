@@ -150,7 +150,7 @@ describe('runtime audit regressions', () => {
         ? f.controller.generateInterceptor(structuredClone(f.context.chat!))
         : f.controller.runRecallPreview();
       await expect(result).rejects.toBe(error);
-      expect(getDeltas).toHaveBeenCalledWith(f.host.chatId);
+      expect(getDeltas).toHaveBeenCalledWith(f.host.chatId, { includeEmbeddings: false });
     } finally { await f.finish(); }
   });
 

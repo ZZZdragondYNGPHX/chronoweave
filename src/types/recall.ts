@@ -73,6 +73,7 @@ export interface RecallRequest {
   queryEmbedding?: number[];
   queries?: string[];
   queryEmbeddings?: number[][];
+  nodeEmbeddings?: ReadonlyMap<string, ArrayLike<number>>;
   activeEntityAnchors?: Array<{ entityId: string; weight: number }>;
   plannerEntityIds?: string[];
   plannerLoopIds?: string[];

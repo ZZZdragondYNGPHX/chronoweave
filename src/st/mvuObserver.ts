@@ -42,7 +42,9 @@ export class MvuObserver {
   private readonly hashes = new Map<string, { hash: string; valid: boolean; message: ChatMessage }>();
   private readonly completedUpdates = new Map<string, ChatMessage>();
   private readonly floorGenerations = new Map<string, number>();
-  private readonly tracked = new Map<string, { chatId: string; floorId: number; swipeId: number }>();
+  private readonly tracked = new Map<string, { chatId: string; floorId: number; swipeId: number; explicit: number }>();
+  private historicalBaseline?: { chatId: string; floorId: number; swipeId: number; message: ChatMessage; hash: string; valid: boolean };
+  private trackSequence = 0;
   private readonly waiting = new Map<string, Set<{ message: ChatMessage; finish: () => void }>>();
   private readonly detach: Array<() => void> = [];
   private revision = 0;
@@ -69,13 +71,45 @@ export class MvuObserver {
       this.scheduleRescans(floorKey);
     }, Math.max(0, nextAt - Date.now())));
   }
-  async track(chatId: string, floorId: number, swipeId: number, snapshot?: MvuSnapshot, message = this.host.chat[floorId]): Promise<void> {
+  private pruneTracked(): void {
+    const chatId = this.host.chatId, start = Math.max(0, this.host.chat.length - 12);
+    const explicit = new Set([...this.tracked].filter(([, item]) => item.chatId === chatId && item.explicit > 0).sort((a, b) => b[1].explicit - a[1].explicit).slice(0, 12).map(([key]) => key));
+    for (const [key, item] of this.tracked) {
+      if (this.waiting.has(key)) continue;
+      const message = this.host.chat[item.floorId];
+      if (item.chatId === chatId && message && item.swipeId === (message.swipe_id ?? 0) && (item.floorId >= start || explicit.has(key))) continue;
+      this.tracked.delete(key); this.hashes.delete(key); this.completedUpdates.delete(key);
+    }
+  }
+  async track(chatId: string, floorId: number, swipeId: number, snapshot?: MvuSnapshot, message = this.host.chat[floorId], explicit = true): Promise<void> {
     const key = this.key(chatId, floorId, swipeId);
     const revision = this.revision;
     if (!message) return;
-    this.tracked.set(key, { chatId, floorId, swipeId });
+    this.tracked.set(key, { chatId, floorId, swipeId, explicit: explicit ? ++this.trackSequence : this.tracked.get(key)?.explicit ?? 0 });
+    this.pruneTracked();
     const value = snapshot ?? await readMvuSnapshot(floorId, message, this.logger);
-    if (revision === this.revision && chatId === this.host.chatId && message === this.host.chat[floorId] && swipeId === (message.swipe_id ?? 0) && this.hashes.get(key)?.message !== message) this.hashes.set(key, { hash: value.hash, valid: value.valid, message });
+    if (this.tracked.has(key) && revision === this.revision && chatId === this.host.chatId && message === this.host.chat[floorId] && swipeId === (message.swipe_id ?? 0)) {
+      if (this.hashes.get(key)?.message !== message) this.hashes.set(key, { hash: value.hash, valid: value.valid, message });
+      this.trackHistoricalBaseline(chatId, floorId, value, message);
+    }
+  }
+  trackHistoricalBaseline(chatId: string, floorId: number, snapshot: MvuSnapshot, message = this.host.chat[floorId]): void {
+    if (!snapshot.valid || !message || chatId !== this.host.chatId || message !== this.host.chat[floorId]) return;
+    if (this.historicalBaseline?.chatId === chatId && this.historicalBaseline.floorId <= floorId) return;
+    this.historicalBaseline = { chatId, floorId, swipeId: message.swipe_id ?? 0, message, hash: snapshot.hash, valid: snapshot.valid };
+  }
+  private async checkHistoricalChange(chatId: string, eventState: MvuEventContext['eventState']): Promise<void> {
+    const baseline = this.historicalBaseline;
+    if (!baseline || baseline.chatId !== chatId || baseline.floorId >= this.host.chat.length - 12) return;
+    const revision = this.revision, message = this.host.chat[baseline.floorId];
+    if (!message) { eventState.anyChanged = true; return; }
+    const snapshot = await readMvuSnapshot(baseline.floorId, message, this.logger);
+    if (revision !== this.revision || chatId !== this.host.chatId || message !== this.host.chat[baseline.floorId]) return;
+    if (baseline.message !== message || baseline.swipeId !== (message.swipe_id ?? 0) || baseline.hash !== snapshot.hash || baseline.valid !== snapshot.valid) {
+      eventState.anyChanged = true;
+      this.lastChange = { chatId, floorId: baseline.floorId, at: eventState.startedAt };
+    }
+    Object.assign(baseline, { message, swipeId: message.swipe_id ?? 0, hash: snapshot.hash, valid: snapshot.valid });
   }
   private async scan(context: MvuEventContext, isActive: () => boolean, confirmations?: Array<() => void>): Promise<boolean> {
     const { revision, chatId, floor: { floorId, message, swipeId, generation } } = context;
@@ -84,6 +118,7 @@ export class MvuObserver {
     const key = this.key(chatId, floorId, swipeId);
     const snapshot = await readMvuSnapshot(floorId, message, this.logger);
     if (!isActive() || !isCurrent()) return true;
+    if (this.historicalBaseline?.chatId === chatId && this.historicalBaseline.floorId === floorId) Object.assign(this.historicalBaseline, { message, swipeId, hash: snapshot.hash, valid: snapshot.valid });
     const entry = this.hashes.get(key);
     const previousValidHash = entry?.message === message && entry.valid ? entry.hash : undefined;
     const hadInvalidEntry = entry?.message === message && !entry.valid;
@@ -98,7 +133,7 @@ export class MvuObserver {
       }
     }
     if (!isActive() || !isCurrent()) return true;
-    this.tracked.set(key, { chatId, floorId, swipeId });
+    this.tracked.set(key, { chatId, floorId, swipeId, explicit: this.tracked.get(key)?.explicit ?? 0 });
     if (snapshot.valid || previousValidHash === undefined) this.hashes.set(key, { hash: snapshot.hash, valid: snapshot.valid, message });
     const changed = snapshot.valid && (previousValidHash !== undefined ? snapshot.hash !== previousValidHash : floorId === 0 || !previousSnapshot?.valid || snapshot.hash !== previousSnapshot.hash);
     const confirm = () => {
@@ -137,8 +172,9 @@ export class MvuObserver {
       const eventScans: Array<{ context: MvuEventContext; isActive: () => boolean; finish: () => void }> = [];
       let finalized = false;
       const rescanDelays = [40, 120, 260];
+      this.pruneTracked();
       const floorIds = new Set([...this.tracked.values()].filter(item => item.chatId === chatId).map(item => item.floorId));
-      for (let floorId = Math.max(0, chat.length - 10); floorId <= eventMaxFloorId; floorId++) floorIds.add(floorId);
+      for (let floorId = Math.max(0, chat.length - 12); floorId <= eventMaxFloorId; floorId++) floorIds.add(floorId);
       for (const floorId of floorIds) {
         const message = chat[floorId];
         if (!message) continue;
@@ -154,6 +190,7 @@ export class MvuObserver {
             const confirmations: Array<() => void> = [];
             // 先读取本事件所有活跃楼层，再统一确认未变化楼层。
             for (const item of eventScans) await this.scan(item.context, item.isActive, confirmations);
+            if (!eventState.anyChanged && chat.length > 12 && confirmations.length) await this.checkHistoricalChange(chatId, eventState);
             for (const confirm of confirmations) confirm();
             for (const item of eventScans) item.finish();
             return;
@@ -174,10 +211,18 @@ export class MvuObserver {
     const eventNames = new Set(['VARIABLE_UPDATE_ENDED', mvu?.events?.VARIABLE_UPDATE_ENDED ?? 'mag_variable_update_ended', mvu?.events?.VARIABLE_INITIALIZED ?? 'mag_variable_initialized']);
     for (const event of eventNames) this.detach.push(this.host.on(event, listener));
     const chatId = this.host.chatId;
-    if (chatId) this.scanning = Promise.all(this.host.chat.slice(-10).map((message, index, recent) => {
+    if (chatId) this.scanning = Promise.all([...this.host.chat.slice(-12).map((message, index, recent) => {
       const floorId = this.host.chat.length - recent.length + index;
-      return this.track(chatId, floorId, message.swipe_id ?? 0);
-    })).then(() => undefined).catch(this.onError);
+      return this.track(chatId, floorId, message.swipe_id ?? 0, undefined, message, false);
+    }), (async () => {
+      const revision = this.revision, chat = [...this.host.chat];
+      for (let floorId = 0; floorId < chat.length - 12; floorId++) {
+        const snapshot = await readMvuSnapshot(floorId, chat[floorId], this.logger);
+        if (revision !== this.revision || chatId !== this.host.chatId) return;
+        this.trackHistoricalBaseline(chatId, floorId, snapshot, chat[floorId]);
+        if (snapshot.valid) break;
+      }
+    })()]).then(() => undefined).catch(this.onError);
   }
   hasCompletedUpdate(chatId: string, floorId: number, swipeId: number, message = this.host.chat[floorId]): boolean { return !!message && this.completedUpdates.get(this.key(chatId, floorId, swipeId)) === message; }
   async waitForUpdate(chatId: string, floorId: number, swipeId: number, timeoutMs: number, signal?: AbortSignal): Promise<void> {
@@ -223,6 +268,7 @@ export class MvuObserver {
     this.rescanTimers.clear(); this.rescanStates.clear();
     for (const { timer } of this.pending.values()) clearTimeout(timer);
     this.pending.clear(); this.hashes.clear(); this.tracked.clear(); this.completedUpdates.clear(); this.floorGenerations.clear();
+    this.historicalBaseline = undefined;
     this.lastChange = undefined;
     for (const listeners of [...this.waiting.values()]) for (const waiter of [...listeners]) waiter.finish();
   }

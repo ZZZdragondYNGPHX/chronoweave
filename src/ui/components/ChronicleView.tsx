@@ -2,6 +2,9 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  CornerDownRight,
   ExternalLink,
   Loader2,
   Play,
@@ -9,7 +12,7 @@ import {
   Scissors,
   Square,
 } from 'lucide-preact';
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
   ExtractionJobInfo,
   FloorChronicleItem,
@@ -28,6 +31,8 @@ interface ChronicleViewProps {
   controller: MemoGraphController;
 }
 
+const PAGE_SIZE = 50;
+
 export function ChronicleView({
   chronicle,
   truncationPlan,
@@ -40,6 +45,15 @@ export function ChronicleView({
   const [onlyNeedsAction, setOnlyNeedsAction] = useState(false);
   const [syncingRegex, setSyncingRegex] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [page, setPage] = useState(1);
+  const [jumpInput, setJumpInput] = useState('');
+  const [jumpFeedback, setJumpFeedback] = useState<string | null>(null);
+  const [highlightedFloorId, setHighlightedFloorId] = useState<number | null>(null);
+
+  const listTopRef = useRef<HTMLDivElement>(null);
+  const floorCardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const pendingScrollFloorRef = useRef<number | null>(null);
+  const pendingJumpAfterResetRef = useRef<number | null>(null);
 
   const activeJobByFloor = useMemo(() => {
     const map = new Map<number, ExtractionJobInfo>();
@@ -117,6 +131,97 @@ export function ChronicleView({
       .slice()
       .reverse(); // Latest floors on top for convenient operations
   }, [chronicle, zoneFilter, onlyNeedsAction, extractUserFloors, includeFloor0InGraph]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredFloors.length / PAGE_SIZE));
+  const currentPage = Math.min(Math.max(1, page), totalPages);
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(totalPages);
+    } else if (page < 1) {
+      setPage(1);
+    }
+  }, [page, totalPages]);
+
+  const paginatedFloors = useMemo(() => {
+    const start = (currentPage - 1) * PAGE_SIZE;
+    return filteredFloors.slice(start, start + PAGE_SIZE);
+  }, [filteredFloors, currentPage]);
+
+  // Complete jump after resetting filters when target floor existed in another zone
+  useEffect(() => {
+    const targetFloor = pendingJumpAfterResetRef.current;
+    if (targetFloor === null) return;
+    const idx = filteredFloors.findIndex((item) => item.floorId === targetFloor);
+    if (idx === -1) return;
+    pendingJumpAfterResetRef.current = null;
+    const targetPage = Math.floor(idx / PAGE_SIZE) + 1;
+    pendingScrollFloorRef.current = targetFloor;
+    setPage(targetPage);
+    setHighlightedFloorId(targetFloor);
+  }, [filteredFloors]);
+
+  // Scroll jumped floor into view and clear highlight after brief emphasis
+  useEffect(() => {
+    if (highlightedFloorId === null) return;
+    if (pendingScrollFloorRef.current === highlightedFloorId) {
+      const el = floorCardRefs.current.get(highlightedFloorId);
+      if (el) {
+        pendingScrollFloorRef.current = null;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+    const timer = window.setTimeout(() => {
+      setHighlightedFloorId((curr) => (curr === highlightedFloorId ? null : curr));
+    }, 2600);
+    return () => window.clearTimeout(timer);
+  }, [highlightedFloorId, currentPage, paginatedFloors]);
+
+  const goToPage = (nextPage: number, scrollToTop = false) => {
+    const clamped = Math.min(Math.max(1, nextPage), totalPages);
+    setPage(clamped);
+    setJumpFeedback(null);
+    if (scrollToTop && listTopRef.current) {
+      listTopRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const handleJumpToFloor = (e?: Event) => {
+    e?.preventDefault();
+    const raw = jumpInput.trim().replace(/^#/, '');
+    if (!raw || !/^\d+$/.test(raw)) {
+      setJumpFeedback('请输入有效楼层号');
+      return;
+    }
+    const targetFloor = Number.parseInt(raw, 10);
+    const idx = filteredFloors.findIndex((item) => item.floorId === targetFloor);
+    if (idx !== -1) {
+      const targetPage = Math.floor(idx / PAGE_SIZE) + 1;
+      setJumpFeedback(null);
+      pendingScrollFloorRef.current = targetFloor;
+      setPage(targetPage);
+      setHighlightedFloorId(targetFloor);
+      if (targetPage === currentPage) {
+        const el = floorCardRefs.current.get(targetFloor);
+        if (el) {
+          pendingScrollFloorRef.current = null;
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }
+      return;
+    }
+
+    const existsInChronicle = chronicle.some((item) => item.floorId === targetFloor);
+    if (existsInChronicle) {
+      setJumpFeedback(null);
+      pendingJumpAfterResetRef.current = targetFloor;
+      setZoneFilter('all');
+      setOnlyNeedsAction(false);
+      return;
+    }
+
+    setJumpFeedback(`未找到 #${targetFloor} 楼`);
+  };
 
   const handleBatchExtract = async () => {
     setBatchRunning(true);
@@ -305,7 +410,11 @@ export function ChronicleView({
               key={z}
               type="button"
               class={`mg-chip ${zoneFilter === z ? 'mg-chip--active' : ''}`}
-              onClick={() => setZoneFilter(z)}
+              onClick={() => {
+                setZoneFilter(z);
+                setPage(1);
+                setJumpFeedback(null);
+              }}
             >
               {z === 'all' ? '全部分区' : FLOOR_ZONE_LABELS[z]}
             </button>
@@ -313,7 +422,11 @@ export function ChronicleView({
           <button
             type="button"
             class={`mg-chip ${onlyNeedsAction ? 'mg-chip--event-active' : ''}`}
-            onClick={() => setOnlyNeedsAction((v) => !v)}
+            onClick={() => {
+              setOnlyNeedsAction((v) => !v);
+              setPage(1);
+              setJumpFeedback(null);
+            }}
           >
             仅看待处理
           </button>
@@ -333,87 +446,183 @@ export function ChronicleView({
           </div>
         </div>
       ) : (
-        <div class="mg-chronicle-list">
-          {filteredFloors.map((item) => {
-            const isBusy = activeJobByFloor.has(item.floorId) || item.status === 'pending';
-            const userAutoMerged = isUserAutoMerged(item);
-            const floor0Excluded = isFloor0Excluded(item);
-            return (
-              <div
-                key={`${item.floorId}-${item.swipeId}`}
-                class={`mg-floor-card mg-floor-card--${item.zone}`}
+        <>
+          {/* Top Pagination & Floor Jump Bar */}
+          <div class="mg-pagination-bar" ref={listTopRef}>
+            <div class="mg-pagination-nav">
+              <button
+                type="button"
+                class="mg-btn mg-btn--sm"
+                disabled={currentPage <= 1}
+                onClick={() => goToPage(currentPage - 1)}
               >
-                <div class="mg-floor-main">
-                  <div class="mg-floor-top">
-                    <span class="mg-mono" style={{ fontWeight: 700, fontSize: '13px' }}>
-                      #{item.floorId}
-                    </span>
-                    <span class="mg-hint mg-mono">Swipe #{item.swipeId}</span>
-                    <strong style={{ fontSize: '13px' }}>{item.speaker}</strong>
-                    <span class="mg-badge">
-                      {item.role === 'user' ? '用户' : '角色/AI'}
-                    </span>
-                    {renderZoneBadge(item.zone)}
-                    {renderStatusBadge(item)}
-                    {item.hasMvuData && (
-                      <span class="mg-badge mg-mono" title="该楼层检测到 MVU 变量快照">
-                        MVU
-                      </span>
-                    )}
-                    {(item.entityCount > 0 || item.eventCount > 0 || item.edgeCount > 0) && (
-                      <span class="mg-hint mg-mono mg-floor-counts">
-                        实体 {item.entityCount} · 事件 {item.eventCount} · 边 {item.edgeCount}
-                      </span>
-                    )}
-                  </div>
+                <ChevronLeft size={14} />
+                上一页
+              </button>
+              <span class="mg-pagination-info mg-mono">
+                第 {currentPage} / {totalPages} 页（共 {filteredFloors.length} 楼）
+              </span>
+              <button
+                type="button"
+                class="mg-btn mg-btn--sm"
+                disabled={currentPage >= totalPages}
+                onClick={() => goToPage(currentPage + 1)}
+              >
+                下一页
+                <ChevronRight size={14} />
+              </button>
+            </div>
 
-                  <div class="mg-floor-preview">
-                    {item.previewText || '（空白正文或已被完全隐藏）'}
-                  </div>
+            <form class="mg-pagination-jump" onSubmit={handleJumpToFloor}>
+              <label class="mg-hint" for="mg-floor-jump-input">
+                直达楼层 #
+              </label>
+              <input
+                id="mg-floor-jump-input"
+                type="number"
+                min={0}
+                step={1}
+                inputMode="numeric"
+                class="mg-input mg-mono mg-pagination-jump-input"
+                placeholder="楼层号"
+                value={jumpInput}
+                onInput={(e) => {
+                  setJumpInput((e.target as HTMLInputElement).value);
+                  if (jumpFeedback) setJumpFeedback(null);
+                }}
+              />
+              <button type="submit" class="mg-btn mg-btn--sm">
+                <CornerDownRight size={13} />
+                跳转
+              </button>
+              {jumpFeedback && (
+                <span class="mg-hint" style={{ color: 'var(--mg-warning)' }}>
+                  {jumpFeedback}
+                </span>
+              )}
+            </form>
+          </div>
 
-                  {item.errorMessage && (
-                    <div class="mg-hint" style={{ color: 'var(--mg-danger)' }}>
-                      错误详情：{item.errorMessage}
+          <div class="mg-chronicle-list">
+            {paginatedFloors.map((item) => {
+              const isBusy = activeJobByFloor.has(item.floorId) || item.status === 'pending';
+              const userAutoMerged = isUserAutoMerged(item);
+              const floor0Excluded = isFloor0Excluded(item);
+              const isHighlighted = highlightedFloorId === item.floorId;
+              return (
+                <div
+                  key={`${item.floorId}-${item.swipeId}`}
+                  ref={(el) => {
+                    if (el) {
+                      floorCardRefs.current.set(item.floorId, el);
+                    } else {
+                      floorCardRefs.current.delete(item.floorId);
+                    }
+                  }}
+                  class={`mg-floor-card mg-floor-card--${item.zone} ${isHighlighted ? 'mg-floor-card--highlight' : ''}`}
+                >
+                  <div class="mg-floor-main">
+                    <div class="mg-floor-top">
+                      <span class="mg-mono" style={{ fontWeight: 700, fontSize: '13px' }}>
+                        #{item.floorId}
+                      </span>
+                      <span class="mg-hint mg-mono">Swipe #{item.swipeId}</span>
+                      <strong style={{ fontSize: '13px' }}>{item.speaker}</strong>
+                      <span class="mg-badge">
+                        {item.role === 'user' ? '用户' : '角色/AI'}
+                      </span>
+                      {renderZoneBadge(item.zone)}
+                      {renderStatusBadge(item)}
+                      {item.hasMvuData && (
+                        <span class="mg-badge mg-mono" title="该楼层检测到 MVU 变量快照">
+                          MVU
+                        </span>
+                      )}
+                      {(item.entityCount > 0 || item.eventCount > 0 || item.edgeCount > 0) && (
+                        <span class="mg-hint mg-mono mg-floor-counts">
+                          实体 {item.entityCount} · 事件 {item.eventCount} · 边 {item.edgeCount}
+                        </span>
+                      )}
                     </div>
-                  )}
-                </div>
 
-                <div class="mg-floor-actions">
-                  <button
-                    type="button"
-                    class={userAutoMerged ? 'mg-btn mg-btn--sm mg-btn--ghost' : 'mg-btn mg-btn--sm'}
-                    disabled={isBusy || floor0Excluded}
-                    title={
-                      floor0Excluded
-                        ? '已在设置中关闭第 0 楼入图'
-                        : userAutoMerged
-                          ? '默认不单抽用户楼层，随下一楼 AI 回复合抽；点击可手动单抽'
-                          : item.status === 'ok'
-                            ? '重新抽取此楼层'
-                            : '抽取此楼层进入记忆图谱'
-                    }
-                    onClick={() =>
-                      item.status === 'ok'
-                        ? controller.reextractFloor(item.floorId)
-                        : controller.extractFloor(item.floorId)
-                    }
-                  >
-                    <RefreshCw size={13} class={isBusy ? 'mg-spin' : ''} />
-                    {item.status === 'ok' ? '重抽' : userAutoMerged ? '手动单抽' : '抽取'}
-                  </button>
-                  <button
-                    type="button"
-                    class="mg-icon-btn"
-                    title="跳转到 SillyTavern 对应楼层"
-                    onClick={() => controller.jumpToFloor(item.floorId)}
-                  >
-                    <ExternalLink size={14} />
-                  </button>
+                    <div class="mg-floor-preview">
+                      {item.previewText || '（空白正文或已被完全隐藏）'}
+                    </div>
+
+                    {item.errorMessage && (
+                      <div class="mg-hint" style={{ color: 'var(--mg-danger)' }}>
+                        错误详情：{item.errorMessage}
+                      </div>
+                    )}
+                  </div>
+
+                  <div class="mg-floor-actions">
+                    <button
+                      type="button"
+                      class={userAutoMerged ? 'mg-btn mg-btn--sm mg-btn--ghost' : 'mg-btn mg-btn--sm'}
+                      disabled={isBusy || floor0Excluded}
+                      title={
+                        floor0Excluded
+                          ? '已在设置中关闭第 0 楼入图'
+                          : userAutoMerged
+                            ? '默认不单抽用户楼层，随下一楼 AI 回复合抽；点击可手动单抽'
+                            : item.status === 'ok'
+                              ? '重新抽取此楼层'
+                              : '抽取此楼层进入记忆图谱'
+                      }
+                      onClick={() =>
+                        item.status === 'ok'
+                          ? controller.reextractFloor(item.floorId)
+                          : controller.extractFloor(item.floorId)
+                      }
+                    >
+                      <RefreshCw size={13} class={isBusy ? 'mg-spin' : ''} />
+                      {item.status === 'ok' ? '重抽' : userAutoMerged ? '手动单抽' : '抽取'}
+                    </button>
+                    <button
+                      type="button"
+                      class="mg-icon-btn"
+                      title="跳转到 SillyTavern 对应楼层"
+                      onClick={() => controller.jumpToFloor(item.floorId)}
+                    >
+                      <ExternalLink size={14} />
+                    </button>
+                  </div>
                 </div>
+              );
+            })}
+          </div>
+
+          {/* Bottom Pagination Bar */}
+          {totalPages > 1 && (
+            <div class="mg-pagination-bar">
+              <div class="mg-pagination-nav">
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--sm"
+                  disabled={currentPage <= 1}
+                  onClick={() => goToPage(currentPage - 1, true)}
+                >
+                  <ChevronLeft size={14} />
+                  上一页
+                </button>
+                <span class="mg-pagination-info mg-mono">
+                  第 {currentPage} / {totalPages} 页（共 {filteredFloors.length} 楼）
+                </span>
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--sm"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => goToPage(currentPage + 1, true)}
+                >
+                  下一页
+                  <ChevronRight size={14} />
+                </button>
               </div>
-            );
-          })}
-        </div>
+              <span class="mg-hint mg-mono">每页 {PAGE_SIZE} 楼 · 最新楼层在前</span>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

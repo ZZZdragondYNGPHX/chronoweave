@@ -978,10 +978,48 @@
   left: 16px;
   z-index: 12;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 8px;
-  flex-wrap: wrap;
+  max-width: calc(100% - 170px);
   pointer-events: none;
+}
+
+#memograph-root .mg-atlas-view-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  border-radius: var(--mg-radius-md);
+  background: color-mix(in srgb, var(--mg-surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--mg-border-strong);
+  box-shadow: var(--mg-shadow-sm);
+  font-size: 11.5px;
+  color: var(--mg-ink-secondary);
+}
+
+#memograph-root .mg-atlas-view-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: var(--mg-ink-secondary);
+}
+
+#memograph-root .mg-atlas-view-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+#memograph-root .mg-atlas-view-warn {
+  font-size: 11px;
+  color: var(--mg-warning);
+  white-space: nowrap;
 }
 
 #memograph-root .mg-atlas-legend {
@@ -1431,7 +1469,46 @@
   flex-wrap: wrap;
 }
 
-/* Chronicle Floor Cards */
+/* Chronicle Pagination & Floor Cards */
+#memograph-root .mg-pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  background: var(--mg-surface);
+  border: 1px solid var(--mg-border);
+  border-radius: var(--mg-radius-md);
+}
+
+#memograph-root .mg-pagination-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#memograph-root .mg-pagination-info {
+  font-size: 12px;
+  color: var(--mg-ink-secondary);
+  white-space: nowrap;
+}
+
+#memograph-root .mg-pagination-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#memograph-root .mg-pagination-jump-input {
+  width: 84px;
+  padding: 4px 8px;
+  font-size: 12px;
+  text-align: center;
+}
+
 #memograph-root .mg-chronicle-list {
   display: flex;
   flex-direction: column;
@@ -1449,11 +1526,17 @@
   border-left: 4px solid var(--mg-border-strong);
   border-radius: var(--mg-radius-md);
   box-shadow: var(--mg-shadow-sm);
-  transition: border-color 0.16s ease, transform 0.14s ease;
+  transition: border-color 0.16s ease, box-shadow 0.2s ease, background 0.2s ease;
 }
 
 #memograph-root .mg-floor-card:hover {
   border-color: var(--mg-border-strong);
+}
+
+#memograph-root .mg-floor-card--highlight {
+  border-color: var(--mg-loop);
+  box-shadow: 0 0 0 2px var(--mg-loop-soft), var(--mg-shadow-sm);
+  background: color-mix(in srgb, var(--mg-surface) 90%, var(--mg-loop-soft));
 }
 
 #memograph-root .mg-floor-card--active {
@@ -2804,7 +2887,33 @@
     top: 10px;
     left: 10px;
     right: 60px;
+    max-width: none;
+    gap: 6px;
     pointer-events: none;
+  }
+
+  #memograph-root .mg-atlas-view-bar {
+    max-width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding: 4px 8px;
+    border-radius: var(--mg-radius-pill);
+  }
+
+  #memograph-root .mg-atlas-view-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  #memograph-root .mg-atlas-view-chips {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+
+  #memograph-root .mg-atlas-view-chips .mg-chip {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 
   #memograph-root .mg-atlas-mobile-filter-wrap {
@@ -3230,6 +3339,25 @@
     min-height: 32px;
     padding: 4px 10px;
     font-size: 12px;
+  }
+
+  #memograph-root .mg-pagination-bar {
+    padding: 9px 10px;
+    gap: 8px;
+  }
+
+  #memograph-root .mg-pagination-nav {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  #memograph-root .mg-pagination-jump {
+    width: 100%;
+  }
+
+  #memograph-root .mg-pagination-jump-input {
+    width: 92px;
+    padding: 5px 8px;
   }
 
   #memograph-root .mg-floor-card {

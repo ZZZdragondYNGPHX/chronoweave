@@ -1,4 +1,4 @@
-import type { ProjectedGraph } from '../types/graph';
+import type { GraphEdge, ProjectedGraph } from '../types/graph';
 import type { RecallRequest, RecallSeedScore, RecallSnapshot } from '../types/recall';
 import { BM25Index, cosineSimilarity } from './bm25';
 import { buildAdjacency, personalizedPageRank } from './ppr';
@@ -6,7 +6,9 @@ import { encodeWire } from './wireEncoder';
 import { hashJson } from './hash';
 import { devLogger, type DevLogger } from './devLogger';
 
-function scoreRecallCandidates(graph: ProjectedGraph, request: RecallRequest) {
+const bm25Cache = new WeakMap<ProjectedGraph, { key: string; index: BM25Index }>();
+
+export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRequest) {
   const allowed = new Set(request.truncationPlan.truncatedFloorIds.filter(id => !request.truncationPlan.sentFloorIds.includes(id)));
   const queries = [...new Set((request.queries?.length ? request.queries : [request.queryText, ...request.recentTexts]).map(text => text.trim()).filter(Boolean))];
   const sent = new Set(request.truncationPlan.sentFloorIds);
@@ -28,12 +30,18 @@ function scoreRecallCandidates(graph: ProjectedGraph, request: RecallRequest) {
   const exists = (id: string) => entities.has(id) || events.has(id);
   const filtered: ProjectedGraph = { ...graph, entities, events, spans, edges: new Map(validEdges.filter(e => exists(e.fromId) && exists(e.toId)).map(e => [e.id, e])) };
   const documents = [
-    ...[...entities.values()].map(e => ({ id: e.id, text: `${e.name} ${e.aliases.join(' ')} ${e.summary}`, names: [e.name, ...e.aliases], type: 'entity' as const, embedding: e.embedding })),
-    ...[...events.values()].map(e => ({ id: e.id, text: `${e.atom} ${e.causalNotes ?? ''} ${e.sceneTag ?? ''} ${e.storyTime ?? ''} ${e.verbatimQuotes.join(' ')}`, names: [] as string[], type: 'event' as const, embedding: e.embedding })),
-    ...[...spans.values()].map(s => ({ id: s.id, text: s.text, names: [] as string[], type: 'span' as const, embedding: s.embedding })),
+    ...[...entities.values()].map(e => ({ id: e.id, text: `${e.name} ${e.aliases.join(' ')} ${e.summary}`, names: [e.name, ...e.aliases], type: 'entity' as const, embedding: e.embedding ?? (graph.invalidatedEmbeddingIds?.has(e.id) ? undefined : request.nodeEmbeddings?.get(e.id)) })),
+    ...[...events.values()].map(e => ({ id: e.id, text: `${e.atom} ${e.causalNotes ?? ''} ${e.sceneTag ?? ''} ${e.storyTime ?? ''} ${e.verbatimQuotes.join(' ')}`, names: [] as string[], type: 'event' as const, embedding: e.embedding ?? (graph.invalidatedEmbeddingIds?.has(e.id) ? undefined : request.nodeEmbeddings?.get(e.id)) })),
+    ...[...spans.values()].map(s => ({ id: s.id, text: s.text, names: [] as string[], type: 'span' as const, embedding: s.embedding ?? request.nodeEmbeddings?.get(s.id) })),
   ];
   const lexical = new Map<string, number>();
-  const index = new BM25Index(documents);
+  const key = [...allowed].sort((a, b) => a - b).join(',');
+  let cached = bm25Cache.get(graph);
+  if (!cached || cached.key !== key) {
+    cached = { key, index: new BM25Index(documents.map(({ id, text, names }) => ({ id, text, names }))) };
+    bm25Cache.set(graph, cached);
+  }
+  const index = cached.index;
   for (const query of queries) for (const [id, score] of index.search(query)) lexical.set(id, Math.max(lexical.get(id) ?? 0, score));
   const lexicalMax = Math.max(1, ...lexical.values());
   const queryEmbeddings = request.queryEmbeddings?.length ? request.queryEmbeddings : request.queryEmbedding ? [request.queryEmbedding] : [];
@@ -48,7 +56,6 @@ function scoreRecallCandidates(graph: ProjectedGraph, request: RecallRequest) {
     const vectorScore = hasVector ? Math.max(0, ...vectors.map(vector => cosineSimilarity(vector, document.embedding!))) : 0;
     return { nodeId: document.id, nodeType: document.type, lexicalScore, vectorScore, fusedSeedScore: hasVector ? 0.35 * lexicalScore + 0.65 * vectorScore : lexicalScore, pprScore: 0,
       ...(anchors.has(document.id) ? { anchorScore: anchors.get(document.id) } : {}),
-      ...(request.rerankScores?.has(document.id) ? { rerankScore: request.rerankScores.get(document.id) } : {}),
     };
   });
   const seeds = new Map<string, number>();
@@ -77,12 +84,30 @@ function scoreRecallCandidates(graph: ProjectedGraph, request: RecallRequest) {
     if (activeEntities.has(edge.toId) && (gapKinds.has(edge.kind) || events.get(edge.fromId)?.openLoop?.status === 'open')) protectedEvents.add(edge.fromId);
   }
   for (const edge of protectedEdges) for (const id of [edge.fromId, edge.toId]) if (events.has(id)) protectedEvents.add(id);
-  return { events, spans, entities, filtered, documents, queryEmbeddings, seedScores, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges };
+  const historicalStates = new Map<string, GraphEdge[]>();
+  for (const edge of filtered.edges.values()) if (edge.kind === 'STATE' && edge.invalidAtFloor !== undefined) {
+    for (const id of new Set([edge.fromId, edge.toId])) if (entities.has(id)) {
+      const history = historicalStates.get(id) ?? [];
+      history.push(edge); historicalStates.set(id, history);
+    }
+  }
+  const recentStates = new Map([...historicalStates].map(([id, edges]) => [id, new Set(edges.sort((a, b) => b.sourceFloor - a.sourceFloor).slice(0, 3).map(edge => edge.id))]));
+  const edgesByNode = new Map<string, GraphEdge[]>();
+  for (const edge of filtered.edges.values()) {
+    if (edge.kind === 'STATE' && edge.invalidAtFloor !== undefined && [edge.fromId, edge.toId].some(id => entities.has(id) && !recentStates.get(id)?.has(edge.id))) continue;
+    for (const id of new Set([edge.fromId, edge.toId])) {
+      const edges = edgesByNode.get(id) ?? [];
+      edges.push(edge); edgesByNode.set(id, edges);
+    }
+  }
+  return { events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges };
 }
 
+export type PreparedRecallCandidates = ReturnType<typeof prepareRecallCandidates>;
+
 /** Select remote rerank inputs before applying the final Wire budget. */
-export function selectRerankCandidates(graph: ProjectedGraph, request: RecallRequest): Array<{ id: string; text: string }> {
-  const { events, spans, ppr, bridgeIds, protectedEvents } = scoreRecallCandidates(graph, request);
+export function selectRerankCandidates(graph: ProjectedGraph, request: RecallRequest, prepared?: PreparedRecallCandidates): Array<{ id: string; text: string }> {
+  const { events, spans, ppr, bridgeIds, protectedEvents } = prepared ?? prepareRecallCandidates(graph, request);
   const far = new Set(request.truncationPlan.farTruncatedFloorIds);
   const candidates = [...events.values()]
     .filter(event => far.has(event.floorId) && !bridgeIds.has(event.id) && ((ppr.get(event.id) ?? 0) > 0 || protectedEvents.has(event.id)))
@@ -95,7 +120,7 @@ export function selectRerankCandidates(graph: ProjectedGraph, request: RecallReq
   ];
 }
 
-export function recall(graph: ProjectedGraph, request: RecallRequest, logger: DevLogger = devLogger): RecallSnapshot {
+export function recall(graph: ProjectedGraph, request: RecallRequest, logger: DevLogger = devLogger, prepared?: PreparedRecallCandidates): RecallSnapshot {
   const allowed = new Set(request.truncationPlan.truncatedFloorIds.filter(id => !request.truncationPlan.sentFloorIds.includes(id)));
   const queries = [...new Set((request.queries?.length ? request.queries : [request.queryText, ...request.recentTexts]).map(text => text.trim()).filter(Boolean))];
   const metadata = {
@@ -110,7 +135,8 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
     truncationPlan: request.truncationPlan, totalCandidateCount: 0, seedScores: [], activatedEntityIds: [], activatedEventIds: [], activatedEdgeIds: [], activatedSpanIds: [], bridgeEventIds: [], highlightedPaths: [], wireText: '', humanReadableSummary: '',
     tokenUsage: { totalBudget: request.budget.totalTokens, totalUsed: 0, bridgeUsed: 0, graphUsed: 0, quoteUsed: 0, headerUsed: 0 },
   };
-  const { events, spans, entities, filtered, documents, queryEmbeddings, seedScores, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges } = scoreRecallCandidates(graph, request);
+  const { events, spans, entities, edgesByNode, documents, queryEmbeddings, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, seedScores: baseSeedScores } = prepared ?? prepareRecallCandidates(graph, request);
+  const seedScores = baseSeedScores.map(score => ({ ...score, ...(request.rerankScores?.has(score.nodeId) ? { rerankScore: request.rerankScores.get(score.nodeId) } : {}) }));
   const farFloors = new Set(request.truncationPlan.farTruncatedFloorIds);
   const threshold = request.rerankThreshold ?? 0.15;
   const passesRerank = (id: string, floorId: number) => !request.rerankScores || !farFloors.has(floorId) || protectedEvents.has(id) || (request.rerankScores.get(id) ?? 0) >= threshold;
@@ -119,23 +145,28 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
   const rankedEvents = [...events.values()].filter(e => !bridgeIds.has(e.id) && ((ppr.get(e.id) ?? 0) > 0 || protectedEvents.has(e.id)) && passesRerank(e.id, e.floorId)).sort((a, b) => Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id)) || rank(b.id, b.floorId) - rank(a.id, a.floorId) || b.salience - a.salience).slice(0, 32);
   const eventIds = new Set([...bridgeIds, ...rankedEvents.map(e => e.id)]);
   const chosenEntityIds = new Set([...activeEntities, ...[...bridgeEvents, ...rankedEvents].flatMap(e => [...e.actorIds, ...e.targetIds])]);
-  const chosenEdges = [...filtered.edges.values()].filter(e => eventIds.has(e.fromId) || eventIds.has(e.toId) || (e.kind === 'STATE' && (chosenEntityIds.has(e.fromId) || chosenEntityIds.has(e.toId))) || protectedEdges.includes(e));
-  const chosenEdgeIds = new Set(chosenEdges.map(edge => edge.id));
+  const chosenEdges: GraphEdge[] = [];
+  const chosenEdgeIds = new Set<string>();
+  const addEdge = (edge: GraphEdge) => { if (!chosenEdgeIds.has(edge.id)) { chosenEdges.push(edge); chosenEdgeIds.add(edge.id); } };
+  for (const id of eventIds) for (const edge of edgesByNode.get(id) ?? []) addEdge(edge);
   const requiredKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS', 'STATE']);
-  // Newly introduced causal endpoints need the same mandatory context as ranked events.
+  const expanded = new Set<string>();
+  const expand = (id: string) => {
+    if (expanded.has(id)) return;
+    expanded.add(id);
+    for (const edge of edgesByNode.get(id) ?? []) if (events.has(id) ? requiredKinds.has(edge.kind) : edge.kind === 'STATE') addEdge(edge);
+  };
+  for (const id of chosenEntityIds) expand(id);
+  for (const id of eventIds) expand(id);
+  for (const edge of protectedEdges) addEdge(edge);
+  // Visit each endpoint once, including mandatory context of causal endpoints.
   for (let cursor = 0; cursor < chosenEdges.length; cursor++) {
     for (const id of [chosenEdges[cursor].fromId, chosenEdges[cursor].toId]) {
-      if (entities.has(id)) chosenEntityIds.add(id);
+      if (entities.has(id)) { chosenEntityIds.add(id); expand(id); }
       const event = events.get(id);
       if (!event || eventIds.has(id)) continue;
-      rankedEvents.push(event); eventIds.add(id);
-      for (const entityId of [...event.actorIds, ...event.targetIds]) chosenEntityIds.add(entityId);
-    }
-    for (const edge of filtered.edges.values()) {
-      if (chosenEdgeIds.has(edge.id) || !requiredKinds.has(edge.kind)) continue;
-      if (eventIds.has(edge.fromId) || eventIds.has(edge.toId) || (edge.kind === 'STATE' && (chosenEntityIds.has(edge.fromId) || chosenEntityIds.has(edge.toId)))) {
-        chosenEdges.push(edge); chosenEdgeIds.add(edge.id);
-      }
+      rankedEvents.push(event); eventIds.add(id); expand(id);
+      for (const entityId of [...event.actorIds, ...event.targetIds]) { chosenEntityIds.add(entityId); expand(entityId); }
     }
   }
   const rankedSpans = [...spans.values()].filter(s => (ppr.get(s.id) ?? 0) > 0 && passesRerank(s.id, s.floorId)).sort((a, b) => rank(b.id, b.floorId) - rank(a.id, a.floorId));
