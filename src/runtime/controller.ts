@@ -29,6 +29,12 @@ interface Job {
   info: ExtractionJobInfo; promise: Promise<void>; resolve: () => void; reject: (reason: unknown) => void;
 }
 interface ChatIdentity { chatId: string | null; rawChatId: string | null; characterKey: string | null; firstMessage: ChatMessage | null }
+type RecallLane = 'generation' | 'preview';
+interface RecallLaneState {
+  revision: number;
+  abort?: AbortController;
+  chat?: Array<{ ref: ChatMessage; mes: string; swipeId: number; isSystem: boolean }>;
+}
 export class MemoGraphRuntimeController implements MemoGraphController {
   readonly ready: Promise<void>;
   private state: MemoGraphRuntimeState;
@@ -53,15 +59,14 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private currentAbort?: AbortController;
   private currentJob?: Job;
   private readonly logger: DevLogger;
-  private recallAbort?: AbortController;
-  private activeRecallChat?: Array<{ ref: ChatMessage; mes: string; swipeId: number; isSystem: boolean }>;
+  private readonly recallLanes: Record<RecallLane, RecallLaneState> = { generation: { revision: 0 }, preview: { revision: 0 } };
+  private activeGeneration?: { chatId: string | null; refreshPromise: Promise<void>; promise: Promise<RecallSnapshot | null>; resolve: (snapshot: RecallSnapshot | null) => void };
   private chapterAbort?: AbortController;
   private autoChapterPending?: object;
   private pendingAutoChapterCheck = false;
   private chapterRevision = 0;
   private refreshRevision = 0;
   private latestRefresh?: Promise<void>;
-  private recallRevision = 0;
   private readonly unsubscribe: Array<() => void> = [];
   private readonly observer: MvuObserver;
   private readonly llm: LlmClient;
@@ -99,7 +104,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (event === 'MESSAGE_EDITED') {
         if (floorId !== undefined) this.cancelFloorWork(new Set([floorId, floorId + 1, floorId + 2, ...(editedDownstream ?? []).map(delta => delta.floorId)]));
       } else { this.cancelActiveJobs(); this.observer.reset(); }
-      this.recallRevision++; this.recallAbort?.abort(); this.activeRecallChat = undefined;
+      this.cancelAllRecalls();
       this.logger.log('info', 'runtime', '宿主聊天事件', { event, floorId, chatId: this.host.chatId });
       if (event === 'CHAT_CHANGED' || event === 'CHAT_DELETED') this.clearLoadedChat();
       if (event === 'MESSAGE_DELETED' && this.generationType === 'regenerate') this.regenerationRemoved = true;
@@ -148,7 +153,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.batchCancelGeneration++;
     this.pendingAutoChapterCheck = false;
     this.cancelChapterCompaction();
-    this.refreshRevision++; this.recallRevision++; this.activeRecallChat = undefined;
+    this.refreshRevision++; this.cancelAllRecalls();
     this.deltas = []; this.trackedChatMessages = []; this.persistedStaleKeys.clear(); this.overrides = createEmptyManualOverrides(); this.loadedChatId = null;
     this.setState({ chatId: null, projectedGraph: null, chapters: [], chronicle: [], truncationPlan: null, lastRecall: null });
   }
@@ -172,7 +177,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   exportDevLogsJson(): string { return this.logger.exportJson(); }
   openWorkbench(tab?: WorkbenchTab): void {
     this.setState({ workbenchOpen: true, activeTab: tab ?? this.state.activeTab });
-    if (!this.disposed && this.state.initialized) void this.refresh().catch(error => this.reportError(error));
+    if (!this.disposed && this.state.initialized) {
+      const generation = this.activeGeneration;
+      void (generation?.chatId === this.host.chatId ? generation.refreshPromise : this.refresh().catch(error => this.reportError(error)));
+    }
   }
   closeWorkbench(): void { this.setState({ workbenchOpen: false }); }
   setActiveTab(activeTab: WorkbenchTab): void { this.setState({ activeTab }); }
@@ -185,7 +193,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.registerPresetSecrets(settings);
     if (!Number.isFinite(settings.budget.totalTokens) || settings.budget.totalTokens < 0 || !Number.isFinite(settings.truncation.keepRecentFloors) || settings.truncation.keepRecentFloors < 0) throw new Error('Token 预算和保留楼层必须为非负数');
     for (const preset of settings.rerankPresets) if (!Number.isFinite(preset.topN) || preset.topN < 1 || !Number.isFinite(preset.scoreThreshold) || preset.scoreThreshold < 0 || preset.scoreThreshold > 1) throw new Error('Rerank topN 必须 >= 1，scoreThreshold 必须在 0..1 之间');
-    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.recallRevision++; this.recallAbort?.abort(); this.activeRecallChat = undefined;
+    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls();
     if (!settings.compaction.autoChapterEnabled) this.pendingAutoChapterCheck = false;
     this.host.extensionSettings.memograph = settings;
     this.host.saveSettings();
@@ -284,11 +292,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   }
   private async onMessage(event: string, args: unknown[]): Promise<void> {
     if (this.disposed) return;
-    if (this.recallAbort && this.activeRecallChat && this.hasChatMessagesChanged(this.activeRecallChat)) {
-      this.recallRevision++;
-      this.recallAbort.abort();
-      this.recallAbort = undefined;
-      this.activeRecallChat = undefined;
+    for (const lane of ['generation', 'preview'] as const) {
+      const state = this.recallLanes[lane];
+      if (state.abort && state.chat && this.hasChatMessagesChanged(state.chat)) this.cancelRecallLane(lane);
     }
     syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { generationType: this.regenerationRemoved ? undefined : this.generationType, logger: this.logger, toolsSupported: this.host.toolCallingSupported });
     const settings = this.state.settings;
@@ -609,7 +615,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       const fingerprints = computeChapterFingerprints(currentPaths, this.deltas, floorStart, floorEnd, currentGraph);
       if (fingerprints.swipeSignature !== chapter.swipeSignature || fingerprints.sourceDeltaHash !== chapter.sourceDeltaHash) return null;
       await this.storage.saveChapter(chapter, abort.signal);
-      this.recallRevision++; this.recallAbort?.abort(); this.activeRecallChat = undefined;
+      this.cancelAllRecalls();
       this.host.setMemoryPrompt('', this.state.settings);
       if (abort.signal.aborted || chatId !== this.host.chatId || this.disposed) return null;
       await this.refresh();
@@ -636,12 +642,12 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const isCurrentChat = () => this.host.chatId === chatId && !this.disposed;
     if (isCurrentChat()) {
       this.cancelChapterCompaction();
-      this.recallRevision++; this.recallAbort?.abort(); this.activeRecallChat = undefined;
+      this.cancelAllRecalls();
       this.host.setMemoryPrompt('', this.state.settings);
     }
     await this.storage.deleteChapter(chatId, chapterId);
     if (isCurrentChat()) {
-      this.recallRevision++; this.recallAbort?.abort(); this.activeRecallChat = undefined;
+      this.cancelAllRecalls();
       this.host.setMemoryPrompt('', this.state.settings);
       await this.refresh();
     }
@@ -765,26 +771,60 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (identity.firstMessage !== null && identity.firstMessage !== current.firstMessage) return false;
     return (!identity.chatId || identity.chatId === current.chatId) && (!identity.rawChatId || identity.rawChatId === current.rawChatId) && (!identity.characterKey || identity.characterKey === current.characterKey);
   }
+  private cancelRecallLane(lane: RecallLane): void {
+    const state = this.recallLanes[lane];
+    state.revision++;
+    state.abort?.abort();
+    state.abort = undefined;
+    state.chat = undefined;
+    if (lane === 'generation') {
+      this.activeGeneration?.resolve(null);
+      this.activeGeneration = undefined;
+    }
+  }
+  private cancelAllRecalls(): void {
+    this.cancelRecallLane('generation');
+    this.cancelRecallLane('preview');
+  }
   async runRecallPreview(queryOverride?: string): Promise<RecallSnapshot | null> {
     const identity = this.captureChatIdentity();
     await this.ready;
     if (!this.isChatIdentityCurrent(identity)) return null;
     const chatId = this.host.chatId;
     if (chatId && this.loadedChatId !== null && this.loadedChatId !== chatId) this.clearLoadedChat();
-    const revision = ++this.recallRevision;
-    this.recallAbort?.abort();
-    try { await this.refresh(); }
-    catch (error) {
-      if (revision !== this.recallRevision || this.disposed || chatId !== this.host.chatId) return null;
-      throw error;
+    this.cancelRecallLane('preview');
+    const lane = this.recallLanes.preview, revision = lane.revision;
+    const generation = this.activeGeneration;
+    const abort = new AbortController(), chat = this.captureChatMessages();
+    lane.abort = abort; lane.chat = chat;
+    let onAbort!: () => void;
+    const cancelled = new Promise<null>(resolve => {
+      onAbort = () => resolve(null);
+      abort.signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      if (queryOverride === undefined && generation?.chatId === chatId) {
+        const snapshot = await Promise.race([generation.promise, cancelled]);
+        if (abort.signal.aborted || revision !== lane.revision || this.disposed || chatId !== this.host.chatId || this.hasChatMessagesChanged(chat)) return null;
+        return snapshot;
+      }
+      try { await Promise.race([generation?.chatId === chatId ? generation.refreshPromise : this.refresh(), cancelled]); }
+      catch (error) {
+        if (abort.signal.aborted || revision !== lane.revision || this.disposed || chatId !== this.host.chatId || this.hasChatMessagesChanged(chat)) return null;
+        throw error;
+      }
+      if (abort.signal.aborted || revision !== lane.revision || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId || this.hasChatMessagesChanged(chat)) return null;
+      const plan = this.state.truncationPlan;
+      if (!plan || this.state.projectedGraph?.chatId !== chatId) return null;
+      return await this.computeRecall('preview', queryOverride, plan, revision, abort, chat);
+    } finally {
+      abort.signal.removeEventListener('abort', onAbort);
+      if (lane.abort === abort) { lane.abort = undefined; lane.chat = undefined; }
     }
-    if (revision !== this.recallRevision || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId) return null;
-    const plan = this.state.truncationPlan;
-    if (!plan || this.state.projectedGraph?.chatId !== chatId) return null;
-    return this.computeRecall(queryOverride, plan, revision);
   }
-  private async computeRecall(queryOverride: string | undefined, plan: TruncationPlan, revision = ++this.recallRevision): Promise<RecallSnapshot | null> {
-    if (revision !== this.recallRevision) return null;
+  private async computeRecall(lane: RecallLane, queryOverride: string | undefined, plan: TruncationPlan, revision: number, abort: AbortController, initialChat: NonNullable<RecallLaneState['chat']>): Promise<RecallSnapshot | null> {
+    const state = this.recallLanes[lane];
+    if (revision !== state.revision) return null;
     const projected = this.state.projectedGraph;
     if (!projected) return null;
     const historical = new Set(plan.truncatedFloorIds);
@@ -793,11 +833,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const paths = this.host.chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 })).filter(path => historical.has(path.floorId) || entityOnlyFloors.has(path.floorId));
     const graph = projectGraph(projected.chatId, paths, this.deltas, this.overrides, { currentProseHashes: this.currentProseHashes(), currentPairedUserProseHashes: this.currentPairedUserProseHashes(), entityOnlyFloors });
     const chatId = this.host.chatId;
-    const initialChat = this.captureChatMessages();
     const chatChanged = () => this.hasChatMessagesChanged(initialChat);
-    this.recallAbort?.abort();
-    const abort = new AbortController(); this.recallAbort = abort; this.activeRecallChat = initialChat;
-    try {
     const queryMessage = [...this.host.chat].reverse().find(message => message.is_user) ?? this.host.chat.at(-1);
     const queryText = queryOverride ?? (queryMessage ? this.cachedProse(queryMessage).cleanedProse : '');
     const settings = this.state.settings;
@@ -814,7 +850,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     });
     const nodeEmbeddings = new Map<string, Float32Array>();
     let queryEmbeddings: number[][] | undefined, rerankScores: Map<string, number> | undefined, rerankThreshold: number | undefined;
-    const stale = () => abort.signal.aborted || revision !== this.recallRevision || chatId !== this.host.chatId || chatChanged() || this.disposed;
+    const stale = () => abort.signal.aborted || revision !== state.revision || chatId !== this.host.chatId || chatChanged() || this.disposed;
     if (stale()) return null;
     if (plan.truncatedFloorIds.length > 0) {
       const rewritePreset = settings.llmPresets.find(item => item.id === (settings.retrieval.queryRewritePresetId ?? settings.activeExtractPresetId));
@@ -935,9 +971,6 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     }
     this.setState({ lastRecall: snapshot });
     return snapshot;
-    } finally {
-      if (this.recallAbort === abort) { this.recallAbort = undefined; this.activeRecallChat = undefined; }
-    }
   }
   async generateInterceptor(chatCopy: ChatMessage[], generationType?: string): Promise<void> {
     const identity = this.captureChatIdentity();
@@ -945,40 +978,54 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (!this.isChatIdentityCurrent(identity)) return;
     const chatId = this.host.chatId;
     if (chatId && this.loadedChatId !== null && this.loadedChatId !== chatId) this.clearLoadedChat();
-    const revision = ++this.recallRevision;
-    this.recallAbort?.abort();
+    this.cancelAllRecalls();
+    const lane = this.recallLanes.generation, revision = lane.revision;
     const settings = this.state.settings;
     this.host.setMemoryPrompt('', settings);
     if (!settings.enabled || this.disposed) return;
     if (chatCopy === this.host.chat && settings.truncation.mode !== 'disabled') throw new Error('宿主传入原始 chat；MemoGraph 拒绝修改原始记录');
-    try { await this.refresh(); }
-    catch (error) {
-      if (revision !== this.recallRevision || this.disposed || chatId !== this.host.chatId || settings !== this.state.settings) return;
-      throw error;
-    }
-    if (revision !== this.recallRevision || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId || settings !== this.state.settings || !this.state.truncationPlan) return;
-    const plan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
-    this.logger.log('info', 'truncator', '生成拦截计划', { generationType, sent: plan.sentFloorIds, truncated: plan.truncatedFloorIds, bridge: plan.bridgeFloorIds, far: plan.farTruncatedFloorIds });
-    this.setState({ truncationPlan: plan });
-    if (settings.truncation.mode === 'interceptor') {
-      const result = applyInterceptorTruncation(chatCopy, settings, this.host.chat, plan, this.host.toolCallingSupported);
-      chatCopy.splice(0, chatCopy.length, ...result);
-    }
-    if (settings.truncation.mode === 'regex') {
-      const floorIds = mapInterceptorFloors(chatCopy, this.host.chat, this.host.toolCallingSupported);
-      for (let index = 0; index < chatCopy.length; index++) {
-        const message = chatCopy[index], floorId = floorIds[index];
-        if (!plan.truncatedFloorIds.includes(floorId)) continue;
-        const extra = { ...message.extra };
-        const hasAttachments = !!(extra.file || extra.files || extra.media || extra.tool_invocations || extra.display_text);
-        for (const key of ['file', 'files', 'fileLength', 'media', 'tool_invocations', 'display_text']) delete extra[key];
-        chatCopy[index] = { ...message, mes: '', extra };
-        if (hasAttachments) this.logger.log('warn', 'truncator', '已清除截断楼层在 Regex 后拼入的附件文本与临时引用', { floorId });
+    const initialChat = this.captureChatMessages(), abort = new AbortController();
+    lane.abort = abort; lane.chat = initialChat;
+    let resolve!: (snapshot: RecallSnapshot | null) => void;
+    const promise = new Promise<RecallSnapshot | null>(success => { resolve = success; });
+    const refreshPromise = this.refresh();
+    const generation = { chatId, refreshPromise, promise, resolve };
+    this.activeGeneration = generation;
+    let snapshot: RecallSnapshot | null = null;
+    try {
+      try { await refreshPromise; }
+      catch (error) {
+        if (abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || this.disposed || chatId !== this.host.chatId || settings !== this.state.settings) return;
+        throw error;
       }
+      if (abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId || settings !== this.state.settings || !this.state.truncationPlan) return;
+      const plan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
+      this.logger.log('info', 'truncator', '生成拦截计划', { generationType, sent: plan.sentFloorIds, truncated: plan.truncatedFloorIds, bridge: plan.bridgeFloorIds, far: plan.farTruncatedFloorIds });
+      this.setState({ truncationPlan: plan });
+      if (settings.truncation.mode === 'interceptor') {
+        const result = applyInterceptorTruncation(chatCopy, settings, this.host.chat, plan, this.host.toolCallingSupported);
+        chatCopy.splice(0, chatCopy.length, ...result);
+      }
+      if (settings.truncation.mode === 'regex') {
+        const floorIds = mapInterceptorFloors(chatCopy, this.host.chat, this.host.toolCallingSupported);
+        for (let index = 0; index < chatCopy.length; index++) {
+          const message = chatCopy[index], floorId = floorIds[index];
+          if (!plan.truncatedFloorIds.includes(floorId)) continue;
+          const extra = { ...message.extra };
+          const hasAttachments = !!(extra.file || extra.files || extra.media || extra.tool_invocations || extra.display_text);
+          for (const key of ['file', 'files', 'fileLength', 'media', 'tool_invocations', 'display_text']) delete extra[key];
+          chatCopy[index] = { ...message, mes: '', extra };
+          if (hasAttachments) this.logger.log('warn', 'truncator', '已清除截断楼层在 Regex 后拼入的附件文本与临时引用', { floorId });
+        }
+      }
+      snapshot = await this.computeRecall('generation', undefined, plan, revision, abort, initialChat);
+      if (!snapshot || abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || chatId !== this.host.chatId || settings !== this.state.settings) return;
+      this.host.setMemoryPrompt(snapshot.wireText, settings);
+    } finally {
+      if (lane.abort === abort) { lane.abort = undefined; lane.chat = undefined; }
+      generation.resolve(snapshot ?? null);
+      if (this.activeGeneration === generation) this.activeGeneration = undefined;
     }
-    const snapshot = await this.computeRecall(undefined, plan, revision);
-    if (!snapshot || revision !== this.recallRevision || chatId !== this.host.chatId || settings !== this.state.settings) return;
-    this.host.setMemoryPrompt(snapshot.wireText, settings);
   }
   async applyManualOverride(action: ManualOverrideAction): Promise<void> {
     await this.ready;
@@ -1049,8 +1096,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       case 'toggle_lock_event': toggle('events', graph.events.get(action.eventId), snapshots.events, overrides.eventPatches); break;
       case 'toggle_lock_edge': toggle('edges', graph.edges.get(action.edgeId), snapshots.edges, overrides.edgePatches); break;
     }
-    this.recallRevision++;
-    this.recallAbort?.abort();
+    this.cancelAllRecalls();
     this.host.setMemoryPrompt('', this.state.settings);
     await this.storage.saveOverrides(chatId, overrides);
     await this.refresh();
@@ -1103,17 +1149,17 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   async importChatMemoryJson(jsonText: string): Promise<void> {
     await this.ready; await this.host.ensureAccountResolved();
     if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天');
-    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.recallRevision++; this.recallAbort?.abort(); this.activeRecallChat = undefined;
+    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls();
     await this.storage.importJson(jsonText, this.host.chatId);
     this.host.setMemoryPrompt('', this.state.settings); this.setState({ lastRecall: null });
     await this.refresh(); this.toast('success', '聊天记忆已导入');
   }
   dispose(): void {
     this.pendingAutoChapterCheck = false;
-    this.disposed = true; this.refreshRevision++; this.recallRevision++;
+    this.disposed = true; this.refreshRevision++; this.cancelAllRecalls();
     this.clearMemoryPrompt();
     disableManagedTruncationRegex(this.host);
-    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.recallAbort?.abort(); this.observer.stop();
+    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.observer.stop();
     this.llm.dispose(); this.embeddings.dispose(); this.rerank.dispose();
     for (const unsubscribe of this.unsubscribe) unsubscribe();
     this.listeners.clear();

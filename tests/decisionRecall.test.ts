@@ -3,13 +3,13 @@ import { IDBFactory } from 'fake-indexeddb';
 import { projectGraph } from '../src/core/ledger';
 import { recall, prepareRecallCandidates } from '../src/core/recall';
 import { decideRecallSelection, selectDecisionCandidates } from '../src/core/recallDecider';
-import { LlmClient } from '../src/core/llmClient';
+import { EmbeddingClient, LlmClient } from '../src/core/llmClient';
 import { Extractor, createFloorDelta } from '../src/core/extractor';
 import { GraphStorage } from '../src/core/storage';
 import { DevLogger } from '../src/core/devLogger';
 import { MemoGraphRuntimeController } from '../src/runtime/controller';
 import { HostBridge, type StContext } from '../src/st/hostBridge';
-import { createDefaultSettings, createDefaultLlmPreset } from '../src/types/settings';
+import { createDefaultSettings, createDefaultLlmPreset, createDefaultEmbeddingPreset } from '../src/types/settings';
 import type { EventNode, ChapterSummaryNode } from '../src/types/graph';
 import type { RecallRequest, RecallDecisionResult } from '../src/types/recall';
 
@@ -163,17 +163,252 @@ async function runtimeFixture() {
   const context: StContext = { chatId: 'room', chat: [0, 1, 2, 3].map(i => ({ mes: '铜钥匙开门', name: '林', is_user: i === 3 })), chatMetadata: {}, extensionSettings: { memograph: saved }, setExtensionPrompt: vi.fn(), saveSettingsDebounced: vi.fn(), eventSource: { on: (event: string, listener: (...args: unknown[]) => void) => { events.set(event, listener); }, removeListener: vi.fn() } };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
   const idb = new IDBFactory();
-  const host = new HostBridge(), storage = new GraphStorage('decision-runtime', idb), llm = new LlmClient(), extractor = new Extractor();
+  const host = new HostBridge(), storage = new GraphStorage('decision-runtime', idb), llm = new LlmClient(), extractor = new Extractor(), embeddings = new EmbeddingClient();
   vi.spyOn(extractor, 'extract').mockImplementation(async input => createFloorDelta(input, JSON.stringify({ entities: [], events: [{ id: 'ev', modality: 'FACT', atom: '铜钥匙开门', actorIds: [], targetIds: [], verbatimQuotes: [], salience: 1 }], edges: [] }), undefined, logger));
   const complete = vi.spyOn(llm, 'complete').mockImplementation(async (_preset, messages) => {
     const input = JSON.parse(messages[1].content);
     return JSON.stringify(decision({ selectedEventIds: [input.candidates.events[0].id] }));
   });
-  const controller = new MemoGraphRuntimeController(host, storage, { llm, extractor });
+  const controller = new MemoGraphRuntimeController(host, storage, { llm, extractor, embeddings });
   await controller.ready; for (const floor of [0, 1, 2]) await controller.extractFloor(floor);
-  return { controller, complete, context, events, host, idb, storage, finish: async () => { controller.dispose(); await storage.close(); } };
+  return { controller, complete, embeddings, context, events, host, idb, storage, finish: async () => { controller.dispose(); await storage.close(); } };
+}
+async function pendingGeneration(stage: 'embedding' | 'decision') {
+  const f = await runtimeFixture();
+  const delta = (await f.storage.getDeltas(f.host.chatId!))[0];
+  delta.upsertEvents[0].embedding = [1, 0];
+  await f.storage.saveDelta(delta);
+  const preset = createDefaultEmbeddingPreset();
+  await f.controller.updateSettings(s => ({ ...s, embeddingPresets: [preset], activeEmbeddingPresetId: preset.id }));
+  let entered!: () => void, release!: () => void, signal!: AbortSignal;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const pause = async (pendingSignal?: AbortSignal) => {
+    signal = pendingSignal!; entered(); await gate; signal.throwIfAborted();
+  };
+  const embed = vi.spyOn(f.embeddings, 'embed').mockResolvedValue([[1, 0]]);
+  if (stage === 'embedding') embed.mockImplementationOnce(async (_preset, _texts, pendingSignal) => {
+    await pause(pendingSignal); return [[1, 0]];
+  });
+  else {
+    const complete = f.complete.getMockImplementation()!;
+    f.complete.mockImplementationOnce(async (...args) => { await pause(args[2]); return complete(...args); });
+  }
+  const generation = f.controller.generateInterceptor(structuredClone(f.context.chat!));
+  await started;
+  return { ...f, embed, generation, release, signal };
 }
 describe('Decision controller integration', () => {
+  it.each(['embedding', 'decision'] as const)('shares the generation snapshot with a default preview while waiting for %s', async stage => {
+    const f = await pendingGeneration(stage);
+    try {
+      const memory = vi.spyOn(f.host, 'setMemoryPrompt'), save = vi.spyOn(f.storage, 'saveRecall');
+      const preview = f.controller.runRecallPreview();
+      await Promise.resolve();
+      expect(f.signal.aborted).toBe(false);
+      expect(f.embed).toHaveBeenCalledOnce();
+      expect(f.complete).toHaveBeenCalledTimes(stage === 'decision' ? 1 : 0);
+      expect(memory).not.toHaveBeenCalled();
+      f.release(); await f.generation;
+      const snapshot = await preview;
+      expect(snapshot).toBe(f.controller.getState().lastRecall);
+      expect(snapshot).toMatchObject({ usedDecision: true, wireText: expect.stringContaining('铜钥匙') });
+      expect(f.embed).toHaveBeenCalledOnce(); expect(f.complete).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledOnce(); expect(save.mock.calls[0][0]).toBe(snapshot);
+      expect(memory).toHaveBeenCalledExactlyOnceWith(snapshot!.wireText, f.controller.getState().settings);
+    } finally { f.release(); await f.generation; await f.finish(); }
+  });
+  it.each(['embedding', 'decision'] as const)('runs a custom preview independently while generation waits for %s', async stage => {
+    const f = await pendingGeneration(stage);
+    try {
+      const memory = vi.spyOn(f.host, 'setMemoryPrompt');
+      const preview = await f.controller.runRecallPreview('自定义查询');
+      expect(preview).toMatchObject({ queryText: '自定义查询', usedDecision: true });
+      const previewSignal = f.embed.mock.calls[1][2]!;
+      expect(previewSignal).not.toBe(f.signal);
+      expect(previewSignal.aborted).toBe(false); expect(f.signal.aborted).toBe(false);
+      expect(memory).not.toHaveBeenCalled();
+      f.release(); await f.generation;
+      const snapshot = f.controller.getState().lastRecall!;
+      expect(snapshot).toMatchObject({ queryText: '铜钥匙开门', usedDecision: true, wireText: expect.stringContaining('铜钥匙') });
+      expect(memory).toHaveBeenCalledExactlyOnceWith(snapshot.wireText, f.controller.getState().settings);
+      expect(f.embed).toHaveBeenCalledTimes(2); expect(f.complete).toHaveBeenCalledTimes(2);
+      expect(f.signal.aborted).toBe(false); expect(previewSignal.aborted).toBe(false);
+    } finally { f.release(); await f.generation; await f.finish(); }
+  });
+  it.each([
+    ['embedding', 'preview'], ['decision', 'preview'], ['embedding', 'CHAT_CHANGED'], ['decision', 'CHAT_CHANGED'],
+  ] as const)('cancels a preview waiting for generation at %s immediately on %s', async (stage, replacement) => {
+    const f = await pendingGeneration(stage);
+    try {
+      const memory = vi.spyOn(f.host, 'setMemoryPrompt');
+      const preview = f.controller.runRecallPreview();
+      await Promise.resolve();
+      const removeListener = vi.spyOn(AbortSignal.prototype, 'removeEventListener');
+      const nextPreview = replacement === 'preview' ? f.controller.runRecallPreview('新查询') : null;
+      if (replacement === 'CHAT_CHANGED') { f.context.chatId = 'other-room'; f.events.get('CHAT_CHANGED')!(); }
+      // Generation stays behind its gate until after the waiting preview returns.
+      await expect(preview).resolves.toBeNull();
+      expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function));
+      expect(f.signal.aborted).toBe(replacement === 'CHAT_CHANGED');
+      if (nextPreview) await expect(nextPreview).resolves.toMatchObject({ queryText: '新查询', usedDecision: true });
+      f.release(); await f.generation;
+      if (replacement === 'preview') {
+        const snapshot = f.controller.getState().lastRecall!;
+        expect(snapshot).toMatchObject({ queryText: '铜钥匙开门', usedDecision: true });
+        expect(memory).toHaveBeenCalledExactlyOnceWith(snapshot.wireText, f.controller.getState().settings);
+        expect(f.embed).toHaveBeenCalledTimes(2); expect(f.complete).toHaveBeenCalledTimes(2);
+      } else expect(memory.mock.calls.every(([text]) => text === '')).toBe(true);
+    } finally { f.release(); await f.generation; await f.finish(); }
+  });
+  it.each([false, true])('shares generation from its refresh phase and settles the preview on refresh failure: %s', async fails => {
+    const f = await runtimeFixture();
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const error = new Error('generation refresh failed');
+    try {
+      const getDeltas = f.storage.getDeltas.bind(f.storage);
+      const reads = vi.spyOn(f.storage, 'getDeltas').mockImplementationOnce(async (...args) => {
+        entered(); await gate;
+        if (fails) throw error;
+        return getDeltas(...args);
+      });
+      const generation = f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      const assertion = fails ? expect(generation).rejects.toBe(error) : expect(generation).resolves.toBeUndefined();
+      await started;
+      const preview = f.controller.runRecallPreview();
+      await Promise.resolve();
+      expect(reads).toHaveBeenCalledOnce();
+      release(); await assertion;
+      const snapshot = await preview;
+      if (fails) expect(snapshot).toBeNull();
+      else expect(snapshot).toBe(f.controller.getState().lastRecall);
+      expect(f.complete).toHaveBeenCalledTimes(fails ? 0 : 1);
+      expect(f.controller.getState().toasts.filter(toast => toast.level === 'error')).toEqual([]);
+    } finally { release(); await f.finish(); }
+  });
+  it('shares the generation refresh and snapshot when opening the xray workbench before previewing', async () => {
+    const f = await runtimeFixture();
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let pending: Promise<unknown> | undefined;
+    try {
+      const getDeltas = f.storage.getDeltas.bind(f.storage);
+      const reads = vi.spyOn(f.storage, 'getDeltas')
+        .mockRejectedValue(new Error('competing workbench refresh failed'))
+        .mockImplementationOnce(async (...args) => { entered(); await gate; return getDeltas(...args); });
+      const generation = f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      await started;
+      const memory = vi.spyOn(f.host, 'setMemoryPrompt');
+      f.controller.openWorkbench('xray');
+      const preview = f.controller.runRecallPreview();
+      const results = Promise.allSettled([generation, preview]);
+      pending = results;
+      await Promise.resolve();
+      expect(reads).toHaveBeenCalledOnce();
+      release();
+      expect(await results).toMatchObject([
+        { status: 'fulfilled', value: undefined },
+        { status: 'fulfilled', value: { usedDecision: true, wireText: expect.stringContaining('铜钥匙') } },
+      ]);
+      const snapshot = await preview;
+      expect(snapshot).toBe(f.controller.getState().lastRecall);
+      expect(reads).toHaveBeenCalledOnce();
+      expect(f.complete).toHaveBeenCalledOnce();
+      expect(memory).toHaveBeenCalledExactlyOnceWith(snapshot!.wireText, f.controller.getState().settings);
+      expect(f.controller.getState().toasts.filter(toast => toast.level === 'error')).toEqual([]);
+    } finally { release(); await pending; await f.finish(); }
+  });
+  it('reuses the generation refresh for a custom preview without competing reads or skipped memory injection', async () => {
+    const f = await runtimeFixture();
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let pending: Promise<unknown> | undefined;
+    try {
+      const getDeltas = f.storage.getDeltas.bind(f.storage);
+      const reads = vi.spyOn(f.storage, 'getDeltas')
+        .mockRejectedValue(new Error('competing preview refresh failed'))
+        .mockImplementationOnce(async (...args) => { entered(); await gate; return getDeltas(...args); });
+      const generation = f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      await started;
+      const memory = vi.spyOn(f.host, 'setMemoryPrompt');
+      const preview = f.controller.runRecallPreview('自定义查询');
+      const results = Promise.allSettled([generation, preview]);
+      pending = results;
+      await Promise.resolve();
+      expect(reads).toHaveBeenCalledOnce();
+      release();
+      expect(await results).toMatchObject([
+        { status: 'fulfilled', value: undefined },
+        { status: 'fulfilled', value: { queryText: '自定义查询', usedDecision: true } },
+      ]);
+      expect(reads).toHaveBeenCalledOnce();
+      expect(f.complete).toHaveBeenCalledTimes(2);
+      expect(f.complete.mock.calls.map(([, messages]) => JSON.parse(messages[1].content).queryText).sort()).toEqual(['自定义查询', '铜钥匙开门'].sort());
+      expect(memory).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('铜钥匙'), f.controller.getState().settings);
+    } finally { release(); await pending; await f.finish(); }
+  });
+  it.each(['preview', 'CHAT_CHANGED'] as const)('cancels a custom preview waiting for the generation refresh immediately on %s', async replacement => {
+    const f = await runtimeFixture();
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let generation: Promise<void> | undefined, nextPreview: ReturnType<typeof f.controller.runRecallPreview> | undefined;
+    try {
+      const getDeltas = f.storage.getDeltas.bind(f.storage);
+      const reads = vi.spyOn(f.storage, 'getDeltas').mockImplementationOnce(async (...args) => { entered(); await gate; return getDeltas(...args); });
+      generation = f.controller.generateInterceptor(structuredClone(f.context.chat!));
+      await started;
+      const preview = f.controller.runRecallPreview('自定义查询');
+      await Promise.resolve();
+      const removeListener = vi.spyOn(AbortSignal.prototype, 'removeEventListener');
+      if (replacement === 'preview') nextPreview = f.controller.runRecallPreview();
+      else { f.context.chatId = 'other-room'; f.events.get('CHAT_CHANGED')!(); }
+      await expect(preview).resolves.toBeNull();
+      expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function));
+      if (replacement === 'preview') expect(reads).toHaveBeenCalledOnce();
+      release(); await generation;
+      if (nextPreview) await expect(nextPreview).resolves.toMatchObject({ queryText: '铜钥匙开门', usedDecision: true });
+    } finally { release(); await generation; await nextPreview; await f.finish(); }
+  });
+  it.each(['interceptor', 'disabled'] as const)('cancels generation during its initial refresh when MESSAGE_SENT appends a message in %s mode', async mode => {
+    const f = await runtimeFixture();
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let pending: Promise<unknown> | undefined;
+    try {
+      if (mode === 'disabled') await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, mode } }));
+      const getDeltas = f.storage.getDeltas.bind(f.storage);
+      vi.spyOn(f.storage, 'getDeltas').mockImplementationOnce(async (...args) => { entered(); await gate; return getDeltas(...args); });
+      const memory = vi.spyOn(f.host, 'setMemoryPrompt'), save = vi.spyOn(f.storage, 'saveRecall');
+      const chatCopy = structuredClone(f.context.chat!), originalCopy = structuredClone(chatCopy);
+      const generation = f.controller.generateInterceptor(chatCopy);
+      const result = Promise.allSettled([generation]);
+      pending = result;
+      await started;
+      const generationAbort = f.controller['recallLanes'].generation.abort;
+      const activeGeneration = f.controller['activeGeneration']!;
+      const preview = f.controller.runRecallPreview();
+      await Promise.resolve();
+      f.context.chat!.push({ mes: '消息 B：改查银锁', name: '林', is_user: true });
+      f.events.get('MESSAGE_SENT')!(f.context.chat!.length - 1);
+      expect(generationAbort?.signal.aborted).toBe(true);
+      expect(f.controller['activeGeneration']).toBeUndefined();
+      await expect(activeGeneration.promise).resolves.toBeNull();
+      await expect(preview).resolves.toBeNull();
+      release();
+      expect(await result).toEqual([{ status: 'fulfilled', value: undefined }]);
+      expect(chatCopy).toEqual(originalCopy);
+      expect(f.complete).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled();
+      expect(memory.mock.calls.every(([text]) => text === '')).toBe(true);
+      expect(f.controller.getState().lastRecall).toBeNull();
+      expect(f.controller.getState().toasts.filter(toast => toast.level === 'error')).toEqual([]);
+    } finally { release(); await pending; await f.finish(); }
+  });
   it('runs decision with fallback preset, stores metadata and gracefully falls back on errors', async () => {
     const f = await runtimeFixture();
     try {
