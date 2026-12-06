@@ -147,7 +147,7 @@ export interface MemoGraphController {
 
   fetchModelsForLlmPreset(preset: LlmApiPreset): Promise<string[]>;
   fetchModelsForEmbeddingPreset(preset: EmbeddingApiPreset): Promise<string[]>;
-  testLlmPreset(preset: LlmApiPreset): Promise<PresetTestResult>;
+  testLlmPreset(preset: LlmApiPreset, options?: { useGuard?: boolean }): Promise<PresetTestResult>;
   testEmbeddingPreset(preset: EmbeddingApiPreset): Promise<PresetTestResult>;
   saveRerankPreset(preset: RerankApiPreset): Promise<void>;
   deleteRerankPreset(presetId: string): Promise<void>;

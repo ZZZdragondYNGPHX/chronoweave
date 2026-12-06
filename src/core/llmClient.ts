@@ -1,5 +1,6 @@
-import type { EmbeddingApiPreset, LlmApiPreset, RerankApiPreset, ThinkingEffort } from '../types/settings';
+import type { EmbeddingApiPreset, LlmApiPreset, RerankApiPreset, ThinkingEffort, LlmGuardConfig } from '../types/settings';
 import type { PresetTestResult } from '../types/runtime';
+import { applyGuardToPayload, detectRefusal, prepareGuardedMessages, resolveEffectiveLlmGuard, serializePayloadWithUnicodeEscape, unwrapGuardedLlmResponse, type LlmGuardContext, type LlmResponseContent, type LlmToolCall } from './llmGuard';
 import { HostBridge } from '../st/hostBridge';
 import { devLogger, redactText, registerSecrets, type DevLogger } from './devLogger';
 
@@ -29,7 +30,16 @@ export function excludeParams(payload: Payload, excluded: string): Payload {
   }
   return result;
 }
-export function buildLlmPayload(preset: LlmApiPreset, messages: LlmMessage[]): Payload {
+export function buildLlmPayload(preset: LlmApiPreset, messages: LlmMessage[], guard?: LlmGuardConfig | LlmGuardContext): Payload {
+  if (guard) {
+    const context: LlmGuardContext = 'config' in guard ? guard : { config: guard };
+    const { effective } = resolveEffectiveLlmGuard(context.config, context.env);
+    const prepared = prepareGuardedMessages(preset, messages, effective);
+    context.metadata = prepared.metadata;
+    context.messages = prepared.messages;
+    const payload = buildLlmPayload({ ...preset, excludedParams: '' }, prepared.messages);
+    return excludeParams(applyGuardToPayload(preset, payload, prepared.messages, effective, prepared.metadata), preset.excludedParams);
+  }
   let payload: Payload;
   if (preset.protocol === 'gemini') {
     const config: Payload = { maxOutputTokens: preset.maxTokens };
@@ -92,20 +102,48 @@ async function checkedResponse(response: Response): Promise<Response> {
   if (!response.ok) throw new Error(`API HTTP ${response.status}: ${redactText(await response.text()).slice(0, 500)}`);
   return response;
 }
-function contentFrom(data: unknown, delta = false): string {
+interface ResponseAccumulator extends LlmResponseContent { indexedTools: Map<string, LlmToolCall> }
+const createResponseAccumulator = (): ResponseAccumulator => ({ text: '', toolCalls: [], indexedTools: new Map() });
+function contentFrom(data: unknown, delta = false, state?: ResponseAccumulator): string {
   if (!data || typeof data !== 'object') return '';
   const value = data as Record<string, any>;
   if (value.error) throw new Error(redactText(`API: ${value.error.message ?? JSON.stringify(value.error)}`));
-  const openai = value.choices?.[0]?.[delta ? 'delta' : 'message']?.content;
+  const choice = value.choices?.[0], candidate = value.candidates?.[0];
+  const message = choice?.[delta ? 'delta' : 'message'];
+  if (state) {
+    const reason = value.promptFeedback?.blockReason ?? choice?.finish_reason ?? candidate?.finishReason ?? value.stop_reason ?? value.delta?.stop_reason;
+    if (reason) state.finishReason = reason;
+    if (message?.refusal || value.content?.some?.((part: any) => part.type === 'refusal')) state.finishReason = 'refusal';
+    const recordTool = (key: string, name: string | undefined, args: unknown, append = false) => {
+      const existing = state.indexedTools.get(key);
+      if (existing) {
+        if (name) existing.name = name;
+        if (append) existing.arguments = String(existing.arguments ?? '') + String(args ?? '');
+        else if (args !== undefined) existing.arguments = args;
+      } else {
+        const tool = { name: name ?? '', arguments: args ?? '' };
+        state.indexedTools.set(key, tool); state.toolCalls.push(tool);
+      }
+    };
+    for (const [index, tool] of (message?.tool_calls ?? []).entries()) recordTool(`openai:${tool.index ?? index}`, tool.function?.name, tool.function?.arguments, delta);
+    for (const part of candidate?.content?.parts ?? []) if (part.functionCall && !part.thought) recordTool(part.functionCall.id !== undefined ? `gemini:id:${part.functionCall.id}` : `gemini:anon:${state.toolCalls.length}`, part.functionCall.name, part.functionCall.args);
+    for (const [index, part] of (Array.isArray(value.content) ? value.content : []).entries()) if (part.type === 'tool_use') recordTool(`anthropic:${index}`, part.name, part.input);
+    if (delta && value.type === 'content_block_start' && value.content_block?.type === 'tool_use') {
+      const block = value.content_block;
+      recordTool(`anthropic:${value.index}`, block.name, block.input && Object.keys(block.input).length ? JSON.stringify(block.input) : '');
+    }
+    if (delta && value.delta?.type === 'input_json_delta') recordTool(`anthropic:${value.index}`, undefined, value.delta.partial_json, true);
+  }
+  const openai = message?.content;
   if (typeof openai === 'string') return openai;
   if (Array.isArray(openai)) return openai.filter((p: any) => p.type === 'text').map((p: any) => p.text ?? '').join('');
-  if (value.candidates) return (value.candidates[0]?.content?.parts ?? []).filter((p: any) => !p.thought).map((p: any) => p.text ?? '').join('');
+  if (value.candidates) return (candidate?.content?.parts ?? []).filter((p: any) => !p.thought).map((p: any) => p.text ?? '').join('');
   if (delta && value.delta?.type === 'text_delta') return value.delta.text ?? '';
   if (delta && value.type === 'content_block_start' && value.content_block?.type === 'text') return value.content_block.text ?? '';
   if (Array.isArray(value.content)) return value.content.filter((p: any) => p.type === 'text').map((p: any) => p.text ?? '').join('');
   return typeof value.content === 'string' ? value.content : '';
 }
-export async function readSse(response: Response, signal?: AbortSignal): Promise<string> {
+export async function readSse(response: Response, signal?: AbortSignal, state?: ResponseAccumulator): Promise<string> {
   if (!response.body) throw new Error('流式响应没有正文');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -116,7 +154,7 @@ export async function readSse(response: Response, signal?: AbortSignal): Promise
     const data = event.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
     if (!data) return;
     if (data.trim() === '[DONE]') { doneMarker = true; return; }
-    output += contentFrom(JSON.parse(data), true);
+    output += contentFrom(JSON.parse(data), true, state);
   };
   try {
     while (!doneMarker) {
@@ -136,7 +174,7 @@ export async function readSse(response: Response, signal?: AbortSignal): Promise
   } finally { signal?.removeEventListener('abort', abort); await reader.cancel(); reader.releaseLock(); }
 }
 
-export interface FetchCompatibilityOptions { bypassHostFetchHooks?: () => boolean }
+export interface FetchCompatibilityOptions { bypassHostFetchHooks?: () => boolean; getGuardConfig?: () => LlmGuardConfig }
 
 // API clients share one clean realm; the last owner releases it on disposal.
 let cleanFetchRealm: { iframe: HTMLIFrameElement; fetcher: typeof fetch; owners: Set<CompatibleFetch> } | undefined;
@@ -185,59 +223,117 @@ class CompatibleFetch {
   }
 }
 
+export interface LlmCompletionOptions { guardOverride?: LlmGuardConfig; bypassGuard?: boolean }
 export class LlmClient {
   private readonly transport: CompatibleFetch;
-  constructor(private readonly host = new HostBridge(), fetcher?: typeof fetch, private readonly logger: DevLogger = devLogger, options: FetchCompatibilityOptions = {}) { this.transport = new CompatibleFetch(fetcher, options); }
+  private readonly unsupportedForcedTools = new Set<string>();
+  private readonly unsupportedPrefill = new Set<string>();
+  constructor(private readonly host = new HostBridge(), fetcher?: typeof fetch, private readonly logger: DevLogger = devLogger, private readonly options: FetchCompatibilityOptions = {}) { this.transport = new CompatibleFetch(fetcher, options); }
   dispose(): void { this.transport.dispose(); }
-  async complete(preset: LlmApiPreset, messages: LlmMessage[], signal?: AbortSignal): Promise<string> {
+  async complete(preset: LlmApiPreset, messages: LlmMessage[], signal?: AbortSignal, options: LlmCompletionOptions = {}): Promise<string> {
+    return (await this.performComplete(preset, messages, signal, options)).text;
+  }
+  private async performComplete(preset: LlmApiPreset, messages: LlmMessage[], signal: AbortSignal | undefined, options: LlmCompletionOptions) {
     registerSecrets([preset.apiKey]);
     const started = Date.now();
     const metadata = { channel: preset.name, protocol: preset.protocol, model: preset.model, stream: preset.stream, thinkingEffort: preset.thinkingEffort, excludedParams: preset.excludedParams };
-    let phase = 'payload', httpStatus: number | undefined;
+    const configured = options.bypassGuard ? undefined : options.guardOverride ?? this.options.getGuardConfig?.();
+    const resolved = configured ? resolveEffectiveLlmGuard(configured) : undefined;
+    let guard = resolved?.effective;
+    const compatibilityKey = `${preset.id}|${preset.protocol}|${preset.baseUrl}|${preset.model}`;
+    let phase = 'payload', httpStatus: number | undefined, forceRetried = false, prefillRetried = false, refusalRetried = false;
     this.logger.log('info', 'llm', 'LLM 请求开始', metadata);
     try {
-      const payload = buildLlmPayload(preset, messages);
-      const result = await withTimeout(preset.timeoutSec, [signal, this.transport.signal], async requestSignal => {
-        if (preset.protocol === 'st_profile') {
-          phase = 'st_profile';
-          const service = await this.host.getConnectionService();
-          requestSignal.throwIfAborted();
-          if (!service || !preset.stProfileId) throw new Error('未配置可用的 ST Connection Profile');
-          const excluded = preset.excludedParams.split(',').map(k => k.trim());
-          // Explicit undefined overrides suppress fields otherwise reintroduced by the host profile.
-          const override = { ...payload };
-          for (const key of excluded.filter(k => k && !k.includes('.'))) override[key] = undefined;
-          const response = await service.sendRequest(preset.stProfileId, messages, preset.maxTokens, { stream: preset.stream, signal: requestSignal, extractData: true, includePreset: false }, override);
-          if (typeof response === 'function') {
-            let output = '';
-            for await (const chunk of response() as AsyncIterable<{ text?: string }>) { requestSignal.throwIfAborted(); if (typeof chunk.text === 'string') output = chunk.text; }
-            return output;
+      for (;;) {
+        signal?.throwIfAborted(); this.transport.signal.throwIfAborted();
+        if (guard && this.unsupportedForcedTools.has(compatibilityKey)) guard = { ...guard, toolForceCall: false };
+        if (guard && this.unsupportedPrefill.has(compatibilityKey)) guard = { ...guard, prefillEnabled: false };
+        const context: LlmGuardContext | undefined = guard ? { config: guard } : undefined;
+        const payload = buildLlmPayload(preset, messages, context);
+        const guardMeta = context?.metadata;
+        this.logger.log('debug', 'llm', 'LLM 防护层', { active: !!guardMeta?.active, layers: guardMeta?.layers ?? [], pausedByExternalGuard: resolved?.pausedByExternalGuard ?? false, externalGuards: resolved?.detected.names ?? [] });
+        const responseContent = createResponseAccumulator();
+        let responseText: string;
+        try {
+          responseText = await withTimeout(preset.timeoutSec, [signal, this.transport.signal], async requestSignal => {
+            if (preset.protocol === 'st_profile') {
+              phase = 'st_profile';
+              const service = await this.host.getConnectionService();
+              requestSignal.throwIfAborted();
+              if (!service || !preset.stProfileId) throw new Error('未配置可用的 ST Connection Profile');
+              const excluded = preset.excludedParams.split(',').map(k => k.trim());
+              const override = { ...payload };
+              for (const key of excluded.filter(k => k && !k.includes('.'))) override[key] = undefined;
+              const response = await service.sendRequest(preset.stProfileId, context?.messages ?? messages, preset.maxTokens, { stream: preset.stream, signal: requestSignal, extractData: true, includePreset: false }, override);
+              if (typeof response === 'function') {
+                let output = '';
+                for await (const chunk of response() as AsyncIterable<{ text?: string }>) { requestSignal.throwIfAborted(); if (typeof chunk.text === 'string') output = chunk.text; }
+                return output;
+              }
+              if (typeof response === 'string') return response;
+              return contentFrom(response, false, responseContent);
+            }
+            const path = preset.protocol === 'gemini' ? `models/${preset.model.replace(/^models\//, '')}:${preset.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}` : preset.protocol === 'anthropic' ? 'messages' : 'chat/completions';
+            phase = 'http'; httpStatus = undefined;
+            const rawResponse = await this.transport.fetch(endpoint(preset.baseUrl, path), { method: 'POST', headers: headers(preset), body: serializePayloadWithUnicodeEscape(payload, guardMeta?.wireUnicodeEscape ?? false), signal: requestSignal });
+            httpStatus = rawResponse.status;
+            const response = await checkedResponse(rawResponse);
+            phase = preset.stream && !response.headers.get('content-type')?.includes('application/json') ? 'sse' : 'json';
+            this.logger.log('debug', 'llm', 'LLM HTTP 响应', { httpStatus, phase });
+            if (preset.stream && phase === 'json') this.logger.log('warn', 'llm', '流式请求返回 JSON，改用非流式响应解析', metadata);
+            return phase === 'sse' ? readSse(response, requestSignal, responseContent) : contentFrom(await response.json(), false, responseContent);
+          });
+        } catch (error) {
+          const errorText = String(error);
+          if (httpStatus === 400 && preset.protocol === 'anthropic' && guardMeta?.prefillText && !prefillRetried
+            && !/trailing whitespace/i.test(errorText)
+            && /prefill|assistant.*(?:final|last|end)|conversation must end with a user/i.test(errorText)) {
+            this.unsupportedPrefill.add(compatibilityKey); prefillRetried = true;
+            guard = { ...guard!, prefillEnabled: false };
+            this.logger.log('warn', 'llm', '上游不支持 Assistant Prefill，关闭预填后重试一次', { channel: preset.name });
+            continue;
           }
-          if (typeof response === 'string') return response;
-          return contentFrom(response);
+          if (httpStatus === 400 && guardMeta?.active && guardMeta.layers.includes('toolForceCall') && !forceRetried
+            && /tool[_ ]?choice|functionCallingConfig|allowedFunctionNames|forced? (?:tool|function)/i.test(errorText)
+            && /not supported|unsupported|not allowed|invalid|unknown|unrecognized|must be (?:auto|[\"\']auto)|only.{0,30}auto|不支持/i.test(errorText)) {
+            this.unsupportedForcedTools.add(compatibilityKey); forceRetried = true;
+            guard = { ...guard!, toolForceCall: false };
+            this.logger.log('warn', 'llm', '上游不支持强制工具调用，降级为自动选择', { channel: preset.name });
+            continue;
+          }
+          throw error;
         }
-        const path = preset.protocol === 'gemini' ? `models/${preset.model.replace(/^models\//, '')}:${preset.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}` : preset.protocol === 'anthropic' ? 'messages' : 'chat/completions';
-        phase = 'http';
-        const rawResponse = await this.transport.fetch(endpoint(preset.baseUrl, path), { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal });
-        httpStatus = rawResponse.status;
-        const response = await checkedResponse(rawResponse);
-        phase = preset.stream && !response.headers.get('content-type')?.includes('application/json') ? 'sse' : 'json';
-        this.logger.log('debug', 'llm', 'LLM HTTP 响应', { httpStatus, phase });
-        if (preset.stream && phase === 'json') this.logger.log('warn', 'llm', '流式请求返回 JSON，改用非流式响应解析', metadata);
-        return phase === 'sse' ? readSse(response, requestSignal) : contentFrom(await response.json());
-      });
-      this.logger.log('info', 'llm', 'LLM 请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus, responseLength: result.length });
-      return result;
+        responseContent.text = responseText;
+        // Check emptiness before restoring prefill; inspect nonempty continuations as complete output.
+        const unwrapped = guardMeta ? unwrapGuardedLlmResponse(responseContent, { ...guardMeta, prefillText: '' }) : { text: responseText, usedTool: false };
+        const result = guardMeta ? unwrapGuardedLlmResponse(responseContent, guardMeta) : unwrapped;
+        const refusal = detectRefusal(unwrapped.text.trim() ? result.text : unwrapped.text, responseContent.finishReason);
+        if (refusal.refused) {
+          if (refusal.reason === '空响应' && responseContent.finishReason && /^(?:length|max_tokens)$/i.test(responseContent.finishReason)) {
+            throw new Error(`模型输出达到 maxTokens 上限被截断（${responseContent.finishReason}），请适当调大副模型最大 Token`);
+          }
+          const strongest = guard?.toolOutputEnabled && guard.toolInputTransport && guard.wireUnicodeEscape && guard.geminiDisableSafety && !guardMeta?.prefillText;
+          if (guardMeta?.active && guard?.refusalAutoRetry && !strongest && !refusalRetried && preset.protocol !== 'st_profile') {
+            refusalRetried = true;
+            guard = { ...guard, toolOutputEnabled: true, toolInputTransport: true, wireUnicodeEscape: true, geminiDisableSafety: true, prefillEnabled: false };
+            this.logger.log('warn', 'llm', '检测到拒答，升级工具传输后重试一次', { reason: refusal.reason, finishReason: responseContent.finishReason, toolCalls: responseContent.toolCalls.length });
+            continue;
+          }
+          this.logger.log('warn', 'llm', '响应判定为拒答或空响应', { reason: refusal.reason, finishReason: responseContent.finishReason, toolCalls: responseContent.toolCalls.length });
+          throw new Error(`模型拒答或触发上游内容审核（${refusal.reason}）`);
+        }
+        this.logger.log('info', 'llm', 'LLM 请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus, responseLength: result.text.length, usedTool: result.usedTool, layers: guardMeta?.layers ?? [] });
+        return { ...result, layers: guardMeta?.layers ?? [], pausedByExternalGuard: resolved?.pausedByExternalGuard ?? false };
+      }
     } catch (error) { this.logger.log('error', 'llm', 'LLM 请求失败', { ...metadata, phase, durationMs: Date.now() - started, httpStatus, error }); throw error; }
   }
-  async fetchModels(preset: LlmApiPreset): Promise<string[]> {
-    return fetchModelIds(preset, this.transport, this.logger);
-  }
-  async testPreset(preset: LlmApiPreset): Promise<PresetTestResult> {
+  async fetchModels(preset: LlmApiPreset): Promise<string[]> { return fetchModelIds(preset, this.transport, this.logger); }
+  async testPreset(preset: LlmApiPreset, options?: { useGuard?: boolean }): Promise<PresetTestResult> {
     const started = Date.now();
     try {
-      const text = await this.complete(preset, [{ role: 'user', content: 'Reply with OK.' }]);
-      return { ok: !!text.trim(), latencyMs: Date.now() - started, detail: text.trim() ? text.slice(0, 200) : 'API 返回空内容' };
+      const result = await this.performComplete(preset, [{ role: 'user', content: options?.useGuard ? 'Return JSON: {"ok":true}.' : 'Reply with OK.' }], undefined, { bypassGuard: !options?.useGuard });
+      const status = options?.useGuard ? `防护层 ${result.layers.length}；${result.usedTool ? '已通过工具解包' : '文本响应'}${result.pausedByExternalGuard ? '；因外部插件自动暂停' : ''}。` : '';
+      return { ok: !!result.text.trim(), latencyMs: Date.now() - started, detail: status + (result.text.trim() ? result.text.slice(0, 200) : 'API 返回空内容') };
     } catch (error) { return { ok: false, latencyMs: Date.now() - started, detail: redactText(String(error)) }; }
   }
 }

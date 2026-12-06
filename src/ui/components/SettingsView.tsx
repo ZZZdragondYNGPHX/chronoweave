@@ -23,6 +23,7 @@ import {
   Save,
   Scissors,
   Search,
+  Shield,
   Sparkles,
   Terminal,
   Trash2,
@@ -60,10 +61,12 @@ import {
   getMemoryModeLabel,
   type SelectableMemoryRecallMode,
 } from '../../core/memoryMode';
+import { detectLlmGuardPreset, resolveEffectiveLlmGuard } from '../../core/llmGuard';
 import { DevLogsPanel } from './DevLogsPanel';
+import { LlmGuardSection } from './LlmGuardSection';
 import { ENTITY_KIND_LABELS, TAG_ACTION_LABELS, THINKING_EFFORT_LABELS } from './labels';
 
-export type AtelierSection = 'llm' | 'embedding' | 'tags' | 'truncation' | 'devlogs';
+export type AtelierSection = 'llm' | 'embedding' | 'tags' | 'truncation' | 'shield' | 'devlogs';
 
 interface SettingsViewProps {
   settings: MemoGraphSettings;
@@ -268,9 +271,8 @@ export function SettingsView({
   }, [projectedGraphSignature]);
 
   const stProfiles = useMemo(() => controller.listStConnectionProfiles(), [controller, section]);
-  const twintailDetected = Boolean(
-    (globalThis as Record<string, unknown>).__twintailPlugin__,
-  );
+  const guardNavStatus = resolveEffectiveLlmGuard(settings.llmGuard);
+  const guardNavPreset = detectLlmGuardPreset(settings.llmGuard);
 
   const resolvedLlmPreset =
     settings.llmPresets.find((p) => p.id === selectedLlmId) ??
@@ -941,6 +943,27 @@ export function SettingsView({
         >
           <Cpu size={15} />
           <span>副 API 预设库</span>
+        </button>
+
+        <button
+          type="button"
+          class={`mg-atelier-nav-btn ${section === 'shield' ? 'mg-atelier-nav-btn--active' : ''}`}
+          onClick={() => setSection('shield')}
+        >
+          <Shield size={15} />
+          <span>请求防护与兼容</span>
+          {guardNavStatus.pausedByExternalGuard ? (
+            <span
+              class="mg-subtab-dot mg-subtab-dot--warn mg-atelier-nav-dot"
+              title="外部插件避让暂停"
+            />
+          ) : guardNavStatus.active &&
+            (guardNavPreset === 'tool_strong' || settings.llmGuard.toolOutputEnabled) ? (
+            <span
+              class="mg-subtab-dot mg-subtab-dot--on mg-atelier-nav-dot"
+              title="已开启工具防护封装"
+            />
+          ) : null}
         </button>
 
         <button
@@ -4139,190 +4162,18 @@ export function SettingsView({
                 </div>
               ) : null}
             </div>
-
-            {/* Gemini Host Plugin Compatibility Card (Luke V10 / Twintails v5.2.15) */}
-            <div class="mg-card" style={{ padding: '18px 20px' }}>
-              <h2 class="mg-section-heading">Gemini 插件兼容（卢克之光 / 双马尾）</h2>
-              <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-                针对高频同开的 Gemini 酒馆助手插件提供旁路、清洗与护栏兼容，不影响原聊天记录与已有存档。
-              </p>
-
-              <div class="mg-form-grid">
-                <div class="mg-col mg-form-span-2" style={{ gap: '8px' }}>
-                  <div class="mg-row-between">
-                    <div>
-                      <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-                        <div class="mg-label">副 API / Embedding 免误劫持直连</div>
-                        <span class={`mg-badge ${twintailDetected ? 'mg-badge--success' : ''}`}>
-                          {twintailDetected ? '已检测到双马尾插件' : '未检测到双马尾插件'}
-                        </span>
-                      </div>
-                      <div class="mg-hint">
-                        开启后自动附加卢克之光旁路符号并绕过双马尾 <code class="mg-mono">window.fetch</code> 拦截，防 JSON 抽取被误加破甲/工具；若想让双马尾代理副模型可关闭。
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={settings.compatibility.bypassHostFetchHooks}
-                      class={`mg-switch ${
-                        settings.compatibility.bypassHostFetchHooks ? 'mg-switch--on' : ''
-                      }`}
-                      onClick={() =>
-                        controller.updateSettings((prev) => ({
-                          ...prev,
-                          compatibility: {
-                            ...prev.compatibility,
-                            bypassHostFetchHooks: !prev.compatibility.bypassHostFetchHooks,
-                          },
-                        }))
-                      }
-                    >
-                      <span class="mg-switch-thumb" />
-                    </button>
-                  </div>
-
-                  <div
-                    class={`mg-alert ${
-                      settings.compatibility.bypassHostFetchHooks
-                        ? twintailDetected
-                          ? 'mg-alert--warning'
-                          : 'mg-alert--info'
-                        : twintailDetected
-                          ? 'mg-alert--success'
-                          : 'mg-alert--info'
-                    }`}
-                    style={{ padding: '8px 11px', fontSize: '12px' }}
-                  >
-                    {settings.compatibility.bypassHostFetchHooks ? (
-                      <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-                    ) : (
-                      <CheckCircle2 size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-                    )}
-                    <span>
-                      {settings.compatibility.bypassHostFetchHooks
-                        ? '当前已绕过双马尾/卢克之光拦截；如需在记录记忆时吃到双马尾对 Gemini 的特调，请关闭此开关。'
-                        : '当前经宿主 fetch 发出：记录记忆时可吃到双马尾对 Gemini 的插件特调。'}
-                    </span>
-                  </div>
-                </div>
-
-                <div class="mg-row-between mg-form-span-2">
-                  <div>
-                    <div class="mg-label">清洗零宽与盲文排版符</div>
-                    <div class="mg-hint">
-                      仅在清洗副本中剥离 <code class="mg-mono">U+2800</code> 盲文空格与零宽字符，防止延迟清洗引发指纹失配或实体分裂。
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.compatibility.stripInvisibleChars}
-                    class={`mg-switch ${
-                      settings.compatibility.stripInvisibleChars ? 'mg-switch--on' : ''
-                    }`}
-                    onClick={() =>
-                      controller.updateSettings((prev) => ({
-                        ...prev,
-                        compatibility: {
-                          ...prev.compatibility,
-                          stripInvisibleChars: !prev.compatibility.stripInvisibleChars,
-                        },
-                      }))
-                    }
-                  >
-                    <span class="mg-switch-thumb" />
-                  </button>
-                </div>
-
-                <div class="mg-field mg-form-span-2">
-                  <label class="mg-label">
-                    <span>自动抽取沉降延迟 (ms)</span>
-                    <span class="mg-mono" style={{ fontWeight: 700 }}>
-                      {settings.compatibility.settleDelayMs} ms
-                    </span>
-                  </label>
-                  <div class="mg-row">
-                    <input
-                      type="range"
-                      class="mg-range"
-                      min={0}
-                      max={3000}
-                      step={50}
-                      value={settings.compatibility.settleDelayMs}
-                      onInput={(e) => {
-                        const raw = Number((e.target as HTMLInputElement).value);
-                        const clamped = Number.isFinite(raw)
-                          ? Math.min(3000, Math.max(0, Math.round(raw)))
-                          : 350;
-                        controller.updateSettings((prev) => ({
-                          ...prev,
-                          compatibility: {
-                            ...prev.compatibility,
-                            settleDelayMs: clamped,
-                          },
-                        }));
-                      }}
-                    />
-                    <input
-                      type="number"
-                      class="mg-input mg-mono"
-                      style={{ width: '92px' }}
-                      min={0}
-                      max={3000}
-                      step={50}
-                      value={settings.compatibility.settleDelayMs}
-                      onInput={(e) => {
-                        const str = (e.target as HTMLInputElement).value.trim();
-                        if (str === '') return;
-                        const raw = Number(str);
-                        if (!Number.isFinite(raw)) return;
-                        const clamped = Math.min(3000, Math.max(0, Math.round(raw)));
-                        controller.updateSettings((prev) => ({
-                          ...prev,
-                          compatibility: {
-                            ...prev.compatibility,
-                            settleDelayMs: clamped,
-                          },
-                        }));
-                      }}
-                    />
-                  </div>
-                  <div class="mg-hint">
-                    自动模式下等待第三方脚本完成 <code class="mg-mono">120ms</code> 就地清洗后再抽取（默认 <code class="mg-mono">350ms</code>）。
-                  </div>
-                </div>
-
-                <div class="mg-row-between mg-form-span-2">
-                  <div>
-                    <div class="mg-label">Wire 结构护栏包裹</div>
-                    <div class="mg-hint">
-                      默认关闭以便敏感历史原句正常走破甲转码；仅在转码破坏记忆结构 ID 时开启（用 <code class="mg-mono">{'```memograph'}</code> 围栏保护）。
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.compatibility.fenceWireForGuards}
-                    class={`mg-switch ${
-                      settings.compatibility.fenceWireForGuards ? 'mg-switch--on' : ''
-                    }`}
-                    onClick={() =>
-                      controller.updateSettings((prev) => ({
-                        ...prev,
-                        compatibility: {
-                          ...prev.compatibility,
-                          fenceWireForGuards: !prev.compatibility.fenceWireForGuards,
-                        },
-                      }))
-                    }
-                  >
-                    <span class="mg-switch-thumb" />
-                  </button>
-                </div>
-              </div>
-            </div>
           </>
+        )}
+
+        {/* ============================================================
+            SECTION 4.5: 请求防护与兼容 (LLM Guard & Host Compatibility)
+           ============================================================ */}
+        {section === 'shield' && (
+          <LlmGuardSection
+            settings={settings}
+            activeExtractPreset={activeExtractPreset}
+            controller={controller}
+          />
         )}
 
         {/* ============================================================

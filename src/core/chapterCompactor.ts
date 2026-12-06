@@ -4,6 +4,7 @@ import { projectGraph, type ProjectionOptions } from './ledger';
 import type { EmbeddingApiPreset, LlmApiPreset } from '../types/settings';
 import { hashJson } from './hash';
 import { EmbeddingClient, LlmClient } from './llmClient';
+import { parseModelJson } from './extractor';
 
 type ActivePaths = ProjectedGraph['activeFloorSwipes'];
 
@@ -84,7 +85,7 @@ export function buildChapterSummaryPrompt(graph: ProjectedGraph, floorStart: num
 
 export function createChapterSummary(chatId: string, floorStart: number, floorEnd: number, activeFloorSwipes: ActivePaths, deltas: FloorDelta[], graph: ProjectedGraph, rawJson: string): ChapterSummaryNode {
   if (!Number.isInteger(floorStart) || !Number.isInteger(floorEnd) || floorStart < 0 || floorEnd < floorStart) throw new Error('章节楼层范围无效');
-  const raw: unknown = JSON.parse(rawJson);
+  const raw: unknown = parseModelJson(rawJson);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('章节摘要必须是 JSON 对象');
   const value = raw as Record<string, unknown>;
   for (const key of ['title', 'summary']) if (typeof value[key] !== 'string' || !(value[key] as string).trim()) throw new Error(`章节摘要 ${key} 不能为空`);

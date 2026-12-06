@@ -61,6 +61,13 @@ describe('chapter source and summary contract', () => {
     expect(prompt[0].content).toContain('150~250');
   });
 
+  it.each(['fence', 'prose', 'invisible separator'])('parses chapter JSON with %s while retaining field validation', wrapper => {
+    const deltas = [delta(0), delta(1)], active = paths(2), graph = projectGraph('chat', active, deltas);
+    const wrap = (raw: string) => wrapper === 'fence' ? `\`\`\`json\n${raw}\n\`\`\`` : wrapper === 'prose' ? `以下为摘要：\n${raw}` : raw.replace('{', '{\u200b');
+    expect(createChapterSummary('chat', 0, 1, active, deltas, graph, wrap(rawSummary()))).toMatchObject({ title: '钥匙之约', summary: '众人交接钥匙，并完成旧日约定。' });
+    expect(() => createChapterSummary('chat', 0, 1, active, deltas, graph, wrap(rawSummary({ keyEntityIds: [1] })))).toThrow('keyEntityIds 必须为字符串数组');
+  });
+
   it('filters invented and out-of-range IDs, keeps stable chapter IDs and never mutates the ledger', () => {
     const deltas = Array.from({ length: 8 }, (_, i) => delta(i)), original = structuredClone(deltas);
     const graph = projectGraph('chat', paths(8), deltas);
