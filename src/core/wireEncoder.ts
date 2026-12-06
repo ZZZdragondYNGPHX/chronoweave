@@ -18,8 +18,8 @@ export function estimateTokens(text: string): number {
   return Math.ceil(units);
 }
 type Channel = 'bridge' | 'graph' | 'quote';
-type Section = '@ENT' | '@BRIDGE' | '@STATE_EVO' | '@RECALLED_CHAIN' | '@EPISTEMIC' | '@OPEN_LOOPS' | '@VERBATIM';
-interface RecordLine { key: string; section: Section; text: string; channel: Channel; id?: string; type?: 'entity' | 'event' | 'edge'; sortFloor?: number }
+type Section = '@ARCS' | '@ENT' | '@BRIDGE' | '@STATE_EVO' | '@RECALLED_CHAIN' | '@EPISTEMIC' | '@OPEN_LOOPS' | '@VERBATIM';
+interface RecordLine { key: string; section: Section; text: string; channel: Channel; id?: string; type?: 'entity' | 'event' | 'edge' | 'chapter'; sortFloor?: number }
 const safe = (value: string) => JSON.stringify(value);
 const epistemic = new Set(['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS', 'KNOWS']);
 export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
@@ -40,7 +40,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const bridgeIds = new Set(input.bridgeEvents.map(e => e.id));
   const edges = input.edges.filter(e => allowed.has(e.sourceFloor) && (entities.has(e.fromId) || allEvents.has(e.fromId)) && (entities.has(e.toId) || allEvents.has(e.toId)));
   const channelOf = (section: Section): Channel => section === '@BRIDGE' ? 'bridge' : section === '@VERBATIM' ? 'quote' : 'graph';
-  const sections: Section[] = ['@ENT', '@BRIDGE', '@STATE_EVO', '@RECALLED_CHAIN', '@EPISTEMIC', '@OPEN_LOOPS', '@VERBATIM'];
+  const sections: Section[] = ['@ENT', '@ARCS', '@BRIDGE', '@STATE_EVO', '@RECALLED_CHAIN', '@EPISTEMIC', '@OPEN_LOOPS', '@VERBATIM'];
   const serialize = (records: Map<string, RecordLine>) => {
     const chunks = sections.map(section => {
       const rows = [...records.values()].filter(row => row.section === section);
@@ -88,6 +88,11 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const emittedEdges = new Set<string>();
   const bridgeEvents = input.bridgeEvents.filter(e => allowed.has(e.floorId)).sort((a, b) => a.floorId - b.floorId);
   const graphCandidates: RecordLine[][] = [];
+  for (const chapter of input.chapters ?? []) {
+    if (chapter.status !== 'ok' || !allowed.has(chapter.floorEnd) || input.sentFloorIds.some(id => id >= chapter.floorStart && id <= chapter.floorEnd)) continue;
+    graphCandidates.push([{ key: `chapter:${chapter.id}`, section: '@ARCS', channel: 'graph', type: 'chapter', id: chapter.id,
+      text: `${chapter.id} [f${chapter.floorStart}-f${chapter.floorEnd}]${chapter.storyTimeSpan ? ` time=${safe(chapter.storyTimeSpan)}` : ''} ${safe(chapter.title)}: ${safe(chapter.summary)} changes=${safe(chapter.netStateChanges.join(';'))}` }]);
+  }
   for (const event of bridgeEvents) {
     for (const edge of edges) {
       if (!structuralKinds.has(edge.kind) || emittedEdges.has(edge.id) || ![edge.fromId, edge.toId].includes(event.id)) continue;
@@ -141,5 +146,5 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   for (const channel of ['graph', 'bridge', 'quote'] as const) attempt(channel, true);
   const final = serialize(selected);
   const ids = (type: RecordLine['type'], predicate: (line: RecordLine) => boolean = () => true) => [...selected.values()].filter(line => line.type === type && predicate(line)).map(line => line.id!);
-  return { wireText: final.text, humanReadableSummary: [...selected.values()].map(line => line.text).join('\n'), tokenUsage: { totalBudget, totalUsed: final.total, bridgeUsed: final.usage.bridge, graphUsed: final.usage.graph, quoteUsed: final.usage.quote, headerUsed: final.headerUsed }, includedEntityIds: ids('entity'), includedBridgeEventIds: ids('event', line => line.section === '@BRIDGE'), includedRecalledEventIds: ids('event', line => line.section !== '@BRIDGE'), includedEdgeIds: ids('edge') };
+  return { wireText: final.text, humanReadableSummary: [...selected.values()].map(line => line.text).join('\n'), tokenUsage: { totalBudget, totalUsed: final.total, bridgeUsed: final.usage.bridge, graphUsed: final.usage.graph, quoteUsed: final.usage.quote, headerUsed: final.headerUsed }, ...(input.chapters?.length ? { includedChapterIds: ids('chapter') } : {}), includedEntityIds: ids('entity'), includedBridgeEventIds: ids('event', line => line.section === '@BRIDGE'), includedRecalledEventIds: ids('event', line => line.section !== '@BRIDGE'), includedEdgeIds: ids('edge') };
 }

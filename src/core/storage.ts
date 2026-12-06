@@ -1,4 +1,4 @@
-import type { FloorDelta, GraphExportBundle, ManualGraphOverrides } from '../types/graph';
+import type { ChapterSummaryNode, FloorDelta, GraphExportBundle, ManualGraphOverrides } from '../types/graph';
 import { createEmptyManualOverrides } from '../types/graph';
 import type { RecallSnapshot } from '../types/recall';
 import { redactText } from './devLogger';
@@ -14,7 +14,7 @@ const transactionDone = (transaction: IDBTransaction): Promise<void> => new Prom
 
 interface EmbeddingRecord {
   key: string; chatId: string; floorKey: string; floorId: number; swipeId: number;
-  kind: 'entity' | 'event' | 'span'; nodeId: string; extractedAt: number; dim: number; buffer: ArrayBuffer;
+  kind: 'entity' | 'event' | 'span' | 'chapter'; nodeId: string; extractedAt: number; dim: number; buffer: ArrayBuffer;
 }
 export interface StoredEmbedding { vector: Float32Array; extractedAt: number }
 export interface DeltaStatusUpdate {
@@ -51,8 +51,21 @@ function collectEmbeddings(deltas: FloorDelta[], rows: EmbeddingRecord[]): Map<s
   for (const delta of deltas) for (const [group, kind] of embeddingGroups) for (const node of delta[group]) {
     if (node.embedding) result.set(vectorKey(delta.floorId, delta.swipeId, kind, node.id), { vector: new Float32Array(node.embedding), extractedAt: delta.extractedAt });
   }
-  for (const row of rows) result.set(vectorKey(row.floorId, row.swipeId, row.kind, row.nodeId), { vector: new Float32Array(row.buffer, 0, row.dim), extractedAt: row.extractedAt });
+  for (const row of rows) result.set(row.kind === 'chapter' ? row.nodeId : vectorKey(row.floorId, row.swipeId, row.kind, row.nodeId), { vector: new Float32Array(row.buffer, 0, row.dim), extractedAt: row.extractedAt });
   return result;
+}
+
+// The existing v2 store uses id as its key; namespace physical keys across chats.
+interface StoredChapter { id: string; chatId: string; value: Omit<ChapterSummaryNode, 'embedding'> }
+const chapterKey = (chatId: string, id: string) => JSON.stringify([chatId, id]);
+const chapterFloorKey = (chatId: string, id: string) => JSON.stringify([chatId, 'chapter', id]);
+function splitChapter(chapter: ChapterSummaryNode): { row: StoredChapter; vector?: EmbeddingRecord } {
+  const { embedding, ...value } = chapter;
+  return { row: { id: chapterKey(chapter.chatId, chapter.id), chatId: chapter.chatId, value },
+    ...(embedding ? { vector: { key: JSON.stringify([chapter.chatId, chapter.floorStart, chapter.floorEnd, 'chapter', chapter.id]), chatId: chapter.chatId,
+      floorKey: chapterFloorKey(chapter.chatId, chapter.id), floorId: chapter.floorStart, swipeId: chapter.floorEnd,
+      kind: 'chapter' as const, nodeId: chapter.id, extractedAt: chapter.createdAt, dim: embedding.length, buffer: new Float32Array(embedding).buffer } } : {}),
+  };
 }
 
 type Validator = (value: unknown) => boolean;
@@ -116,6 +129,17 @@ export function parseExportBundle(json: string): GraphExportBundle {
     }
     for (const patch of delta.invalidateEdgeIds) fields(patch, { edgeId: text, invalidAtFloor: floor }, ['edgeId', 'invalidAtFloor'], '状态失效记录');
     for (const patch of delta.resolveLoopIds) fields(patch, { eventId: text, status: oneOf('resolved', 'broken'), resolvedAtFloor: floor }, ['eventId', 'status', 'resolvedAtFloor'], '伏笔记录');
+  }
+  if (bundle.chapters !== undefined) {
+    if (!Array.isArray(bundle.chapters)) throw new Error('备份 chapters 必须是数组');
+    const schema = { id: text, chatId: text, floorStart: floor, floorEnd: floor, swipeSignature: text, sourceDeltaHash: text, title: text, storyTimeSpan: text, summary: text, keyEntityIds: strings, milestoneEventIds: strings, netStateChanges: strings, status: oneOf('ok', 'stale'), createdAt: finite, embedding: vector };
+    const ids = new Set<string>();
+    for (const raw of bundle.chapters) {
+      fields(raw, schema, Object.keys(schema).filter(key => !['embedding', 'storyTimeSpan'].includes(key)), 'ChapterSummaryNode');
+      const chapter = raw as ChapterSummaryNode;
+      if (chapter.chatId !== bundle.chatId || chapter.floorStart > chapter.floorEnd || chapter.id !== `CH_${chapter.floorStart}_${chapter.floorEnd}` || ids.has(chapter.id)) throw new Error('备份章节标识或楼层范围无效');
+      ids.add(chapter.id);
+    }
   }
   const merged: Validator = value => object(value) && Object.entries(value).every(([key, target]) => !['__proto__', 'constructor', 'prototype'].includes(key) && text(target));
   const snapshots: Validator = value => {
@@ -211,6 +235,54 @@ export class GraphStorage {
       requestResult<EmbeddingRecord[]>(tx.objectStore('embeddings').index('chatId').getAll(chatId)),
     ]);
     return collectEmbeddings(deltas, rows);
+  }
+  async getChapters(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<ChapterSummaryNode[]> {
+    const tx = (await this.open()).transaction(options?.includeEmbeddings === false ? ['chapters'] : ['chapters', 'embeddings'], 'readonly');
+    const rowsPromise = requestResult<StoredChapter[]>(tx.objectStore('chapters').index('chatId').getAll(chatId));
+    const vectorsPromise = options?.includeEmbeddings === false ? Promise.resolve([]) : requestResult<EmbeddingRecord[]>(tx.objectStore('embeddings').index('chatId').getAll(chatId));
+    const [rows, vectors] = await Promise.all([rowsPromise, vectorsPromise]);
+    const byId = new Map(vectors.filter(row => row.kind === 'chapter').map(row => [row.nodeId, row]));
+    return rows.map(row => {
+      const chapter: ChapterSummaryNode = { ...row.value }, vector = byId.get(chapter.id);
+      if (vector?.extractedAt === chapter.createdAt) chapter.embedding = Array.from(new Float32Array(vector.buffer, 0, vector.dim));
+      return chapter;
+    }).sort((a, b) => a.floorStart - b.floorStart || a.floorEnd - b.floorEnd);
+  }
+  async saveChapter(chapter: ChapterSummaryNode, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    const db = await this.open();
+    signal?.throwIfAborted();
+    const tx = db.transaction(['chapters', 'embeddings'], 'readwrite'), done = transactionDone(tx);
+    const abort = () => { try { tx.abort(); } catch { /* Already committed. */ } };
+    signal?.addEventListener('abort', abort);
+    try {
+      const split = splitChapter(chapter), vectors = tx.objectStore('embeddings');
+      tx.objectStore('chapters').put(split.row);
+      const keys = vectors.index('floorKey').getAllKeys(chapterFloorKey(chapter.chatId, chapter.id));
+      keys.onsuccess = () => { for (const key of keys.result) vectors.delete(key); if (split.vector) vectors.put(split.vector); };
+      await done;
+    } finally { signal?.removeEventListener('abort', abort); }
+  }
+  async deleteChapter(chatId: string, chapterId: string): Promise<void> {
+    const tx = (await this.open()).transaction(['chapters', 'embeddings'], 'readwrite'), done = transactionDone(tx);
+    tx.objectStore('chapters').delete(chapterKey(chatId, chapterId));
+    const vectors = tx.objectStore('embeddings'), keys = vectors.index('floorKey').getAllKeys(chapterFloorKey(chatId, chapterId));
+    keys.onsuccess = () => { for (const key of keys.result) vectors.delete(key); };
+    await done;
+  }
+  async deleteSpanEmbeddingsBefore(chatId: string, beforeFloorId: number): Promise<number> {
+    const tx = (await this.open()).transaction('embeddings', 'readwrite'), done = transactionDone(tx);
+    let count = 0;
+    const request = tx.objectStore('embeddings').index('chatId').openCursor(chatId);
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const row = cursor.value as EmbeddingRecord;
+      if (row.kind === 'span' && row.floorId < beforeFloorId) { cursor.delete(); count++; }
+      cursor.continue();
+    };
+    await done;
+    return count;
   }
   async updateDeltaStatuses(updates: DeltaStatusUpdate[]): Promise<string[]> {
     if (!updates.length) return [];
@@ -318,7 +390,7 @@ export class GraphStorage {
     return (await this.readAll<RecallSnapshot>('recalls', chatId)).sort((a, b) => b.timestamp - a.timestamp)[0] ?? null;
   }
   async exportJson(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<string> {
-    const [deltas, manualOverrides] = await Promise.all([this.getDeltas(chatId, { includeEmbeddings: options?.includeEmbeddings === true }), this.getOverrides(chatId)]);
+    const [deltas, manualOverrides, chapters] = await Promise.all([this.getDeltas(chatId, { includeEmbeddings: options?.includeEmbeddings === true }), this.getOverrides(chatId), this.getChapters(chatId, { includeEmbeddings: options?.includeEmbeddings === true })]);
     const exportNode = <T extends { embedding?: number[] }>(node: T) => {
       if (options?.includeEmbeddings) return node;
       const { embedding: _embedding, ...value } = node;
@@ -327,6 +399,7 @@ export class GraphStorage {
     const exportMap = <T extends { embedding?: number[] }>(nodes: Record<string, T>) => Object.fromEntries(Object.entries(nodes).map(([id, node]) => [id, exportNode(node)]));
     const bundle: GraphExportBundle = {
       version: 1, exportedAt: Date.now(), chatId,
+      ...(chapters.length ? { chapters } : {}),
       deltas: deltas.map(delta => ({
         ...delta,
         ...(delta.errorMessage !== undefined ? { errorMessage: redactText(delta.errorMessage) } : {}),
@@ -351,15 +424,20 @@ export class GraphStorage {
     const bundle = parseExportBundle(json);
     const chatId = targetChatId ?? bundle.chatId;
     const db = await this.open();
-    const tx = db.transaction(['deltas', 'embeddings', 'overrides', 'recalls'], 'readwrite');
+    const tx = db.transaction(['deltas', 'embeddings', 'overrides', 'recalls', 'chapters'], 'readwrite');
     const done = transactionDone(tx);
     let cleared = 0;
-    for (const storeName of ['deltas', 'embeddings', 'recalls']) {
+    for (const storeName of ['deltas', 'embeddings', 'recalls', 'chapters']) {
       const store = tx.objectStore(storeName);
       const cursor = store.index('chatId').openKeyCursor(chatId);
       cursor.onsuccess = () => {
         if (cursor.result) { store.delete(cursor.result.primaryKey); cursor.result.continue(); return; }
-        if (++cleared !== 3) return;
+        if (++cleared !== 4) return;
+        for (const chapter of bundle.chapters ?? []) {
+          const split = splitChapter({ ...chapter, chatId });
+          tx.objectStore('chapters').put(split.row);
+          if (split.vector) tx.objectStore('embeddings').put(split.vector);
+        }
         for (const imported of bundle.deltas) {
           const split = splitEmbeddings({ ...imported, chatId, key: `${chatId}::${imported.floorId}::${imported.swipeId}` });
           tx.objectStore('deltas').put(split.delta);

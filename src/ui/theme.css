@@ -1589,6 +1589,94 @@
   flex-shrink: 0;
 }
 
+/* Chapter Arc Archive Card (Chronicle View) */
+#memograph-root .mg-chapter-panel {
+  overflow: hidden;
+}
+
+#memograph-root .mg-chapter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 12px;
+  padding: 12px 16px;
+  text-align: left;
+  background: var(--mg-surface-muted);
+  transition: background 0.15s ease;
+}
+
+#memograph-root .mg-chapter-header:hover {
+  background: var(--mg-surface-hover);
+}
+
+#memograph-root .mg-chapter-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-top: 1px solid var(--mg-border);
+}
+
+#memograph-root .mg-chapter-generator {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-surface-muted);
+  border: 1px solid var(--mg-border);
+}
+
+#memograph-root .mg-chapter-range-input {
+  width: 78px;
+  padding: 4px 8px;
+  font-size: 12px;
+  text-align: center;
+}
+
+#memograph-root .mg-chapter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#memograph-root .mg-chapter-card {
+  padding: 13px 15px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-bg-elevated);
+  border: 1px solid var(--mg-border);
+  border-left: 4px solid var(--mg-loop);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#memograph-root .mg-chapter-card--stale {
+  border-left-color: var(--mg-warning);
+}
+
+#memograph-root .mg-chapter-summary {
+  font-family: var(--mg-font-serif);
+  font-size: 13px;
+  color: var(--mg-ink-secondary);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  margin: 0;
+}
+
+#memograph-root .mg-chapter-changes {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--mg-ink-secondary);
+}
+
 /* ==========================================================================
    Recall X-Ray View
    ========================================================================== */

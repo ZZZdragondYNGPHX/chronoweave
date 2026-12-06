@@ -1,4 +1,5 @@
 import type {
+  ChapterSummaryNode,
   EntityNode,
   EventNode,
   FloorDeltaStatus,
@@ -99,6 +100,8 @@ export interface MemoGraphRuntimeState {
   characterName: string;
   settings: MemoGraphSettings;
   projectedGraph: ProjectedGraph | null;
+  chapters: ChapterSummaryNode[];
+  compactingChapter: boolean;
   chronicle: FloorChronicleItem[];
   truncationPlan: TruncationPlan | null;
   lastRecall: RecallSnapshot | null;
@@ -116,6 +119,9 @@ export interface PresetTestResult {
 }
 
 export interface MemoGraphController {
+  generateChapterSummary(floorStart: number, floorEnd: number, options?: { force?: boolean }): Promise<ChapterSummaryNode | null>;
+  deleteChapterSummary(chapterId: string): Promise<void>;
+  pruneOldSpanVectors(keepRecentFloors?: number): Promise<{ deletedCount: number }>;
   getState(): MemoGraphRuntimeState;
   subscribe(listener: (state: MemoGraphRuntimeState) => void): () => void;
 

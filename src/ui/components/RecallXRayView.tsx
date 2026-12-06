@@ -12,8 +12,9 @@ import {
   Sparkles,
   Zap,
 } from 'lucide-preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import type {
+  ChapterSummaryNode,
   MemoGraphController,
   ProjectedGraph,
   RecallSnapshot,
@@ -23,6 +24,7 @@ import { EDGE_KIND_LABELS, TOM_GAP_EDGE_KINDS } from './labels';
 interface RecallXRayViewProps {
   lastRecall: RecallSnapshot | null;
   graph: ProjectedGraph | null;
+  chapters: ChapterSummaryNode[];
   controller: MemoGraphController;
   onInspectInAtlas: () => void;
 }
@@ -30,6 +32,7 @@ interface RecallXRayViewProps {
 export function RecallXRayView({
   lastRecall,
   graph,
+  chapters,
   controller,
   onInspectInAtlas,
 }: RecallXRayViewProps) {
@@ -72,7 +75,17 @@ export function RecallXRayView({
     }
   };
 
+  const chapterById = useMemo(() => {
+    const map = new Map<string, ChapterSummaryNode>();
+    for (const ch of chapters) {
+      map.set(ch.id, ch);
+    }
+    return map;
+  }, [chapters]);
+
   const resolveName = (id: string): string => {
+    const ch = chapterById.get(id);
+    if (ch) return `[章节] f${ch.floorStart}-f${ch.floorEnd} ${ch.title}`;
     if (!graph) return id;
     const ent = graph.entities.get(id);
     if (ent) return ent.name;
@@ -110,6 +123,7 @@ export function RecallXRayView({
   const rewrittenQueries = lastRecall?.rewrittenQueries ?? [];
   const activeAnchorIds = lastRecall?.activeAnchorEntityIds ?? [];
   const plannerEntityIds = lastRecall?.plannerEntityIds ?? [];
+  const activatedChapterIds = lastRecall?.activatedChapterIds ?? [];
   const activeAnchorSet = new Set(activeAnchorIds);
   const plannerEntitySet = new Set(plannerEntityIds);
   const anchoredEntityIds = Array.from(new Set([...activeAnchorIds, ...plannerEntityIds]));
@@ -226,6 +240,11 @@ export function RecallXRayView({
                   {activeAnchorIds.length > 0 && (
                     <span class="mg-badge mg-badge--entity">
                       活跃窗锚点 ({activeAnchorIds.length})
+                    </span>
+                  )}
+                  {activatedChapterIds.length > 0 && (
+                    <span class="mg-badge mg-badge--loop">
+                      命中章节弧 ({activatedChapterIds.length})
                     </span>
                   )}
                   {lastRecall.usedQueryRewrite && (
@@ -365,7 +384,8 @@ export function RecallXRayView({
 
                 {(effectiveQueryText ||
                   rewrittenQueries.length > 0 ||
-                  anchoredEntityIds.length > 0) && (
+                  anchoredEntityIds.length > 0 ||
+                  activatedChapterIds.length > 0) && (
                   <div class="mg-alert mg-alert--info mg-xray-query-context">
                     {effectiveQueryText && (
                       <>
@@ -461,6 +481,34 @@ export function RecallXRayView({
                         </div>
                       </div>
                     )}
+
+                    {activatedChapterIds.length > 0 && (
+                      <div class="mg-xray-query-sub">
+                        <div class="mg-hint" style={{ marginBottom: '4px' }}>
+                          命中章节弧（{activatedChapterIds.length}）
+                        </div>
+                        <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                          {activatedChapterIds.map((id) => {
+                            const ch = chapterById.get(id);
+                            return (
+                              <span
+                                key={id}
+                                class="mg-badge mg-badge--loop"
+                                title={
+                                  ch
+                                    ? `${ch.title} (f${ch.floorStart}-f${ch.floorEnd})${
+                                        ch.storyTimeSpan ? ` · ${ch.storyTimeSpan}` : ''
+                                      }`
+                                    : id
+                                }
+                              >
+                                {resolveName(id)}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -513,7 +561,9 @@ export function RecallXRayView({
                                         ? 'mg-badge--entity'
                                         : row.nodeType === 'event'
                                           ? 'mg-badge--event'
-                                          : ''
+                                          : row.nodeType === 'chapter'
+                                            ? 'mg-badge--loop'
+                                            : ''
                                     }`}
                                   >
                                     {row.nodeType}

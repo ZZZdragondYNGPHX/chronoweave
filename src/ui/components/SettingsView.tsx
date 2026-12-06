@@ -143,10 +143,29 @@ export function SettingsView({
   );
   const [sandboxTab, setSandboxTab] = useState<'prose' | 'removed'>('prose');
 
-  // ================= 4. Truncation / Backup State =================
+  // ================= 4. Truncation / Backup / Compaction State =================
   const [syncingRegex, setSyncingRegex] = useState(false);
   const [exportIncludeEmbeddings, setExportIncludeEmbeddings] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
+  const [autoChapterIntervalInput, setAutoChapterIntervalInput] = useState(() =>
+    String(settings.compaction.autoChapterInterval),
+  );
+  const [spanVectorKeepInput, setSpanVectorKeepInput] = useState(() =>
+    String(settings.compaction.spanVectorKeepRecentFloors),
+  );
+  const [pruningSpanVectors, setPruningSpanVectors] = useState(false);
+  const [pruneFeedback, setPruneFeedback] = useState<{
+    level: 'success' | 'info' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setAutoChapterIntervalInput(String(settings.compaction.autoChapterInterval));
+  }, [settings.compaction.autoChapterInterval]);
+
+  useEffect(() => {
+    setSpanVectorKeepInput(String(settings.compaction.spanVectorKeepRecentFloors));
+  }, [settings.compaction.spanVectorKeepRecentFloors]);
 
   const stProfiles = useMemo(() => controller.listStConnectionProfiles(), [controller, section]);
   const twintailDetected = Boolean(
@@ -481,6 +500,32 @@ export function SettingsView({
     const text = await file.text();
     await controller.importChatMemoryJson(text);
     input.value = '';
+  };
+
+  const handlePruneSpanVectors = async () => {
+    setPruningSpanVectors(true);
+    setPruneFeedback(null);
+    try {
+      const { deletedCount } = await controller.pruneOldSpanVectors();
+      if (deletedCount > 0) {
+        setPruneFeedback({
+          level: 'success',
+          text: `已释放 ${deletedCount} 条旧切片向量`,
+        });
+      } else {
+        setPruneFeedback({
+          level: 'info',
+          text: '当前无需释放',
+        });
+      }
+    } catch (err) {
+      setPruneFeedback({
+        level: 'error',
+        text: `释放失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setPruningSpanVectors(false);
+    }
   };
 
   const filteredLlmModels = useMemo(() => {
@@ -2970,6 +3015,176 @@ export function SettingsView({
                     onChange={handleImportFile}
                   />
                 </div>
+              </div>
+            </div>
+
+            {/* Layered Compaction & Hot/Cold Governance Card */}
+            <div class="mg-card" style={{ padding: '18px 20px' }}>
+              <h2 class="mg-section-heading">分层压缩与冷热治理</h2>
+              <p class="mg-hint" style={{ margin: '0 0 14px' }}>
+                通过只增不毁的章节弧索引与切片向量冷热淘汰，平衡超长对话的宏观记忆检索与本地存储占用。
+              </p>
+
+              <div class="mg-form-grid">
+                <div class="mg-row-between mg-form-span-2">
+                  <div>
+                    <div class="mg-label">自动生成章节弧汇总</div>
+                    <div class="mg-hint">
+                      开启后每累积满指定已抽取楼层自动在后台生成章节弧索引，不删除任何原始事件
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.compaction.autoChapterEnabled}
+                    class={`mg-switch ${
+                      settings.compaction.autoChapterEnabled ? 'mg-switch--on' : ''
+                    }`}
+                    onClick={() =>
+                      controller.updateSettings((prev) => ({
+                        ...prev,
+                        compaction: {
+                          ...prev.compaction,
+                          autoChapterEnabled: !prev.compaction.autoChapterEnabled,
+                        },
+                      }))
+                    }
+                  >
+                    <span class="mg-switch-thumb" />
+                  </button>
+                </div>
+
+                <div class="mg-field">
+                  <label class="mg-label" for="mg-auto-chapter-interval">
+                    <span>每满多少楼自动生成</span>
+                    <span class="mg-hint mg-mono">5..500</span>
+                  </label>
+                  <input
+                    id="mg-auto-chapter-interval"
+                    type="number"
+                    min={5}
+                    max={500}
+                    step={1}
+                    class="mg-input mg-mono"
+                    value={autoChapterIntervalInput}
+                    onInput={(e) => {
+                      const raw = (e.target as HTMLInputElement).value;
+                      setAutoChapterIntervalInput(raw);
+                      const trimmed = raw.trim();
+                      if (trimmed === '') return;
+                      const parsed = Number(trimmed);
+                      if (Number.isInteger(parsed) && parsed >= 5 && parsed <= 500) {
+                        void controller.updateSettings((prev) => ({
+                          ...prev,
+                          compaction: {
+                            ...prev.compaction,
+                            autoChapterInterval: parsed,
+                          },
+                        }));
+                      }
+                    }}
+                    onBlur={() => {
+                      const parsed = Number(autoChapterIntervalInput.trim());
+                      const clamped = Number.isFinite(parsed)
+                        ? Math.min(500, Math.max(5, Math.round(parsed)))
+                        : 40;
+                      setAutoChapterIntervalInput(String(clamped));
+                      if (clamped !== settings.compaction.autoChapterInterval) {
+                        void controller.updateSettings((prev) => ({
+                          ...prev,
+                          compaction: {
+                            ...prev.compaction,
+                            autoChapterInterval: clamped,
+                          },
+                        }));
+                      }
+                    }}
+                  />
+                </div>
+
+                <div class="mg-field">
+                  <label class="mg-label" for="mg-span-vector-keep">
+                    <span>原文切片向量保留窗口（楼）</span>
+                    <span class="mg-hint mg-mono">0..5000</span>
+                  </label>
+                  <input
+                    id="mg-span-vector-keep"
+                    type="number"
+                    min={0}
+                    max={5000}
+                    step={1}
+                    class="mg-input mg-mono"
+                    value={spanVectorKeepInput}
+                    onInput={(e) => {
+                      const raw = (e.target as HTMLInputElement).value;
+                      setSpanVectorKeepInput(raw);
+                      const trimmed = raw.trim();
+                      if (trimmed === '') return;
+                      const parsed = Number(trimmed);
+                      if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 5000) {
+                        void controller.updateSettings((prev) => ({
+                          ...prev,
+                          compaction: {
+                            ...prev.compaction,
+                            spanVectorKeepRecentFloors: parsed,
+                          },
+                        }));
+                      }
+                    }}
+                    onBlur={() => {
+                      const parsed = Number(spanVectorKeepInput.trim());
+                      const clamped = Number.isFinite(parsed)
+                        ? Math.min(5000, Math.max(0, Math.round(parsed)))
+                        : 100;
+                      setSpanVectorKeepInput(String(clamped));
+                      if (clamped !== settings.compaction.spanVectorKeepRecentFloors) {
+                        void controller.updateSettings((prev) => ({
+                          ...prev,
+                          compaction: {
+                            ...prev.compaction,
+                            spanVectorKeepRecentFloors: clamped,
+                          },
+                        }));
+                      }
+                    }}
+                  />
+                  <div class="mg-hint">
+                    仅保留最近 K 楼的原文切片向量，更早楼层保留实体/事件向量与完整原文文本；设 0 表示全部保留
+                  </div>
+                </div>
+              </div>
+
+              <hr class="mg-divider" style={{ margin: '14px 0' }} />
+
+              <div class="mg-row" style={{ gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  class="mg-btn"
+                  disabled={pruningSpanVectors}
+                  onClick={handlePruneSpanVectors}
+                >
+                  {pruningSpanVectors ? (
+                    <Loader2 size={14} class="mg-spin" />
+                  ) : (
+                    <Trash2 size={14} />
+                  )}
+                  {pruningSpanVectors ? '释放中…' : '一键释放旧切片向量'}
+                </button>
+                {pruneFeedback && (
+                  <span
+                    class="mg-hint"
+                    style={{
+                      color:
+                        pruneFeedback.level === 'error'
+                          ? 'var(--mg-danger)'
+                          : pruneFeedback.level === 'success'
+                            ? 'var(--mg-success)'
+                            : 'var(--mg-ink-muted)',
+                    }}
+                  >
+                    {pruneFeedback.text}
+                  </span>
+                )}
               </div>
             </div>
 

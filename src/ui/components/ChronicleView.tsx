@@ -1,19 +1,26 @@
 import {
   AlertCircle,
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  Clock,
   CornerDownRight,
   ExternalLink,
   Loader2,
   Play,
   RefreshCw,
   Scissors,
+  Sparkles,
   Square,
+  Trash2,
 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
+  ChapterSummaryNode,
   ExtractionJobInfo,
   FloorChronicleItem,
   FloorZone,
@@ -26,6 +33,8 @@ interface ChronicleViewProps {
   chronicle: FloorChronicleItem[];
   truncationPlan: TruncationPlan | null;
   activeJobs: ExtractionJobInfo[];
+  chapters: ChapterSummaryNode[];
+  compactingChapter: boolean;
   extractUserFloors: boolean;
   includeFloor0InGraph: boolean;
   controller: MemoGraphController;
@@ -37,6 +46,8 @@ export function ChronicleView({
   chronicle,
   truncationPlan,
   activeJobs,
+  chapters,
+  compactingChapter,
   extractUserFloors,
   includeFloor0InGraph,
   controller,
@@ -49,6 +60,54 @@ export function ChronicleView({
   const [jumpInput, setJumpInput] = useState('');
   const [jumpFeedback, setJumpFeedback] = useState<string | null>(null);
   const [highlightedFloorId, setHighlightedFloorId] = useState<number | null>(null);
+
+  const [chaptersExpanded, setChaptersExpanded] = useState(true);
+  const [rangeTouched, setRangeTouched] = useState(false);
+  const [regeneratingChapterId, setRegeneratingChapterId] = useState<string | null>(null);
+  const [deletingChapterId, setDeletingChapterId] = useState<string | null>(null);
+  const [chapterFeedback, setChapterFeedback] = useState<{
+    level: 'success' | 'info' | 'error';
+    text: string;
+  } | null>(null);
+
+  const sortedChapters = useMemo(
+    () =>
+      [...chapters].sort(
+        (a, b) => a.floorStart - b.floorStart || a.floorEnd - b.floorEnd,
+      ),
+    [chapters],
+  );
+
+  const suggestedChapterRange = useMemo(() => {
+    if (chronicle.length === 0) return { start: 0, end: 0 };
+    let minFloor = chronicle[0].floorId;
+    let maxFloor = chronicle[0].floorId;
+    for (const item of chronicle) {
+      if (item.floorId < minFloor) minFloor = item.floorId;
+      if (item.floorId > maxFloor) maxFloor = item.floorId;
+    }
+    const maxCoveredEnd = chapters.reduce(
+      (acc, ch) => Math.max(acc, ch.floorEnd),
+      minFloor - 1,
+    );
+    const start = Math.min(maxFloor, Math.max(minFloor, maxCoveredEnd + 1));
+    const end = Math.min(maxFloor, start + 39);
+    return { start, end };
+  }, [chronicle, chapters]);
+
+  const [chapterStartInput, setChapterStartInput] = useState(() =>
+    String(suggestedChapterRange.start),
+  );
+  const [chapterEndInput, setChapterEndInput] = useState(() =>
+    String(suggestedChapterRange.end),
+  );
+
+  useEffect(() => {
+    if (!rangeTouched) {
+      setChapterStartInput(String(suggestedChapterRange.start));
+      setChapterEndInput(String(suggestedChapterRange.end));
+    }
+  }, [suggestedChapterRange.start, suggestedChapterRange.end, rangeTouched]);
 
   const listTopRef = useRef<HTMLDivElement>(null);
   const floorCardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -238,6 +297,97 @@ export function ChronicleView({
       await controller.syncTruncationRegexNow();
     } finally {
       setSyncingRegex(false);
+    }
+  };
+
+  const handleGenerateChapter = async (e?: Event) => {
+    e?.preventDefault();
+    const startRaw = chapterStartInput.trim();
+    const endRaw = chapterEndInput.trim();
+    const start = Number(startRaw);
+    const end = Number(endRaw);
+    if (
+      startRaw === '' ||
+      endRaw === '' ||
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      start > end
+    ) {
+      setChapterFeedback({
+        level: 'error',
+        text: '请输入有效的起止楼层（起始楼层须为非负整数且不大于结束楼层）',
+      });
+      return;
+    }
+    setChapterFeedback(null);
+    try {
+      const chapter = await controller.generateChapterSummary(start, end);
+      if (chapter) {
+        setRangeTouched(false);
+        setChapterFeedback({
+          level: 'success',
+          text: `已生成章节弧「${chapter.title}」（f${chapter.floorStart} ~ f${chapter.floorEnd}）`,
+        });
+      } else {
+        setChapterFeedback({
+          level: 'info',
+          text: '章节弧生成已取消或期间楼层状态发生变化',
+        });
+      }
+    } catch (err) {
+      setChapterFeedback({
+        level: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleRegenerateChapter = async (ch: ChapterSummaryNode) => {
+    setRegeneratingChapterId(ch.id);
+    setChapterFeedback(null);
+    try {
+      const updated = await controller.generateChapterSummary(ch.floorStart, ch.floorEnd, {
+        force: true,
+      });
+      if (updated) {
+        setChapterFeedback({
+          level: 'success',
+          text: `已重生成章节弧「${updated.title}」（f${updated.floorStart} ~ f${updated.floorEnd}）`,
+        });
+      } else {
+        setChapterFeedback({
+          level: 'info',
+          text: '章节弧重生成已取消或期间楼层状态发生变化',
+        });
+      }
+    } catch (err) {
+      setChapterFeedback({
+        level: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRegeneratingChapterId(null);
+    }
+  };
+
+  const handleDeleteChapter = async (ch: ChapterSummaryNode) => {
+    setDeletingChapterId(ch.id);
+    setChapterFeedback(null);
+    try {
+      await controller.deleteChapterSummary(ch.id);
+      setRangeTouched(false);
+      setChapterFeedback({
+        level: 'info',
+        text: `已删除章节弧「${ch.title}」（f${ch.floorStart} ~ f${ch.floorEnd}）`,
+      });
+    } catch (err) {
+      setChapterFeedback({
+        level: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeletingChapterId(null);
     }
   };
 
@@ -431,6 +581,211 @@ export function ChronicleView({
             仅看待处理
           </button>
         </div>
+      </div>
+
+      {/* Chapter Arc Archive Card (Append-only) */}
+      <div class="mg-card mg-chapter-panel">
+        <button
+          type="button"
+          class="mg-chapter-header"
+          aria-expanded={chaptersExpanded}
+          onClick={() => setChaptersExpanded((v) => !v)}
+        >
+          <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <BookOpen size={15} style={{ color: 'var(--mg-loop)', flexShrink: 0 }} />
+            <span class="mg-serif" style={{ fontSize: '14.5px', fontWeight: 700 }}>
+              章节弧汇总（只增不毁）
+            </span>
+            <span class="mg-badge mg-mono">{sortedChapters.length} 章</span>
+            {sortedChapters.some((ch) => ch.status === 'stale') && (
+              <span class="mg-badge mg-badge--warning">
+                含已过期 ({sortedChapters.filter((ch) => ch.status === 'stale').length})
+              </span>
+            )}
+            {compactingChapter && (
+              <span class="mg-badge mg-badge--loop">
+                <Loader2 size={11} class="mg-spin" />
+                正在生成章节弧…
+              </span>
+            )}
+          </div>
+          <span class="mg-row mg-hint" style={{ gap: '4px', flexShrink: 0 }}>
+            <span>{chaptersExpanded ? '收起' : '展开'}</span>
+            {chaptersExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </span>
+        </button>
+
+        {chaptersExpanded && (
+          <div class="mg-chapter-body">
+            {/* Manual Generation Bar */}
+            <form class="mg-chapter-generator" onSubmit={handleGenerateChapter}>
+              <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                <span class="mg-hint">楼层区间</span>
+                <label class="mg-row" style={{ gap: '4px' }}>
+                  <span class="mg-mono mg-hint">f</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    inputMode="numeric"
+                    aria-label="起始楼层"
+                    class="mg-input mg-mono mg-chapter-range-input"
+                    value={chapterStartInput}
+                    disabled={compactingChapter || chronicle.length === 0}
+                    onInput={(e) => {
+                      setChapterStartInput((e.target as HTMLInputElement).value);
+                      setRangeTouched(true);
+                    }}
+                  />
+                </label>
+                <span class="mg-mono mg-hint">~</span>
+                <label class="mg-row" style={{ gap: '4px' }}>
+                  <span class="mg-mono mg-hint">f</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    inputMode="numeric"
+                    aria-label="结束楼层"
+                    class="mg-input mg-mono mg-chapter-range-input"
+                    value={chapterEndInput}
+                    disabled={compactingChapter || chronicle.length === 0}
+                    onInput={(e) => {
+                      setChapterEndInput((e.target as HTMLInputElement).value);
+                      setRangeTouched(true);
+                    }}
+                  />
+                </label>
+                {chronicle.length > 0 && (
+                  <span class="mg-hint mg-mono">
+                    建议：f{suggestedChapterRange.start} ~ f{suggestedChapterRange.end}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                class="mg-btn mg-btn--sm mg-btn--accent"
+                disabled={compactingChapter || chronicle.length === 0}
+              >
+                {compactingChapter ? (
+                  <Loader2 size={13} class="mg-spin" />
+                ) : (
+                  <Sparkles size={13} />
+                )}
+                {compactingChapter ? '生成中…' : '生成章节弧'}
+              </button>
+            </form>
+
+            {chapterFeedback && (
+              <div
+                class={`mg-alert ${
+                  chapterFeedback.level === 'error'
+                    ? 'mg-alert--danger'
+                    : chapterFeedback.level === 'success'
+                      ? 'mg-alert--success'
+                      : 'mg-alert--info'
+                }`}
+                style={{ padding: '8px 11px', fontSize: '12px' }}
+              >
+                <span>{chapterFeedback.text}</span>
+              </div>
+            )}
+
+            {/* Chapter List */}
+            {sortedChapters.length === 0 ? (
+              <div class="mg-hint" style={{ padding: '4px 2px' }}>
+                暂未生成章节弧归档；章节弧仅作为远期宏观索引增量写入，不会删除任何原始楼层或事件。
+              </div>
+            ) : (
+              <div class="mg-chapter-list">
+                {sortedChapters.map((ch) => {
+                  const isDeleting = deletingChapterId === ch.id;
+                  const isRegenerating = regeneratingChapterId === ch.id;
+                  return (
+                    <div
+                      key={ch.id}
+                      class={`mg-chapter-card ${
+                        ch.status === 'stale' ? 'mg-chapter-card--stale' : ''
+                      }`}
+                    >
+                      <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                        <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                          <strong class="mg-serif" style={{ fontSize: '14px' }}>
+                            {ch.title}
+                          </strong>
+                          <span class="mg-badge mg-badge--loop mg-mono">
+                            f{ch.floorStart} ~ f{ch.floorEnd}
+                          </span>
+                          {ch.storyTimeSpan && (
+                            <span class="mg-badge">
+                              <Clock size={11} />
+                              {ch.storyTimeSpan}
+                            </span>
+                          )}
+                          {ch.status === 'ok' ? (
+                            <span class="mg-badge mg-badge--success">
+                              <CheckCircle2 size={11} />
+                              已同步
+                            </span>
+                          ) : (
+                            <span class="mg-badge mg-badge--warning">
+                              <AlertTriangle size={11} />
+                              已过期
+                            </span>
+                          )}
+                        </div>
+
+                        <div class="mg-row" style={{ gap: '6px' }}>
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs"
+                            disabled={compactingChapter || isDeleting}
+                            onClick={() => handleRegenerateChapter(ch)}
+                          >
+                            <RefreshCw
+                              size={12}
+                              class={isRegenerating ? 'mg-spin' : ''}
+                            />
+                            重生成
+                          </button>
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs mg-btn--danger"
+                            disabled={compactingChapter || isDeleting}
+                            onClick={() => handleDeleteChapter(ch)}
+                          >
+                            {isDeleting ? (
+                              <Loader2 size={12} class="mg-spin" />
+                            ) : (
+                              <Trash2 size={12} />
+                            )}
+                            删除
+                          </button>
+                        </div>
+                      </div>
+
+                      <p class="mg-chapter-summary">{ch.summary}</p>
+
+                      {ch.netStateChanges.length > 0 && (
+                        <div>
+                          <div class="mg-hint" style={{ marginBottom: '4px' }}>
+                            净状态变化
+                          </div>
+                          <ul class="mg-chapter-changes">
+                            {ch.netStateChanges.map((change, idx) => (
+                              <li key={`${ch.id}-change-${idx}`}>{change}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Chronicle List */}

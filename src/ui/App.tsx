@@ -444,6 +444,8 @@ export function App({ controller }: AppProps) {
                   chronicle={state.chronicle}
                   truncationPlan={state.truncationPlan}
                   activeJobs={state.activeJobs}
+                  chapters={state.chapters}
+                  compactingChapter={state.compactingChapter}
                   extractUserFloors={state.settings.trigger.extractUserFloors}
                   includeFloor0InGraph={state.settings.truncation.includeFloor0InGraph}
                   controller={controller}
@@ -454,6 +456,7 @@ export function App({ controller }: AppProps) {
                 <RecallXRayView
                   lastRecall={state.lastRecall}
                   graph={state.projectedGraph}
+                  chapters={state.chapters}
                   controller={controller}
                   onInspectInAtlas={handleInspectRecallInAtlas}
                 />

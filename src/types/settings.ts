@@ -111,6 +111,12 @@ export interface MemoGraphSettings {
   activeEmbeddingPresetId: string | null;
   activeRerankPresetId: string | null;
 
+  compaction: {
+    autoChapterEnabled: boolean;
+    autoChapterInterval: number;
+    spanVectorKeepRecentFloors: number;
+  };
+
   retrieval: {
     queryRewriteEnabled: boolean;
     queryRewritePresetId: string | null;
@@ -309,6 +315,7 @@ export function createDefaultSettings(): MemoGraphSettings {
     llmPresets: [],
     embeddingPresets: [],
     rerankPresets: [],
+    compaction: { autoChapterEnabled: false, autoChapterInterval: 40, spanVectorKeepRecentFloors: 100 },
     retrieval: { queryRewriteEnabled: false, queryRewritePresetId: null },
     activeExtractPresetId: null,
     activeEmbeddingPresetId: null,

@@ -1,4 +1,4 @@
-import type { EntityNode, EventNode, GraphEdge } from './graph';
+import type { ChapterSummaryNode, EntityNode, EventNode, GraphEdge } from './graph';
 
 export interface TruncationPlan {
   totalFloors: number;
@@ -12,7 +12,7 @@ export interface TruncationPlan {
 
 export interface RecallSeedScore {
   nodeId: string;
-  nodeType: 'entity' | 'event' | 'span';
+  nodeType: 'entity' | 'event' | 'span' | 'chapter';
   lexicalScore: number;
   vectorScore: number;
   fusedSeedScore: number;
@@ -55,6 +55,7 @@ export interface RecallSnapshot {
   truncationPlan: TruncationPlan;
   totalCandidateCount?: number;
   seedScores: RecallSeedScore[];
+  activatedChapterIds?: string[];
   activatedEntityIds: string[];
   activatedEventIds: string[];
   activatedEdgeIds: string[];
@@ -67,6 +68,7 @@ export interface RecallSnapshot {
 }
 
 export interface RecallRequest {
+  chapters?: ChapterSummaryNode[];
   queryText: string;
   recentTexts: string[];
   truncationPlan: TruncationPlan;
@@ -91,6 +93,7 @@ export interface RecallRequest {
 }
 
 export interface WireEncodeInput {
+  chapters?: ChapterSummaryNode[];
   sentFloorIds: number[];
   truncatedFloorIds: number[];
   entities: EntityNode[];
@@ -107,6 +110,7 @@ export interface WireEncodeInput {
 }
 
 export interface WireEncodeOutput {
+  includedChapterIds?: string[];
   wireText: string;
   humanReadableSummary: string;
   tokenUsage: WireTokenUsage;

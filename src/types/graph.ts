@@ -158,10 +158,29 @@ export interface ProjectedGraph {
   invalidatedEmbeddingIds?: Set<string>;
 }
 
+export interface ChapterSummaryNode {
+  id: string;
+  chatId: string;
+  floorStart: number;
+  floorEnd: number;
+  swipeSignature: string;
+  sourceDeltaHash: string;
+  title: string;
+  storyTimeSpan?: string;
+  summary: string;
+  keyEntityIds: string[];
+  milestoneEventIds: string[];
+  netStateChanges: string[];
+  status: 'ok' | 'stale';
+  createdAt: number;
+  embedding?: number[];
+}
+
 export interface GraphExportBundle {
   version: 1;
   exportedAt: number;
   chatId: string;
   deltas: FloorDelta[];
+  chapters?: ChapterSummaryNode[];
   manualOverrides: ManualGraphOverrides;
 }
