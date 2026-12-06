@@ -32,7 +32,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     const end = sentFloors[index];
     ranges.push(start === end ? `f${start}` : `f${start}-f${end}`);
   }
-  const header = `MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE [from,until) is historical.${sentFloors.length ? ` Now: f${sentFloors.at(-1)} (sent ${ranges.join(',')}).` : ''}\n`;
+  const header = `MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical.${sentFloors.length ? ` Now: f${sentFloors.at(-1)} (sent ${ranges.join(',')}).` : ''}\n`;
   const selected = new Map<string, RecordLine>();
   const allowed = new Set(input.truncatedFloorIds.filter(id => !input.sentFloorIds.includes(id)));
   const entities = new Map(input.entities.map(e => [e.id, e]));

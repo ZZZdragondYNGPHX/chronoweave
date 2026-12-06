@@ -220,7 +220,14 @@ export function NodeInspector({
     const allEdges = Array.from(graph.edges.values()).filter(
       (e) => e.fromId === entity.id || e.toId === entity.id,
     );
-    const tomEdges = allEdges.filter((e) => TOM_EDGE_KINDS.has(e.kind));
+    const tomEdges = allEdges
+      .filter((e) => TOM_EDGE_KINDS.has(e.kind))
+      .sort((a, b) => {
+        const aInvalid = a.invalidAtFloor !== undefined ? 1 : 0;
+        const bInvalid = b.invalidAtFloor !== undefined ? 1 : 0;
+        if (aInvalid !== bInvalid) return aInvalid - bInvalid;
+        return b.validFromFloor - a.validFromFloor;
+      });
     const otherEdges = allEdges.filter((e) => !TOM_EDGE_KINDS.has(e.kind));
     return { events, tomEdges, otherEdges };
   }, [entity, graph]);
@@ -553,30 +560,53 @@ export function NodeInspector({
             </div>
 
             {/* ToM Cognitive Gap edges */}
-            {relatedForEntity.tomEdges.length > 0 && (
-              <div class="mg-col" style={{ gap: '6px' }}>
-                <span class="mg-label">心智与认知差关系 ({relatedForEntity.tomEdges.length})</span>
-                {relatedForEntity.tomEdges.map((e) => {
-                  const otherId = e.fromId === entity.id ? e.toId : e.fromId;
-                  const other = resolveNodeLabel(otherId);
-                  return (
-                    <button
-                      key={e.id}
-                      type="button"
-                      class="mg-rel-item"
-                      onClick={() => onSelect({ kind: 'edge', id: e.id })}
-                    >
-                      <div class="mg-row-between">
-                        <span class="mg-badge mg-badge--tom">{EDGE_KIND_LABELS[e.kind]}</span>
-                        <span class="mg-mono mg-hint">#{e.validFromFloor}</span>
-                      </div>
-                      <span style={{ fontSize: '12.5px', fontWeight: 500 }}>{e.label}</span>
-                      <span class="mg-hint">关联：{other.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {relatedForEntity.tomEdges.length > 0 && (() => {
+              const totalCount = relatedForEntity.tomEdges.length;
+              const validCount = relatedForEntity.tomEdges.filter(
+                (e) => e.invalidAtFloor === undefined,
+              ).length;
+              return (
+                <div class="mg-col" style={{ gap: '6px' }}>
+                  <span class="mg-label">
+                    {validCount < totalCount
+                      ? `心智与认知差关系 (有效 ${validCount} / 共 ${totalCount})`
+                      : `心智与认知差关系 (${totalCount})`}
+                  </span>
+                  {relatedForEntity.tomEdges.map((e) => {
+                    const otherId = e.fromId === entity.id ? e.toId : e.fromId;
+                    const other = resolveNodeLabel(otherId);
+                    const isInvalid = e.invalidAtFloor !== undefined;
+                    return (
+                      <button
+                        key={e.id}
+                        type="button"
+                        class={`mg-rel-item${isInvalid ? ' mg-rel-item--invalid' : ''}`}
+                        onClick={() => onSelect({ kind: 'edge', id: e.id })}
+                      >
+                        <div class="mg-row-between">
+                          <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                            <span class="mg-badge mg-badge--tom">{EDGE_KIND_LABELS[e.kind]}</span>
+                            {isInvalid && <span class="mg-badge mg-badge--muted">已失效</span>}
+                          </div>
+                          <span class="mg-mono mg-hint">
+                            {isInvalid
+                              ? `#${e.validFromFloor} → #${e.invalidAtFloor}`
+                              : `#${e.validFromFloor}`}
+                          </span>
+                        </div>
+                        <span
+                          class={isInvalid ? 'mg-rel-item-label--invalid' : undefined}
+                          style={{ fontSize: '12.5px', fontWeight: 500 }}
+                        >
+                          {e.label}
+                        </span>
+                        <span class="mg-hint">关联：{other.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
 
             {/* Related Events */}
             <div class="mg-col" style={{ gap: '6px' }}>

@@ -59,6 +59,22 @@ it('prefers an untimed match over a conflicting time for identical actions', () 
 });
 
 describe('structured extraction', () => {
+  it('requires resolved epistemic gaps to be invalidated and includes their floors and nonempty details', () => {
+    const output = JSON.parse(modelJson);
+    output.edges = [
+      { id: 'unaware', kind: 'UNAWARE_OF', fromId: 'person', toId: 'event', label: '不知道钥匙位置', detail: '林尚未听到第二格的线索' },
+      { id: 'mistaken', kind: 'MISBELIEVES', fromId: 'person', toId: 'event', label: '误以为钥匙丢失', detail: '' },
+      { id: 'concealed', kind: 'CONCEALS', fromId: 'person', toId: 'event', label: '隐瞒钥匙位置' },
+    ];
+    const delta = createFloorDelta(input, JSON.stringify(output));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [delta]);
+    const prompt = buildExtractionPrompt({ ...input, floorId: 1, graph });
+    expect(prompt[0].content).toContain('状态变迁加 STATE；认知差用 UNAWARE_OF/MISBELIEVES/CONCEALS 连人物与事件；状态更新或真相揭露/误解消除/隐瞒戳破时均须在 invalidateEdgeIds 标记旧边（仅正文表明已获知事实时加 KNOWS），永不删除历史');
+    expect(JSON.parse(prompt[1].content).existingEdges).toEqual(delta.upsertEdges.map(({ id, kind, fromId, toId, label, sourceFloor, detail }) => ({
+      id, kind, fromId, toId, label, sourceFloor, ...(detail ? { detail } : {}),
+    })));
+  });
+
   it.each([
     ['  第2天·深夜  ', '第2天·深夜'],
     ['', undefined], ['   ', undefined], [null, undefined], [1926, undefined], [undefined, undefined],

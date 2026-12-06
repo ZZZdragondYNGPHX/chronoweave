@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createEmptyManualOverrides, type EntityNode, type EventNode, type GraphEdge, type ProjectedGraph } from '../src/types/graph';
 import { createDefaultSettings } from '../src/types/settings';
 import { computeTruncationPlan } from '../src/st/truncator';
-import { recall, selectRerankCandidates } from '../src/core/recall';
+import { prepareRecallCandidates, recall, selectRerankCandidates } from '../src/core/recall';
 import { encodeWire, estimateTokens } from '../src/core/wireEncoder';
 import { BM25Index, tokenize } from '../src/core/bm25';
 import { buildAdjacency, personalizedPageRank } from '../src/core/ppr';
@@ -47,6 +47,18 @@ describe('hybrid recall and wire', () => {
     const output = encodeWire({ sentFloorIds: [], truncatedFloorIds: [0], entities: [...graph.entities.values()], bridgeEvents: [], recalledEvents: [graph.events.get('handoff')!], edges: [], verbatimQuotes: [], budget: { totalTokens: 500, bridgeRatio: 1, graphRatio: 0, quoteRatio: 0 } });
     expect(output.includedRecalledEventIds).toContain('handoff');
     expect(output.tokenUsage.graphUsed).toBeGreaterThan(0);
+  });
+  it.each(['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'] as const)('serializes historical %s gaps without forcing their protection', kind => {
+    const graph = scenario();
+    graph.edges = new Map([['unknown', { ...graph.edges.get('unknown')!, kind, invalidAtFloor: 3 }]]);
+    const request = { queryText: '书房抽屉', recentTexts: [], truncationPlan: plan, budget: { ...settings.budget, totalTokens: 8000 }, activeEntityAnchors: [{ entityId: 'chen', weight: 1 }] };
+    const prepared = prepareRecallCandidates(graph, request);
+    expect(prepared.activeEntities.has('chen')).toBe(true);
+    expect(prepared.protectedEdges).toEqual([]);
+    expect(prepared.protectedEvents.has('hide')).toBe(false);
+    const snapshot = recall(graph, request);
+    expect(snapshot.activatedEdgeIds).toContain('unknown');
+    expect(snapshot.wireText.split('@EPISTEMIC\n')[1]).toContain(`unknown chen-${kind}->hide "unknown" [f1,f3)`);
   });
   it('handles lexical-only operation, aliases and mixed-language tokenization', () => {
     expect(tokenize('铜钥匙 HELLO World')).toEqual(expect.arrayContaining(['铜', '钥匙', 'hello', 'world']));
@@ -175,7 +187,7 @@ it.each([
 ] as const)('uses sent floors %j as the current Wire time baseline', (sentFloorIds, suffix) => {
   const sent = [...sentFloorIds];
   const output = encodeWire({ sentFloorIds: sent, truncatedFloorIds: [1], entities: [], bridgeEvents: [], recalledEvents: [event('past', 1, '过去的事件', [], [])], edges: [], verbatimQuotes: [], budget: { totalTokens: 1000, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 } });
-  expect(output.wireText.split('\n')[0]).toBe(`MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE [from,until) is historical.${suffix}`);
+  expect(output.wireText.split('\n')[0]).toBe(`MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical.${suffix}`);
   expect(output.tokenUsage.totalUsed).toBe(estimateTokens(output.wireText));
   expect(sent).toEqual(sentFloorIds);
 });

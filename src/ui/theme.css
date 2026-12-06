@@ -1404,6 +1404,26 @@
   background: var(--mg-surface-hover);
 }
 
+#memograph-root .mg-rel-item--invalid {
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--mg-border);
+  opacity: 0.72;
+  transition: border-color 0.14s ease, background 0.14s ease, opacity 0.14s ease;
+}
+
+#memograph-root .mg-rel-item--invalid:hover {
+  opacity: 0.92;
+  border-color: var(--mg-border-strong);
+  background: var(--mg-surface-hover);
+}
+
+#memograph-root .mg-rel-item-label--invalid {
+  color: var(--mg-ink-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--mg-invalid-edge);
+}
+
 /* ==========================================================================
    Scrollable Page Views (Chronicle, Recall X-Ray, Atelier)
    ========================================================================== */
