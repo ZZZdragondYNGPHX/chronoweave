@@ -347,10 +347,12 @@
 #memograph-root .mg-toast {
   pointer-events: auto;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 9px;
+  max-width: 100%;
+  min-width: 0;
   padding: 9px 14px;
-  border-radius: var(--mg-radius-pill);
+  border-radius: 14px;
   background: var(--mg-surface);
   border: 1px solid var(--mg-border-strong);
   box-shadow: var(--mg-shadow-md);
@@ -358,6 +360,22 @@
   font-size: 12.5px;
   line-height: 1.4;
   animation: mgToastEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#memograph-root .mg-toast > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+#memograph-root .mg-toast-message,
+#memograph-root .mg-toast > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 7.5em;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 #memograph-root .mg-toast--success {
@@ -376,8 +394,14 @@
   color: var(--mg-ink-muted);
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  margin: -2px -4px -2px 0;
   padding: 2px;
   border-radius: 50%;
+  touch-action: manipulation;
 }
 
 #memograph-root .mg-toast-close:hover {
@@ -1561,7 +1585,9 @@
 #memograph-root .mg-page {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -1569,6 +1595,11 @@
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+#memograph-root .mg-page > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 #memograph-root .mg-metrics-grid {
@@ -1746,11 +1777,29 @@
   gap: 6px;
 }
 
+#memograph-root .mg-floor-main > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 #memograph-root .mg-floor-top {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+#memograph-root .mg-floor-top strong {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 #memograph-root .mg-floor-preview {
@@ -1762,6 +1811,10 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 #memograph-root .mg-floor-actions {
@@ -1847,6 +1900,10 @@
   line-height: 1.65;
   white-space: pre-wrap;
   margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 #memograph-root .mg-chapter-changes {
@@ -1857,6 +1914,10 @@
   gap: 3px;
   font-size: 12px;
   color: var(--mg-ink-secondary);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* ==========================================================================
@@ -2148,7 +2209,9 @@
 #memograph-root .mg-atelier-content {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -2156,6 +2219,11 @@
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+#memograph-root .mg-atelier-content > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 #memograph-root .mg-mode-panel {
@@ -2545,6 +2613,14 @@
   align-items: flex-start;
   gap: 8px;
   line-height: 1.5;
+  min-width: 0;
+  max-width: 100%;
+}
+
+#memograph-root .mg-alert > :not(svg) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 #memograph-root .mg-alert--warning {
@@ -3121,12 +3197,13 @@
   #memograph-root .mg-floating-layer {
     top: calc(12px + env(safe-area-inset-top, 0px));
     bottom: auto;
-    left: 50%;
-    right: auto;
-    transform: translateX(-50%);
-    align-items: center;
-    width: calc(100vw - 24px);
+    left: 12px;
+    right: 12px;
+    width: auto;
     max-width: 400px;
+    margin: 0 auto;
+    transform: none;
+    align-items: center;
   }
 
   #memograph-root .mg-toast {
@@ -3136,6 +3213,17 @@
     font-size: 12.5px;
     border-radius: var(--mg-radius-md);
     animation: mgToastEnterMobile 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  #memograph-root .mg-toast-message,
+  #memograph-root .mg-toast > span {
+    max-height: 5.8em;
+  }
+
+  #memograph-root .mg-toast-close {
+    width: 30px;
+    height: 30px;
+    margin: -3px -4px -3px 0;
   }
 
   #memograph-root .mg-job-pill {
@@ -3785,6 +3873,8 @@
     display: flex;
     flex-wrap: nowrap;
     overflow-x: auto;
+    max-width: 100%;
+    min-width: 0;
     gap: 8px;
     padding: 2px 0;
     scrollbar-width: none;
@@ -3816,17 +3906,33 @@
   #memograph-root .mg-toolbar {
     padding: 10px 12px;
     flex-direction: column;
+    flex-wrap: nowrap;
     align-items: stretch;
+    min-width: 0;
+    max-width: 100%;
     gap: 10px;
   }
 
   #memograph-root .mg-toolbar-group {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     gap: 6px;
+  }
+
+  #memograph-root .mg-toolbar-note {
+    flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   #memograph-root .mg-batch-range {
     width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    flex-wrap: wrap;
     justify-content: space-between;
     padding: 5px 10px;
   }
@@ -3837,6 +3943,8 @@
 
   #memograph-root .mg-toolbar .mg-btn {
     min-height: 38px;
+    min-width: 0;
+    max-width: 100%;
     flex: 1 1 auto;
     font-size: 12.5px;
   }
@@ -3850,6 +3958,8 @@
   #memograph-root .mg-pagination-bar {
     padding: 9px 10px;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   #memograph-root .mg-pagination-nav {
@@ -3868,8 +3978,17 @@
 
   #memograph-root .mg-floor-card {
     flex-direction: column;
+    align-items: stretch;
+    min-width: 0;
+    max-width: 100%;
     gap: 10px;
     padding: 12px 14px;
+  }
+
+  #memograph-root .mg-floor-main {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
   }
 
   #memograph-root .mg-floor-top {
@@ -4047,7 +4166,7 @@
   }
 
   #memograph-root .mg-mode-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
 
@@ -4067,7 +4186,7 @@
 
   /* Horizontal Preset Cards Strip + Add Button */
   #memograph-root .mg-preset-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
 
@@ -4136,7 +4255,7 @@
 
   /* Responsive Form Grids: Default 1-col, with explicit 2-col pairs for compact params */
   #memograph-root .mg-form-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
 
@@ -4169,7 +4288,7 @@
   }
 
   #memograph-root .mg-dedupe-pair {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 6px;
   }
 
@@ -4185,7 +4304,7 @@
   }
 
   #memograph-root .mg-sandbox-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   #memograph-root .mg-sandbox-grid--mobile-prose .mg-sandbox-panel--removed {
@@ -4296,7 +4415,11 @@
     padding: 0 8px;
   }
 
+  #memograph-root .mg-batch-range-input {
+    width: 64px;
+  }
+
   #memograph-root .mg-preset-footer-actions {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }

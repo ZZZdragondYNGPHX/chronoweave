@@ -14369,7 +14369,7 @@ function ah({ controller: t }) {
       ),
       e.toasts.map((v) => /* @__PURE__ */ n("div", { class: `mg-toast mg-toast--${v.level}`, children: [
         A(v.level),
-        /* @__PURE__ */ n("span", { children: v.message }),
+        /* @__PURE__ */ n("span", { class: "mg-toast-message", children: v.message }),
         /* @__PURE__ */ n(
           "button",
           {
@@ -14377,7 +14377,7 @@ function ah({ controller: t }) {
             class: "mg-toast-close",
             "aria-label": "关闭提示",
             onClick: () => t.dismissToast(v.id),
-            children: /* @__PURE__ */ n(ls, { size: 13 })
+            children: /* @__PURE__ */ n(ls, { size: 14 })
           }
         )
       ] }, v.id))

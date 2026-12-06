@@ -234,14 +234,14 @@ export function App({ controller }: AppProps) {
           {state.toasts.map((toast) => (
             <div key={toast.id} class={`mg-toast mg-toast--${toast.level}`}>
               {renderToastIcon(toast.level)}
-              <span>{toast.message}</span>
+              <span class="mg-toast-message">{toast.message}</span>
               <button
                 type="button"
                 class="mg-toast-close"
                 aria-label="关闭提示"
                 onClick={() => controller.dismissToast(toast.id)}
               >
-                <X size={13} />
+                <X size={14} />
               </button>
             </div>
           ))}
