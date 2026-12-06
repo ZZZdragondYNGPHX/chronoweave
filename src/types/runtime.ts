@@ -1,5 +1,6 @@
 import type {
   ChapterSummaryNode,
+  EntityKind,
   EntityNode,
   EventNode,
   FloorDeltaStatus,
@@ -118,6 +119,14 @@ export interface PresetTestResult {
   dimensions?: number;
 }
 
+export interface DuplicateEntitySuggestion {
+  sourceId: string;
+  targetId: string;
+  kind: EntityKind;
+  score: number;
+  reason: string;
+}
+
 export interface MemoGraphController {
   generateChapterSummary(floorStart: number, floorEnd: number, options?: { force?: boolean }): Promise<ChapterSummaryNode | null>;
   deleteChapterSummary(chapterId: string): Promise<void>;
@@ -150,7 +159,7 @@ export interface MemoGraphController {
   getEffectiveTagRules(): TagCleanRule[];
 
   extractFloor(floorId: number, options?: { force?: boolean }): Promise<void>;
-  extractPendingFloors(): Promise<{ processed: number; failed: number }>;
+  extractPendingFloors(options?: { floorStart?: number; floorEnd?: number }): Promise<{ processed: number; failed: number; skipped?: number; cancelled?: boolean }>;
   reextractFloor(floorId: number): Promise<void>;
   cancelActiveJobs(): void;
 
@@ -158,8 +167,10 @@ export interface MemoGraphController {
   runRecallPreview(queryOverride?: string): Promise<RecallSnapshot | null>;
 
   applyManualOverride(action: ManualOverrideAction): Promise<void>;
+  getDuplicateEntitySuggestions(): Promise<DuplicateEntitySuggestion[]>;
   jumpToFloor(floorId: number): void;
   exportChatMemoryJson(options?: { includeEmbeddings?: boolean }): Promise<string>;
+  exportSeasonHandover(format: 'markdown' | 'world_info'): Promise<string>;
   importChatMemoryJson(jsonText: string): Promise<void>;
 
   clearDevLogs(): void;

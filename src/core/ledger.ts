@@ -128,6 +128,14 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
       const complete = kind === 'entities' ? 'firstFloor' in patch && 'lastFloor' in patch : kind === 'events' ? 'floorId' in patch && 'swipeId' in patch : 'sourceFloor' in patch && 'sourceSwipeId' in patch;
       if (patch.locked && complete && !snapshotValid(kind, patch as T)) continue;
       const merged = { ...map.get(id)!, ...structuredClone(patch), id };
+      if (kind === 'entities') {
+        const previous = map.get(id)! as EntityNode;
+        const entity = merged as EntityNode;
+        const embeddingTextChanged = previous.name !== entity.name || previous.summary !== entity.summary
+          || JSON.stringify(previous.aliases) !== JSON.stringify(entity.aliases);
+        if (embeddingTextChanged && !Object.prototype.hasOwnProperty.call(patch, 'embedding')) { delete entity.embedding; invalidatedEmbeddingIds.add(id); }
+        if (Object.prototype.hasOwnProperty.call(patch, 'embedding') && !(patch as Partial<EntityNode>).embedding) invalidatedEmbeddingIds.add(id);
+      }
       if (kind === 'events') {
         const previous = map.get(id)! as EventNode;
         const event = merged as EventNode;

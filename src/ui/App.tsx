@@ -468,6 +468,7 @@ export function App({ controller }: AppProps) {
                   characterKey={state.characterKey}
                   characterName={state.characterName}
                   chronicle={state.chronicle}
+                  projectedGraph={state.projectedGraph}
                   devLogs={state.devLogs}
                   activeSection={atelierSection}
                   onSectionChange={setAtelierSection}

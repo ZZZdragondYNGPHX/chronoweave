@@ -2,11 +2,13 @@ import type { ChapterSummaryNode, EntityNode, EventNode, FloorDelta, GraphEdge, 
 import { createEmptyManualOverrides } from '../types/graph';
 import type { CleanResult, EmbeddingApiPreset, LlmApiPreset, MemoGraphSettings, RerankApiPreset, TagCleanRule } from '../types/settings';
 import { createDefaultSettings, MANAGED_TRUNCATION_REGEX_ID } from '../types/settings';
-import type { ExtractionJobInfo, ManualOverrideAction, MemoGraphController, MemoGraphRuntimeState, MemoToast, WorkbenchTab } from '../types/runtime';
+import type { DuplicateEntitySuggestion, ExtractionJobInfo, ManualOverrideAction, MemoGraphController, MemoGraphRuntimeState, MemoToast, WorkbenchTab } from '../types/runtime';
 import type { RecallSnapshot, TruncationPlan } from '../types/recall';
 import { GraphStorage } from '../core/storage';
 import { ChapterCompactor, computeChapterFingerprints, projectChapterGraph, refreshChapterStatuses } from '../core/chapterCompactor';
 import { captureLockedSnapshot, projectGraph } from '../core/ledger';
+import { findDuplicateEntitySuggestions } from '../core/entityDedupe';
+import { buildSeasonHandoverMarkdown, buildSeasonWorldInfoJson } from '../core/seasonExport';
 import { cleanTags } from '../core/tagCleaner';
 import { hashInput, hashPairedUser, hashText, hashJson } from '../core/hash';
 import { Extractor } from '../core/extractor';
@@ -45,6 +47,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private readonly jobs = new Map<string, Job>();
   private queue: Job[] = [];
   private running = false;
+  private batchCancelGeneration = 0;
   private currentAbort?: AbortController;
   private currentJob?: Job;
   private readonly logger: DevLogger;
@@ -139,6 +142,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (!this.disposed) this.setState({ initialized: true });
   }
   private clearLoadedChat(): void {
+    this.batchCancelGeneration++;
     this.pendingAutoChapterCheck = false;
     this.cancelChapterCompaction();
     this.refreshRevision++; this.recallRevision++;
@@ -696,14 +700,33 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const graph = this.state.projectedGraph;
     return projectGraph(this.host.chatId!, this.host.chat.slice(0, floorId).map((message, id) => ({ floorId: id, swipeId: message.swipe_id ?? 0 })), this.deltas, graph?.manualOverrides ?? this.overrides, { currentProseHashes: this.currentProseHashes(), currentPairedUserProseHashes: this.currentPairedUserProseHashes() });
   }
-  async extractPendingFloors(): Promise<{ processed: number; failed: number }> {
-    await this.ready; await this.refresh();
-    const floors = this.state.chronicle.filter(item => item.status !== 'ok' && (item.floorId !== 0 || this.state.settings.truncation.includeFloor0InGraph) && (item.role !== 'user' || this.state.settings.trigger.extractUserFloors));
-    const outcomes = await Promise.allSettled(floors.map(item => this.extractFloor(item.floorId)));
-    return { processed: outcomes.filter(result => result.status === 'fulfilled').length, failed: outcomes.filter(result => result.status === 'rejected').length };
+  async extractPendingFloors(options?: { floorStart?: number; floorEnd?: number }): Promise<{ processed: number; failed: number; skipped: number; cancelled: boolean }> {
+    const generation = this.batchCancelGeneration, identity = this.captureChatIdentity();
+    const cancelled = () => generation !== this.batchCancelGeneration || !this.isChatIdentityCurrent(identity) || this.disposed;
+    const cancelledResult = { processed: 0, failed: 0, skipped: 0, cancelled: true };
+    const start = options?.floorStart ?? 0, end = options?.floorEnd ?? Number.MAX_SAFE_INTEGER;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end) throw new Error('楼层区间必须为合法整数，且 0 <= floorStart <= floorEnd');
+    await this.ready;
+    if (cancelled()) return cancelledResult;
+    await this.refresh();
+    if (cancelled()) return cancelledResult;
+    const floors = this.state.chronicle.filter(item => item.floorId >= start && item.floorId <= end
+      && (item.floorId !== 0 || this.state.settings.truncation.includeFloor0InGraph) && (item.role !== 'user' || this.state.settings.trigger.extractUserFloors));
+    const skipped = floors.filter(item => item.status === 'ok').length;
+    const pending = floors.filter(item => item.status !== 'ok');
+    const outcomes = await Promise.allSettled(pending.map(item => this.extractFloor(item.floorId)));
+    const isCancelled = (result: PromiseSettledResult<void>) => result.status === 'rejected' && result.reason?.name === 'AbortError';
+    const latest = new Map(this.state.chronicle.map(item => [item.floorId, item]));
+    const succeeded = (result: PromiseSettledResult<void>, index: number) => result.status === 'fulfilled'
+      && this.isChatIdentityCurrent(identity) && latest.get(pending[index].floorId)?.swipeId === pending[index].swipeId
+      && latest.get(pending[index].floorId)?.status === 'ok';
+    const processed = outcomes.filter(succeeded).length;
+    return { processed, failed: outcomes.length - processed - outcomes.filter(isCancelled).length,
+      skipped, cancelled: cancelled() || outcomes.some(isCancelled) };
   }
   reextractFloor(floorId: number): Promise<void> { return this.extractFloor(floorId, { force: true }); }
   cancelActiveJobs(): void {
+    this.batchCancelGeneration++;
     for (const pending of this.settleTimers) pending.cancel();
     this.settleTimers.clear();
     this.currentAbort?.abort(new DOMException('抽取已取消', 'AbortError'));
@@ -935,7 +958,16 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       } else saved[node.id] = captureLockedSnapshot(kind, node, graph.activeFloorSwipes, this.deltas, overrides.mergedEntities);
     };
     switch (action.type) {
-      case 'patch_entity': overrides.entityPatches[action.entityId] = { ...overrides.entityPatches[action.entityId], ...action.patch, id: action.entityId }; break;
+      case 'patch_entity': {
+        const merged = { ...overrides.entityPatches[action.entityId], ...action.patch, id: action.entityId };
+        const base = graph.entities.get(action.entityId);
+        const embeddingTextChanged = ('name' in action.patch && base?.name !== merged.name)
+          || ('aliases' in action.patch && JSON.stringify(base?.aliases) !== JSON.stringify(merged.aliases))
+          || ('summary' in action.patch && base?.summary !== merged.summary);
+        if (embeddingTextChanged && !Object.prototype.hasOwnProperty.call(action.patch, 'embedding')) delete merged.embedding;
+        overrides.entityPatches[action.entityId] = merged;
+        break;
+      }
       case 'patch_event': {
         const prevPatch = overrides.eventPatches[action.eventId];
         const merged = { ...prevPatch, ...action.patch, id: action.eventId };
@@ -957,7 +989,11 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       case 'delete_event': overrides.deletedEventIds = [...new Set([...overrides.deletedEventIds, action.eventId])]; break;
       case 'delete_edge': overrides.deletedEdgeIds = [...new Set([...overrides.deletedEdgeIds, action.edgeId])]; break;
       case 'merge_entities': {
-        if (action.sourceEntityId === action.targetEntityId || !graph.entities.has(action.sourceEntityId) || !graph.entities.has(action.targetEntityId)) throw new Error('请选择两个不同且存在的实体');
+        if (this.host.chat.length !== graph.activeFloorSwipes.length || graph.activeFloorSwipes.some(path => (this.host.chat[path.floorId]?.swipe_id ?? 0) !== path.swipeId)) {
+          throw new Error('当前聊天楼层或 Swipe 已切换，请刷新后再合并实体');
+        }
+        const source = graph.entities.get(action.sourceEntityId), targetEntity = graph.entities.get(action.targetEntityId);
+        if (action.sourceEntityId === action.targetEntityId || !source || !targetEntity) throw new Error('请选择两个不同且存在的实体');
         let target = action.targetEntityId;
         const seen = new Set([action.sourceEntityId]);
         while (overrides.mergedEntities[target]) { if (seen.has(target)) throw new Error('实体合并形成循环'); seen.add(target); target = overrides.mergedEntities[target]; }
@@ -974,6 +1010,24 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     await this.storage.saveOverrides(chatId, overrides);
     await this.refresh();
   }
+  async getDuplicateEntitySuggestions(): Promise<DuplicateEntitySuggestion[]> {
+    await this.ready;
+    const chatId = this.host.chatId, graph = this.state.projectedGraph;
+    if (!chatId) throw new Error(this.host.accountError ?? '尚未选择聊天');
+    if (!graph || graph.chatId !== chatId || this.loadedChatId !== chatId) throw new Error('当前聊天投影尚未加载完成');
+    const entityEmbeddings = new Map<string, ArrayLike<number>>();
+    for (const entity of graph.entities.values()) if (entity.embedding && !graph.invalidatedEmbeddingIds?.has(entity.id)) entityEmbeddings.set(entity.id, entity.embedding);
+    try {
+      const stored = await this.storage.getEmbeddingsForChat(chatId);
+      for (const [id, key] of graph.embeddingKeys ?? []) {
+        if (!graph.entities.has(id) || entityEmbeddings.has(id) || graph.invalidatedEmbeddingIds?.has(id)) continue;
+        const record = stored.get(key);
+        if (record?.vector.length && record.extractedAt === graph.embeddingVersions?.get(id)) entityEmbeddings.set(id, record.vector);
+      }
+    } catch { /* Suggestions remain available without stored vectors. */ }
+    if (this.host.chatId !== chatId || this.state.projectedGraph !== graph) throw new Error('聊天或投影已改变，请重新获取实体建议');
+    return findDuplicateEntitySuggestions(graph, entityEmbeddings);
+  }
   jumpToFloor(floorId: number): void {
     this.closeWorkbench();
     const execute = this.host.getContext()?.executeSlashCommandsWithOptions;
@@ -982,6 +1036,25 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     document.querySelector(`[mesid="${Math.max(0, Math.floor(floorId))}"]`)?.scrollIntoView({ behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
   }
   async exportChatMemoryJson(options?: { includeEmbeddings?: boolean }): Promise<string> { await this.ready; await this.host.ensureAccountResolved(); if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天'); return options === undefined ? this.storage.exportJson(this.host.chatId) : this.storage.exportJson(this.host.chatId, options); }
+  async exportSeasonHandover(format: 'markdown' | 'world_info'): Promise<string> {
+    const identity = this.captureChatIdentity(), initialAccountId = this.host.accountId;
+    const checkIdentity = () => {
+      if ((initialAccountId !== null && initialAccountId !== this.host.accountId) || !this.isChatIdentityCurrent(identity)) throw new Error('聊天或账号已切换，导出已取消');
+    };
+    await this.ready;
+    checkIdentity();
+    await this.host.ensureAccountResolved();
+    checkIdentity();
+    const resolvedChatId = this.host.chatId, resolvedAccountId = this.host.accountId;
+    if (!resolvedChatId) throw new Error(this.host.accountError ?? '尚未选择聊天');
+    await this.refresh();
+    const graph = this.state.projectedGraph;
+    if ((initialAccountId !== null && initialAccountId !== this.host.accountId) || this.host.accountId !== resolvedAccountId || !this.isChatIdentityCurrent(identity) || this.host.chatId !== resolvedChatId || !graph || graph.chatId !== resolvedChatId || this.loadedChatId !== resolvedChatId) throw new Error('聊天尚未加载完成或已切换，拒绝导出继承包');
+    const options = { characterName: this.state.characterName };
+    if (format === 'markdown') return buildSeasonHandoverMarkdown(graph, this.state.chapters, options);
+    if (format === 'world_info') return buildSeasonWorldInfoJson(graph, this.state.chapters, options);
+    throw new Error('不支持的继承包格式');
+  }
   async importChatMemoryJson(jsonText: string): Promise<void> {
     await this.ready; await this.host.ensureAccountResolved();
     if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天');

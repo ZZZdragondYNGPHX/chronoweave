@@ -1469,6 +1469,37 @@
   flex-wrap: wrap;
 }
 
+#memograph-root .mg-batch-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-surface-muted);
+  border: 1px solid var(--mg-border);
+}
+
+#memograph-root .mg-batch-range-input {
+  width: 68px;
+  padding: 4px 6px;
+  font-size: 12px;
+  text-align: center;
+}
+
+#memograph-root .mg-batch-cancel-btn {
+  font-weight: 600;
+  box-shadow: 0 0 0 2px var(--mg-danger-soft);
+}
+
+#memograph-root .mg-toolbar-note {
+  flex: 1 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--mg-divider);
+}
+
 /* Chronicle Pagination & Floor Cards */
 #memograph-root .mg-pagination-bar {
   display: flex;
@@ -2113,6 +2144,87 @@
   background: var(--mg-surface);
   border: 1px solid var(--mg-border);
   border-radius: var(--mg-radius-sm);
+}
+
+/* Entity Deduplication Governance Rows */
+#memograph-root .mg-dedupe-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#memograph-root .mg-dedupe-item {
+  padding: 12px 14px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-bg-elevated);
+  border: 1px solid var(--mg-border);
+  border-left: 3px solid var(--mg-entity);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#memograph-root .mg-dedupe-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#memograph-root .mg-dedupe-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 10px;
+}
+
+#memograph-root .mg-dedupe-entity {
+  padding: 9px 11px;
+  border-radius: var(--mg-radius-xs);
+  background: var(--mg-surface);
+  border: 1px solid var(--mg-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+#memograph-root .mg-dedupe-entity--target {
+  border-color: var(--mg-entity-border);
+  background: color-mix(in srgb, var(--mg-surface) 92%, var(--mg-entity-soft));
+}
+
+#memograph-root .mg-dedupe-arrow {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--mg-ink-muted);
+  font-size: 11px;
+  padding: 0 2px;
+  white-space: nowrap;
+}
+
+#memograph-root .mg-dedupe-aliases {
+  font-size: 11.5px;
+  color: var(--mg-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#memograph-root .mg-dedupe-summary {
+  margin: 0;
+  font-family: var(--mg-font-serif);
+  font-size: 12px;
+  color: var(--mg-ink-secondary);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 #memograph-root .mg-sandbox-grid {
@@ -3417,6 +3529,16 @@
     gap: 6px;
   }
 
+  #memograph-root .mg-batch-range {
+    width: 100%;
+    justify-content: space-between;
+    padding: 5px 10px;
+  }
+
+  #memograph-root .mg-batch-range-input {
+    width: 76px;
+  }
+
   #memograph-root .mg-toolbar .mg-btn {
     min-height: 38px;
     flex: 1 1 auto;
@@ -3727,6 +3849,17 @@
     justify-content: flex-end;
     padding-top: 6px;
     border-top: 1px dashed var(--mg-divider);
+  }
+
+  #memograph-root .mg-dedupe-pair {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  #memograph-root .mg-dedupe-arrow {
+    flex-direction: row;
+    justify-content: flex-start;
+    padding: 2px 4px;
   }
 
   #memograph-root .mg-sandbox-select {

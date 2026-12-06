@@ -1,8 +1,10 @@
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   ArrowUpDown,
+  BookOpen,
   CheckCircle2,
   Copy,
   Cpu,
@@ -10,14 +12,17 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileCode2,
   Filter,
   FlaskConical,
+  GitMerge,
   Info,
   Loader2,
   Plus,
   RefreshCw,
   Save,
   Scissors,
+  Search,
   Sparkles,
   Terminal,
   Trash2,
@@ -33,12 +38,14 @@ import {
   createDefaultRerankPreset,
   type ApiProtocol,
   type DevLogEntry,
+  type DuplicateEntitySuggestion,
   type EmbeddingApiPreset,
   type FloorChronicleItem,
   type LlmApiPreset,
   type MemoGraphController,
   type MemoGraphSettings,
   type PresetTestResult,
+  type ProjectedGraph,
   type RerankApiPreset,
   type TagAction,
   type TagCleanRule,
@@ -47,7 +54,7 @@ import {
   type TruncationMode,
 } from '../../types';
 import { DevLogsPanel } from './DevLogsPanel';
-import { TAG_ACTION_LABELS, THINKING_EFFORT_LABELS } from './labels';
+import { ENTITY_KIND_LABELS, TAG_ACTION_LABELS, THINKING_EFFORT_LABELS } from './labels';
 
 export type AtelierSection = 'llm' | 'embedding' | 'tags' | 'truncation' | 'devlogs';
 
@@ -56,6 +63,7 @@ interface SettingsViewProps {
   characterKey: string | null;
   characterName: string;
   chronicle: FloorChronicleItem[];
+  projectedGraph: ProjectedGraph | null;
   devLogs: DevLogEntry[];
   activeSection?: AtelierSection;
   onSectionChange?: (section: AtelierSection) => void;
@@ -66,11 +74,30 @@ function createId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function computeProjectedSwipeKey(graph: ProjectedGraph | null): string {
+  if (!graph) return '';
+  const swipes = graph.activeFloorSwipes
+    .map((item) => `${item.floorId}:${item.swipeId}`)
+    .join(',');
+  return `${graph.chatId}|${swipes}`;
+}
+
+function computeProjectedGraphSignature(graph: ProjectedGraph | null): string {
+  if (!graph) return '';
+  const mergedKeys = Object.keys(graph.manualOverrides.mergedEntities).sort().join(',');
+  const entitiesSig = [...graph.entities.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((e) => `${e.id}:${e.kind}:${e.name}:${e.aliases.join('\u001f')}:${e.summary}`)
+    .join('\u001e');
+  return `${computeProjectedSwipeKey(graph)}|${graph.entities.size}|${entitiesSig}|${mergedKeys}`;
+}
+
 export function SettingsView({
   settings,
   characterKey,
   characterName,
   chronicle,
+  projectedGraph,
   devLogs,
   activeSection,
   onSectionChange,
@@ -147,6 +174,36 @@ export function SettingsView({
   const [syncingRegex, setSyncingRegex] = useState(false);
   const [exportIncludeEmbeddings, setExportIncludeEmbeddings] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
+  const [exportingHandover, setExportingHandover] = useState<'markdown' | 'world_info' | null>(
+    null,
+  );
+  const [handoverFeedback, setHandoverFeedback] = useState<{
+    level: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [dedupeSuggestions, setDedupeSuggestions] = useState<DuplicateEntitySuggestion[]>([]);
+  const [dedupeScanned, setDedupeScanned] = useState(false);
+  const [scanningDedupe, setScanningDedupe] = useState(false);
+  const [mergingPairKey, setMergingPairKey] = useState<string | null>(null);
+  const [dedupeFeedback, setDedupeFeedback] = useState<{
+    level: 'success' | 'info' | 'error';
+    text: string;
+  } | null>(null);
+  const projectedGraphSignature = useMemo(
+    () => computeProjectedGraphSignature(projectedGraph),
+    [projectedGraph],
+  );
+  const latestProjectedGraphRef = useRef<ProjectedGraph | null>(projectedGraph);
+  const latestProjectedGraphSignatureRef = useRef<string>(projectedGraphSignature);
+  latestProjectedGraphRef.current = projectedGraph;
+  latestProjectedGraphSignatureRef.current = projectedGraphSignature;
+  const dedupeScannedSignatureRef = useRef<string | null>(null);
+  const mergingDedupeInFlightRef = useRef(false);
+  const pendingMergeTransitionRef = useRef<{
+    preMergeSignature: string;
+    expectedSwipeKey: string;
+    mergedSourceId: string;
+  } | null>(null);
   const [autoChapterIntervalInput, setAutoChapterIntervalInput] = useState(() =>
     String(settings.compaction.autoChapterInterval),
   );
@@ -166,6 +223,33 @@ export function SettingsView({
   useEffect(() => {
     setSpanVectorKeepInput(String(settings.compaction.spanVectorKeepRecentFloors));
   }, [settings.compaction.spanVectorKeepRecentFloors]);
+
+  useEffect(() => {
+    setHandoverFeedback(null);
+  }, [projectedGraph?.chatId]);
+
+  useEffect(() => {
+    if (mergingDedupeInFlightRef.current) return;
+    if (pendingMergeTransitionRef.current) {
+      const pending = pendingMergeTransitionRef.current;
+      pendingMergeTransitionRef.current = null;
+      if (
+        projectedGraph &&
+        projectedGraphSignature !== pending.preMergeSignature &&
+        computeProjectedSwipeKey(projectedGraph) === pending.expectedSwipeKey &&
+        !projectedGraph.entities.has(pending.mergedSourceId)
+      ) {
+        dedupeScannedSignatureRef.current = projectedGraphSignature;
+        return;
+      }
+    }
+    if (dedupeScannedSignatureRef.current === projectedGraphSignature) return;
+    dedupeScannedSignatureRef.current = null;
+    setDedupeSuggestions([]);
+    setDedupeScanned(false);
+    setDedupeFeedback(null);
+    setMergingPairKey(null);
+  }, [projectedGraphSignature]);
 
   const stProfiles = useMemo(() => controller.listStConnectionProfiles(), [controller, section]);
   const twintailDetected = Boolean(
@@ -500,6 +584,176 @@ export function SettingsView({
     const text = await file.text();
     await controller.importChatMemoryJson(text);
     input.value = '';
+  };
+
+  const handleExportSeasonHandover = async (format: 'markdown' | 'world_info') => {
+    setExportingHandover(format);
+    setHandoverFeedback(null);
+    try {
+      const content = await controller.exportSeasonHandover(format);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const isMd = format === 'markdown';
+      const filename = isMd
+        ? `memograph-season-handover-${dateStr}.md`
+        : `memograph-world-info-${dateStr}.json`;
+      const mimeType = isMd
+        ? 'text/markdown;charset=utf-8'
+        : 'application/json;charset=utf-8';
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      setHandoverFeedback({
+        level: 'success',
+        text: `已导出 ${filename}`,
+      });
+    } catch (err) {
+      setHandoverFeedback({
+        level: 'error',
+        text: `导出失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setExportingHandover(null);
+    }
+  };
+
+  const handleScanDuplicates = async () => {
+    const scanGraph = latestProjectedGraphRef.current;
+    const scanSignature = latestProjectedGraphSignatureRef.current;
+    if (!scanGraph || !scanSignature) return;
+    pendingMergeTransitionRef.current = null;
+    setScanningDedupe(true);
+    setDedupeFeedback(null);
+    try {
+      const list = await controller.getDuplicateEntitySuggestions();
+      if (latestProjectedGraphSignatureRef.current !== scanSignature) {
+        dedupeScannedSignatureRef.current = null;
+        setDedupeSuggestions([]);
+        setDedupeScanned(false);
+        setDedupeFeedback({
+          level: 'info',
+          text: '图谱投影在扫描期间已变化，请重新扫描疑似重复实体',
+        });
+        return;
+      }
+      dedupeScannedSignatureRef.current = scanSignature;
+      setDedupeSuggestions(list);
+      setDedupeScanned(true);
+    } catch (err) {
+      setDedupeFeedback({
+        level: 'error',
+        text: `扫描失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setScanningDedupe(false);
+    }
+  };
+
+  const handleMergeSuggestion = async (suggestion: DuplicateEntitySuggestion) => {
+    const currentGraph = latestProjectedGraphRef.current;
+    const preMergeSignature = latestProjectedGraphSignatureRef.current;
+    const sourceEntity = currentGraph?.entities.get(suggestion.sourceId);
+    const targetEntity = currentGraph?.entities.get(suggestion.targetId);
+    if (
+      !currentGraph ||
+      !dedupeScannedSignatureRef.current ||
+      dedupeScannedSignatureRef.current !== preMergeSignature ||
+      !sourceEntity ||
+      !targetEntity ||
+      sourceEntity.kind !== suggestion.kind ||
+      targetEntity.kind !== suggestion.kind
+    ) {
+      pendingMergeTransitionRef.current = null;
+      dedupeScannedSignatureRef.current = null;
+      setDedupeSuggestions([]);
+      setDedupeScanned(false);
+      setDedupeFeedback({
+        level: 'info',
+        text: '图谱投影已变化，旧去重建议已失效，请重新扫描后再合并',
+      });
+      return;
+    }
+
+    const preMergeSwipeKey = computeProjectedSwipeKey(currentGraph);
+    const pairKey = `${suggestion.sourceId}::${suggestion.targetId}`;
+    pendingMergeTransitionRef.current = null;
+    mergingDedupeInFlightRef.current = true;
+    setMergingPairKey(pairKey);
+    setDedupeFeedback(null);
+    const sourceName =
+      currentGraph.entities.get(suggestion.sourceId)?.name ?? suggestion.sourceId;
+    const targetName =
+      currentGraph.entities.get(suggestion.targetId)?.name ?? suggestion.targetId;
+    try {
+      await controller.applyManualOverride({
+        type: 'merge_entities',
+        sourceEntityId: suggestion.sourceId,
+        targetEntityId: suggestion.targetId,
+      });
+      const rescanStartSignature = latestProjectedGraphSignatureRef.current;
+      try {
+        const refreshed = await controller.getDuplicateEntitySuggestions();
+        const postRescanGraph = latestProjectedGraphRef.current;
+        const postRescanSignature = latestProjectedGraphSignatureRef.current;
+        const swipeChanged = computeProjectedSwipeKey(postRescanGraph) !== preMergeSwipeKey;
+        const changedDuringRescan =
+          rescanStartSignature !== preMergeSignature &&
+          postRescanSignature !== rescanStartSignature;
+        if (!postRescanGraph || swipeChanged || changedDuringRescan) {
+          dedupeScannedSignatureRef.current = null;
+          setDedupeSuggestions([]);
+          setDedupeScanned(false);
+          setDedupeFeedback({
+            level: 'info',
+            text: `已将「${sourceName}」合并入「${targetName}」，图谱投影已变化，请重新扫描`,
+          });
+          return;
+        }
+        if (postRescanSignature !== preMergeSignature) {
+          dedupeScannedSignatureRef.current = postRescanSignature;
+        } else {
+          pendingMergeTransitionRef.current = {
+            preMergeSignature,
+            expectedSwipeKey: preMergeSwipeKey,
+            mergedSourceId: suggestion.sourceId,
+          };
+          dedupeScannedSignatureRef.current = preMergeSignature;
+        }
+        setDedupeSuggestions(refreshed);
+        setDedupeScanned(true);
+        setDedupeFeedback({
+          level: 'success',
+          text:
+            refreshed.length === 0
+              ? `已将「${sourceName}」合并入「${targetName}」，未发现其余疑似重复实体`
+              : `已将「${sourceName}」合并入「${targetName}」，剩余 ${refreshed.length} 组疑似重复`,
+        });
+      } catch (rescanErr) {
+        dedupeScannedSignatureRef.current = null;
+        setDedupeSuggestions([]);
+        setDedupeScanned(false);
+        setDedupeFeedback({
+          level: 'error',
+          text: `已合并，但自动重扫失败：${rescanErr instanceof Error ? rescanErr.message : String(rescanErr)}`,
+        });
+      }
+    } catch (err) {
+      if (latestProjectedGraphSignatureRef.current !== preMergeSignature) {
+        dedupeScannedSignatureRef.current = null;
+        setDedupeSuggestions([]);
+        setDedupeScanned(false);
+      }
+      setDedupeFeedback({
+        level: 'error',
+        text: `合并失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      mergingDedupeInFlightRef.current = false;
+      setMergingPairKey(null);
+    }
   };
 
   const handlePruneSpanVectors = async () => {
@@ -3015,6 +3269,60 @@ export function SettingsView({
                     onChange={handleImportFile}
                   />
                 </div>
+
+                <hr class="mg-divider" style={{ margin: '4px 0' }} />
+
+                <div class="mg-col" style={{ gap: '8px' }}>
+                  <div>
+                    <div class="mg-label">新季存档继承包</div>
+                    <div class="mg-hint">
+                      适合超长对话开启新聊天续写：汇总章节弧、核心角色当前活跃状态、认知差与未回收伏笔
+                    </div>
+                  </div>
+
+                  <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      class="mg-btn"
+                      disabled={exportingHandover !== null}
+                      onClick={() => handleExportSeasonHandover('markdown')}
+                    >
+                      {exportingHandover === 'markdown' ? (
+                        <Loader2 size={14} class="mg-spin" />
+                      ) : (
+                        <BookOpen size={14} />
+                      )}
+                      导出新季总览 (Markdown)
+                    </button>
+                    <button
+                      type="button"
+                      class="mg-btn"
+                      disabled={exportingHandover !== null}
+                      onClick={() => handleExportSeasonHandover('world_info')}
+                    >
+                      {exportingHandover === 'world_info' ? (
+                        <Loader2 size={14} class="mg-spin" />
+                      ) : (
+                        <FileCode2 size={14} />
+                      )}
+                      导出世界书 (World Info JSON)
+                    </button>
+                  </div>
+
+                  {handoverFeedback && (
+                    <div
+                      class="mg-hint"
+                      style={{
+                        color:
+                          handoverFeedback.level === 'error'
+                            ? 'var(--mg-danger)'
+                            : 'var(--mg-success)',
+                      }}
+                    >
+                      {handoverFeedback.text}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -3186,6 +3494,166 @@ export function SettingsView({
                   </span>
                 )}
               </div>
+            </div>
+
+            {/* Entity Deduplication Governance Card */}
+            <div class="mg-card" style={{ padding: '18px 20px' }}>
+              <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '10px', marginBottom: '6px' }}>
+                <div>
+                  <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                    <h2 class="mg-section-heading" style={{ margin: 0 }}>
+                      实体去重治理
+                    </h2>
+                    {dedupeScanned && (
+                      <span
+                        class={`mg-badge mg-mono ${
+                          dedupeSuggestions.length > 0 ? 'mg-badge--warning' : 'mg-badge--success'
+                        }`}
+                      >
+                        {dedupeSuggestions.length > 0
+                          ? `发现 ${dedupeSuggestions.length} 组`
+                          : '0 组重复'}
+                      </span>
+                    )}
+                  </div>
+                  <p class="mg-hint" style={{ margin: '4px 0 0' }}>
+                    按名称、别名重合度与语义向量扫描疑似分裂实体，支持一键合并归并到高频主实体。
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--primary"
+                  disabled={scanningDedupe || mergingPairKey !== null || !projectedGraph}
+                  onClick={handleScanDuplicates}
+                >
+                  {scanningDedupe ? (
+                    <Loader2 size={14} class="mg-spin" />
+                  ) : (
+                    <Search size={14} />
+                  )}
+                  {scanningDedupe ? '扫描中…' : '扫描疑似重复实体'}
+                </button>
+              </div>
+
+              {dedupeFeedback && (
+                <div
+                  class={`mg-alert ${
+                    dedupeFeedback.level === 'error'
+                      ? 'mg-alert--danger'
+                      : dedupeFeedback.level === 'success'
+                        ? 'mg-alert--success'
+                        : 'mg-alert--info'
+                  }`}
+                  style={{ padding: '8px 11px', fontSize: '12px', marginTop: '10px' }}
+                >
+                  <span>{dedupeFeedback.text}</span>
+                </div>
+              )}
+
+              {!projectedGraph ? (
+                <div class="mg-hint" style={{ marginTop: '10px' }}>
+                  当前对话图谱尚未加载，打开对话并抽取楼层后可扫描疑似重复实体。
+                </div>
+              ) : dedupeScanned && dedupeSuggestions.length === 0 && !dedupeFeedback ? (
+                <div
+                  class="mg-alert mg-alert--info"
+                  style={{ padding: '8px 11px', fontSize: '12px', marginTop: '10px' }}
+                >
+                  <span>未发现疑似重复实体</span>
+                </div>
+              ) : dedupeSuggestions.length > 0 ? (
+                <div class="mg-dedupe-list" style={{ marginTop: '12px' }}>
+                  {dedupeSuggestions.map((s) => {
+                    const pairKey = `${s.sourceId}::${s.targetId}`;
+                    const source = projectedGraph.entities.get(s.sourceId);
+                    const target = projectedGraph.entities.get(s.targetId);
+                    const isMerging = mergingPairKey === pairKey;
+                    const formatFloorSpan = (first?: number, last?: number) => {
+                      if (first === undefined || last === undefined) return '楼层未知';
+                      return first === last ? `f${first}` : `f${first}~f${last}`;
+                    };
+
+                    return (
+                      <div key={pairKey} class="mg-dedupe-item">
+                        <div class="mg-dedupe-meta">
+                          <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                            <span class="mg-badge mg-badge--loop mg-mono">
+                              相似度 {Math.round(s.score * 100)}%
+                            </span>
+                            <span class="mg-badge mg-badge--entity">{s.reason}</span>
+                          </div>
+
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs mg-btn--accent"
+                            disabled={scanningDedupe || mergingPairKey !== null}
+                            onClick={() => handleMergeSuggestion(s)}
+                          >
+                            {isMerging ? (
+                              <Loader2 size={12} class="mg-spin" />
+                            ) : (
+                              <GitMerge size={12} />
+                            )}
+                            {isMerging ? '合并中…' : '一键合并'}
+                          </button>
+                        </div>
+
+                        <div class="mg-dedupe-pair">
+                          <div class="mg-dedupe-entity">
+                            <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                              <strong class="mg-serif" style={{ fontSize: '13.5px' }}>
+                                {source?.name ?? s.sourceId}
+                              </strong>
+                              <span class="mg-badge">
+                                {ENTITY_KIND_LABELS[source?.kind ?? s.kind]}
+                              </span>
+                              <span class="mg-badge mg-mono">
+                                {formatFloorSpan(source?.firstFloor, source?.lastFloor)}
+                              </span>
+                            </div>
+                            {source?.aliases && source.aliases.length > 0 && (
+                              <div class="mg-dedupe-aliases" title={source.aliases.join('、')}>
+                                别名：{source.aliases.join('、')}
+                              </div>
+                            )}
+                            <p class="mg-dedupe-summary">
+                              {source?.summary?.trim() || '暂无实体摘要'}
+                            </p>
+                          </div>
+
+                          <div class="mg-dedupe-arrow" aria-hidden="true">
+                            <ArrowRight size={15} />
+                            <span>合并入</span>
+                          </div>
+
+                          <div class="mg-dedupe-entity mg-dedupe-entity--target">
+                            <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                              <strong class="mg-serif" style={{ fontSize: '13.5px' }}>
+                                {target?.name ?? s.targetId}
+                              </strong>
+                              <span class="mg-badge mg-badge--entity">
+                                {ENTITY_KIND_LABELS[target?.kind ?? s.kind]}
+                              </span>
+                              <span class="mg-badge mg-mono">
+                                {formatFloorSpan(target?.firstFloor, target?.lastFloor)}
+                              </span>
+                            </div>
+                            {target?.aliases && target.aliases.length > 0 && (
+                              <div class="mg-dedupe-aliases" title={target.aliases.join('、')}>
+                                别名：{target.aliases.join('、')}
+                              </div>
+                            )}
+                            <p class="mg-dedupe-summary">
+                              {target?.summary?.trim() || '暂无实体摘要'}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
 
             {/* Gemini Host Plugin Compatibility Card (Luke V10 / Twintails v5.2.15) */}

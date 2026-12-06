@@ -56,6 +56,12 @@ export function ChronicleView({
   const [onlyNeedsAction, setOnlyNeedsAction] = useState(false);
   const [syncingRegex, setSyncingRegex] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [batchFloorStart, setBatchFloorStart] = useState('');
+  const [batchFloorEnd, setBatchFloorEnd] = useState('');
+  const [batchFeedback, setBatchFeedback] = useState<{
+    level: 'success' | 'info' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
   const [page, setPage] = useState(1);
   const [jumpInput, setJumpInput] = useState('');
   const [jumpFeedback, setJumpFeedback] = useState<string | null>(null);
@@ -282,10 +288,72 @@ export function ChronicleView({
     setJumpFeedback(`未找到 #${targetFloor} 楼`);
   };
 
+  const hasBatchRangeInput = batchFloorStart.trim() !== '' || batchFloorEnd.trim() !== '';
+
   const handleBatchExtract = async () => {
+    const startRaw = batchFloorStart.trim();
+    const endRaw = batchFloorEnd.trim();
+    let range: { floorStart?: number; floorEnd?: number } | undefined;
+
+    if (startRaw !== '' || endRaw !== '') {
+      const parsedStart = startRaw === '' ? undefined : Number(startRaw);
+      const parsedEnd = endRaw === '' ? undefined : Number(endRaw);
+      if (
+        (parsedStart !== undefined && (!Number.isInteger(parsedStart) || parsedStart < 0)) ||
+        (parsedEnd !== undefined && (!Number.isInteger(parsedEnd) || parsedEnd < 0))
+      ) {
+        setBatchFeedback({
+          level: 'error',
+          text: '起止楼层须为非负整数（留空表示不限制）',
+        });
+        return;
+      }
+      if (parsedStart !== undefined && parsedEnd !== undefined && parsedStart > parsedEnd) {
+        setBatchFeedback({
+          level: 'error',
+          text: '起始楼层不能大于结束楼层',
+        });
+        return;
+      }
+      range = { floorStart: parsedStart, floorEnd: parsedEnd };
+    }
+
     setBatchRunning(true);
+    setBatchFeedback(null);
     try {
-      await controller.extractPendingFloors();
+      const res = await controller.extractPendingFloors(range);
+      const skipped = res.skipped ?? 0;
+      const cancelled = Boolean(res.cancelled);
+      const rangeTag = range
+        ? `（f${range.floorStart ?? 0} ~ ${range.floorEnd !== undefined ? `f${range.floorEnd}` : '末楼'}）`
+        : '';
+
+      if (cancelled) {
+        setBatchFeedback({
+          level: 'warning',
+          text: `区间补抽已中止${rangeTag}：成功 ${res.processed} · 跳过 ${skipped} · 失败 ${res.failed}（可保持同区间再次点击继续断点续抽）`,
+        });
+      } else if (res.failed > 0) {
+        setBatchFeedback({
+          level: res.processed > 0 ? 'warning' : 'error',
+          text: `批量补抽结束${rangeTag}：成功 ${res.processed} · 跳过 ${skipped} · 失败 ${res.failed}`,
+        });
+      } else if (res.processed > 0) {
+        setBatchFeedback({
+          level: 'success',
+          text: `批量补抽完成${rangeTag}：成功 ${res.processed} · 跳过 ${skipped} · 失败 0`,
+        });
+      } else {
+        setBatchFeedback({
+          level: 'info',
+          text: `本次无可补抽楼层${rangeTag}：成功 0 · 跳过 ${skipped} · 失败 0`,
+        });
+      }
+    } catch (err) {
+      setBatchFeedback({
+        level: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBatchRunning(false);
     }
@@ -522,24 +590,67 @@ export function ChronicleView({
       {/* Batch Actions & Zone Filters */}
       <div class="mg-toolbar">
         <div class="mg-toolbar-group">
+          <div class="mg-batch-range" aria-label="批量补抽楼层区间">
+            <span class="mg-hint">区间</span>
+            <label class="mg-row" style={{ gap: '4px' }}>
+              <span class="mg-mono mg-hint">f</span>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                inputMode="numeric"
+                placeholder="起"
+                aria-label="补抽起始楼层"
+                class="mg-input mg-mono mg-batch-range-input"
+                value={batchFloorStart}
+                disabled={batchRunning}
+                onInput={(e) => setBatchFloorStart((e.target as HTMLInputElement).value)}
+              />
+            </label>
+            <span class="mg-mono mg-hint">~</span>
+            <label class="mg-row" style={{ gap: '4px' }}>
+              <span class="mg-mono mg-hint">f</span>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                inputMode="numeric"
+                placeholder="止"
+                aria-label="补抽结束楼层"
+                class="mg-input mg-mono mg-batch-range-input"
+                value={batchFloorEnd}
+                disabled={batchRunning}
+                onInput={(e) => setBatchFloorEnd((e.target as HTMLInputElement).value)}
+              />
+            </label>
+          </div>
+
           <button
             type="button"
             class="mg-btn mg-btn--accent"
-            disabled={batchRunning || metrics.pendingNeedsWork === 0}
+            disabled={
+              batchRunning ||
+              chronicle.length === 0 ||
+              (metrics.pendingNeedsWork === 0 && !hasBatchRangeInput)
+            }
             onClick={handleBatchExtract}
           >
             {batchRunning ? <Loader2 size={14} class="mg-spin" /> : <Play size={14} />}
-            抽取全部未处理/已变脏 ({metrics.pendingNeedsWork})
+            {batchRunning
+              ? '补抽运行中…'
+              : hasBatchRangeInput
+                ? '按区间补抽未同步楼层'
+                : `批量补抽未提取楼层 (${metrics.pendingNeedsWork})`}
           </button>
 
-          {activeJobs.length > 0 && (
+          {(batchRunning || activeJobs.length > 0) && (
             <button
               type="button"
-              class="mg-btn mg-btn--danger"
+              class="mg-btn mg-btn--danger mg-batch-cancel-btn"
               onClick={() => controller.cancelActiveJobs()}
             >
               <Square size={13} />
-              取消进行中任务 ({activeJobs.length})
+              暂停/取消{activeJobs.length > 0 ? ` (${activeJobs.length})` : ''}
             </button>
           )}
 
@@ -580,6 +691,28 @@ export function ChronicleView({
           >
             仅看待处理
           </button>
+        </div>
+
+        <div class="mg-toolbar-note">
+          <div class="mg-hint">
+            留空补抽全部未同步楼层；填起止楼层可按区间分批补抽，中止后再次点击同区间自动跳过已同步楼层实现断点续抽
+          </div>
+          {batchFeedback && (
+            <div
+              class={`mg-alert ${
+                batchFeedback.level === 'error'
+                  ? 'mg-alert--danger'
+                  : batchFeedback.level === 'warning'
+                    ? 'mg-alert--warning'
+                    : batchFeedback.level === 'success'
+                      ? 'mg-alert--success'
+                      : 'mg-alert--info'
+              }`}
+              style={{ padding: '7px 11px', fontSize: '12px' }}
+            >
+              <span>{batchFeedback.text}</span>
+            </div>
+          )}
         </div>
       </div>
 
