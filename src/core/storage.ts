@@ -133,20 +133,86 @@ export class GraphStorage {
   }
   getDeltas(chatId: string): Promise<FloorDelta[]> { return this.readAll('deltas', chatId); }
   saveDelta(delta: FloorDelta): Promise<void> { return this.put('deltas', delta); }
+  async saveDeltas(deltas: FloorDelta[]): Promise<void> {
+    if (!deltas.length) return;
+    const tx = (await this.open()).transaction('deltas', 'readwrite');
+    const done = transactionDone(tx);
+    for (const delta of deltas) tx.objectStore('deltas').put(delta);
+    await done;
+  }
   async getOverrides(chatId: string): Promise<ManualGraphOverrides> {
     const tx = (await this.open()).transaction('overrides', 'readonly');
     const row = await requestResult(tx.objectStore('overrides').get(chatId)) as { value: ManualGraphOverrides } | undefined;
     return row?.value ?? createEmptyManualOverrides();
   }
   saveOverrides(chatId: string, value: ManualGraphOverrides): Promise<void> { return this.put('overrides', { chatId, value }); }
-  saveRecall(snapshot: RecallSnapshot, signal?: AbortSignal): Promise<void> { return this.put('recalls', snapshot, signal); }
+  async saveRecall(snapshot: RecallSnapshot, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    const db = await this.open();
+    signal?.throwIfAborted();
+    const tx = db.transaction('recalls', 'readwrite');
+    const done = transactionDone(tx);
+    const abort = () => { try { tx.abort(); } catch { /* Already committed. */ } };
+    signal?.addEventListener('abort', abort);
+    try {
+      const store = tx.objectStore('recalls');
+      store.put({ ...snapshot, seedScores: snapshot.seedScores.slice(0, 60) });
+      const kept: Array<{ id: string; timestamp: number }> = [];
+      const cursorRequest = store.index('chatId').openCursor(snapshot.chatId);
+      cursorRequest.onsuccess = () => {
+        const cursor = cursorRequest.result;
+        if (!cursor) return;
+        const row = cursor.value as RecallSnapshot;
+        if (kept.length < 3) {
+          if (row.seedScores.length > 60) cursor.update({ ...row, seedScores: row.seedScores.slice(0, 60) });
+          kept.push({ id: row.id, timestamp: row.timestamp });
+          kept.sort((a, b) => b.timestamp - a.timestamp);
+        } else if (row.timestamp > kept[2].timestamp) {
+          if (row.seedScores.length > 60) cursor.update({ ...row, seedScores: row.seedScores.slice(0, 60) });
+          const evicted = kept.pop()!;
+          store.delete(evicted.id);
+          kept.push({ id: row.id, timestamp: row.timestamp });
+          kept.sort((a, b) => b.timestamp - a.timestamp);
+        } else {
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+      await done;
+    } finally { signal?.removeEventListener('abort', abort); }
+  }
   async getLatestRecall(chatId: string): Promise<RecallSnapshot | null> {
     return (await this.readAll<RecallSnapshot>('recalls', chatId)).sort((a, b) => b.timestamp - a.timestamp)[0] ?? null;
   }
-  async exportJson(chatId: string): Promise<string> {
+  async exportJson(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<string> {
     const [deltas, manualOverrides] = await Promise.all([this.getDeltas(chatId), this.getOverrides(chatId)]);
-    for (const delta of deltas) if (delta.errorMessage !== undefined) delta.errorMessage = redactText(delta.errorMessage);
-    return JSON.stringify({ version: 1, exportedAt: Date.now(), chatId, deltas, manualOverrides } satisfies GraphExportBundle, null, 2);
+    const exportNode = <T extends { embedding?: number[] }>(node: T) => {
+      if (options?.includeEmbeddings) return node;
+      const { embedding: _embedding, ...value } = node;
+      return value;
+    };
+    const exportMap = <T extends { embedding?: number[] }>(nodes: Record<string, T>) => Object.fromEntries(Object.entries(nodes).map(([id, node]) => [id, exportNode(node)]));
+    const bundle: GraphExportBundle = {
+      version: 1, exportedAt: Date.now(), chatId,
+      deltas: deltas.map(delta => ({
+        ...delta,
+        ...(delta.errorMessage !== undefined ? { errorMessage: redactText(delta.errorMessage) } : {}),
+        upsertEntities: delta.upsertEntities.map(exportNode),
+        upsertEvents: delta.upsertEvents.map(exportNode),
+        evidenceSpans: delta.evidenceSpans.map(exportNode),
+      })),
+      manualOverrides: {
+        ...manualOverrides,
+        entityPatches: exportMap(manualOverrides.entityPatches),
+        eventPatches: exportMap(manualOverrides.eventPatches),
+        ...(manualOverrides.lockedSnapshots ? { lockedSnapshots: {
+          ...manualOverrides.lockedSnapshots,
+          entities: exportMap(manualOverrides.lockedSnapshots.entities),
+          events: exportMap(manualOverrides.lockedSnapshots.events),
+        } } : {}),
+      },
+    };
+    return JSON.stringify(bundle);
   }
   async importJson(json: string, targetChatId?: string): Promise<void> {
     const bundle = parseExportBundle(json);

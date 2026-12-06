@@ -153,7 +153,7 @@ export interface MemoGraphController {
 
   applyManualOverride(action: ManualOverrideAction): Promise<void>;
   jumpToFloor(floorId: number): void;
-  exportChatMemoryJson(): Promise<string>;
+  exportChatMemoryJson(options?: { includeEmbeddings?: boolean }): Promise<string>;
   importChatMemoryJson(jsonText: string): Promise<void>;
 
   clearDevLogs(): void;

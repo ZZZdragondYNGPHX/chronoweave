@@ -53,6 +53,7 @@ export interface RecallSnapshot {
   usedRerank?: boolean;
   skipReason?: 'no_truncated_floors' | 'bridge_only' | null;
   truncationPlan: TruncationPlan;
+  totalCandidateCount?: number;
   seedScores: RecallSeedScore[];
   activatedEntityIds: string[];
   activatedEventIds: string[];

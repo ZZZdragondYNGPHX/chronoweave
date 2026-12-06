@@ -1045,12 +1045,20 @@ describe('runtime audit regressions', () => {
     expect(f.controller.getState().chronicle[1].status).toBe('ok'); await f.finish();
   });
 
-  it('marks downstream stale when a forced re-extraction changes graph facts', async () => {
-    const f = setup(4); await f.controller.ready;
-    for (let id = 0; id < 4; id++) await f.controller.extractFloor(id);
-    f.extractor.extract = vi.fn(async input => createFloorDelta(input, model('林将铜钥匙交给顾')));
-    await f.controller.reextractFloor(0);
-    expect(f.controller.getState().chronicle.slice(1).map(row => row.status)).toEqual(['stale_edit', 'stale_edit', 'stale_edit']); await f.finish();
+  it('marks strong references stale after re-extraction without propagating unchanged entity definitions', async () => {
+    const f = setup(5);
+    try {
+      await f.controller.ready;
+      for (let id = 0; id < 5; id++) await f.controller.extractFloor(id);
+      const rows = await f.storage.getDeltas(f.host.chatId!);
+      const source = rows.find(delta => delta.floorId === 0)!, dependent = rows.find(delta => delta.floorId === 3)!;
+      dependent.resolveLoopIds = [{ eventId: source.upsertEvents[0].id, status: 'resolved', resolvedAtFloor: 3 }];
+      await f.storage.saveDelta(dependent);
+      await f.controller['refresh']();
+      f.extractor.extract = vi.fn(async input => createFloorDelta(input, model('林将铜钥匙交给顾')));
+      await f.controller.reextractFloor(0);
+      expect(f.controller.getState().chronicle.slice(1).map(row => row.status)).toEqual(['stale_edit', 'stale_edit', 'stale_edit', 'ok']);
+    } finally { await f.finish(); }
   });
 
   it('unlocks without retaining complete old snapshots, and preserves real manual fields', async () => {

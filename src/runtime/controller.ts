@@ -29,6 +29,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private state: MemoGraphRuntimeState;
   private readonly listeners = new Set<(state: MemoGraphRuntimeState) => void>();
   private deltas: FloorDelta[] = [];
+  private persistedStaleKeys = new Set<string>();
   private loadedChatId: string | null = null;
   private readonly pendingMvuFollowup = new Map<string, string>();
   private readonly followupTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -76,8 +77,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.observer.start();
     const reload = (event: string, args: unknown[]) => {
       const floorId = args.find(arg => typeof arg === 'number') as number | undefined;
+      const editedDownstream = event === 'MESSAGE_EDITED' && floorId !== undefined ? this.affectedDownstreamDeltas(floorId) : undefined;
       if (event === 'MESSAGE_EDITED') {
-        if (floorId !== undefined) this.cancelFloorWork(this.affectedFloors(floorId));
+        if (floorId !== undefined) this.cancelFloorWork(new Set([floorId, floorId + 1, floorId + 2, ...(editedDownstream ?? []).map(delta => delta.floorId)]));
       } else { this.cancelActiveJobs(); this.observer.reset(); }
       this.recallRevision++; this.recallAbort?.abort();
       this.logger.log('info', 'runtime', '宿主聊天事件', { event, floorId, chatId: this.host.chatId });
@@ -85,8 +87,16 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (event === 'MESSAGE_DELETED' && this.generationType === 'regenerate') this.regenerationRemoved = true;
       this.host.setMemoryPrompt('', this.state.settings);
       syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { generationType: this.regenerationRemoved ? undefined : this.generationType, logger: this.logger, toolsSupported: this.host.toolCallingSupported });
+      const staleSource = floorId !== undefined && (event === 'MESSAGE_SWIPED' || event === 'MESSAGE_DELETED')
+        ? (() => {
+          const previousSwipeId = this.state.projectedGraph?.activeFloorSwipes.find(path => path.floorId === floorId)?.swipeId;
+          const currentSwipeId = event === 'MESSAGE_SWIPED' && this.host.chat[floorId] ? (this.host.chat[floorId].swipe_id ?? 0) : undefined;
+          const swipeIds = [...new Set([previousSwipeId, currentSwipeId].filter((id): id is number => id !== undefined))];
+          return swipeIds.flatMap(swipeId => this.deltas.filter(delta => delta.chatId === this.host.chatId && delta.floorId === floorId && delta.swipeId === swipeId));
+        })()
+        : undefined;
       void (async () => {
-        if (floorId !== undefined && event !== 'CHAT_CHANGED' && event !== 'CHAT_DELETED') await this.markDownstreamStale(floorId);
+        if (floorId !== undefined && event !== 'CHAT_CHANGED' && event !== 'CHAT_DELETED') await this.markDownstreamStale(floorId, staleSource, editedDownstream);
         await this.refresh();
       })().catch(error => this.reportError(error));
     };
@@ -118,7 +128,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   }
   private clearLoadedChat(): void {
     this.refreshRevision++; this.recallRevision++;
-    this.deltas = []; this.overrides = createEmptyManualOverrides(); this.loadedChatId = null;
+    this.deltas = []; this.persistedStaleKeys.clear(); this.overrides = createEmptyManualOverrides(); this.loadedChatId = null;
     this.setState({ chatId: null, projectedGraph: null, chronicle: [], truncationPlan: null, lastRecall: null });
   }
   clearMemoryPrompt(): void { this.host.setMemoryPrompt('', this.state.settings); }
@@ -208,7 +218,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       for (let floorId = 0; floorId < chat.length; floorId++) await this.observer.track(chatId, floorId, chat[floorId].swipe_id ?? 0, snapshots[floorId], chat[floorId]);
       if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
       if (this.loadedChatId !== chatId) this.logger.log('info', 'runtime', '聊天已加载', { chatId, floors: chat.length, deltas: checkedDeltas.length });
-      this.deltas = checkedDeltas; this.overrides = overrides;
+      this.deltas = checkedDeltas; this.persistedStaleKeys = new Set(deltas.filter(delta => delta.status === 'stale_edit').map(delta => delta.key)); this.overrides = overrides;
       this.loadedChatId = chatId;
       this.setState({ chatId, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph, chronicle, truncationPlan: plan, lastRecall, mvuDetected: snapshots.some(snapshot => snapshot.detected) });
       this.logger.log('debug', 'mvu', '聊天 MVU 扫描完成', { floors: chat.length, mvuDetectedFloors: snapshots.filter(snapshot => snapshot.detected).length });
@@ -258,25 +268,95 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     await this.refresh();
     if (chatId === this.host.chatId && this.state.settings.enabled && this.state.settings.trigger.mvuChangeAction === 'debounce_auto') await this.extractFloor(floorId, { force: true });
   }
-  private affectedFloors(floorId: number, source = this.deltas.filter(delta => delta.floorId === floorId)): Set<number> {
-    const producedIds = new Set(source.flatMap(delta => [
-      ...delta.upsertEntities.map(entity => entity.id),
-      ...delta.upsertEvents.map(event => event.id), ...delta.upsertEdges.map(edge => edge.id),
-    ]));
-    const affected = new Set([floorId, floorId + 1, floorId + 2]);
-    for (const delta of this.deltas) {
-      if (delta.chatId !== this.host.chatId || delta.floorId <= floorId) continue;
-      const references = [...delta.upsertEvents.flatMap(event => [...event.actorIds, ...event.targetIds]), ...delta.upsertEdges.flatMap(edge => [edge.fromId, edge.toId]), ...delta.evidenceSpans.flatMap(span => [...span.entityIds, ...span.eventIds]), ...delta.upsertEntities.map(entity => entity.id), ...delta.invalidateEdgeIds.map(patch => patch.edgeId), ...delta.resolveLoopIds.map(patch => patch.eventId)];
-      if (references.some(id => producedIds.has(id))) affected.add(delta.floorId);
+  private affectedDownstreamDeltas(floorId: number, source = this.deltas.filter(delta => delta.chatId === this.host.chatId && delta.floorId === floorId && delta.swipeId === (this.host.chat[floorId]?.swipe_id ?? 0))): FloorDelta[] {
+    const chatDeltas = this.deltas.filter(delta => delta.chatId === this.host.chatId).sort((a, b) => a.floorId - b.floorId);
+    const downstream = chatDeltas.filter(delta => delta.floorId > floorId);
+    if (!downstream.length) return [];
+    const rules = this.getEffectiveTagRules();
+    const proseHashes = new Map<number, string>();
+    const pairedHashes = new Map<number, string>();
+    const proseHashOf = (id: number) => {
+      if (!proseHashes.has(id)) {
+        const message = this.host.chat[id];
+        proseHashes.set(id, message ? hashText(this.previewTagCleaning(message.mes, rules).cleanedProse) : '');
+      }
+      return proseHashes.get(id)!;
+    };
+    const pairedHashOf = (id: number) => {
+      if (!pairedHashes.has(id)) {
+        const message = this.host.chat[id], paired = this.host.chat[id - 1];
+        const value = message && !message.is_user && !this.state.settings.trigger.extractUserFloors && id > 0 && paired?.is_user && !paired.is_system
+          ? hashPairedUser(paired.name ?? '', this.previewTagCleaning(paired.mes, rules).cleanedProse) : '';
+        pairedHashes.set(id, value);
+      }
+      return pairedHashes.get(id)!;
+    };
+    const isCurrent = (delta: FloorDelta) => !!this.host.chat[delta.floorId]
+      && delta.swipeId === (this.host.chat[delta.floorId].swipe_id ?? 0)
+      && (delta.status === 'ok' || delta.status === 'stale_mvu')
+      && delta.proseHash === proseHashOf(delta.floorId)
+      && (delta.pairedUserProseHash === undefined || delta.pairedUserProseHash === pairedHashOf(delta.floorId));
+    const strongIds = new Set(source.flatMap(delta => [...delta.upsertEvents.map(event => event.id), ...delta.upsertEdges.map(edge => edge.id)]));
+    const entityIds = new Set(source.flatMap(delta => delta.upsertEntities.map(entity => entity.id)));
+    const earlier = new Map<string, EntityNode>();
+    const merge = (previous: EntityNode | undefined, entity: EntityNode): EntityNode => ({ ...entity, aliases: [...new Set([...(previous?.aliases ?? []), ...entity.aliases])] });
+    if (entityIds.size) {
+      for (const delta of chatDeltas) if (delta.floorId < floorId && delta.upsertEntities.some(entity => entityIds.has(entity.id)) && isCurrent(delta)) {
+        for (const entity of delta.upsertEntities) if (entityIds.has(entity.id)) earlier.set(entity.id, merge(earlier.get(entity.id), entity));
+      }
+    }
+    const definitions = (delta: FloorDelta | undefined) => {
+      const result = new Map(earlier);
+      for (const entity of delta?.upsertEntities ?? []) result.set(entity.id, merge(result.get(entity.id), entity));
+      return result;
+    };
+    // Re-extraction and swipe switches compare old vs active new contributions; edited target swipes drop out of projection.
+    const next = source.at(-1);
+    const before = source.length > 1 ? definitions(source[0]) : earlier;
+    const after = source.length > 1 ? (next && isCurrent(next) ? definitions(next) : earlier) : definitions(next);
+    const originalDefinitions = definitions(source[0]);
+    const fields = ['name', 'kind', 'summary'] as const;
+    const changedAliasEntities = new Set<string>();
+    const changedOverridableEntities = new Map<string, Set<typeof fields[number]>>();
+    for (const id of entityIds) {
+      const old = before.get(id), updated = after.get(id);
+      if (JSON.stringify([...(old?.aliases ?? [])].sort()) !== JSON.stringify([...(updated?.aliases ?? [])].sort())) changedAliasEntities.add(id);
+      const changed = new Set(fields.filter(field => old?.[field] !== updated?.[field]));
+      if (changed.size) changedOverridableEntities.set(id, changed);
+    }
+    const affected: FloorDelta[] = [];
+    for (let start = 0; start < downstream.length;) {
+      let end = start + 1;
+      while (end < downstream.length && downstream[end].floorId === downstream[start].floorId) end++;
+      // Evaluate every swipe before an active definition at this floor can cut off later floors.
+      for (const delta of downstream.slice(start, end)) {
+        const references = [...delta.upsertEvents.flatMap(event => [...event.actorIds, ...event.targetIds]), ...delta.upsertEdges.flatMap(edge => [edge.fromId, edge.toId]), ...delta.evidenceSpans.flatMap(span => [...span.entityIds, ...span.eventIds]), ...delta.upsertEntities.map(entity => entity.id), ...delta.invalidateEdgeIds.map(patch => patch.edgeId), ...delta.resolveLoopIds.map(patch => patch.eventId)];
+        if (delta.floorId <= floorId + 2 || references.some(id => strongIds.has(id))
+          || delta.floorId <= floorId + 20 && references.some(id => changedAliasEntities.has(id) || changedOverridableEntities.has(id))) affected.push(delta);
+      }
+      if (downstream[start].floorId <= floorId + 20 && changedOverridableEntities.size) {
+        for (const delta of downstream.slice(start, end)) if (delta.upsertEntities.some(entity => changedOverridableEntities.has(entity.id)) && isCurrent(delta)) {
+          for (const entity of delta.upsertEntities) {
+            const changed = changedOverridableEntities.get(entity.id);
+            const previous = originalDefinitions.get(entity.id);
+            if (!changed) continue;
+            for (const field of changed) if (entity[field] !== previous?.[field]) changed.delete(field);
+            if (!changed.size) changedOverridableEntities.delete(entity.id);
+          }
+        }
+      }
+      start = end;
     }
     return affected;
   }
-  private async markDownstreamStale(floorId: number, source = this.deltas.filter(delta => delta.floorId === floorId)): Promise<void> {
-    const affected = this.affectedFloors(floorId, source);
-    for (const delta of this.deltas) {
-      if (delta.chatId !== this.host.chatId || delta.floorId <= floorId || delta.status === 'stale_edit' || !affected.has(delta.floorId)) continue;
-      delta.status = 'stale_edit'; await this.storage.saveDelta(delta);
-    }
+  private affectedFloors(floorId: number, source?: FloorDelta[]): Set<number> {
+    return new Set([floorId, floorId + 1, floorId + 2, ...this.affectedDownstreamDeltas(floorId, source).map(delta => delta.floorId)]);
+  }
+  private async markDownstreamStale(floorId: number, source?: FloorDelta[], precomputed?: FloorDelta[]): Promise<void> {
+    const targets = (precomputed ?? this.affectedDownstreamDeltas(floorId, source)).filter(delta => delta.status !== 'stale_edit' || !this.persistedStaleKeys.has(delta.key));
+    const staleCopies = targets.map(delta => ({ ...delta, status: 'stale_edit' as const }));
+    await this.storage.saveDeltas(staleCopies);
+    for (const delta of targets) { delta.status = 'stale_edit'; this.persistedStaleKeys.add(delta.key); }
   }
   private cancelFloorWork(floors: ReadonlySet<number>): void {
     for (const pending of this.settleTimers) if (pending.chatId === this.host.chatId && floors.has(pending.floorId)) { pending.cancel(); this.settleTimers.delete(pending); }
@@ -691,7 +771,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (typeof document === 'undefined') return;
     document.querySelector(`[mesid="${Math.max(0, Math.floor(floorId))}"]`)?.scrollIntoView({ behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
   }
-  async exportChatMemoryJson(): Promise<string> { await this.ready; await this.host.ensureAccountResolved(); if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天'); return this.storage.exportJson(this.host.chatId); }
+  async exportChatMemoryJson(options?: { includeEmbeddings?: boolean }): Promise<string> { await this.ready; await this.host.ensureAccountResolved(); if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天'); return options === undefined ? this.storage.exportJson(this.host.chatId) : this.storage.exportJson(this.host.chatId, options); }
   async importChatMemoryJson(jsonText: string): Promise<void> {
     await this.ready; await this.host.ensureAccountResolved();
     if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天');

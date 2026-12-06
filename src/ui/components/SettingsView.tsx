@@ -145,6 +145,7 @@ export function SettingsView({
 
   // ================= 4. Truncation / Backup State =================
   const [syncingRegex, setSyncingRegex] = useState(false);
+  const [exportIncludeEmbeddings, setExportIncludeEmbeddings] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
 
   const stProfiles = useMemo(() => controller.listStConnectionProfiles(), [controller, section]);
@@ -461,12 +462,14 @@ export function SettingsView({
 
   // ================= Export / Import Handlers =================
   const handleExportJson = async () => {
-    const json = await controller.exportChatMemoryJson();
+    const json = await controller.exportChatMemoryJson({
+      includeEmbeddings: exportIncludeEmbeddings,
+    });
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `memograph-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `memograph-backup-${exportIncludeEmbeddings ? 'full' : 'lite'}-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -2925,26 +2928,48 @@ export function SettingsView({
 
               <hr class="mg-divider" style={{ margin: '16px 0' }} />
 
-              <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-                <button type="button" class="mg-btn" onClick={handleExportJson}>
-                  <Download size={14} />
-                  导出当前对话记忆 JSON
-                </button>
-                <button
-                  type="button"
-                  class="mg-btn"
-                  onClick={() => importInputRef.current?.click()}
-                >
-                  <Upload size={14} />
-                  导入备份 JSON
-                </button>
-                <input
-                  ref={importInputRef}
-                  type="file"
-                  accept="application/json,.json"
-                  style={{ display: 'none' }}
-                  onChange={handleImportFile}
-                />
+              <div class="mg-col" style={{ gap: '12px' }}>
+                <div class="mg-row-between">
+                  <div>
+                    <div class="mg-label">导出包含向量（完整备份）</div>
+                    <div class="mg-hint">
+                      默认关闭，导出不含向量的轻量备份（体积小、长对话导出更快；导入后可正常关键词召回，开启向量后可按需补算）。开启则导出含向量的完整备份。
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={exportIncludeEmbeddings}
+                    class={`mg-switch ${exportIncludeEmbeddings ? 'mg-switch--on' : ''}`}
+                    onClick={() => setExportIncludeEmbeddings((prev) => !prev)}
+                  >
+                    <span class="mg-switch-thumb" />
+                  </button>
+                </div>
+
+                <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                  <button type="button" class="mg-btn" onClick={handleExportJson}>
+                    <Download size={14} />
+                    {exportIncludeEmbeddings
+                      ? '导出完整记忆 JSON（含向量）'
+                      : '导出轻量记忆 JSON'}
+                  </button>
+                  <button
+                    type="button"
+                    class="mg-btn"
+                    onClick={() => importInputRef.current?.click()}
+                  >
+                    <Upload size={14} />
+                    导入备份 JSON
+                  </button>
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    style={{ display: 'none' }}
+                    onChange={handleImportFile}
+                  />
+                </div>
               </div>
             </div>
 
