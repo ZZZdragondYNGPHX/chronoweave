@@ -19,6 +19,8 @@ interface EmbeddingRecord {
 export interface StoredEmbedding { vector: Float32Array; extractedAt: number }
 export interface DeltaStatusUpdate {
   key: string; expectedExtractedAt?: number; status: FloorDelta['status']; invalidateProseHash?: boolean; errorMessage?: string;
+  proseHash?: string; pairedUserProseHash?: string; inputHash?: string;
+  expectedProseHash?: string; expectedStatus?: FloorDelta['status'];
 }
 const embeddingGroups = [ ['upsertEntities', 'entity'], ['upsertEvents', 'event'], ['evidenceSpans', 'span'] ] as const;
 const vectorKey = (floorId: number, swipeId: number, kind: string, nodeId: string) => `${floorId}::${swipeId}::${kind}::${nodeId}`;
@@ -293,12 +295,59 @@ export class GraphStorage {
       request.onsuccess = () => {
         const existing = request.result as FloorDelta | undefined;
         if (!existing || (update.expectedExtractedAt !== undefined && update.expectedExtractedAt !== existing.extractedAt)) return;
+        if (update.expectedProseHash !== undefined && existing.proseHash !== update.expectedProseHash) return;
+        if (update.expectedStatus !== undefined && existing.status !== update.expectedStatus) return;
         existing.status = update.status;
         if (update.invalidateProseHash) existing.proseHash = '';
+        else if (update.proseHash !== undefined) existing.proseHash = update.proseHash;
+        if (update.pairedUserProseHash !== undefined) existing.pairedUserProseHash = update.pairedUserProseHash;
+        if (update.inputHash !== undefined) existing.inputHash = update.inputHash;
         if (update.errorMessage !== undefined) existing.errorMessage = update.errorMessage;
         store.put(existing); updated.push(update.key);
       };
     }
+    await done;
+    return updated;
+  }
+  async applyKeepAsIsTransaction(chatId: string, updates: DeltaStatusUpdate[], options: {
+    allOrNothing: boolean;
+    isCurrent: () => boolean;
+    validateSnapshot?: (persistedDeltas: FloorDelta[]) => boolean;
+    rebaseChapters: (persistedDeltas: FloorDelta[], chapters: ChapterSummaryNode[], accepted: DeltaStatusUpdate[]) => ChapterSummaryNode[];
+  }): Promise<string[]> {
+    if (!updates.length) return [];
+    const tx = (await this.open()).transaction(['deltas', 'chapters'], 'readwrite');
+    const done = transactionDone(tx), deltaStore = tx.objectStore('deltas'), chapterStore = tx.objectStore('chapters');
+    const deltaRequest = deltaStore.index('chatId').getAll(chatId), chapterRequest = chapterStore.index('chatId').getAll(chatId);
+    let persistedDeltas: FloorDelta[] | undefined, chapters: StoredChapter[] | undefined;
+    const updated: string[] = [];
+    const apply = () => {
+      if (!persistedDeltas || !chapters || !options.isCurrent()) return;
+      if (options.validateSnapshot && !options.validateSnapshot(persistedDeltas)) return;
+      const byKey = new Map(persistedDeltas.map(delta => [delta.key, delta]));
+      const accepted = updates.filter(update => {
+        const existing = byKey.get(update.key);
+        return existing && existing.proseHash !== '' && existing.inputHash !== '' && existing.status !== 'error' && existing.status !== 'pending'
+          && (update.expectedExtractedAt === undefined || update.expectedExtractedAt === existing.extractedAt)
+          && (update.expectedProseHash === undefined || update.expectedProseHash === existing.proseHash)
+          && (update.expectedStatus === undefined || update.expectedStatus === existing.status);
+      });
+      if (!accepted.length || options.allOrNothing && accepted.length !== updates.length) return;
+      const rebased = options.rebaseChapters(persistedDeltas, chapters.map(row => row.value), accepted);
+      for (const update of accepted) {
+        const existing = byKey.get(update.key)!;
+        deltaStore.put({ ...existing, status: update.status,
+          ...(update.proseHash !== undefined ? { proseHash: update.proseHash } : {}),
+          ...(update.pairedUserProseHash !== undefined ? { pairedUserProseHash: update.pairedUserProseHash } : {}),
+          ...(update.inputHash !== undefined ? { inputHash: update.inputHash } : {}),
+        });
+        updated.push(update.key);
+      }
+      // Only chapter metadata changes; its separately stored vector remains untouched.
+      for (const chapter of rebased) chapterStore.put(splitChapter(chapter).row);
+    };
+    deltaRequest.onsuccess = () => { persistedDeltas = deltaRequest.result as FloorDelta[]; apply(); };
+    chapterRequest.onsuccess = () => { chapters = chapterRequest.result as StoredChapter[]; apply(); };
     await done;
     return updated;
   }

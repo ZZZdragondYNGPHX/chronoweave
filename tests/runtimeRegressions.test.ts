@@ -10,11 +10,13 @@ import { createEmptyManualOverrides, type FloorDelta } from '../src/types/graph'
 import { devLogger } from '../src/core/devLogger';
 import { MvuObserver } from '../src/st/mvuObserver';
 import { recall } from '../src/core/recall';
+import { createChapterSummary } from '../src/core/chapterCompactor';
+import { hashInput, hashJson, hashPairedUser, hashText } from '../src/core/hash';
 
 const model = (atom = '林保管铜钥匙', summary = '旧摘要') => JSON.stringify({ entities: [{ id: 'lin', name: '林', kind: 'character', aliases: [], summary }], events: [{ id: 'ev', modality: 'FACT', atom, actorIds: ['lin'], targetIds: [], verbatimQuotes: [], salience: 1, openLoop: { description: '交还钥匙', triggerCondition: '见面', status: 'open' } }], edges: [] });
 const empty = '{"entities":[],"events":[],"edges":[]}';
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(success => { resolve = success; }); return { promise, resolve }; }
-function setup(count = 3, legacyDeveloper = false) {
+function setup(count = 3, legacyDeveloper = false, factory = new IDBFactory()) {
   const settings = createDefaultSettings(); settings.developer.mirrorToConsole = false;
   settings.truncation.mode = 'interceptor'; settings.truncation.keepRecentFloors = 1; settings.truncation.alwaysKeepFloor0 = false;
   settings.llmPresets = [createDefaultLlmPreset()]; settings.activeExtractPresetId = settings.llmPresets[0].id;
@@ -22,7 +24,7 @@ function setup(count = 3, legacyDeveloper = false) {
   const events = new Map<string, (...args: unknown[]) => void>();
   const context: StContext = { currentUser: { handle: 'alice' }, chatId: 'room', chat: Array.from({ length: count }, (_, id) => ({ mes: `第${id}楼：林保管铜钥匙`, variables: { x: 1 } })), extensionSettings: { memograph: settings }, setExtensionPrompt: vi.fn(), saveSettingsDebounced: vi.fn(), chatMetadata: {}, eventSource: { on: (name, fn) => { events.set(name, fn); }, off: name => { events.delete(name); } } };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
-  const host = new HostBridge(), storage = new GraphStorage('runtime-regressions', new IDBFactory());
+  const host = new HostBridge(), storage = new GraphStorage('runtime-regressions', factory);
   const extractor = new Extractor(); extractor.extract = vi.fn(async input => createFloorDelta(input, model()));
   const embeddings = new EmbeddingClient();
   const controller = new MemoGraphRuntimeController(host, storage, { extractor, embeddings });
@@ -1458,4 +1460,705 @@ it('invalidates a merged entity lock when a source floor changes to an unextract
     expect(graph.entities.get(targetEntityId)).toMatchObject({ aliases: [], locked: false });
     expect(snapshot!.wireText).toContain('林'); expect(snapshot!.wireText).not.toMatch(/B_SOURCE_ALIAS|B_OLD_ALIAS/);
   } finally { await f.finish(); }
+});
+
+describe('keep extracted memory as is', () => {
+  it('restores an edited floor, unchanged dependents and its chapter without extracting or losing vectors', async () => {
+    const f = setup(3);
+    try {
+      await f.controller.ready;
+      vi.mocked(f.extractor.extract).mockImplementation(async input => {
+        const delta = createFloorDelta(input, model());
+        delta.upsertEntities[0].embedding = [1, 0]; delta.upsertEvents[0].embedding = [0, 1];
+        return delta;
+      });
+      for (let floor = 0; floor < 3; floor++) await f.controller.extractFloor(floor);
+      const before = await f.storage.getDeltas(f.host.chatId!);
+      const vectors = await f.storage.getEmbeddingsForChat(f.host.chatId!);
+      const graph = f.controller.getState().projectedGraph!;
+      const chapter = createChapterSummary(f.host.chatId!, 0, 2, graph.activeFloorSwipes, before, graph,
+        JSON.stringify({ title: '钥匙', summary: '林保管铜钥匙', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }));
+      chapter.embedding = [1, 1]; await f.storage.saveChapter(chapter);
+      await f.controller.runRecallPreview();
+      f.context.chat![0].mes += '。'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => {
+        expect(f.controller.getState().chronicle.every(item => item.status === 'stale_edit')).toBe(true);
+        expect(f.controller.getState().chapters[0].status).toBe('stale');
+      });
+      expect(f.controller.getState().chronicle[0].canKeepAsIs).toBe(true);
+      expect(f.controller.getState().projectedGraph!.events.has(before[0].upsertEvents[0].id)).toBe(false);
+      const extractCalls = vi.mocked(f.extractor.extract).mock.calls.length;
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: 2 });
+      expect(f.extractor.extract).toHaveBeenCalledTimes(extractCalls);
+      expect(f.controller.getState().chronicle.every(item => item.status === 'ok' && !item.canKeepAsIs)).toBe(true);
+      expect(f.controller.getState().projectedGraph!.events.size).toBe(3);
+      expect(f.controller.getState().chapters[0].status).toBe('ok');
+      expect((await f.storage.getChapters(f.host.chatId!))[0].embedding).toEqual([1, 1]);
+      const after = await f.storage.getDeltas(f.host.chatId!);
+      expect(after.map(delta => delta.extractedAt)).toEqual(before.map(delta => delta.extractedAt));
+      expect(after.map(delta => [delta.upsertEntities, delta.upsertEvents, delta.evidenceSpans])).toEqual(before.map(delta => [delta.upsertEntities, delta.upsertEvents, delta.evidenceSpans]));
+      const afterVectors = await f.storage.getEmbeddingsForChat(f.host.chatId!);
+      for (const [key, vector] of vectors) expect(afterVectors.get(key)).toEqual(vector);
+      expect(afterVectors.size).toBe(vectors.size + 1);
+      expect(after[0].proseHash).toBe(hashText(f.context.chat![0].mes));
+      expect(after[0].inputHash).toBe(hashInput(f.context.chat![0].mes, { x: 1 }));
+      expect(f.context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', '', 1, 1, false, 0);
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 0, restoredDownstream: 0 });
+    } finally { await f.finish(); }
+  });
+
+  it('does not rebase a chapter made stale by a separate graph change', async () => {
+    const f = setup(1);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const deltas = await f.storage.getDeltas(f.host.chatId!), graph = f.controller.getState().projectedGraph!;
+      const chapter = createChapterSummary(f.host.chatId!, 0, 0, graph.activeFloorSwipes, deltas, graph,
+        JSON.stringify({ title: '钥匙', summary: '旧章节', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }));
+      await f.storage.saveChapter(chapter);
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId: deltas[0].upsertEvents[0].id, patch: { atom: '人工修改的事实' } });
+      f.context.chat![0].mes += '。';
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: 0 });
+      expect(f.controller.getState().chapters[0].status).toBe('stale');
+      expect((await f.storage.getChapters(f.host.chatId!))[0].sourceDeltaHash).toBe(chapter.sourceDeltaHash);
+    } finally { await f.finish(); }
+  });
+
+  it.each([1, 4])('does not restore edited #%i or its dependents when only #0 is confirmed', async second => {
+    const f = setup(7);
+    try {
+      await f.controller.ready;
+      for (let floor = 0; floor < 7; floor++) await f.controller.extractFloor(floor);
+      f.context.chat![0].mes += '修正'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle.every(item => item.status === 'stale_edit')).toBe(true));
+      f.context.chat![second].mes += '独立修正'; f.events.get('MESSAGE_EDITED')!(second);
+      await f.controller.runRecallPreview();
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: second - 1 });
+      expect(f.controller.getState().chronicle.slice(0, second).every(item => item.status === 'ok')).toBe(true);
+      expect(f.controller.getState().chronicle.slice(second).every(item => item.status === 'stale_edit')).toBe(true);
+    } finally { await f.finish(); }
+  });
+
+  it('keeps a simultaneous MVU change stale for the target and dependent', async () => {
+    const f = setup(2);
+    try {
+      await f.controller.ready;
+      await f.controller.extractFloor(0); await f.controller.extractFloor(1);
+      const before = await f.storage.getDeltas(f.host.chatId!);
+      f.context.chat![0].mes += '。'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle.every(item => item.status === 'stale_edit')).toBe(true));
+      f.context.chat![0].variables = { x: 2 }; f.context.chat![1].variables = { x: 3 };
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: 1 });
+      expect(f.controller.getState().chronicle.every(item => item.status === 'stale_mvu')).toBe(true);
+      const after = await f.storage.getDeltas(f.host.chatId!);
+      expect(after.map(delta => delta.mvuHash)).toEqual(before.map(delta => delta.mvuHash));
+      expect(after[0].inputHash).toBe(hashInput(f.context.chat![0].mes, { x: 2 }));
+    } finally { await f.finish(); }
+  });
+
+  it('rejects shifted records invalidated by MESSAGE_DELETED in single and batch operations', async () => {
+    const f = setup(4);
+    try {
+      await f.controller.ready;
+      for (let floor = 0; floor < 4; floor++) await f.controller.extractFloor(floor);
+      f.context.chat!.splice(1, 1); f.events.get('MESSAGE_DELETED')!(1);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle.slice(1).every(item => item.status === 'stale_edit' && item.canKeepAsIs === false)).toBe(true));
+      const before = await f.storage.getDeltas(f.host.chatId!);
+      expect(before.filter(delta => delta.floorId >= 1).every(delta => delta.proseHash === '')).toBe(true);
+      await expect(f.controller.keepFloorAsIs(1)).resolves.toEqual({ kept: 0, restoredDownstream: 0 });
+      await expect(f.controller.keepStaleFloorsAsIs()).resolves.toEqual({ kept: 0 });
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual(before);
+    } finally { await f.finish(); }
+  });
+
+  it('supports bounded then full batches and skips invalidated and inactive swipe records', async () => {
+    const f = setup(6);
+    try {
+      await f.controller.ready;
+      for (let floor = 0; floor < 6; floor++) await f.controller.extractFloor(floor);
+      const original = await f.storage.getDeltas(f.host.chatId!);
+      const inactive = { ...original[0], key: `${f.host.chatId}::0::1`, swipeId: 1, status: 'stale_edit' as const };
+      await f.storage.saveDelta(inactive);
+      await f.storage.updateDeltaStatuses([{ key: original[5].key, status: 'stale_edit', invalidateProseHash: true }]);
+      f.context.chat![0].mes += '。'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle.every(item => item.status === 'stale_edit')).toBe(true));
+      await expect(f.controller.keepStaleFloorsAsIs({ floorStart: 1, floorEnd: 2 })).resolves.toEqual({ kept: 2 });
+      expect(f.controller.getState().chronicle.map(item => item.status)).toEqual(['stale_edit', 'ok', 'ok', 'stale_edit', 'stale_edit', 'stale_edit']);
+      f.context.chat![3].variables = { x: 2 };
+      await expect(f.controller.keepStaleFloorsAsIs()).resolves.toEqual({ kept: 3 });
+      expect(f.controller.getState().chronicle.map(item => item.status)).toEqual(['ok', 'ok', 'ok', 'stale_mvu', 'ok', 'stale_edit']);
+      const after = await f.storage.getDeltas(f.host.chatId!);
+      expect(after.find(delta => delta.key === inactive.key)).toEqual(inactive);
+      expect(after.find(delta => delta.floorId === 5)!.proseHash).toBe('');
+      expect(after.filter(delta => delta.swipeId === 0).map(delta => delta.extractedAt)).toEqual(original.map(delta => delta.extractedAt));
+    } finally { await f.finish(); }
+  });
+
+  it('synchronizes an existing paired user hash and does not add one to a user floor', async () => {
+    const f = setup(3);
+    try {
+      f.context.chat![0].is_user = true; f.context.chat![0].name = '用户';
+      await f.controller.ready; await f.controller.extractFloor(1);
+      await f.controller.updateSettings(settings => ({ ...settings, trigger: { ...settings.trigger, extractUserFloors: true } }));
+      await f.controller.extractFloor(0);
+      await f.controller.updateSettings(settings => ({ ...settings, trigger: { ...settings.trigger, extractUserFloors: false } }));
+      const before = await f.storage.getDeltas(f.host.chatId!);
+      expect(before.find(delta => delta.floorId === 0)!.pairedUserProseHash).toBeUndefined();
+      f.context.chat![0].mes += '修正'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[1].status).toBe('stale_edit'));
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: 0 });
+      expect(f.controller.getState().chronicle[1].status).toBe('stale_edit');
+      await expect(f.controller.keepStaleFloorsAsIs()).resolves.toEqual({ kept: 1 });
+      const after = await f.storage.getDeltas(f.host.chatId!);
+      const user = after.find(delta => delta.floorId === 0)!, assistant = after.find(delta => delta.floorId === 1)!;
+      expect(user.pairedUserProseHash).toBeUndefined();
+      const pairedHash = hashPairedUser('用户', f.context.chat![0].mes);
+      expect(assistant.pairedUserProseHash).toBe(pairedHash);
+      expect(assistant.inputHash).toBe(hashInput(f.context.chat![1].mes, { x: 1 }, pairedHash));
+    } finally { await f.finish(); }
+  });
+
+  it.each(['single', 'batch'])('skips a floor whose re-extraction is running during %s keep', async mode => {
+    const f = setup(1), gate = deferred<void>();
+    let pending: Promise<void> | undefined;
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      f.context.chat![0].mes += '。'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[0].status).toBe('stale_edit'));
+      vi.mocked(f.extractor.extract).mockImplementationOnce(async input => { await gate.promise; return createFloorDelta(input, model()); });
+      pending = f.controller.reextractFloor(0);
+      await vi.waitFor(() => expect(f.controller.getState().activeJobs).toHaveLength(1));
+      if (mode === 'single') await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 0, restoredDownstream: 0 });
+      else await expect(f.controller.keepStaleFloorsAsIs()).resolves.toEqual({ kept: 0 });
+      expect(f.controller.getState().chronicle[0].status).toBe('stale_edit');
+    } finally { gate.resolve(); await pending; await f.finish(); }
+  });
+
+  it.each(['single', 'batch'])('abandons %s keep if the message changes while reading its snapshot', async mode => {
+    const f = setup(1), entered = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      f.context.chat![0].mes += '。';
+      let reads = 0;
+      vi.stubGlobal('Mvu', { getMvuData: async () => {
+        if (++reads === 2) { entered.resolve(); await release.promise; }
+        return { x: 1 };
+      } });
+      const before = await f.storage.getDeltas(f.host.chatId!);
+      const keep = mode === 'single' ? f.controller.keepFloorAsIs(0) : f.controller.keepStaleFloorsAsIs();
+      await entered.promise;
+      f.context.chat![0].mes += '再次编辑'; release.resolve();
+      await expect(keep).resolves.toMatchObject({ kept: 0 });
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual(before);
+    } finally { release.resolve(); await f.finish(); }
+  });
+});
+
+describe('keep memory review regressions', () => {
+  it.each(['single', 'batch'])('[1] skips keep when deletion invalidation commits before its transaction (%s)', async mode => {
+    const f = setup(2), entered = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready;
+      await f.controller.extractFloor(0); await f.controller.extractFloor(1);
+      f.context.chat![1].mes += '修正';
+      const write = f.storage.applyKeepAsIsTransaction.bind(f.storage);
+      vi.spyOn(f.storage, 'applyKeepAsIsTransaction').mockImplementation(async (...args) => {
+        entered.resolve(); await release.promise;
+        return write(...args);
+      });
+      const keep = mode === 'single' ? f.controller.keepFloorAsIs(1) : f.controller.keepStaleFloorsAsIs();
+      await entered.promise;
+      // Commit the same invalidation used by MESSAGE_DELETED after keep has read its targets.
+      await f.storage.invalidateDeltasFromFloor(f.host.chatId!, 1);
+      const invalidated = await f.storage.getDeltas(f.host.chatId!);
+      release.resolve();
+      await expect(keep).resolves.toMatchObject({ kept: 0 });
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual(invalidated);
+      expect(invalidated[1]).toMatchObject({ status: 'stale_edit', proseHash: '' });
+    } finally { release.resolve(); await f.finish(); }
+  });
+
+  it('[1] rejects a concurrent status change even when prose and extraction time match', async () => {
+    const f = setup(1);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const [delta] = await f.storage.getDeltas(f.host.chatId!);
+      await f.storage.updateDeltaStatuses([{ key: delta.key, status: 'error' }]);
+      await expect(f.storage.updateDeltaStatuses([{ key: delta.key, status: 'ok', expectedExtractedAt: delta.extractedAt,
+        expectedProseHash: delta.proseHash, expectedStatus: delta.status }])).resolves.toEqual([]);
+      expect((await f.storage.getDeltas(f.host.chatId!))[0].status).toBe('error');
+    } finally { await f.finish(); }
+  });
+
+  it.each(['unextracted', 'failed', 'failed reextraction', 'inactive swipe'])('[2] blocks downstream restoration for another edited %s upstream', async upstream => {
+    const f = setup(4);
+    try {
+      await f.controller.ready;
+      await f.controller.extractFloor(0);
+      if (upstream === 'failed' || upstream === 'failed reextraction') {
+        if (upstream === 'failed reextraction') await f.controller.extractFloor(1);
+        vi.mocked(f.extractor.extract).mockRejectedValueOnce(new Error('first extraction failed'));
+        await expect(f.controller.reextractFloor(1)).rejects.toThrow('first extraction failed');
+      } else if (upstream === 'inactive swipe') {
+        await f.controller.extractFloor(1); f.context.chat![1].swipe_id = 1;
+      }
+      await f.controller.extractFloor(2); await f.controller.extractFloor(3);
+      f.context.chat![0].mes += '修正'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[2].status).toBe('stale_edit'));
+      f.context.chat![1].mes += '另一处修正'; f.events.get('MESSAGE_EDITED')!(1);
+      await f.controller.runRecallPreview();
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: 0 });
+      expect(f.controller.getState().chronicle.slice(2).map(item => item.status)).toEqual(['stale_edit', 'stale_edit']);
+      // Explicit confirmation clears the local edit marker; a failed upstream still blocks future cascades.
+      await expect(f.controller.keepStaleFloorsAsIs({ floorStart: 2, floorEnd: 3 })).resolves.toEqual({ kept: 2 });
+      f.context.chat![0].mes += '再修正'; f.events.get('MESSAGE_EDITED')!(0);
+      await f.controller.runRecallPreview();
+      const failed = upstream === 'failed' || upstream === 'failed reextraction';
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: failed ? 0 : 2 });
+      if (failed) {
+        expect((await f.storage.getDeltas(f.host.chatId!)).find(delta => delta.floorId === 1)!.status).toBe('error');
+        expect(f.controller.getState().chronicle.slice(2).map(item => item.status)).toEqual(['stale_edit', 'stale_edit']);
+      }
+    } finally { await f.finish(); }
+  });
+
+  it.each(['single', 'batch'])('[3] rejects synchronous edits immediately after %s confirmation', async mode => {
+    const f = setup(1);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      f.context.chat![0].mes += '待确认';
+      const before = await f.storage.getDeltas(f.host.chatId!);
+      const keep = mode === 'single' ? f.controller.keepFloorAsIs(0) : f.controller.keepStaleFloorsAsIs();
+      f.context.chat![0].mes += '点击后又修改';
+      await expect(keep).resolves.toMatchObject({ kept: 0 });
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual(before);
+    } finally { await f.finish(); }
+  });
+
+  it.each(['single', 'batch'])('[3] rejects a chat switch immediately after %s confirmation', async mode => {
+    const f = setup(1);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const chatId = f.host.chatId!, [delta] = await f.storage.getDeltas(chatId);
+      f.context.chatId = 'other';
+      const otherChatId = f.host.chatId!;
+      await f.storage.saveDelta({ ...delta, chatId: otherChatId, key: `${otherChatId}::0::0` });
+      f.context.chatId = 'room'; f.context.chat![0].mes += '待确认';
+      const before = await f.storage.getDeltas(chatId), otherBefore = await f.storage.getDeltas(otherChatId);
+      const keep = mode === 'single' ? f.controller.keepFloorAsIs(0) : f.controller.keepStaleFloorsAsIs();
+      f.context.chatId = 'other';
+      await expect(keep).resolves.toMatchObject({ kept: 0 });
+      expect(await f.storage.getDeltas(chatId)).toEqual(before);
+      expect(await f.storage.getDeltas(otherChatId)).toEqual(otherBefore);
+    } finally { await f.finish(); }
+  });
+
+  it.each(['single', 'batch'])('[3] rejects edits during the initial refresh for %s keep', async mode => {
+    const f = setup(1), entered = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      f.context.chat![0].mes += '待确认';
+      const before = await f.storage.getDeltas(f.host.chatId!);
+      vi.stubGlobal('Mvu', { getMvuData: async () => { entered.resolve(); await release.promise; return { x: 1 }; } });
+      const keep = mode === 'single' ? f.controller.keepFloorAsIs(0) : f.controller.keepStaleFloorsAsIs();
+      await entered.promise;
+      f.context.chat![0].mes += '刷新时修改'; release.resolve();
+      await expect(keep).resolves.toMatchObject({ kept: 0 });
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual(before);
+    } finally { release.resolve(); await f.finish(); }
+  });
+
+  it('[4] never offers or accepts keep for an edited first-extraction failure', async () => {
+    const f = setup(1);
+    try {
+      await f.controller.ready;
+      vi.mocked(f.extractor.extract).mockRejectedValueOnce(new Error('first extraction failed'));
+      await expect(f.controller.extractFloor(0)).rejects.toThrow('first extraction failed');
+      f.context.chat![0].mes += '修正'; f.events.get('MESSAGE_EDITED')!(0);
+      await f.controller.runRecallPreview();
+      expect(f.controller.getState().chronicle[0]).toMatchObject({ status: 'error', canKeepAsIs: false });
+      const before = await f.storage.getDeltas(f.host.chatId!);
+      expect(before[0]).toMatchObject({ inputHash: '', status: 'error', upsertEvents: [] });
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 0, restoredDownstream: 0 });
+      await expect(f.controller.keepStaleFloorsAsIs()).resolves.toEqual({ kept: 0 });
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual(before);
+    } finally { await f.finish(); }
+  });
+
+  it.each(['error', 'pending'] as const)('[4] excludes persisted %s records whose edited view becomes stale_edit', async status => {
+    const f = setup(1);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const [delta] = await f.storage.getDeltas(f.host.chatId!);
+      await f.storage.updateDeltaStatuses([{ key: delta.key, status }]);
+      f.context.chat![0].mes += '修正'; await f.controller.runRecallPreview();
+      expect(f.controller.getState().chronicle[0]).toMatchObject({ status: 'stale_edit', canKeepAsIs: false });
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toMatchObject({ kept: 0 });
+      await expect(f.controller.keepStaleFloorsAsIs()).resolves.toEqual({ kept: 0 });
+      expect((await f.storage.getDeltas(f.host.chatId!))[0].status).toBe(status);
+    } finally { await f.finish(); }
+  });
+
+  it('[4] rechecks persisted eligibility after selecting a keep target', async () => {
+    const f = setup(1);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      f.context.chat![0].mes += '修正';
+      const read = f.storage.getDeltas.bind(f.storage);
+      let reads = 0;
+      vi.spyOn(f.storage, 'getDeltas').mockImplementation(async (chatId, options) => {
+        if (++reads === 2) {
+          const [delta] = await read(chatId, options);
+          await f.storage.updateDeltaStatuses([{ key: delta.key, status: 'error' }]);
+        }
+        return read(chatId, options);
+      });
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toMatchObject({ kept: 0 });
+      expect((await read(f.host.chatId!))[0].status).toBe('error');
+    } finally { await f.finish(); }
+  });
+
+  it.each(['single', 'batch'])('[5] preserves persisted stale_mvu when MVU reads fail during %s keep', async mode => {
+    const f = setup(1);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const [delta] = await f.storage.getDeltas(f.host.chatId!);
+      await f.storage.updateDeltaStatuses([{ key: delta.key, status: 'stale_mvu' }]);
+      f.context.chat![0].mes += '修正';
+      vi.stubGlobal('Mvu', { getMvuData: async () => { throw new Error('MVU unavailable'); } });
+      await expect(mode === 'single' ? f.controller.keepFloorAsIs(0) : f.controller.keepStaleFloorsAsIs()).resolves.toMatchObject({ kept: 1 });
+      expect((await f.storage.getDeltas(f.host.chatId!))[0]).toMatchObject({ status: 'stale_mvu', mvuHash: delta.mvuHash });
+      expect(f.controller.getState().chronicle[0].status).toBe('stale_mvu');
+    } finally { await f.finish(); }
+  });
+
+  it('[6] does not rebase a chapter to accept an independent MVU change', async () => {
+    const f = setup(1);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const deltas = await f.storage.getDeltas(f.host.chatId!), graph = f.controller.getState().projectedGraph!;
+      const chapter = createChapterSummary(f.host.chatId!, 0, 0, graph.activeFloorSwipes, deltas, graph,
+        JSON.stringify({ title: '钥匙', summary: '旧章节', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }));
+      await f.storage.saveChapter(chapter);
+      f.context.chat![0].variables = { x: 2 }; f.context.chat![0].mes += '修正';
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toMatchObject({ kept: 1 });
+      expect(f.controller.getState().chronicle[0].status).toBe('stale_mvu');
+      expect(f.controller.getState().chapters[0].status).toBe('stale');
+      expect((await f.storage.getChapters(f.host.chatId!))[0]).toEqual(chapter);
+    } finally { await f.finish(); }
+  });
+
+  it.each(['keep', 'reextract', 'mvu change'] as const)('[7] handles sequential chapter confirmations followed by %s', async next => {
+    const f = setup(2);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0); await f.controller.extractFloor(1);
+      const deltas = await f.storage.getDeltas(f.host.chatId!), graph = f.controller.getState().projectedGraph!;
+      const chapter = createChapterSummary(f.host.chatId!, 0, 1, graph.activeFloorSwipes, deltas, graph,
+        JSON.stringify({ title: '钥匙', summary: '旧章节', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }));
+      await f.storage.saveChapter(chapter);
+      f.context.chat![0].mes += '修正'; f.context.chat![1].mes += '独立修正';
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: 0 });
+      expect(f.controller.getState().chronicle.map(item => item.status)).toEqual(['ok', 'stale_edit']);
+      expect(f.controller.getState().chapters[0].status).toBe('stale');
+      const [rebased] = await f.storage.getChapters(f.host.chatId!);
+      expect(rebased.sourceDeltaHash).not.toBe(chapter.sourceDeltaHash);
+      if (next === 'reextract') await f.controller.reextractFloor(1);
+      else {
+        if (next === 'mvu change') f.context.chat![1].variables = { x: 2 };
+        await expect(f.controller.keepFloorAsIs(1)).resolves.toEqual({ kept: 1, restoredDownstream: 0 });
+      }
+      expect(f.controller.getState().chapters[0].status).toBe(next === 'keep' ? 'ok' : 'stale');
+      if (next === 'keep') expect(f.controller.getState().chronicle.every(item => item.status === 'ok')).toBe(true);
+      else expect((await f.storage.getChapters(f.host.chatId!))[0].sourceDeltaHash).toBe(rebased.sourceDeltaHash);
+    } finally { await f.finish(); }
+  });
+
+  it('[8] uses the extraction input hash after cancelling user pairing', async () => {
+    const f = setup(2);
+    try {
+      f.context.chat![0].is_user = true;
+      await f.controller.ready; await f.controller.extractFloor(1);
+      const [before] = await f.storage.getDeltas(f.host.chatId!);
+      expect(before.pairedUserProseHash).toBeTruthy();
+      await f.controller.updateSettings(settings => ({ ...settings, trigger: { ...settings.trigger, extractUserFloors: true } }));
+      await expect(f.controller.keepFloorAsIs(1)).resolves.toEqual({ kept: 1, restoredDownstream: 0 });
+      const [after] = await f.storage.getDeltas(f.host.chatId!);
+      expect(after.pairedUserProseHash).toBe('');
+      expect(after.inputHash).toBe(hashInput(f.context.chat![1].mes, { x: 1 }));
+      const calls = vi.mocked(f.extractor.extract).mock.calls.length;
+      await f.controller.extractFloor(1);
+      expect(f.extractor.extract).toHaveBeenCalledTimes(calls);
+    } finally { await f.finish(); }
+  });
+});
+
+describe('keep memory atomicity regressions', () => {
+  it.each(['target error', 'empty inputHash', 'middle conflict', 'middle reextraction', 'middle edit'] as const)('aborts the entire cascade on a pre-transaction %s', async conflict => {
+    const f = setup(3), entered = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready;
+      for (let floor = 0; floor < 3; floor++) await f.controller.extractFloor(floor);
+      f.context.chat![0].mes += '修正'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle.every(item => item.status === 'stale_edit')).toBe(true));
+      const write = f.storage.applyKeepAsIsTransaction.bind(f.storage);
+      vi.spyOn(f.storage, 'applyKeepAsIsTransaction').mockImplementation(async (...args) => {
+        expect(args[1]).toHaveLength(3); expect(args[2].allOrNothing).toBe(true);
+        entered.resolve(); await release.promise; return write(...args);
+      });
+      const keep = f.controller.keepFloorAsIs(0);
+      await entered.promise;
+      const deltas = await f.storage.getDeltas(f.host.chatId!);
+      if (conflict === 'target error') await f.storage.updateDeltaStatuses([{ key: deltas[0].key, status: 'error' }]);
+      else if (conflict === 'empty inputHash') await f.storage.saveDelta({ ...deltas[0], inputHash: '' });
+      else if (conflict === 'middle reextraction') await f.storage.saveDelta({ ...deltas[1], extractedAt: deltas[1].extractedAt + 1 });
+      else if (conflict === 'middle conflict') await f.storage.saveDelta({ ...deltas[1], proseHash: hashText('独立确认后的正文') });
+      else {
+        f.context.chat![1].mes += '独立编辑'; f.events.get('MESSAGE_EDITED')!(1);
+        await f.controller.runRecallPreview();
+      }
+      const before = await f.storage.getDeltas(f.host.chatId!);
+      release.resolve();
+      await expect(keep).resolves.toEqual({ kept: 0, restoredDownstream: 0 });
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual(before);
+    } finally { release.resolve(); await f.finish(); }
+  });
+
+  it('skips only conflicting rows in a batch transaction', async () => {
+    const f = setup(2);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0); await f.controller.extractFloor(1);
+      f.context.chat![0].mes += '修正'; f.context.chat![1].mes += '独立修正';
+      const write = f.storage.applyKeepAsIsTransaction.bind(f.storage);
+      vi.spyOn(f.storage, 'applyKeepAsIsTransaction').mockImplementationOnce(async (chatId, updates, options) => {
+        expect(options.allOrNothing).toBe(false);
+        await f.storage.updateDeltaStatuses([{ key: updates[0].key, status: 'error' }]);
+        return write(chatId, updates, options);
+      });
+      await expect(f.controller.keepStaleFloorsAsIs()).resolves.toEqual({ kept: 1 });
+      expect((await f.storage.getDeltas(f.host.chatId!)).map(delta => delta.status)).toEqual(['error', 'ok']);
+    } finally { await f.finish(); }
+  });
+
+  it('preserves a remote dependency on an edited upstream whose re-extraction failed', async () => {
+    const f = setup(5);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0); await f.controller.extractFloor(1);
+      const sources = await f.storage.getDeltas(f.host.chatId!);
+      vi.mocked(f.extractor.extract).mockImplementation(async input => {
+        const delta = createFloorDelta(input, empty);
+        if (input.floorId === 4) delta.resolveLoopIds = sources.map(source => ({ eventId: source.upsertEvents[0].id, status: 'resolved' as const, resolvedAtFloor: 4 }));
+        return delta;
+      });
+      for (let floor = 2; floor < 5; floor++) await f.controller.extractFloor(floor);
+      vi.mocked(f.extractor.extract).mockRejectedValueOnce(new Error('re-extraction failed'));
+      await expect(f.controller.reextractFloor(1)).rejects.toThrow('re-extraction failed');
+      f.context.chat![1].mes += '失败后编辑'; f.events.get('MESSAGE_EDITED')!(1);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[4].status).toBe('stale_edit'));
+      f.context.chat![0].mes += '修正'; f.events.get('MESSAGE_EDITED')!(0);
+      await f.controller.runRecallPreview();
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toMatchObject({ kept: 1 });
+      expect(f.controller.getState().chronicle[4].status).toBe('stale_edit');
+      expect((await f.storage.getDeltas(f.host.chatId!))[4].status).toBe('stale_edit');
+    } finally { await f.finish(); }
+  });
+
+  it('does not restore dependents extracted before another upstream was re-extracted', async () => {
+    const f = setup(4);
+    try {
+      await f.controller.ready;
+      for (let floor = 0; floor < 4; floor++) await f.controller.extractFloor(floor);
+      f.context.chat![0].mes += '修正'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle.every(item => item.status === 'stale_edit')).toBe(true));
+      f.context.chat![1].mes += '独立编辑'; f.events.get('MESSAGE_EDITED')!(1);
+      await f.controller.runRecallPreview();
+      vi.mocked(f.extractor.extract).mockImplementationOnce(async input => {
+        const delta = createFloorDelta(input, model('重抽后的新事实'));
+        delta.extractedAt = Date.now() + 1;
+        return delta;
+      });
+      await f.controller.reextractFloor(1);
+      const deltas = await f.storage.getDeltas(f.host.chatId!);
+      expect(deltas[1].extractedAt).toBeGreaterThan(deltas[2].extractedAt);
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: 0 });
+      expect(f.controller.getState().chronicle.slice(2).map(item => item.status)).toEqual(['stale_edit', 'stale_edit']);
+    } finally { await f.finish(); }
+  });
+
+  it('never promotes a first-extraction failure after an observed MVU change and edits', async () => {
+    const f = setup(1);
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(settings => ({ ...settings, trigger: { ...settings.trigger, mvuChangeAction: 'mark_stale' } }));
+      vi.mocked(f.extractor.extract).mockRejectedValueOnce(new Error('first extraction failed'));
+      await expect(f.controller.extractFloor(0)).rejects.toThrow('first extraction failed');
+      const onChange = vi.spyOn(f.controller as unknown as { onMvuChange(floorId: number, snapshot: import('../src/st/mvuObserver').MvuSnapshot): Promise<void> }, 'onMvuChange');
+      f.context.chat![0].variables = { x: 2 }; f.events.get('mag_variable_update_ended')!();
+      await vi.waitFor(() => expect(onChange).toHaveBeenCalled());
+      await onChange.mock.results[0].value;
+      expect((await f.storage.getDeltas(f.host.chatId!))[0]).toMatchObject({ inputHash: '', status: 'error' });
+      f.context.chat![0].mes += '编辑'; f.events.get('MESSAGE_EDITED')!(0);
+      await f.controller.runRecallPreview();
+      expect(f.controller.getState().chronicle[0]).toMatchObject({ status: 'error', canKeepAsIs: false });
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 0, restoredDownstream: 0 });
+      await expect(f.controller.keepStaleFloorsAsIs()).resolves.toEqual({ kept: 0 });
+      expect((await f.storage.getDeltas(f.host.chatId!))[0]).toMatchObject({ inputHash: '', status: 'error' });
+    } finally { await f.finish(); }
+  });
+
+  it.each(['changed', 'unchanged', 'newly added', 'absent'] as const)('handles %s MVU conservatively when reads fail after upstream editing', async mvu => {
+    const f = setup(2);
+    try {
+      if (mvu === 'absent' || mvu === 'newly added') for (const message of f.context.chat!) delete message.variables;
+      await f.controller.ready; await f.controller.extractFloor(0); await f.controller.extractFloor(1);
+      const deltas = await f.storage.getDeltas(f.host.chatId!), graph = f.controller.getState().projectedGraph!;
+      const chapter = createChapterSummary(f.host.chatId!, 0, 1, graph.activeFloorSwipes, deltas, graph,
+        JSON.stringify({ title: '钥匙', summary: '旧章节', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }));
+      await f.storage.saveChapter(chapter);
+      if (mvu === 'absent' || mvu === 'newly added') expect(deltas[1].mvuHash).toBe(hashJson(null));
+      if (mvu === 'changed' || mvu === 'newly added') {
+        f.context.chat![1].variables = { x: 2 }; f.events.get('mag_variable_update_ended')!();
+        await vi.waitFor(() => expect(f.controller.getState().chronicle[1].status).toBe('stale_mvu'));
+        expect((await f.storage.getDeltas(f.host.chatId!))[1].status).toBe('stale_mvu');
+      }
+      f.context.chat![0].mes += '编辑'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[1].status).toBe('stale_edit'));
+      if (mvu !== 'absent') vi.stubGlobal('Mvu', { getMvuData: async () => { throw new Error('MVU unavailable'); } });
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: 1 });
+      const status = mvu === 'absent' ? 'ok' : 'stale_mvu';
+      expect((await f.storage.getDeltas(f.host.chatId!))[1].status).toBe(status);
+      expect(f.controller.getState().chronicle[1].status).toBe(status);
+      expect(f.controller.getState().chapters[0].status).toBe(mvu === 'absent' ? 'ok' : 'stale');
+      if (mvu !== 'absent') expect((await f.storage.getChapters(f.host.chatId!))[0]).toEqual(chapter);
+    } finally { await f.finish(); }
+  });
+
+  it('serializes concurrent confirmations from two controllers sharing a database and chapter', async () => {
+    const factory = new IDBFactory(), f = setup(2, false, factory);
+    const otherStorage = new GraphStorage('runtime-regressions', factory);
+    let other: MemoGraphRuntimeController | undefined;
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0); await f.controller.extractFloor(1);
+      const deltas = await f.storage.getDeltas(f.host.chatId!), graph = f.controller.getState().projectedGraph!;
+      const chapter = createChapterSummary(f.host.chatId!, 0, 1, graph.activeFloorSwipes, deltas, graph,
+        JSON.stringify({ title: '钥匙', summary: '旧章节', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }));
+      chapter.embedding = [1, 2]; await f.storage.saveChapter(chapter);
+      other = new MemoGraphRuntimeController(f.host, otherStorage, { extractor: f.extractor, embeddings: f.embeddings });
+      await other.ready;
+      f.context.chat![0].mes += '编辑'; f.context.chat![1].mes += '独立编辑';
+      const entered = deferred<void>(), write = f.storage.applyKeepAsIsTransaction.bind(f.storage), otherWrite = otherStorage.applyKeepAsIsTransaction.bind(otherStorage);
+      let arrivals = 0;
+      const gate = async () => { if (++arrivals === 2) entered.resolve(); await entered.promise; };
+      vi.spyOn(f.storage, 'applyKeepAsIsTransaction').mockImplementationOnce(async (...args) => { await gate(); return write(...args); });
+      vi.spyOn(otherStorage, 'applyKeepAsIsTransaction').mockImplementationOnce(async (...args) => { await gate(); return otherWrite(...args); });
+      await expect(Promise.all([f.controller.keepFloorAsIs(0), other.keepFloorAsIs(1)])).resolves.toEqual([
+        { kept: 1, restoredDownstream: 0 }, { kept: 1, restoredDownstream: 0 },
+      ]);
+      await f.controller.runRecallPreview();
+      expect((await f.storage.getDeltas(f.host.chatId!)).map(delta => delta.status)).toEqual(['ok', 'ok']);
+      expect(f.controller.getState().chapters[0].status).toBe('ok');
+      expect((await f.storage.getChapters(f.host.chatId!))[0].embedding).toEqual([1, 2]);
+    } finally { other?.dispose(); await otherStorage.close(); await f.finish(); }
+  });
+
+  it('aborts confirmation when the paired user is renamed synchronously', async () => {
+    const f = setup(2);
+    try {
+      f.context.chat![0].is_user = true; f.context.chat![0].name = '原名';
+      await f.controller.ready; await f.controller.extractFloor(1);
+      f.context.chat![1].mes += '编辑';
+      const before = await f.storage.getDeltas(f.host.chatId!);
+      const keep = f.controller.keepFloorAsIs(1);
+      f.context.chat![0].name = '新名';
+      await expect(keep).resolves.toEqual({ kept: 0, restoredDownstream: 0 });
+      expect(await f.storage.getDeltas(f.host.chatId!)).toEqual(before);
+    } finally { await f.finish(); }
+  });
+
+  it('does not restore downstream floors invalidated by an earlier re-extraction of the target floor', async () => {
+    const f = setup(2);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0); await f.controller.extractFloor(1);
+      await new Promise(resolve => setTimeout(resolve, 2));
+      vi.mocked(f.extractor.extract).mockImplementationOnce(async input => createFloorDelta(input, JSON.stringify({
+        entities: [{ id: 'lin', name: '林', kind: 'character', aliases: [], summary: '已改变的新事实' }],
+        events: [{ id: 'ev_new', modality: 'FACT', actorIds: ['lin'], targetIds: [], atom: '林改变了事实', verbatimQuotes: [], salience: 0.9 }],
+        edges: [],
+      })));
+      await f.controller.reextractFloor(0);
+      expect(f.controller.getState().chronicle[1].status).toBe('stale_edit');
+      f.context.chat![0].mes += '小改'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[0].status).toBe('stale_edit'));
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: 0 });
+      expect(f.controller.getState().chronicle.map(item => item.status)).toEqual(['ok', 'stale_edit']);
+    } finally { await f.finish(); }
+  });
+
+  it('does not restore downstream floors after another upstream switches to an unextracted swipe', async () => {
+    const f = setup(3);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0); await f.controller.extractFloor(1); await f.controller.extractFloor(2);
+      f.context.chat![1].swipe_id = 1; f.context.chat![1].mes = '完全不同的新分支';
+      f.events.get('MESSAGE_SWIPED')!(1);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[2].status).toBe('stale_edit'));
+      f.context.chat![0].mes += '小改'; f.events.get('MESSAGE_EDITED')!(0);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[0].status).toBe('stale_edit'));
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 1, restoredDownstream: 0 });
+      expect(f.controller.getState().chronicle.map(item => item.status)).toEqual(['ok', 'unextracted', 'stale_edit']);
+    } finally { await f.finish(); }
+  });
+
+  it('aborts a cascade transaction when another controller turns an upstream floor into error before commit', async () => {
+    const factory = new IDBFactory(), f = setup(3, false, factory);
+    const otherStorage = new GraphStorage('runtime-regressions', factory);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0); await f.controller.extractFloor(1); await f.controller.extractFloor(2);
+      f.context.chat![1].mes += '小改'; f.events.get('MESSAGE_EDITED')!(1);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle[2].status).toBe('stale_edit'));
+      const d0 = (await f.storage.getDeltas(f.host.chatId!)).find(delta => delta.floorId === 0)!;
+      const write = f.storage.applyKeepAsIsTransaction.bind(f.storage);
+      vi.spyOn(f.storage, 'applyKeepAsIsTransaction').mockImplementationOnce(async (...args) => {
+        await otherStorage.updateDeltaStatuses([{ key: d0.key, expectedExtractedAt: d0.extractedAt, status: 'error', errorMessage: 'reextract failed' }]);
+        return write(...args);
+      });
+      await expect(f.controller.keepFloorAsIs(1)).resolves.toEqual({ kept: 0, restoredDownstream: 0 });
+      expect((await f.storage.getDeltas(f.host.chatId!)).sort((a, b) => a.floorId - b.floorId).map(delta => delta.status)).toEqual(['error', 'ok', 'stale_edit']);
+    } finally { await otherStorage.close(); await f.finish(); }
+  });
+
+  it('does not let MVU changes overwrite a failed re-extraction error status into confirmable stale_mvu', async () => {
+    const f = setup(1);
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(settings => ({ ...settings, trigger: { ...settings.trigger, mvuChangeAction: 'mark_stale' } }));
+      await f.controller.extractFloor(0);
+      f.context.chat![0].mes += '编辑';
+      vi.mocked(f.extractor.extract).mockRejectedValueOnce(new Error('reextract failed'));
+      await expect(f.controller.reextractFloor(0)).rejects.toThrow('reextract failed');
+      expect((await f.storage.getDeltas(f.host.chatId!))[0].status).toBe('error');
+      const onChange = vi.spyOn(f.controller as unknown as { onMvuChange(floorId: number, snapshot: import('../src/st/mvuObserver').MvuSnapshot): Promise<void> }, 'onMvuChange');
+      f.context.chat![0].variables = { x: 2 }; f.events.get('mag_variable_update_ended')!();
+      await vi.waitFor(() => expect(onChange).toHaveBeenCalled());
+      await onChange.mock.results[0].value;
+      expect((await f.storage.getDeltas(f.host.chatId!))[0].status).toBe('error');
+      f.context.chat![0].variables = { x: 1 };
+      await expect(f.controller.keepFloorAsIs(0)).resolves.toEqual({ kept: 0, restoredDownstream: 0 });
+      expect((await f.storage.getDeltas(f.host.chatId!))[0].status).toBe('error');
+    } finally { await f.finish(); }
+  });
+
+  it('recovers a shared chapter when the same controller confirms two edited floors concurrently', async () => {
+    const f = setup(2);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0); await f.controller.extractFloor(1);
+      const deltas = await f.storage.getDeltas(f.host.chatId!), graph = f.controller.getState().projectedGraph!;
+      const chapter = createChapterSummary(f.host.chatId!, 0, 1, graph.activeFloorSwipes, deltas, graph,
+        JSON.stringify({ title: '钥匙', summary: '旧章节', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }));
+      await f.storage.saveChapter(chapter);
+      f.context.chat![0].mes += '编辑0'; f.context.chat![1].mes += '编辑1';
+      await expect(Promise.all([f.controller.keepFloorAsIs(0), f.controller.keepFloorAsIs(1)])).resolves.toEqual([
+        { kept: 1, restoredDownstream: 0 }, { kept: 1, restoredDownstream: 0 },
+      ]);
+      expect((await f.storage.getDeltas(f.host.chatId!)).map(delta => delta.status)).toEqual(['ok', 'ok']);
+      expect(f.controller.getState().chapters[0].status).toBe('ok');
+    } finally { await f.finish(); }
+  });
 });

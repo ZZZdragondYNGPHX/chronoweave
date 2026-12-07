@@ -4,7 +4,7 @@ import type { CleanResult, EmbeddingApiPreset, LlmApiPreset, MemoGraphSettings, 
 import { createDefaultSettings, MANAGED_TRUNCATION_REGEX_ID } from '../types/settings';
 import type { DuplicateEntitySuggestion, ExtractionJobInfo, ManualOverrideAction, MemoGraphController, MemoGraphRuntimeState, MemoToast, WorkbenchTab } from '../types/runtime';
 import type { RecallDecisionResult, RecallSnapshot, TruncationPlan } from '../types/recall';
-import { GraphStorage } from '../core/storage';
+import { GraphStorage, type DeltaStatusUpdate } from '../core/storage';
 import { ChapterCompactor, computeChapterFingerprints, projectChapterGraph, refreshChapterStatuses } from '../core/chapterCompactor';
 import { captureLockedSnapshot, projectGraph } from '../core/ledger';
 import { findDuplicateEntitySuggestions } from '../core/entityDedupe';
@@ -33,7 +33,7 @@ type RecallLane = 'generation' | 'preview';
 interface RecallLaneState {
   revision: number;
   abort?: AbortController;
-  chat?: Array<{ ref: ChatMessage; mes: string; swipeId: number; isSystem: boolean }>;
+  chat?: Array<{ ref: ChatMessage; mes: string; name: string; swipeId: number; isSystem: boolean }>;
 }
 export class MemoGraphRuntimeController implements MemoGraphController {
   readonly ready: Promise<void>;
@@ -43,6 +43,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private trackedChatMessages: ChatMessage[] = [];
   private readonly proseCache = new WeakMap<ChatMessage, { rawMes: string; rulesKey: string; cleanedProse: string; proseHash: string }>();
   private persistedStaleKeys = new Set<string>();
+  private persistedStatuses = new Map<string, FloorDelta['status']>();
+  private readonly editedUnextractedFloors = new Map<string, Set<number>>();
   private loadedChatId: string | null = null;
   private readonly pendingMvuFollowup = new Map<string, string>();
   private readonly followupTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -100,6 +102,26 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         const actualFloorId = this.trackedChatMessages.findIndex((message, index) => message !== this.host.chat[index]);
         if (actualFloorId >= 0) floorId = actualFloorId;
       }
+      const chatId = this.host.chatId;
+      if (event === 'CHAT_DELETED') {
+        if (chatId) this.editedUnextractedFloors.delete(chatId);
+        if (this.loadedChatId) this.editedUnextractedFloors.delete(this.loadedChatId);
+      }
+      if (chatId && floorId !== undefined) {
+        if ((event === 'MESSAGE_EDITED' || event === 'MESSAGE_SWIPED') && !this.deltas.some(delta => delta.chatId === chatId && delta.floorId === floorId
+          && delta.swipeId === (this.host.chat[floorId]?.swipe_id ?? 0) && delta.proseHash !== '' && delta.status !== 'error' && delta.status !== 'pending'
+          && this.persistedStatuses.get(delta.key) !== 'error' && this.persistedStatuses.get(delta.key) !== 'pending')) {
+          if (!this.editedUnextractedFloors.has(chatId)) this.editedUnextractedFloors.set(chatId, new Set());
+          this.editedUnextractedFloors.get(chatId)!.add(floorId);
+        }
+        if (event === 'MESSAGE_DELETED') {
+          const edited = this.editedUnextractedFloors.get(chatId);
+          if (edited) {
+            const shifted = [...edited].filter(floor => floor !== floorId).map(floor => floor > floorId ? floor - 1 : floor);
+            this.editedUnextractedFloors.set(chatId, new Set(shifted));
+          }
+        }
+      }
       const editedDownstream = event === 'MESSAGE_EDITED' && floorId !== undefined ? this.affectedDownstreamDeltas(floorId) : undefined;
       if (event === 'MESSAGE_EDITED') {
         if (floorId !== undefined) this.cancelFloorWork(new Set([floorId, floorId + 1, floorId + 2, ...(editedDownstream ?? []).map(delta => delta.floorId)]));
@@ -154,7 +176,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.pendingAutoChapterCheck = false;
     this.cancelChapterCompaction();
     this.refreshRevision++; this.cancelAllRecalls();
-    this.deltas = []; this.trackedChatMessages = []; this.persistedStaleKeys.clear(); this.overrides = createEmptyManualOverrides(); this.loadedChatId = null;
+    this.deltas = []; this.trackedChatMessages = []; this.persistedStaleKeys.clear(); this.persistedStatuses.clear(); this.overrides = createEmptyManualOverrides(); this.loadedChatId = null;
     this.setState({ chatId: null, projectedGraph: null, chapters: [], chronicle: [], truncationPlan: null, lastRecall: null });
   }
   clearMemoryPrompt(): void { this.host.setMemoryPrompt('', this.state.settings); }
@@ -242,7 +264,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       const currentPairedUserProseHashes = this.currentPairedUserProseHashes(chat, rules);
       const plan = this.truncationPlan();
       const activeFloorSwipes = chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 }));
+      const persistedStatuses = new Map(deltas.map(delta => [delta.key, delta.status]));
       const checkedDeltas = deltas.map(delta => {
+        if (delta.status === 'error' && delta.inputHash === '') return delta;
         const message = chat[delta.floorId];
         if (!message || delta.swipeId !== (message.swipe_id ?? 0)) return delta;
         if (delta.proseHash !== this.cachedProse(message, rules, rulesKey).proseHash) return { ...delta, status: 'stale_edit' as const };
@@ -253,7 +277,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       const deltasByPath = new Map(checkedDeltas.map(delta => [`${delta.floorId}::${delta.swipeId}`, delta]));
       const chronicle = chat.map((message, floorId) => {
         const delta = deltasByPath.get(`${floorId}::${message.swipe_id ?? 0}`);
-        return { floorId, swipeId: message.swipe_id ?? 0, role: message.is_user ? 'user' as const : 'assistant' as const, speaker: message.name ?? '', previewText: this.cachedProse(message, rules, rulesKey).cleanedProse.slice(0, 150), rawText: message.mes, isHidden: !!message.is_system, zone: plan.hiddenFloorIds.includes(floorId) ? 'hidden' as const : plan.sentFloorIds.includes(floorId) ? 'active' as const : plan.bridgeFloorIds.includes(floorId) ? 'bridge' as const : 'far' as const, status: delta?.status ?? 'unextracted' as const, errorMessage: delta?.errorMessage, entityCount: delta?.upsertEntities.length ?? 0, eventCount: delta?.upsertEvents.length ?? 0, edgeCount: delta?.upsertEdges.length ?? 0, hasMvuData: snapshots[floorId].valid, mvuChangedSinceExtract: !!delta && snapshots[floorId].valid && delta.mvuHash !== snapshots[floorId].hash };
+        return { floorId, swipeId: message.swipe_id ?? 0, role: message.is_user ? 'user' as const : 'assistant' as const, speaker: message.name ?? '', previewText: this.cachedProse(message, rules, rulesKey).cleanedProse.slice(0, 150), rawText: message.mes, isHidden: !!message.is_system, zone: plan.hiddenFloorIds.includes(floorId) ? 'hidden' as const : plan.sentFloorIds.includes(floorId) ? 'active' as const : plan.bridgeFloorIds.includes(floorId) ? 'bridge' as const : 'far' as const, status: delta?.status ?? 'unextracted' as const, canKeepAsIs: delta?.status === 'stale_edit' && delta.proseHash !== '' && delta.inputHash !== '' && persistedStatuses.get(delta.key) !== 'error' && persistedStatuses.get(delta.key) !== 'pending', errorMessage: delta?.errorMessage, entityCount: delta?.upsertEntities.length ?? 0, eventCount: delta?.upsertEvents.length ?? 0, edgeCount: delta?.upsertEdges.length ?? 0, hasMvuData: snapshots[floorId].valid, mvuChangedSinceExtract: !!delta && snapshots[floorId].valid && delta.mvuHash !== snapshots[floorId].hash };
       });
       let lastRecall = this.state.chatId === chatId ? this.state.lastRecall : await this.storage.getLatestRecall(chatId);
       if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
@@ -264,7 +288,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       for (const floorId of trackedFloors) if (chat[floorId]) await this.observer.track(chatId, floorId, chat[floorId].swipe_id ?? 0, snapshots[floorId], chat[floorId], floorId < chat.length - 12);
       if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
       if (this.loadedChatId !== chatId) this.logger.log('info', 'runtime', '聊天已加载', { chatId, floors: chat.length, deltas: checkedDeltas.length });
-      this.deltas = checkedDeltas; this.persistedStaleKeys = new Set(deltas.filter(delta => delta.status === 'stale_edit').map(delta => delta.key)); this.overrides = overrides;
+      this.deltas = checkedDeltas; this.persistedStatuses = persistedStatuses; this.persistedStaleKeys = new Set(deltas.filter(delta => delta.status === 'stale_edit').map(delta => delta.key)); this.overrides = overrides;
       this.loadedChatId = chatId; this.trackedChatMessages = chat;
       this.setState({ chatId, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph, chapters: refreshChapterStatuses(chapters, activeFloorSwipes, checkedDeltas, overrides, { currentProseHashes: this.currentProseHashes(chat, rules), currentPairedUserProseHashes }), chronicle, truncationPlan: plan, lastRecall, mvuDetected: snapshots.some(snapshot => snapshot.detected) });
       this.logger.log('debug', 'mvu', '聊天 MVU 扫描完成', { floors: chat.length, mvuDetectedFloors: snapshots.filter(snapshot => snapshot.detected).length });
@@ -280,14 +304,14 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       refresh = this.latestRefresh!;
     }
   }
-  private captureChatMessages(): Array<{ ref: ChatMessage; mes: string; swipeId: number; isSystem: boolean }> {
-    return this.host.chat.map(ref => ({ ref, mes: ref.mes, swipeId: ref.swipe_id ?? 0, isSystem: !!ref.is_system }));
+  private captureChatMessages(): Array<{ ref: ChatMessage; mes: string; name: string; swipeId: number; isSystem: boolean }> {
+    return this.host.chat.map(ref => ({ ref, mes: ref.mes, name: ref.name ?? '', swipeId: ref.swipe_id ?? 0, isSystem: !!ref.is_system }));
   }
-  private hasChatMessagesChanged(snapshot: ReadonlyArray<{ ref: ChatMessage; mes: string; swipeId: number; isSystem: boolean }>): boolean {
+  private hasChatMessagesChanged(snapshot: ReadonlyArray<{ ref: ChatMessage; mes: string; name: string; swipeId: number; isSystem: boolean }>): boolean {
     const chat = this.host.chat;
     return chat.length !== snapshot.length || snapshot.some((entry, idx) => {
       const current = chat[idx];
-      return current !== entry.ref || current.mes !== entry.mes || (current.swipe_id ?? 0) !== entry.swipeId || !!current.is_system !== entry.isSystem;
+      return current !== entry.ref || current.mes !== entry.mes || (current.name ?? '') !== entry.name || (current.swipe_id ?? 0) !== entry.swipeId || !!current.is_system !== entry.isSystem;
     });
   }
   private async onMessage(event: string, args: unknown[]): Promise<void> {
@@ -323,8 +347,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const key = `${chatId}::${floorId}::${message.swipe_id ?? 0}`;
     if (this.jobs.has(key)) { this.pendingMvuFollowup.set(key, snapshot.hash); return; }
     if (this.followupTimers.has(key)) return;
-    if (!delta || delta.mvuHash === snapshot.hash) return;
-    await this.storage.updateDeltaStatuses([{ key: delta.key, expectedExtractedAt: delta.extractedAt, status: 'stale_mvu' }]);
+    const persistedStatus = delta ? this.persistedStatuses.get(delta.key) : undefined;
+    if (!delta || delta.inputHash === '' || delta.status === 'error' || delta.status === 'pending'
+      || persistedStatus === 'error' || persistedStatus === 'pending' || delta.mvuHash === snapshot.hash) return;
+    await this.storage.updateDeltaStatuses([{ key: delta.key, expectedExtractedAt: delta.extractedAt, expectedStatus: persistedStatus ?? delta.status, status: 'stale_mvu' }]);
     await this.refresh();
     if (chatId === this.host.chatId && this.state.settings.enabled && this.state.settings.trigger.mvuChangeAction === 'debounce_auto') await this.extractFloor(floorId, { force: true });
   }
@@ -418,7 +444,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       for (const delta of this.deltas) if (updated.has(delta.key)) { delta.status = 'stale_edit'; delta.proseHash = ''; this.persistedStaleKeys.add(delta.key); }
       return;
     }
-    const targets = (precomputed ?? this.affectedDownstreamDeltas(floorId, source)).filter(delta => delta.status !== 'stale_edit' || !this.persistedStaleKeys.has(delta.key) || (invalidateProseHash && delta.proseHash !== ''));
+    const targets = (precomputed ?? this.affectedDownstreamDeltas(floorId, source)).filter(delta =>
+      this.persistedStatuses.get(delta.key) !== 'error' && this.persistedStatuses.get(delta.key) !== 'pending'
+      && (delta.status !== 'stale_edit' || !this.persistedStaleKeys.has(delta.key) || (invalidateProseHash && delta.proseHash !== '')));
     const updated = new Set(await this.storage.updateDeltaStatuses(targets.map(delta => ({ key: delta.key, expectedExtractedAt: delta.extractedAt, status: 'stale_edit', invalidateProseHash }))));
     const current = new Set(this.deltas);
     for (const delta of targets) if (updated.has(delta.key) && current.has(delta)) {
@@ -440,6 +468,151 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     }
     if (this.host.chatId) this.observer.cancelFloors(this.host.chatId, floors);
     this.setState({ activeJobs: this.state.activeJobs.filter(info => !floors.has(info.floorId)) });
+  }
+  async keepFloorAsIs(floorId: number): Promise<{ kept: number; restoredDownstream: number }> {
+    const empty = { kept: 0, restoredDownstream: 0 };
+    const chatId = this.host.chatId, initialChat = this.captureChatMessages();
+    await this.ready;
+    if (this.disposed || !chatId || chatId !== this.host.chatId || this.hasChatMessagesChanged(initialChat)) return empty;
+    const message = this.host.chat[floorId], swipeId = message?.swipe_id ?? 0;
+    if (!Number.isInteger(floorId) || floorId < 0 || !message) return empty;
+    const key = `${chatId}::${floorId}::${swipeId}`;
+    if (this.jobs.has(key)) return empty;
+    await this.refresh();
+    if (this.disposed || !chatId || chatId !== this.host.chatId || this.hasChatMessagesChanged(initialChat) || this.host.chat[floorId] !== message || (message.swipe_id ?? 0) !== swipeId || this.jobs.has(key)) return empty;
+    const activeStale = this.deltas.filter(delta => delta.chatId === chatId && delta.status === 'stale_edit' && delta.inputHash !== ''
+      && this.persistedStatuses.get(delta.key) !== 'error' && this.persistedStatuses.get(delta.key) !== 'pending'
+      && this.host.chat[delta.floorId] && delta.swipeId === (this.host.chat[delta.floorId].swipe_id ?? 0));
+    const target = activeStale.find(delta => delta.key === key);
+    if (!target || target.proseHash === '' || target.inputHash === '') return empty;
+    const proseHashes = this.currentProseHashes(), pairedHashes = this.currentPairedUserProseHashes();
+    const selected = [target], unresolved = new Set(activeStale.filter(delta => delta !== target));
+    const activeDeltas = this.deltas.filter(delta => delta.chatId === chatId && this.host.chat[delta.floorId]
+      && delta.swipeId === (this.host.chat[delta.floorId].swipe_id ?? 0));
+    const editedUnextracted = [...this.editedUnextractedFloors.get(chatId) ?? []];
+    const affected = new Map<number, Set<string>>();
+    for (const delta of this.affectedDownstreamDeltas(floorId).sort((a, b) => a.floorId - b.floorId)) {
+      if (!unresolved.has(delta) || delta.proseHash === '' || delta.inputHash === '' || target.extractedAt > delta.extractedAt
+        || delta.proseHash !== proseHashes.get(delta.floorId)
+        || (delta.pairedUserProseHash !== undefined && delta.pairedUserProseHash !== pairedHashes.get(delta.floorId)) || this.jobs.has(delta.key)) continue;
+      const blocked = editedUnextracted.some(upstream => {
+        if (upstream === floorId || upstream >= delta.floorId) return false;
+        if (delta.floorId <= upstream + 2) return true;
+        const history = this.deltas.filter(item => item.chatId === chatId && item.floorId === upstream);
+        if (!history.length) return false;
+        if (!affected.has(upstream)) affected.set(upstream, new Set(this.affectedDownstreamDeltas(upstream, history).map(item => item.key)));
+        return affected.get(upstream)!.has(delta.key);
+      }) || activeDeltas.some(upstream => {
+          if (upstream.floorId >= delta.floorId || upstream.floorId === floorId) return false;
+          if (!unresolved.has(upstream) && this.persistedStatuses.get(upstream.key) !== 'error'
+            && this.persistedStatuses.get(upstream.key) !== 'pending' && upstream.extractedAt <= delta.extractedAt) return false;
+          if (!affected.has(upstream.floorId)) affected.set(upstream.floorId, new Set(this.affectedDownstreamDeltas(upstream.floorId).map(item => item.key)));
+          return affected.get(upstream.floorId)!.has(delta.key);
+        });
+      if (!blocked) { selected.push(delta); unresolved.delete(delta); }
+    }
+    const updated = await this.keepDeltasAsIs(chatId, selected, initialChat, true);
+    const kept = Number(updated.has(key)), restoredDownstream = updated.size - kept;
+    if (updated.size && chatId === this.host.chatId && !this.disposed) this.toast('success', `已保留原有记忆${restoredDownstream ? `，联动恢复 ${restoredDownstream} 楼` : ''}`);
+    return { kept, restoredDownstream };
+  }
+  async keepStaleFloorsAsIs(options?: { floorStart?: number; floorEnd?: number }): Promise<{ kept: number }> {
+    const chatId = this.host.chatId, initialChat = this.captureChatMessages();
+    await this.ready;
+    if (this.disposed || !chatId || chatId !== this.host.chatId || this.hasChatMessagesChanged(initialChat)) return { kept: 0 };
+    const start = options?.floorStart ?? 0, end = options?.floorEnd ?? Number.MAX_SAFE_INTEGER;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start) return { kept: 0 };
+    await this.refresh();
+    if (this.disposed || !chatId || chatId !== this.host.chatId || this.hasChatMessagesChanged(initialChat)) return { kept: 0 };
+    const selected = this.deltas.filter(delta => delta.chatId === chatId && delta.floorId >= start && delta.floorId <= end
+      && delta.status === 'stale_edit' && delta.proseHash !== '' && delta.inputHash !== '' && !this.jobs.has(delta.key)
+      && this.persistedStatuses.get(delta.key) !== 'error' && this.persistedStatuses.get(delta.key) !== 'pending'
+      && this.host.chat[delta.floorId] && delta.swipeId === (this.host.chat[delta.floorId].swipe_id ?? 0));
+    const updated = await this.keepDeltasAsIs(chatId, selected, initialChat, false);
+    if (updated.size && chatId === this.host.chatId && !this.disposed) this.toast('success', `已保留 ${updated.size} 楼的原有记忆`);
+    return { kept: updated.size };
+  }
+  private async keepDeltasAsIs(chatId: string, selected: FloorDelta[], chat: ReturnType<MemoGraphRuntimeController['captureChatMessages']>, allOrNothing: boolean): Promise<Set<string>> {
+    if (!selected.length) return new Set();
+    const deltas = this.deltas, chapterRevision = this.chapterRevision;
+    const rules = this.getEffectiveTagRules(), rulesKey = this.proseRulesKey(rules);
+    const [snapshots, persistedDeltas] = await Promise.all([
+      Promise.all(selected.map(delta => readMvuSnapshot(delta.floorId, chat[delta.floorId].ref, this.logger))),
+      this.storage.getDeltas(chatId, { includeEmbeddings: false }),
+    ]);
+    if (this.disposed || chatId !== this.host.chatId || this.hasChatMessagesChanged(chat) || rulesKey !== this.proseRulesKey()
+      || this.deltas !== deltas || selected.some(delta => this.jobs.has(delta.key))) return new Set();
+    const persistedByKey = new Map(persistedDeltas.map(delta => [delta.key, delta]));
+    const pairedHashes = this.currentPairedUserProseHashes();
+    const forbiddenFloors = new Set<number>();
+    const updates: DeltaStatusUpdate[] = selected.flatMap((delta, index) => {
+      const persisted = persistedByKey.get(delta.key);
+      if (delta.inputHash === '' || !persisted || persisted.proseHash === '' || persisted.inputHash === '' || persisted.status === 'error' || persisted.status === 'pending'
+        || persisted.extractedAt !== delta.extractedAt) return [];
+      const prose = this.cachedProse(chat[delta.floorId].ref, rules, rulesKey), snapshot = snapshots[index];
+      const pairedUserProseHash = persisted.pairedUserProseHash === undefined ? undefined : pairedHashes.get(delta.floorId);
+      const status = snapshot.valid ? (persisted.mvuHash !== snapshot.hash ? 'stale_mvu' : 'ok')
+        : (snapshot.detected || persisted.status === 'stale_mvu' || persisted.mvuHash !== hashJson(null) ? 'stale_mvu' : 'ok');
+      if (status === 'stale_mvu' && (!snapshot.valid || persisted.status !== 'stale_mvu')) forbiddenFloors.add(delta.floorId);
+      return [{ key: delta.key, expectedExtractedAt: persisted.extractedAt, expectedProseHash: persisted.proseHash, expectedStatus: persisted.status, status,
+        proseHash: prose.proseHash, pairedUserProseHash, inputHash: hashInput(prose.cleanedProse, snapshot.value, pairedUserProseHash || undefined) }];
+    });
+    if (allOrNothing && updates.length !== selected.length) return new Set();
+    const checkedByKey = new Map(deltas.map(delta => [delta.key, delta]));
+    const selectedKeys = new Set(selected.map(delta => delta.key));
+    const maxSelectedFloor = Math.max(...selected.map(delta => delta.floorId));
+    const upstreamBefore = allOrNothing && selected.length > 1
+      ? new Map(persistedDeltas.filter(delta => delta.floorId < maxSelectedFloor && delta.swipeId === chat[delta.floorId]?.swipeId && !selectedKeys.has(delta.key)).map(delta => [delta.key, delta]))
+      : undefined;
+    const paths = chat.map((message, floorId) => ({ floorId, swipeId: message.swipeId }));
+    const updated = new Set(await this.storage.applyKeepAsIsTransaction(chatId, updates, {
+      allOrNothing,
+      isCurrent: () => !this.disposed && chatId === this.host.chatId && !this.hasChatMessagesChanged(chat)
+        && rulesKey === this.proseRulesKey() && !selected.some(delta => this.jobs.has(delta.key)),
+      validateSnapshot: upstreamBefore
+        ? latestDeltas => {
+          const latestUpstreams = latestDeltas.filter(delta => delta.floorId < maxSelectedFloor && delta.swipeId === chat[delta.floorId]?.swipeId && !selectedKeys.has(delta.key));
+          return latestUpstreams.length === upstreamBefore.size && latestUpstreams.every(delta => {
+            const prev = upstreamBefore.get(delta.key);
+            return !!prev && delta.status === prev.status && delta.extractedAt === prev.extractedAt && delta.proseHash === prev.proseHash;
+          });
+        }
+        : undefined,
+      rebaseChapters: (latestDeltas, chapters, accepted) => {
+        if (this.disposed || chatId !== this.host.chatId || this.hasChatMessagesChanged(chat) || chapterRevision !== this.chapterRevision) return [];
+        const byKey = new Map(accepted.map(update => [update.key, update]));
+        return chapters.flatMap(chapter => {
+          const inRange = (floor: number) => floor >= chapter.floorStart && floor <= chapter.floorEnd;
+          if (!latestDeltas.some(delta => byKey.has(delta.key) && inRange(delta.floorId)) || [...forbiddenFloors].some(inRange)) return [];
+          const oldSources = latestDeltas.map(delta => {
+            if (!inRange(delta.floorId) || delta.swipeId !== chat[delta.floorId]?.swipeId || delta.proseHash === '' || delta.inputHash === ''
+              || delta.status === 'error' || delta.status === 'pending' || delta.status === 'stale_mvu') return delta;
+            return checkedByKey.get(delta.key)?.status === 'stale_edit' ? { ...delta, status: 'ok' as const } : delta;
+          });
+          const oldGraph = projectChapterGraph(chatId, paths, oldSources, chapter.floorEnd, this.overrides);
+          const fingerprints = computeChapterFingerprints(paths, oldSources, chapter.floorStart, chapter.floorEnd, oldGraph);
+          if (fingerprints.swipeSignature !== chapter.swipeSignature || fingerprints.sourceDeltaHash !== chapter.sourceDeltaHash) return [];
+          const newSources = oldSources.map(delta => {
+            const update = byKey.get(delta.key);
+            return update ? { ...delta, status: update.status, proseHash: update.proseHash!, pairedUserProseHash: update.pairedUserProseHash, inputHash: update.inputHash! } : delta;
+          });
+          const graph = projectChapterGraph(chatId, paths, newSources, chapter.floorEnd, this.overrides);
+          return [{ ...chapter, ...computeChapterFingerprints(paths, newSources, chapter.floorStart, chapter.floorEnd, graph) }];
+        });
+      },
+    }));
+    if (!updated.size || this.disposed || chatId !== this.host.chatId) return updated;
+    if (this.chapterAbort || this.autoChapterPending) this.cancelChapterCompaction();
+    this.cancelAllRecalls();
+    this.host.setMemoryPrompt('', this.state.settings);
+    await this.refresh();
+    const edited = this.editedUnextractedFloors.get(chatId);
+    if (edited && chatId === this.host.chatId && !this.disposed) for (const floor of edited) {
+      if (!this.deltas.some(delta => delta.floorId > floor && delta.floorId <= floor + 2 && delta.status === 'stale_edit'
+        && delta.proseHash !== '' && this.persistedStatuses.get(delta.key) !== 'error' && this.persistedStatuses.get(delta.key) !== 'pending'
+        && delta.swipeId === (this.host.chat[delta.floorId]?.swipe_id ?? 0) && this.host.chat[delta.floorId])) edited.delete(floor);
+    }
+    return updated;
   }
   extractFloor(floorId: number, options: { force?: boolean } = {}): Promise<void> {
     const chatId = this.host.chatId;
@@ -560,7 +733,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (latestMvu.hash !== snapshot.hash) {
         this.pendingMvuFollowup.set(job.id, latestMvu.hash);
         if (previous) await this.storage.updateDeltaStatuses([{ key: previous.key, expectedExtractedAt: previous.extractedAt, status: 'stale_mvu' }]);
-        else await this.storage.saveDelta({ ...delta, status: 'stale_mvu' });
+        else {
+          await this.storage.saveDelta({ ...delta, status: 'stale_mvu' });
+          this.editedUnextractedFloors.get(job.chatId)?.delete(job.floorId);
+        }
         await this.refresh(); this.toast('warning', `第 ${job.floorId} 楼 MVU 在抽取期间改变，记忆已标为过期`); return;
       }
       throw new Error('正文在抽取期间改变，请重新抽取');
@@ -568,6 +744,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (this.pendingMvuFollowup.get(job.id) === snapshot.hash) this.pendingMvuFollowup.delete(job.id);
     this.stage(job, 'saving');
     await this.storage.saveDelta(delta);
+    this.editedUnextractedFloors.get(job.chatId)?.delete(job.floorId);
     if (!previous || hashJsonExtraction(previous) !== hashJsonExtraction(delta)) await this.markDownstreamStale(job.floorId, [...(previous ? [previous] : []), delta]);
     if (job.chatId !== this.host.chatId) return;
     this.host.chatMetadata.memograph = { version: 1, chatId: job.chatId, lastExtractedFloor: job.floorId, updatedAt: Date.now() };
