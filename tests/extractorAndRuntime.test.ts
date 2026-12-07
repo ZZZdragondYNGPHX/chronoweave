@@ -59,6 +59,20 @@ it('prefers an untimed match over a conflicting time for identical actions', () 
 });
 
 describe('structured extraction', () => {
+  it('limits all-scene extraction to lasting outcomes with restrained entities and quotes', () => {
+    const system = buildExtractionPrompt(input)[0].content;
+    for (const constraint of [
+      '仅记跨回合有效的结果、关系/立场转折、持久状态净变化、关键决策、秘密/认知差、伏笔',
+      '全场景（日常、移动、战斗、对话、亲密/感官、情绪）连续互动合并为1条结果事件，禁逐段/逐拍记账',
+      '省略动作、招式/体位、感官反应、环境修辞、铺垫过渡、无后效瞬时数值',
+      '单楼通常1~3条，仅多个独立转折/承诺/认知变化才增',
+      '无新事实的描写/重复互动允许0~1条或仅更新STATE',
+      '实体限持续剧情对象，排除临时路人、杂物、身体部位、动作',
+      'verbatimQuotes仅支撑关键承诺/反转/披露，限0~1短句，普通描写留空',
+      'salience：0.8~1.0主线转折/持久状态/关键秘密伏笔，0.5~0.7常规推进，<0.4琐碎过程合并或省略',
+    ]) expect(system).toContain(constraint);
+  });
+
   it('requires resolved epistemic gaps to be invalidated and includes their floors and nonempty details', () => {
     const output = JSON.parse(modelJson);
     output.edges = [
