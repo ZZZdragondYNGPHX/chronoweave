@@ -25,13 +25,16 @@ import type {
   ChapterSummaryNode,
   ExtractionJobInfo,
   FloorChronicleItem,
+  FloorTimeMark,
   FloorZone,
   MemoGraphController,
+  TimeSlot,
   TruncationPlan,
 } from '../../types';
 import { DELTA_STATUS_LABELS, FLOOR_ZONE_LABELS, JOB_STAGE_LABELS } from './labels';
 
 interface ChronicleViewProps {
+  chatId: string | null;
   chronicle: FloorChronicleItem[];
   truncationPlan: TruncationPlan | null;
   activeJobs: ExtractionJobInfo[];
@@ -43,8 +46,10 @@ interface ChronicleViewProps {
 }
 
 const PAGE_SIZE = 50;
+const TIME_SLOTS: readonly TimeSlot[] = ['晨', '午', '暮', '夜'];
 
 export function ChronicleView({
+  chatId,
   chronicle,
   truncationPlan,
   activeJobs,
@@ -70,6 +75,52 @@ export function ChronicleView({
   const [jumpInput, setJumpInput] = useState('');
   const [jumpFeedback, setJumpFeedback] = useState<string | null>(null);
   const [highlightedFloorId, setHighlightedFloorId] = useState<number | null>(null);
+  const [editingTimeTarget, setEditingTimeTarget] = useState<{
+    key: string;
+    floorId: number;
+    swipeId: number;
+    role: FloorChronicleItem['role'];
+    speaker: string;
+    rawText: string;
+  } | null>(null);
+  const editingTimeKey = editingTimeTarget?.key ?? null;
+  const [timeDaysInput, setTimeDaysInput] = useState('');
+  const [timeSlotInput, setTimeSlotInput] = useState<TimeSlot | ''>('');
+  const [timeJumpInput, setTimeJumpInput] = useState('');
+  const [timeAnchorInput, setTimeAnchorInput] = useState('');
+  const [timeMarkSaving, setTimeMarkSaving] = useState(false);
+  const [timeMarkError, setTimeMarkError] = useState<string | null>(null);
+
+  const resetTimeMarkEditor = () => {
+    setEditingTimeTarget(null);
+    setTimeDaysInput('');
+    setTimeSlotInput('');
+    setTimeJumpInput('');
+    setTimeAnchorInput('');
+    setTimeMarkError(null);
+    setTimeMarkSaving(false);
+  };
+
+  useEffect(() => {
+    resetTimeMarkEditor();
+  }, [chatId]);
+
+  useEffect(() => {
+    if (!editingTimeTarget) return;
+    const current = chronicle.find(
+      (item) =>
+        item.floorId === editingTimeTarget.floorId && item.swipeId === editingTimeTarget.swipeId,
+    );
+    if (
+      !current ||
+      (current.status !== 'ok' && current.status !== 'stale_mvu') ||
+      current.role !== editingTimeTarget.role ||
+      current.speaker !== editingTimeTarget.speaker ||
+      current.rawText !== editingTimeTarget.rawText
+    ) {
+      resetTimeMarkEditor();
+    }
+  }, [chronicle, editingTimeTarget]);
 
   const [chaptersExpanded, setChaptersExpanded] = useState(true);
   const [rangeTouched, setRangeTouched] = useState(false);
@@ -536,6 +587,155 @@ export function ChronicleView({
     } finally {
       setDeletingChapterId(null);
     }
+  };
+
+  const matchesEditingTarget = (item: FloorChronicleItem) =>
+    editingTimeTarget !== null &&
+    editingTimeTarget.key === `${chatId ?? ''}:${item.floorId}:${item.swipeId}` &&
+    editingTimeTarget.role === item.role &&
+    editingTimeTarget.speaker === item.speaker &&
+    editingTimeTarget.rawText === item.rawText;
+
+  const toggleTimeMarkEditor = (item: FloorChronicleItem) => {
+    const key = `${chatId ?? ''}:${item.floorId}:${item.swipeId}`;
+    if (editingTimeKey === key) {
+      resetTimeMarkEditor();
+      return;
+    }
+    setEditingTimeTarget({
+      key,
+      floorId: item.floorId,
+      swipeId: item.swipeId,
+      role: item.role,
+      speaker: item.speaker,
+      rawText: item.rawText,
+    });
+    setTimeDaysInput(item.timeMark?.days !== undefined ? String(item.timeMark.days) : '');
+    setTimeSlotInput(item.timeMark?.slot ?? '');
+    setTimeJumpInput(item.timeMark?.jump ?? '');
+    setTimeAnchorInput(item.timeMark?.anchor ?? '');
+    setTimeMarkError(null);
+  };
+
+  const handleSaveTimeMark = async (item: FloorChronicleItem, e?: Event) => {
+    e?.preventDefault();
+    if (!matchesEditingTarget(item)) {
+      resetTimeMarkEditor();
+      return;
+    }
+    const jump = timeJumpInput.trim();
+    const anchor = timeAnchorInput.trim();
+    const daysRaw = timeDaysInput.trim();
+    const mark: FloorTimeMark = {};
+
+    if (!jump && daysRaw !== '') {
+      if (!/^[1-9]\d*$/.test(daysRaw)) {
+        setTimeMarkError('推进天数须为正整数（留空表示同日）');
+        return;
+      }
+      mark.days = Number.parseInt(daysRaw, 10);
+    }
+    if (timeSlotInput) {
+      mark.slot = timeSlotInput;
+    }
+    if (jump) {
+      mark.jump = jump;
+    }
+    if (anchor) {
+      mark.anchor = anchor;
+    }
+
+    setTimeMarkSaving(true);
+    setTimeMarkError(null);
+    try {
+      await controller.applyManualOverride({
+        type: 'set_floor_time_mark',
+        floorId: item.floorId,
+        swipeId: item.swipeId,
+        mark: Object.keys(mark).length > 0 ? mark : null,
+      });
+      resetTimeMarkEditor();
+    } catch (err) {
+      setTimeMarkError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTimeMarkSaving(false);
+    }
+  };
+
+  const handleClearTimeMark = async (item: FloorChronicleItem) => {
+    if (!matchesEditingTarget(item)) {
+      resetTimeMarkEditor();
+      return;
+    }
+    setTimeMarkSaving(true);
+    setTimeMarkError(null);
+    try {
+      await controller.applyManualOverride({
+        type: 'set_floor_time_mark',
+        floorId: item.floorId,
+        swipeId: item.swipeId,
+        mark: null,
+      });
+      resetTimeMarkEditor();
+    } catch (err) {
+      setTimeMarkError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTimeMarkSaving(false);
+    }
+  };
+
+  const handleResetTimeMark = async (item: FloorChronicleItem) => {
+    if (!matchesEditingTarget(item)) {
+      resetTimeMarkEditor();
+      return;
+    }
+    setTimeMarkSaving(true);
+    setTimeMarkError(null);
+    try {
+      await controller.applyManualOverride({
+        type: 'clear_floor_time_override',
+        floorId: item.floorId,
+        swipeId: item.swipeId,
+      });
+      resetTimeMarkEditor();
+    } catch (err) {
+      setTimeMarkError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTimeMarkSaving(false);
+    }
+  };
+
+  const renderClockBadge = (item: FloorChronicleItem) => {
+    if (item.storyClock) {
+      const hasMark = Boolean(item.timeMark);
+      const titleParts = [
+        hasMark ? `时间标桩：${item.storyClock}` : `楼层时钟：${item.storyClock}`,
+        item.timeMark?.anchor ? `历法注脚：${item.timeMark.anchor}` : null,
+        item.timeMarkOverridden ? (hasMark ? '已人工修正' : '已人工清空标桩') : null,
+      ].filter(Boolean);
+      return (
+        <span
+          class={`mg-badge mg-mono mg-floor-clock${hasMark ? ' mg-floor-clock--mark' : ''}${item.timeMarkOverridden ? ' mg-floor-clock--overridden' : ''}`}
+          title={titleParts.join(' · ')}
+        >
+          <Clock size={11} />
+          <span>{item.storyClock}</span>
+          {item.timeMarkOverridden && <span class="mg-floor-clock-tag">已修正</span>}
+        </span>
+      );
+    }
+    if (item.timeMarkOverridden) {
+      return (
+        <span
+          class="mg-badge mg-badge--muted mg-floor-clock mg-floor-clock--overridden"
+          title="已人工清空本楼时间标桩，可点击「标桩」重新设置或恢复默认"
+        >
+          <Clock size={11} />
+          <span>标桩已清 · 已修正</span>
+        </span>
+      );
+    }
+    return null;
   };
 
   const renderStatusBadge = (item: FloorChronicleItem) => {
@@ -1094,6 +1294,9 @@ export function ChronicleView({
               const userAutoMerged = isUserAutoMerged(item);
               const floor0Excluded = isFloor0Excluded(item);
               const isHighlighted = highlightedFloorId === item.floorId;
+              const canEditTimeMark = item.status === 'ok' || item.status === 'stale_mvu';
+              const isEditingTimeMark = canEditTimeMark && matchesEditingTarget(item);
+              const hasJumpInput = timeJumpInput.trim() !== '';
               return (
                 <div
                   key={`${item.floorId}-${item.swipeId}`}
@@ -1118,6 +1321,7 @@ export function ChronicleView({
                       </span>
                       {renderZoneBadge(item.zone)}
                       {renderStatusBadge(item)}
+                      {renderClockBadge(item)}
                       {item.hasMvuData && (
                         <span class="mg-badge mg-mono" title="该楼层检测到 MVU 变量快照">
                           MVU
@@ -1139,9 +1343,145 @@ export function ChronicleView({
                         错误详情：{item.errorMessage}
                       </div>
                     )}
+
+                    {isEditingTimeMark && (
+                      <form
+                        class="mg-time-mark-editor"
+                        onSubmit={(e) => handleSaveTimeMark(item, e)}
+                      >
+                        <div class="mg-time-mark-grid">
+                          <label class="mg-time-mark-field">
+                            <span class="mg-time-mark-label">天数</span>
+                            <input
+                              type="number"
+                              min={1}
+                              step={1}
+                              inputMode="numeric"
+                              class="mg-input mg-mono mg-time-mark-input"
+                              placeholder={hasJumpInput ? '已忽略' : '同日留空'}
+                              title={
+                                hasJumpInput
+                                  ? '已填写大跨度，天数将被自动忽略'
+                                  : '相对上一时钟推进的正整数天数，留空表示同日'
+                              }
+                              value={timeDaysInput}
+                              disabled={timeMarkSaving || hasJumpInput}
+                              onInput={(e) => {
+                                setTimeDaysInput((e.target as HTMLInputElement).value);
+                                if (timeMarkError) setTimeMarkError(null);
+                              }}
+                            />
+                          </label>
+                          <label class="mg-time-mark-field">
+                            <span class="mg-time-mark-label">时段</span>
+                            <select
+                              class="mg-select mg-time-mark-input"
+                              value={timeSlotInput}
+                              disabled={timeMarkSaving}
+                              onChange={(e) => {
+                                setTimeSlotInput(
+                                  (e.target as HTMLSelectElement).value as TimeSlot | '',
+                                );
+                                if (timeMarkError) setTimeMarkError(null);
+                              }}
+                            >
+                              <option value="">未指定</option>
+                              {TIME_SLOTS.map((slot) => (
+                                <option key={slot} value={slot}>
+                                  {slot}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label class="mg-time-mark-field mg-time-mark-field--wide">
+                            <span class="mg-time-mark-label">大跨度（填此项忽略天数）</span>
+                            <input
+                              type="text"
+                              class="mg-input mg-time-mark-input"
+                              placeholder="如：数月后"
+                              value={timeJumpInput}
+                              disabled={timeMarkSaving}
+                              onInput={(e) => {
+                                setTimeJumpInput((e.target as HTMLInputElement).value);
+                                if (timeMarkError) setTimeMarkError(null);
+                              }}
+                            />
+                          </label>
+                          <label class="mg-time-mark-field mg-time-mark-field--wide">
+                            <span class="mg-time-mark-label">历法注脚（可选）</span>
+                            <input
+                              type="text"
+                              class="mg-input mg-time-mark-input"
+                              placeholder="如：崇祯七年七月初一"
+                              value={timeAnchorInput}
+                              disabled={timeMarkSaving}
+                              onInput={(e) => {
+                                setTimeAnchorInput((e.target as HTMLInputElement).value);
+                                if (timeMarkError) setTimeMarkError(null);
+                              }}
+                            />
+                          </label>
+                        </div>
+
+                        {timeMarkError && (
+                          <div class="mg-time-mark-error">{timeMarkError}</div>
+                        )}
+
+                        <div class="mg-time-mark-actions">
+                          <button
+                            type="submit"
+                            class="mg-btn mg-btn--xs mg-btn--primary"
+                            disabled={timeMarkSaving}
+                          >
+                            {timeMarkSaving ? '保存中…' : '保存'}
+                          </button>
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs"
+                            disabled={timeMarkSaving}
+                            onClick={() => handleClearTimeMark(item)}
+                          >
+                            清空标桩
+                          </button>
+                          {item.timeMarkOverridden && (
+                            <button
+                              type="button"
+                              class="mg-btn mg-btn--xs"
+                              disabled={timeMarkSaving}
+                              onClick={() => handleResetTimeMark(item)}
+                            >
+                              恢复默认
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs mg-btn--ghost"
+                            disabled={timeMarkSaving}
+                            onClick={() => {
+                              resetTimeMarkEditor();
+                            }}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </div>
 
                   <div class="mg-floor-actions">
+                    {canEditTimeMark && (
+                      <button
+                        type="button"
+                        class={`mg-btn mg-btn--sm${isEditingTimeMark ? ' mg-btn--xray' : ''}`}
+                        disabled={isBusy}
+                        aria-expanded={isEditingTimeMark}
+                        title={item.timeMark ? '微调本楼时间标桩' : '设置本楼时间跳转标桩'}
+                        onClick={() => toggleTimeMarkEditor(item)}
+                      >
+                        <Clock size={13} />
+                        标桩
+                      </button>
+                    )}
                     {item.status === 'stale_edit' && item.canKeepAsIs && (
                       <button
                         type="button"

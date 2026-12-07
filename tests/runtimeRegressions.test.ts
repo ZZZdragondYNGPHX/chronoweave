@@ -33,21 +33,21 @@ function setup(count = 3, legacyDeveloper = false, factory = new IDBFactory()) {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('runtime audit regressions', () => {
-  it('invalidates a prior manual embedding when a subsequent patch changes storyTime and recalls by corrected text', async () => {
+  it('invalidates a prior manual embedding when a subsequent patch changes causalNotes and recalls by corrected text', async () => {
     const f = setup();
     try {
       await f.controller.ready;
       const output = JSON.parse(model());
       output.entities = [];
-      output.events = ['正午', '黎明'].map((storyTime, index) => ({
-        id: `event-${index}`, modality: 'FACT', atom: '交接钥匙', actorIds: [], targetIds: [], verbatimQuotes: [], salience: 1, storyTime,
+      output.events = ['正午', '黎明'].map((causalNotes, index) => ({
+        id: `event-${index}`, modality: 'FACT', atom: '交接钥匙', actorIds: [], targetIds: [], verbatimQuotes: [], salience: 1, causalNotes,
       }));
       vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, JSON.stringify(output)));
       await f.controller.extractFloor(0);
       const [eventId, dawnId] = [...f.controller.getState().projectedGraph!.events.keys()];
-      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { storyTime: '黎明', embedding: [1, 0] } });
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { causalNotes: '黎明', embedding: [1, 0] } });
       expect(f.controller.getState().projectedGraph!.events.get(eventId)!.embedding).toEqual([1, 0]);
-      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { storyTime: '深夜' } });
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { causalNotes: '深夜' } });
       const graph = f.controller.getState().projectedGraph!;
       expect(graph.events.get(eventId)).not.toHaveProperty('embedding');
       expect(graph.manualOverrides.eventPatches[eventId]).not.toHaveProperty('embedding');
@@ -63,21 +63,21 @@ describe('runtime audit regressions', () => {
     } finally { await f.finish(); }
   });
 
-  it('invalidates a prior manual embedding when consecutive locked patches restore the snapshot storyTime', async () => {
+  it('invalidates a prior manual embedding when consecutive locked patches restore the snapshot causalNotes', async () => {
     const f = setup();
     try {
       await f.controller.ready;
       const output = JSON.parse(model());
-      output.events[0].storyTime = '正午';
+      output.events[0].causalNotes = '正午';
       vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, JSON.stringify(output)));
       await f.controller.extractFloor(0);
       const eventId = [...f.controller.getState().projectedGraph!.events.keys()][0];
       await f.controller.applyManualOverride({ type: 'toggle_lock_event', eventId });
-      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { storyTime: '黎明', embedding: [1, 0] } });
-      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { storyTime: '正午' } });
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { causalNotes: '黎明', embedding: [1, 0] } });
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { causalNotes: '正午' } });
       await f.controller.applyManualOverride({ type: 'toggle_lock_event', eventId });
       const graph = f.controller.getState().projectedGraph!;
-      expect(graph.events.get(eventId)!.storyTime).toBe('正午');
+      expect(graph.events.get(eventId)!.causalNotes).toBe('正午');
       expect(graph.events.get(eventId)).not.toHaveProperty('embedding');
       expect(graph.manualOverrides.eventPatches[eventId]).not.toHaveProperty('embedding');
     } finally { await f.finish(); }
@@ -86,18 +86,172 @@ describe('runtime audit regressions', () => {
   it.each([
     { patch: { sceneTag: '书房' }, embedding: [1, 0] },
     { patch: { verbatimQuotes: ['交接钥匙'] }, embedding: [1, 0] },
-    { patch: { storyTime: ' 黎明 ' }, embedding: [1, 0] },
-    { patch: { storyTime: '深夜', embedding: [0, 1] }, embedding: [0, 1] },
+    { patch: { causalNotes: '黎明' }, embedding: [1, 0] },
+    { patch: { causalNotes: '深夜', embedding: [0, 1] }, embedding: [0, 1] },
   ])('preserves manual embeddings on subsequent unrelated, equivalent or explicit embedding patches: $patch', async ({ patch, embedding }) => {
     const f = setup();
     try {
       await f.controller.ready; await f.controller.extractFloor(0);
       const eventId = [...f.controller.getState().projectedGraph!.events.keys()][0];
-      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { storyTime: '黎明', embedding: [1, 0] } });
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { causalNotes: '黎明', embedding: [1, 0] } });
       await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch });
       const graph = f.controller.getState().projectedGraph!;
       expect(graph.events.get(eventId)!.embedding).toEqual(embedding);
       expect(graph.manualOverrides.eventPatches[eventId].embedding).toEqual(embedding);
+    } finally { await f.finish(); }
+  });
+
+  it('replays manual time corrections and clears without staling later floors, isolated by swipe', async () => {
+    const f = setup();
+    try {
+      await f.controller.ready;
+      vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, JSON.stringify({ ...JSON.parse(model()), timeMark: input.floorId === 0 ? { slot: '晨' } : { days: 1, slot: '晨' } })));
+      for (const floorId of [0, 1, 2]) await f.controller.extractFloor(floorId);
+      const eventId = [...f.controller.getState().projectedGraph!.events.keys()][0];
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { embedding: [1, 0] } });
+      await f.controller.applyManualOverride({ type: 'set_floor_time_mark', floorId: 1, swipeId: 0, mark: { days: 4, slot: '夜' } });
+      expect(f.controller.getState().projectedGraph!.timeline?.currentClock).toBe('D6·晨');
+      expect(f.controller.getState().chronicle[1]).toMatchObject({ storyClock: 'D1·晨→D5·夜', timeMark: { days: 4, slot: '夜' }, extractedTimeMark: { days: 1, slot: '晨' }, timeMarkOverridden: true });
+      expect(f.controller.getState().projectedGraph!.events.get(eventId)!.embedding).toEqual([1, 0]);
+      await f.controller.applyManualOverride({ type: 'set_floor_time_mark', floorId: 1, swipeId: 0, mark: {} });
+      expect((await f.storage.getOverrides(f.host.chatId!)).floorTimeMarks?.['1:0']).toBeNull();
+      expect(f.controller.getState().chronicle[1]).toMatchObject({ storyClock: 'D1·晨', timeMarkOverridden: true });
+      expect(f.controller.getState().chronicle[1].timeMark).toBeUndefined();
+      expect(f.controller.getState().projectedGraph!.timeline?.currentClock).toBe('D2·晨');
+      await f.controller.applyManualOverride({ type: 'clear_floor_time_override', floorId: 1, swipeId: 0 });
+      expect(f.controller.getState().projectedGraph!.timeline?.currentClock).toBe('D3·晨');
+      expect(f.controller.getState().chronicle[1].timeMarkOverridden).toBe(false);
+      await f.controller.applyManualOverride({ type: 'set_floor_time_mark', floorId: 1, swipeId: 0, mark: { days: 5 } });
+      expect(f.controller.getState().chronicle.every(floor => floor.status === 'ok')).toBe(true);
+      f.context.chat![1].swipe_id = 1;
+      await expect(f.controller.applyManualOverride({ type: 'set_floor_time_mark', floorId: 1, swipeId: 0, mark: { days: 9 } })).rejects.toThrow('Swipe');
+      await f.controller.extractFloor(1);
+      expect(f.controller.getState().chronicle[1]).toMatchObject({ timeMark: { days: 1, slot: '晨' }, timeMarkOverridden: false });
+      expect(f.controller.getState().projectedGraph!.timeline?.currentClock).toBe('D2·晨');
+      expect(f.controller.getState().chronicle[2].status).toBe('stale_edit');
+    } finally { await f.finish(); }
+  });
+
+  it.each([
+    { firstMarkFloor: 0, bounded: false },
+    { firstMarkFloor: 2, bounded: false },
+    { firstMarkFloor: 0, bounded: true },
+  ])('uses the complete timeline for recall with sent marks: %j', async ({ firstMarkFloor, bounded }) => {
+    const f = setup(bounded ? 4 : 3);
+    try {
+      await f.controller.ready;
+      await f.controller.updateSettings(settings => ({ ...settings, truncation: { ...settings.truncation, alwaysKeepFloor0: true } }));
+      vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, JSON.stringify({
+        ...JSON.parse(model()),
+        timeMark: input.floorId === 2 ? { days: 3, slot: '夜' } : input.floorId === firstMarkFloor ? { slot: '晨' } : input.floorId === 3 ? { days: 9 } : undefined,
+      })));
+      for (let floor = 0; floor < f.context.chat!.length; floor++) await f.controller.extractFloor(floor);
+      let snapshot;
+      if (bounded) {
+        await f.controller.generateInterceptor(structuredClone(f.context.chat!.slice(0, -1)), 'regenerate');
+        snapshot = f.controller.getState().lastRecall;
+      } else snapshot = await f.controller.runRecallPreview('林保管铜钥匙');
+      expect(f.controller.getState().truncationPlan).toMatchObject({ sentFloorIds: [0, 2], truncatedFloorIds: [1], alwaysKeptFloor0: true });
+      expect(snapshot?.wireText).toContain('Now: f2 D4·夜 (sent f0,f2).');
+      expect(snapshot?.wireText).toContain(`f1/s0 t="${firstMarkFloor === 0 ? 'D1·晨' : 'D1'}" FACT`);
+    } finally { await f.finish(); }
+  });
+
+  it.each([{ days: 5 }, null])('removes deleted floor time overrides before reusing its number: %j', async mark => {
+    const f = setup();
+    try {
+      await f.controller.ready;
+      vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, JSON.stringify({ ...JSON.parse(model()), timeMark: input.floorId === 0 ? { slot: '晨' } : undefined })));
+      for (const floor of [0, 1, 2]) await f.controller.extractFloor(floor);
+      await f.controller.applyManualOverride({ type: 'set_floor_time_mark', floorId: 2, swipeId: 0, mark: mark ?? {} });
+      // Also remove downstream inactive swipe marks while retaining earlier marks.
+      const overrides = await f.storage.getOverrides(f.host.chatId!);
+      overrides.floorTimeMarks!['3:1'] = { days: 8 };
+      overrides.floorTimeMarks!['0:0'] = { slot: '晨' };
+      await f.storage.saveOverrides(f.host.chatId!, overrides);
+      f.context.chat!.pop(); f.events.get('MESSAGE_DELETED')!(2);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle).toHaveLength(2));
+      expect((await f.storage.getOverrides(f.host.chatId!)).floorTimeMarks).toEqual({ '0:0': { slot: '晨' } });
+      f.context.chat!.push({ mes: '替换消息：林归还钥匙', variables: { x: 1 } });
+      await f.controller.extractFloor(2);
+      expect(f.controller.getState().chronicle[2]).toMatchObject({ status: 'ok', storyClock: 'D1·晨', timeMarkOverridden: false });
+      expect(f.controller.getState().chronicle[2].timeMark).toBeUndefined();
+    } finally { await f.finish(); }
+  });
+
+  it.each(['deletion', 'manual'] as const)('preserves an earlier manual time correction during deletion when %s commits first', async first => {
+    const f = setup();
+    const deletionEntered = deferred<void>(), manualEntered = deferred<void>();
+    const releaseDeletion = deferred<void>(), releaseManual = deferred<void>();
+    const deletionCommitted = deferred<void>(), manualCommitted = deferred<void>();
+    try {
+      await f.controller.ready;
+      for (const floor of [0, 1, 2]) await f.controller.extractFloor(floor);
+      await f.controller.applyManualOverride({ type: 'set_floor_time_mark', floorId: 0, swipeId: 0, mark: { days: 1 } });
+      await f.controller.applyManualOverride({ type: 'set_floor_time_mark', floorId: 2, swipeId: 0, mark: { days: 9 } });
+      const invalidate = f.storage.invalidateDeltasFromFloor.bind(f.storage), update = f.storage.updateOverrides.bind(f.storage);
+      vi.spyOn(f.storage, 'invalidateDeltasFromFloor').mockImplementationOnce(async (...args) => {
+        deletionEntered.resolve(); await releaseDeletion.promise;
+        const result = await invalidate(...args);
+        deletionCommitted.resolve(); return result;
+      });
+      vi.spyOn(f.storage, 'updateOverrides').mockImplementationOnce(async (...args) => {
+        manualEntered.resolve(); await releaseManual.promise;
+        const result = await update(...args);
+        manualCommitted.resolve(); return result;
+      });
+      f.context.chat!.pop(); f.events.get('MESSAGE_DELETED')!(2);
+      await deletionEntered.promise;
+      const manual = f.controller.applyManualOverride({ type: 'set_floor_time_mark', floorId: 0, swipeId: 0, mark: { days: 5 } });
+      await manualEntered.promise;
+      if (first === 'deletion') {
+        releaseDeletion.resolve(); await deletionCommitted.promise; releaseManual.resolve();
+      } else {
+        releaseManual.resolve(); await manualCommitted.promise; releaseDeletion.resolve();
+      }
+      await manual; await deletionCommitted.promise;
+      await vi.waitFor(() => {
+        expect(f.controller.getState().chronicle).toHaveLength(2);
+        expect(f.controller.getState().projectedGraph!.manualOverrides.floorTimeMarks).toEqual({ '0:0': { days: 5 } });
+      });
+      expect((await f.storage.getOverrides(f.host.chatId!)).floorTimeMarks).toEqual({ '0:0': { days: 5 } });
+      expect((await f.storage.getDeltas(f.host.chatId!)).find(delta => delta.floorId === 2)).toMatchObject({ status: 'stale_edit', proseHash: '' });
+    } finally { releaseDeletion.resolve(); releaseManual.resolve(); await f.finish(); }
+  });
+
+  it('rejects a stale middle-floor time override after deletion shifts a later message into the same floor and swipe', async () => {
+    const f = setup();
+    const deletionEntered = deferred<void>(), releaseDeletion = deferred<void>();
+    try {
+      await f.controller.ready;
+      for (const floor of [0, 1, 2]) await f.controller.extractFloor(floor);
+      const invalidate = f.storage.invalidateDeltasFromFloor.bind(f.storage);
+      vi.spyOn(f.storage, 'invalidateDeltasFromFloor').mockImplementationOnce(async (...args) => {
+        deletionEntered.resolve(); await releaseDeletion.promise;
+        return invalidate(...args);
+      });
+      f.context.chat!.splice(1, 1); f.events.get('MESSAGE_DELETED')!(1);
+      await deletionEntered.promise;
+      await expect(f.controller.applyManualOverride({ type: 'set_floor_time_mark', floorId: 1, swipeId: 0, mark: { days: 7 } })).rejects.toThrow('当前楼层或 Swipe 已切换');
+      releaseDeletion.resolve();
+      await vi.waitFor(() => { expect(f.controller.getState().chronicle).toHaveLength(2); });
+      await f.controller.extractFloor(1);
+      expect((await f.storage.getOverrides(f.host.chatId!)).floorTimeMarks ?? {}).not.toHaveProperty('1:0');
+      expect(f.controller.getState().chronicle[1].timeMarkOverridden).toBe(false);
+    } finally { releaseDeletion.resolve(); await f.finish(); }
+  });
+
+  it('does not mark downstream extraction stale when only an extracted time mark changes', async () => {
+    const f = setup();
+    try {
+      await f.controller.ready;
+      let days = 1;
+      vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, JSON.stringify({ ...JSON.parse(model()), timeMark: input.floorId === 0 ? { slot: '晨' } : { days } })));
+      for (const floorId of [0, 1, 2]) await f.controller.extractFloor(floorId);
+      days = 4;
+      await f.controller.reextractFloor(1);
+      expect(f.controller.getState().chronicle[2].status).toBe('ok');
+      expect(f.controller.getState().projectedGraph!.timeline?.currentClock).toBe('D6');
     } finally { await f.finish(); }
   });
 
@@ -109,7 +263,7 @@ describe('runtime audit regressions', () => {
     vi.spyOn(f.storage, 'getDeltas').mockImplementation(chatId => chatId.endsWith('new') ? gate.promise : original(chatId));
     f.context.chatId = 'new'; f.events.get(event)!();
     expect(f.controller.getState()).toMatchObject({ chatId: null, projectedGraph: null, chronicle: [], truncationPlan: null, lastRecall: null });
-    const save = vi.spyOn(f.storage, 'saveOverrides');
+    const save = vi.spyOn(f.storage, 'updateOverrides');
     await expect(f.controller.applyManualOverride({ type: 'patch_entity', entityId: id, patch: { name: '污染' } })).rejects.toThrow('拒绝写入');
     expect(save).not.toHaveBeenCalled();
     gate.resolve([]); await f.controller.runRecallPreview();

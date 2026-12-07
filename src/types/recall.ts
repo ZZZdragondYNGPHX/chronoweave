@@ -1,4 +1,4 @@
-import type { ChapterSummaryNode, EntityNode, EventNode, GraphEdge } from './graph';
+import type { ChapterSummaryNode, EntityNode, EventNode, GraphEdge, ProjectedTimeline } from './graph';
 
 export interface TruncationPlan {
   totalFloors: number;
@@ -109,6 +109,7 @@ export interface RecallRequest {
 }
 
 export interface WireEncodeInput {
+  timeline?: ProjectedTimeline;
   chapters?: ChapterSummaryNode[];
   sentFloorIds: number[];
   truncatedFloorIds: number[];

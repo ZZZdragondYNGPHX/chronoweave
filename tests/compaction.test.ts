@@ -15,7 +15,7 @@ import { createEmptyManualOverrides, type ChapterSummaryNode, type EntityNode, t
 import type { RecallRequest } from '../src/types/recall';
 
 const entity = (id = 'hero'): EntityNode => ({ id, name: id, kind: 'character', aliases: [], summary: '已有实体摘要', firstFloor: 0, lastFloor: 0, embedding: [1, 0] });
-const event = (floorId: number, id = `ev${floorId}`): EventNode => ({ id, floorId, swipeId: 0, modality: 'FACT', actorIds: ['hero'], targetIds: [], atom: '钥匙交接', storyTime: '冬日', causalNotes: '完成约定', salience: 0.8, verbatimQuotes: [], embedding: [1, 0] });
+const event = (floorId: number, id = `ev${floorId}`): EventNode => ({ id, floorId, swipeId: 0, modality: 'FACT', actorIds: ['hero'], targetIds: [], atom: '钥匙交接', causalNotes: '完成约定', salience: 0.8, verbatimQuotes: [], embedding: [1, 0] });
 const delta = (floorId: number, chatId = 'chat'): FloorDelta => ({ key: `${chatId}::${floorId}::0`, chatId, floorId, swipeId: 0, inputHash: `in${floorId}`, proseHash: `prose${floorId}`, mvuHash: 'mvu', extractedAt: 1, status: 'ok', upsertEntities: [entity()], upsertEvents: [event(floorId)], upsertEdges: [], evidenceSpans: [{ id: `span${floorId}`, floorId, swipeId: 0, role: 'assistant', speaker: 'hero', text: `不能进入章节提示的原始长正文 ${floorId}`, entityIds: ['hero'], eventIds: [`ev${floorId}`], embedding: [1, 0] }], invalidateEdgeIds: [], resolveLoopIds: [] });
 const paths = (count: number) => Array.from({ length: count }, (_, floorId) => ({ floorId, swipeId: 0 }));
 const rawSummary = (overrides: Record<string, unknown> = {}) => JSON.stringify({ title: '钥匙之约', storyTimeSpan: '冬日', summary: '众人交接钥匙，并完成旧日约定。', keyEntityIds: ['hero', 'invented'], milestoneEventIds: ['ev0', 'ev1', 'ev999'], netStateChanges: ['钥匙易主'], ...overrides });
@@ -55,7 +55,7 @@ describe('chapter source and summary contract', () => {
     const prompt = buildChapterSummaryPrompt(graph, 0, 3);
     const payload = JSON.parse(prompt[1].content);
     expect(payload.events.map((e: EventNode) => e.floorId)).toEqual([0, 1, 2, 3]);
-    expect(payload.events[0]).toMatchObject({ floorId: 0, storyTime: '冬日', modality: 'FACT', atom: '钥匙交接', causalNotes: '完成约定', openLoop: { status: 'open' } });
+    expect(payload.events[0]).toMatchObject({ floorId: 0, modality: 'FACT', atom: '钥匙交接', causalNotes: '完成约定', openLoop: { status: 'open' } });
     expect(payload.edges[0].id).toBe('state'); expect(payload.entities[0].summary).toBe('已有实体摘要');
     expect(JSON.stringify(prompt)).not.toMatch(/不能进入章节提示的原始长正文|禁止重读的逐字原句|embedding/);
     expect(prompt[0].content).toContain('150~250');
@@ -77,7 +77,7 @@ describe('chapter source and summary contract', () => {
     expect(deltas).toEqual(original); expect(graph.events.size).toBe(8);
   });
 
-  it.each([null, [], { title: '', summary: 'x', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }, { title: 'x', summary: 'x', keyEntityIds: [7], milestoneEventIds: [], netStateChanges: [] }, { title: 'x', summary: 'x', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [], storyTimeSpan: 7 }])('rejects invalid model output %j', raw => {
+  it.each([null, [], { title: '', summary: 'x', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }, { title: 'x', summary: 'x', keyEntityIds: [7], milestoneEventIds: [], netStateChanges: [] }])('rejects invalid model output %j', raw => {
     expect(() => createChapterSummary('chat', 0, 1, paths(2), [delta(0)], projectGraph('chat', paths(2), [delta(0)]), JSON.stringify(raw))).toThrow();
   });
 

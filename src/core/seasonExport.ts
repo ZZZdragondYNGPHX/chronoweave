@@ -15,7 +15,7 @@ function overview(graph: ProjectedGraph, chapters: readonly ChapterSummaryNode[]
   if (valid.length) return valid.map(chapter => `### ${chapter.title}（楼层 ${chapter.floorStart}–${chapter.floorEnd}）\n时间跨度：${chapter.storyTimeSpan || '未注明'}\n\n${chapter.summary}\n\n净状态变化：${chapter.netStateChanges.join('；') || '无'}`).join('\n\n');
   const events = [...graph.events.values()].filter(event => event.salience >= 0.7)
     .sort((a, b) => b.salience - a.salience || a.floorId - b.floorId).slice(0, 20).sort((a, b) => a.floorId - b.floorId);
-  return events.length ? `暂无有效章节，重要事件如下：\n${events.map(event => `- 楼层 ${event.floorId}${event.storyTime ? `（${event.storyTime}）` : ''}：[${event.modality}] ${event.atom}`).join('\n')}` : '暂无有效章节或重要事件。';
+  return events.length ? `暂无有效章节，重要事件如下：\n${events.map(event => { const clock = graph.timeline?.active ? graph.timeline.floorClocks.get(event.floorId) : undefined; const time = clock?.spanLabel ?? clock?.label; return `- 楼层 ${event.floorId}${time ? `（${time}）` : ''}：[${event.modality}] ${event.atom}`; }).join('\n')}` : '暂无有效章节或重要事件。';
 }
 
 function entityContent(graph: ProjectedGraph, entity: EntityNode): string {

@@ -88,9 +88,21 @@ function fields(value: unknown, schema: Record<string, Validator>, required: str
 }
 const loopSchema = { id: text, description: text, triggerCondition: text, status: oneOf('open', 'resolved', 'broken'), resolvedAtFloor: floor };
 const openLoop: Validator = value => { fields(value, loopSchema, ['id', 'description', 'triggerCondition', 'status'], 'openLoop'); return true; };
+const timeMark: Validator = value => {
+  fields(value, { days: value => typeof value === 'number' && Number.isInteger(value) && value >= 1, slot: oneOf('晨', '午', '暮', '夜'), jump: text, anchor: text }, [], 'timeMark');
+  return true;
+};
+const floorTimeMarks: Validator = value => {
+  if (!object(value)) return false;
+  for (const [key, mark] of Object.entries(value)) {
+    if (!/^(0|[1-9]\d*):(0|[1-9]\d*)$/.test(key)) throw new Error('备份 floorTimeMarks 楼层/Swipe 键无效');
+    if (mark !== null) timeMark(mark);
+  }
+  return true;
+};
 const common = { id: text, locked: bool };
 const entitySchema = { ...common, name: text, kind: oneOf('character', 'item', 'location', 'faction', 'concept'), aliases: strings, summary: text, firstFloor: floor, lastFloor: floor, embedding: vector };
-const eventSchema = { ...common, floorId: floor, swipeId: floor, modality: oneOf('FACT', 'CLAIM', 'BELIEF', 'PLAN'), actorIds: strings, targetIds: strings, atom: text, causalNotes: text, sceneTag: text, storyTime: text, verbatimQuotes: strings, openLoop, mvuDiffNotes: strings, mvuDiscrepancy: text, salience: finite, embedding: vector };
+const eventSchema = { ...common, floorId: floor, swipeId: floor, modality: oneOf('FACT', 'CLAIM', 'BELIEF', 'PLAN'), actorIds: strings, targetIds: strings, atom: text, causalNotes: text, sceneTag: text, verbatimQuotes: strings, openLoop, mvuDiffNotes: strings, mvuDiscrepancy: text, salience: finite, embedding: vector };
 const edgeSchema = { ...common, kind: oneOf('STATE', 'CAUSES', 'ENABLES', 'FULFILLS', 'CONTRADICTS', 'KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS', 'SYNONYM'), fromId: text, toId: text, label: text, detail: text, validFromFloor: floor, invalidAtFloor: floor, sourceFloor: floor, sourceSwipeId: floor, weight: finite };
 const spanSchema = { id: text, floorId: floor, swipeId: floor, role: oneOf('user', 'assistant'), speaker: text, text, entityIds: strings, eventIds: strings, embedding: vector };
 const records = (schema: Record<string, Validator>): Validator => value => {
@@ -108,10 +120,10 @@ export function parseExportBundle(json: string): GraphExportBundle {
   if (!object(bundle) || bundle.version !== 1 || !text(bundle.chatId) || !finite(bundle.exportedAt) || !Array.isArray(bundle.deltas)) throw new Error('无效的 MemoGraph v1 备份');
   const array: Validator = Array.isArray;
   const nextTurnHooks: Validator = value => { fields(value, { activeEntityIds: strings, cues: strings }, ['activeEntityIds', 'cues'], 'nextTurnHooks'); return true; };
-  const deltaSchema = { nextTurnHooks, pairedUserProseHash: text, key: text, chatId: text, floorId: floor, swipeId: floor, inputHash: text, proseHash: text, mvuHash: text, extractedAt: finite, status: oneOf('ok', 'pending', 'error', 'stale_mvu', 'stale_edit'), errorMessage: text, upsertEntities: array, upsertEvents: array, upsertEdges: array, evidenceSpans: array, invalidateEdgeIds: array, resolveLoopIds: array };
+  const deltaSchema = { timeMark, nextTurnHooks, pairedUserProseHash: text, key: text, chatId: text, floorId: floor, swipeId: floor, inputHash: text, proseHash: text, mvuHash: text, extractedAt: finite, status: oneOf('ok', 'pending', 'error', 'stale_mvu', 'stale_edit'), errorMessage: text, upsertEntities: array, upsertEvents: array, upsertEdges: array, evidenceSpans: array, invalidateEdgeIds: array, resolveLoopIds: array };
   const seenKeys = new Set<string>();
   for (const value of bundle.deltas) {
-    fields(value, deltaSchema, Object.keys(deltaSchema).filter(key => !['errorMessage', 'nextTurnHooks', 'pairedUserProseHash'].includes(key)), 'Delta');
+    fields(value, deltaSchema, Object.keys(deltaSchema).filter(key => !['errorMessage', 'nextTurnHooks', 'pairedUserProseHash', 'timeMark'].includes(key)), 'Delta');
     const delta = value as FloorDelta;
     if (delta.chatId !== bundle.chatId || delta.key !== `${bundle.chatId}::${delta.floorId}::${delta.swipeId}`) throw new Error('备份含无效楼层 Delta 标识');
     if (seenKeys.has(delta.key)) throw new Error(`备份含重复楼层 Delta: ${delta.floorId}/${delta.swipeId}`);
@@ -152,15 +164,15 @@ export function parseExportBundle(json: string): GraphExportBundle {
     fields(value, schema, Object.keys(schema), 'lockedSnapshots');
     for (const [group, nodeSchema] of Object.entries({ entities: entitySchema, events: eventSchema, edges: edgeSchema })) {
       for (const [id, node] of Object.entries((value as Record<string, Record<string, unknown>>)[group])) {
-        const required = Object.keys(nodeSchema).filter(key => !['locked', 'embedding', 'causalNotes', 'sceneTag', 'storyTime', 'openLoop', 'mvuDiffNotes', 'mvuDiscrepancy', 'detail', 'invalidAtFloor'].includes(key));
+        const required = Object.keys(nodeSchema).filter(key => !['locked', 'embedding', 'causalNotes', 'sceneTag', 'openLoop', 'mvuDiffNotes', 'mvuDiscrepancy', 'detail', 'invalidAtFloor'].includes(key));
         fields(node, { ...nodeSchema, lockPath }, required, `锁定快照 ${id}`);
         if ((node as { id: string; locked?: boolean }).id !== id || (node as { locked?: boolean }).locked !== true) throw new Error('备份锁定快照 ID 或锁定标识无效');
       }
     }
     return true;
   };
-  const overridesSchema = { lockedSnapshots: snapshots, entityPatches: records(entitySchema), eventPatches: records(eventSchema), edgePatches: records(edgeSchema), deletedEntityIds: strings, deletedEventIds: strings, deletedEdgeIds: strings, mergedEntities: merged };
-  fields(bundle.manualOverrides, overridesSchema, Object.keys(overridesSchema).filter(key => key !== 'lockedSnapshots'), 'manualOverrides');
+  const overridesSchema = { floorTimeMarks, lockedSnapshots: snapshots, entityPatches: records(entitySchema), eventPatches: records(eventSchema), edgePatches: records(edgeSchema), deletedEntityIds: strings, deletedEventIds: strings, deletedEdgeIds: strings, mergedEntities: merged };
+  fields(bundle.manualOverrides, overridesSchema, Object.keys(overridesSchema).filter(key => !['lockedSnapshots', 'floorTimeMarks'].includes(key)), 'manualOverrides');
   return bundle as unknown as GraphExportBundle;
 }
 
@@ -361,8 +373,18 @@ export class GraphStorage {
     return inserted;
   }
   async invalidateDeltasFromFloor(chatId: string, floorId: number): Promise<string[]> {
-    const tx = (await this.open()).transaction('deltas', 'readwrite');
+    const tx = (await this.open()).transaction(['deltas', 'overrides'], 'readwrite');
     const done = transactionDone(tx), store = tx.objectStore('deltas'), updated: string[] = [];
+    const overridesStore = tx.objectStore('overrides'), overridesRequest = overridesStore.get(chatId);
+    overridesRequest.onsuccess = () => {
+      const row = overridesRequest.result as { chatId: string; value: ManualGraphOverrides } | undefined;
+      if (!row) return;
+      let changed = false;
+      for (const key of Object.keys(row.value.floorTimeMarks ?? {})) {
+        if (Number(key.split(':')[0]) >= floorId) { delete row.value.floorTimeMarks![key]; changed = true; }
+      }
+      if (changed) overridesStore.put(row);
+    };
     const req = store.index('chatId').openCursor(chatId);
     req.onsuccess = () => {
       const cursor = req.result;
@@ -400,6 +422,23 @@ export class GraphStorage {
     return row?.value ?? createEmptyManualOverrides();
   }
   saveOverrides(chatId: string, value: ManualGraphOverrides): Promise<void> { return this.put('overrides', { chatId, value }); }
+  async updateOverrides(chatId: string, updater: (current: ManualGraphOverrides) => void): Promise<ManualGraphOverrides> {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('overrides', 'readwrite'), store = tx.objectStore('overrides');
+      let current: ManualGraphOverrides;
+      tx.oncomplete = () => resolve(current);
+      tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+      const request = store.get(chatId);
+      request.onsuccess = () => {
+        current = (request.result as { value: ManualGraphOverrides } | undefined)?.value ?? createEmptyManualOverrides();
+        try {
+          updater(current);
+          store.put({ chatId, value: current });
+        } catch (error) { tx.abort(); reject(error); }
+      };
+    });
+  }
   async saveRecall(snapshot: RecallSnapshot, signal?: AbortSignal, shouldAbort?: () => boolean): Promise<RecallSnapshot[]> {
     signal?.throwIfAborted();
     if (shouldAbort?.()) throw new DOMException('已取消', 'AbortError');
@@ -456,8 +495,9 @@ export class GraphStorage {
   async exportJson(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<string> {
     const [deltas, manualOverrides, chapters] = await Promise.all([this.getDeltas(chatId, { includeEmbeddings: options?.includeEmbeddings === true }), this.getOverrides(chatId), this.getChapters(chatId, { includeEmbeddings: options?.includeEmbeddings === true })]);
     const exportNode = <T extends { embedding?: number[] }>(node: T) => {
-      if (options?.includeEmbeddings) return node;
-      const { embedding: _embedding, ...value } = node;
+      const { storyTime: _storyTime, ...clean } = node as T & { storyTime?: unknown };
+      if (options?.includeEmbeddings) return clean;
+      const { embedding: _embedding, ...value } = clean;
       return value;
     };
     const exportMap = <T extends { embedding?: number[] }>(nodes: Record<string, T>) => Object.fromEntries(Object.entries(nodes).map(([id, node]) => [id, exportNode(node)]));

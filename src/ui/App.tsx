@@ -442,6 +442,7 @@ export function App({ controller }: AppProps) {
 
               {state.activeTab === 'chronicle' && (
                 <ChronicleView
+                  chatId={state.chatId}
                   chronicle={state.chronicle}
                   truncationPlan={state.truncationPlan}
                   activeJobs={state.activeJobs}

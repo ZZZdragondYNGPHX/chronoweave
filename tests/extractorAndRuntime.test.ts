@@ -12,50 +12,26 @@ import { createDefaultEmbeddingPreset, createDefaultLlmPreset, createDefaultSett
 const modelJson = JSON.stringify({ entities: [{ id: 'person', name: '林', kind: 'character', aliases: [], summary: '持钥匙的人' }], events: [{ id: 'event', modality: 'FACT', actorIds: ['person'], targetIds: [], atom: '林把钥匙藏进抽屉。', verbatimQuotes: ['钥匙在第二格。', '编造的原句'], salience: 0.9 }], edges: [], invalidateEdgeIds: [], resolveLoopIds: [] });
 const input: ExtractionInput = { chatId: 'chat', floorId: 0, swipeId: 0, cleanedProse: '林说：钥匙在第二格。', previousProse: ['他收到钥匙。'], mvuSnapshot: { key: 'drawer' }, mvuDiff: 'key: hand -> drawer', graph: projectGraph('chat', [], []), role: 'assistant', speaker: '林' };
 afterEach(() => { vi.unstubAllGlobals(); });
-it('preserves duplicate-action event IDs by storyTime when extraction order changes', () => {
-  const model = (times: unknown[]) => {
-    const output = JSON.parse(modelJson);
-    output.events = times.map((storyTime, index) => ({ ...output.events[0], id: `event-${index}`, storyTime }));
-    return JSON.stringify(output);
-  };
-  const first = createFloorDelta(input, model(['清晨', '深夜']));
-  const reversed = createFloorDelta({ ...input, previousDelta: first }, model(['  深夜。 ', '清晨']));
-  expect(reversed.upsertEvents.map(event => event.id)).toEqual([first.upsertEvents[1].id, first.upsertEvents[0].id]);
-});
-
-it('preserves the matching action ID when storyTime is corrected to another action’s time', () => {
+it('keeps action IDs stable when only the floor time mark changes', () => {
   const output = JSON.parse(modelJson);
-  output.events = [
-    { ...output.events[0], id: 'morning', storyTime: '清晨', atom: '林把仓库的大门锁上了' },
-    { ...output.events[0], id: 'night', storyTime: '深夜', atom: '林把仓库的大门打开了' },
-  ];
+  output.timeMark = { slot: '晨' };
   const first = createFloorDelta(input, JSON.stringify(output));
-  output.events = [
-    { ...output.events[0], storyTime: '深夜' },
-  ];
-  const next = createFloorDelta({ ...input, previousDelta: first }, JSON.stringify(output));
-  expect(next.upsertEvents).toHaveLength(1);
-  expect(next.upsertEvents[0].id).toBe(first.upsertEvents[0].id);
-  expect(next.upsertEvents[0].id).not.toBe(first.upsertEvents[1].id);
-});
-
-it.each([undefined, null, 1926, '夜晚'])('reuses an event ID when re-extraction changes storyTime: %j', storyTime => {
-  const output = JSON.parse(modelJson);
-  output.events[0].storyTime = storyTime;
-  const first = createFloorDelta(input, JSON.stringify(output));
-  output.events[0].storyTime = '深夜';
+  output.timeMark = { days: 2, slot: '夜' };
   const next = createFloorDelta({ ...input, previousDelta: first }, JSON.stringify(output));
   expect(next.upsertEvents[0].id).toBe(first.upsertEvents[0].id);
-  expect(next.upsertEvents[0].storyTime).toBe('深夜');
+  expect(next.timeMark).toEqual({ days: 2, slot: '夜' });
 });
 
-it('prefers an untimed match over a conflicting time for identical actions', () => {
+it('matches distinct actions across reordered re-extraction independently of the floor clock', () => {
   const output = JSON.parse(modelJson);
-  output.events = [{ ...output.events[0], storyTime: '深夜' }, { ...output.events[0], id: 'untimed' }];
+  output.events = [
+    { ...output.events[0], id: 'lock', atom: '林把仓库的大门锁上了' },
+    { ...output.events[0], id: 'unlock', atom: '林把仓库的大门打开了' },
+  ];
   const first = createFloorDelta(input, JSON.stringify(output));
-  output.events = [{ ...output.events[0], storyTime: '清晨' }];
+  output.events.reverse(); output.timeMark = { jump: '数年后' };
   const next = createFloorDelta({ ...input, previousDelta: first }, JSON.stringify(output));
-  expect(next.upsertEvents[0].id).toBe(first.upsertEvents[1].id);
+  expect(next.upsertEvents.map(event => event.id)).toEqual([first.upsertEvents[1].id, first.upsertEvents[0].id]);
 });
 
 describe('structured extraction', () => {
@@ -89,24 +65,33 @@ describe('structured extraction', () => {
     })));
   });
 
-  it.each([
-    ['  第2天·深夜  ', '第2天·深夜'],
-    ['', undefined], ['   ', undefined], [null, undefined], [1926, undefined], [undefined, undefined],
-  ])('extracts storyTime only from a nonblank string: %j', (storyTime, expected) => {
-    const output = JSON.parse(modelJson); output.events[0].storyTime = storyTime;
-    const delta = createFloorDelta(input, JSON.stringify(output));
-    if (expected === undefined) expect(delta.upsertEvents[0]).not.toHaveProperty('storyTime');
-    else expect(delta.upsertEvents[0].storyTime).toBe(expected);
+  it.each(['夜', [], { days: '2' }, { days: 0 }, { days: -1 }, { days: 'abc' }, { days: 1.5 }, { slot: '14:00' }, { jump: 2 }, { anchor: 123 }, { slot: 123 }])('rejects invalid time marks %j', timeMark => {
+    expect(() => createFloorDelta(input, JSON.stringify({ ...JSON.parse(modelJson), timeMark }))).toThrow('timeMark');
   });
-  it('passes known event floors and story times for anchoring relative times and flashbacks', () => {
-    const output = JSON.parse(modelJson); output.events[0].storyTime = '1926年秋';
+  it.each([
+    [{ slot: '晨', days: null }, { slot: '晨' }],
+    [{ days: 1, slot: '' }, { days: 1 }],
+    [{ days: 1, slot: '   ' }, { days: 1 }],
+    [{ jump: '数年后', anchor: null }, { jump: '数年后' }],
+    [{ days: null, slot: null, jump: null, anchor: null }, undefined],
+    [{ days: undefined, slot: undefined, jump: undefined, anchor: undefined }, undefined],
+  ])('omits empty optional time mark fields %j', (timeMark, expected) => {
+    const delta = createFloorDelta(input, JSON.stringify({ ...JSON.parse(modelJson), timeMark }));
+    expect(delta.timeMark).toEqual(expected);
+    expect(delta.status).toBe('ok');
+    expect(delta.upsertEvents).toHaveLength(1);
+  });
+  it('passes a protected story clock and anchor while keeping events timeless', () => {
+    const output = JSON.parse(modelJson); output.timeMark = { slot: '晨', anchor: '1926年秋' };
+    output.events[0].storyTime = '旧字段';
     const delta = createFloorDelta(input, JSON.stringify(output));
+    expect(delta.upsertEvents[0]).not.toHaveProperty('storyTime');
     const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [delta]);
     const prompt = buildExtractionPrompt({ ...input, floorId: 1, graph });
-    expect(JSON.parse(prompt[1].content).existingEvents[0]).toMatchObject({ floorId: 0, storyTime: '1926年秋' });
-    expect(prompt[0].content).toContain('严禁硬编公历日期');
-    expect(prompt[0].content).toContain('atom/openLoop');
-    expect(prompt[0].content).toContain('事件实际发生时间');
+    expect(JSON.parse(prompt[1].content).storyClock).toEqual({ current: 'D1·晨', anchor: 'D1=1926年秋' });
+    expect(JSON.parse(prompt[1].content).existingEvents[0]).not.toHaveProperty('storyTime');
+    expect(prompt[0].content).toContain('倒叙/回忆在atom写明背景且不推动时钟');
+    expect(prompt[0].content).toContain('禁公历与年号自行换算');
   });
 
   it('strips zero-width output armor before parsing model JSON', () => {
@@ -133,7 +118,7 @@ describe('structured extraction', () => {
     expect(() => createFloorDelta(input, '{}')).toThrow('entities');
   });
   it('reuses canonical entity IDs and embeds entities, events and evidence in one batch', async () => {
-    const output = JSON.parse(modelJson); output.events[0].storyTime = '第2天·深夜';
+    const output = JSON.parse(modelJson); output.timeMark = { days: 1, slot: '夜' };
     const timedModelJson = JSON.stringify(output);
     const first = createFloorDelta(input, timedModelJson);
     const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [first]);
@@ -145,7 +130,7 @@ describe('structured extraction', () => {
     const extracted = await new Extractor(llm, embeddings).extract({ ...input, floorId: 1, graph }, { ...createDefaultLlmPreset(), stream: false }, createDefaultEmbeddingPreset());
     expect(extracted.upsertEntities[0].id).toBe(first.upsertEntities[0].id);
     expect(embed).toHaveBeenCalledTimes(1);
-    expect(embed.mock.calls[0][1]).toContain('林把钥匙藏进抽屉。  第2天·深夜');
+    expect(embed.mock.calls[0][1]).toContain('林把钥匙藏进抽屉。');
     expect(extracted.evidenceSpans[0].embedding).toEqual([1, 0]);
   });
 });

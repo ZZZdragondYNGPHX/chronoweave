@@ -58,7 +58,6 @@ export function NodeInspector({
   const [evAtom, setEvAtom] = useState('');
   const [evCausal, setEvCausal] = useState('');
   const [evSceneTag, setEvSceneTag] = useState('');
-  const [evStoryTime, setEvStoryTime] = useState('');
   const [evQuotes, setEvQuotes] = useState<string[]>([]);
   const [newQuote, setNewQuote] = useState('');
 
@@ -199,7 +198,6 @@ export function NodeInspector({
       setEvAtom(event.atom);
       setEvCausal(event.causalNotes ?? '');
       setEvSceneTag(event.sceneTag ?? '');
-      setEvStoryTime(event.storyTime ?? '');
       setEvQuotes([...event.verbatimQuotes]);
     } else if (edge) {
       setEdgeKind(edge.kind);
@@ -259,7 +257,6 @@ export function NodeInspector({
           },
         });
       } else if (event) {
-        const trimmedStoryTime = evStoryTime.trim();
         await controller.applyManualOverride({
           type: 'patch_event',
           eventId: event.id,
@@ -268,9 +265,6 @@ export function NodeInspector({
             atom: evAtom.trim() || event.atom,
             causalNotes: evCausal.trim() || undefined,
             sceneTag: evSceneTag.trim() || undefined,
-            ...(trimmedStoryTime !== (event.storyTime ?? '')
-              ? { storyTime: trimmedStoryTime }
-              : {}),
             verbatimQuotes: evQuotes.map((q) => q.trim()).filter(Boolean),
           },
         });
@@ -341,6 +335,20 @@ export function NodeInspector({
   };
 
   const isLocked = Boolean(entity?.locked ?? event?.locked ?? edge?.locked);
+  const floorClock =
+    event && graph.timeline?.active ? graph.timeline.floorClocks.get(event.floorId) : undefined;
+  const floorClockTitle = floorClock
+    ? [
+        `所属楼层时钟：#${event!.floorId} ${floorClock.spanLabel ?? floorClock.label}`,
+        floorClock.anchor
+          ? `历法注脚：${floorClock.anchor}`
+          : graph.timeline?.currentAnchor
+            ? `历法注脚：${graph.timeline.currentAnchor}`
+            : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : undefined;
 
   return (
     <aside
@@ -403,7 +411,11 @@ export function NodeInspector({
                   #{event.floorId} · Swipe #{event.swipeId}
                   <ExternalLink size={10} />
                 </button>
-                {event.storyTime && <span class="mg-badge">{event.storyTime}</span>}
+                {floorClock && (
+                  <span class="mg-badge mg-mono" title={floorClockTitle}>
+                    {floorClock.spanLabel ?? floorClock.label}
+                  </span>
+                )}
               </>
             )}
             {edge && (
@@ -697,17 +709,6 @@ export function NodeInspector({
                   onInput={(e) => setEvSceneTag((e.target as HTMLInputElement).value)}
                 />
               </div>
-            </div>
-
-            <div class="mg-field">
-              <label class="mg-label">故事时间（可选）</label>
-              <input
-                type="text"
-                class="mg-input"
-                placeholder="如：第2天·深夜 / 1926年秋"
-                value={evStoryTime}
-                onInput={(e) => setEvStoryTime((e.target as HTMLInputElement).value)}
-              />
             </div>
 
             <div class="mg-field">

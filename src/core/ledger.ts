@@ -1,3 +1,4 @@
+import { replayTimeline } from './timeline';
 import { createEmptyManualOverrides } from '../types/graph';
 import type { EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
 
@@ -140,8 +141,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
         const previous = map.get(id)! as EventNode;
         const event = merged as EventNode;
         const embeddingTextChanged = previous.atom !== event.atom
-          || (previous.causalNotes ?? '') !== (event.causalNotes ?? '')
-          || (previous.storyTime?.trim() ?? '') !== (event.storyTime?.trim() ?? '');
+          || (previous.causalNotes ?? '') !== (event.causalNotes ?? '');
         if (embeddingTextChanged && !Object.prototype.hasOwnProperty.call(patch, 'embedding')) { delete event.embedding; invalidatedEmbeddingIds.add(id); }
         if (Object.prototype.hasOwnProperty.call(patch, 'embedding') && !(patch as Partial<EventNode>).embedding) invalidatedEmbeddingIds.add(id);
       }
@@ -155,7 +155,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     const { lockPath: _path, ...value } = snapshot as PathLocked<T>;
     const node = value as T;
     const previous = map.get(snapshot.id);
-    if (previous && 'atom' in previous && 'atom' in node && !node.embedding && (previous.atom !== node.atom || (previous.causalNotes ?? '') !== (node.causalNotes ?? '') || (previous.storyTime?.trim() ?? '') !== (node.storyTime?.trim() ?? ''))) invalidatedEmbeddingIds.add(snapshot.id);
+    if (previous && 'atom' in previous && 'atom' in node && !node.embedding && (previous.atom !== node.atom || (previous.causalNotes ?? '') !== (node.causalNotes ?? ''))) invalidatedEmbeddingIds.add(snapshot.id);
     if (previous && 'summary' in previous && 'summary' in node && !node.embedding && (previous.name !== node.name || previous.summary !== node.summary)) invalidatedEmbeddingIds.add(snapshot.id);
     map.set(snapshot.id, structuredClone({ ...node, locked: true }) as T);
   };
@@ -191,11 +191,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   for (const id of deletedEntities) graph.entities.delete(id);
   for (const id of manualOverrides.deletedEventIds) graph.events.delete(id);
   for (const event of graph.events.values()) {
-    if (typeof event.storyTime === 'string') {
-      const trimmed = event.storyTime.trim();
-      if (trimmed) event.storyTime = trimmed;
-      else delete event.storyTime;
-    }
+    delete (event as EventNode & { storyTime?: unknown }).storyTime;
     event.actorIds = [...new Set(event.actorIds.map(canonical))].filter(id => graph.entities.has(id));
     event.targetIds = [...new Set(event.targetIds.map(canonical))].filter(id => graph.entities.has(id));
   }
@@ -208,5 +204,6 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     span.entityIds = [...new Set(span.entityIds.map(canonical))].filter(id => graph.entities.has(id));
     span.eventIds = span.eventIds.filter(id => graph.events.has(id));
   }
+  graph.timeline = replayTimeline(graph.activeFloorSwipes, newest, blockedFloors, options.entityOnlyFloors, manualOverrides.floorTimeMarks);
   return graph;
 }

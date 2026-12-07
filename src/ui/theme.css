@@ -1824,6 +1824,96 @@
   flex-shrink: 0;
 }
 
+#memograph-root .mg-floor-clock {
+  max-width: 100%;
+}
+
+#memograph-root .mg-floor-clock--mark {
+  background: var(--mg-loop-soft);
+  border-color: var(--mg-loop-border);
+  color: var(--mg-loop);
+  font-weight: 600;
+}
+
+#memograph-root .mg-floor-clock--overridden {
+  border-style: dashed;
+}
+
+#memograph-root .mg-floor-clock-tag {
+  font-family: var(--mg-font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  padding-left: 4px;
+  border-left: 1px solid currentColor;
+  opacity: 0.9;
+}
+
+#memograph-root .mg-time-mark-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-surface-muted);
+  border: 1px solid var(--mg-border);
+  min-width: 0;
+  max-width: 100%;
+}
+
+#memograph-root .mg-time-mark-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.7fr) minmax(0, 0.75fr) minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+@media (max-width: 960px) {
+  #memograph-root .mg-time-mark-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+#memograph-root .mg-time-mark-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+#memograph-root .mg-time-mark-label {
+  font-size: 11px;
+  color: var(--mg-ink-muted);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#memograph-root .mg-time-mark-input {
+  padding: 5px 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+#memograph-root .mg-time-mark-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+#memograph-root .mg-time-mark-error {
+  font-size: 11.5px;
+  color: var(--mg-danger);
+  line-height: 1.4;
+}
+
+#memograph-root .mg-time-mark-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* Chapter Arc Archive Card (Chronicle View) */
 #memograph-root .mg-chapter-panel {
   overflow: hidden;
@@ -4246,9 +4336,31 @@
 
   #memograph-root .mg-floor-actions {
     width: 100%;
+    flex-wrap: wrap;
     padding-top: 8px;
     border-top: 1px dashed var(--mg-divider);
     gap: 8px;
+  }
+
+  #memograph-root .mg-floor-clock {
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  #memograph-root .mg-time-mark-editor {
+    padding: 9px 10px;
+  }
+
+  #memograph-root .mg-time-mark-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #memograph-root .mg-time-mark-field--wide {
+    grid-column: 1 / -1;
+  }
+
+  #memograph-root .mg-time-mark-actions .mg-btn {
+    min-height: 32px;
   }
 
   #memograph-root .mg-floor-actions .mg-btn {

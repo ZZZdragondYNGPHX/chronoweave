@@ -1250,12 +1250,20 @@ export function GraphCanvas({
       entity.summary.toLowerCase().includes(q) ||
       entity.aliases.some((a) => a.toLowerCase().includes(q));
 
-    const eventMatchesQuery = (ev: EventNode): boolean =>
-      ev.atom.toLowerCase().includes(q) ||
-      ev.id.toLowerCase().includes(q) ||
-      (ev.sceneTag?.toLowerCase().includes(q) ?? false) ||
-      (ev.storyTime?.toLowerCase().includes(q) ?? false) ||
-      ev.verbatimQuotes.some((quote) => quote.toLowerCase().includes(q));
+    const getEventFloorClock = (ev: EventNode) =>
+      graph.timeline?.active ? graph.timeline.floorClocks.get(ev.floorId) : undefined;
+
+    const eventMatchesQuery = (ev: EventNode): boolean => {
+      const floorClock = getEventFloorClock(ev);
+      const clockText = floorClock?.spanLabel ?? floorClock?.label;
+      return (
+        ev.atom.toLowerCase().includes(q) ||
+        ev.id.toLowerCase().includes(q) ||
+        (ev.sceneTag?.toLowerCase().includes(q) ?? false) ||
+        (clockText?.toLowerCase().includes(q) ?? false) ||
+        ev.verbatimQuotes.some((quote) => quote.toLowerCase().includes(q))
+      );
+    };
 
     // Resolve ego seed nodes when ego mode is requested
     const egoSeedIds: string[] = [];
@@ -1497,13 +1505,12 @@ export function GraphCanvas({
         if (allowedNodeIds && !allowedNodeIds.has(ev.id)) continue;
         if (q && !eventMatchesQuery(ev)) continue;
         eventCount += 1;
+        const floorClock = getEventFloorClock(ev);
         nodeMap.set(ev.id, {
           id: ev.id,
           nodeType: 'event',
-          label: ev.storyTime
-            ? truncateText(`${ev.storyTime} · ${ev.atom}`, 18)
-            : truncateText(ev.atom, 18),
-          sublabel: `#${ev.floorId}`,
+          label: truncateText(ev.atom, 18),
+          sublabel: floorClock ? `#${ev.floorId} · ${floorClock.label}` : `#${ev.floorId}`,
           radius: 15,
           degree: 0,
           locked: Boolean(ev.locked),

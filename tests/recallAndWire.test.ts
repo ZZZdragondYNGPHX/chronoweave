@@ -167,16 +167,16 @@ it('prevents small low-ranked distractors from starving a top-ranked core event 
 });
 
 
-it('indexes storyTime for lexical recall and includes it in rerank text, summaries and Wire', () => {
+it('uses projected floor time for summaries and Wire without adding it to retrieval text', () => {
   const graph = scenario();
-  graph.events.get('hide')!.storyTime = '1926年秋';
-  const request = { queryText: '1926年秋', recentTexts: [], truncationPlan: plan, budget: { ...settings.budget, totalTokens: 8000 } };
+  graph.timeline = { active: true, floorClocks: new Map([[1, { floorId: 1, phase: 1, day: 2, label: 'D2·晨' }]]), milestones: [], currentClock: 'D2·晨', currentAnchor: 'D2=1926年秋' };
+  const request = { queryText: '钥匙', recentTexts: [], truncationPlan: plan, budget: { ...settings.budget, totalTokens: 8000 } };
   const snapshot = recall(graph, request);
-  expect(snapshot.seedScores.find(score => score.nodeId === 'hide')!.lexicalScore).toBeGreaterThan(0);
   expect(snapshot.activatedEventIds).toContain('hide');
-  expect(snapshot.humanReadableSummary).toContain('第 1 楼（1926年秋） · FACT：');
-  expect(snapshot.wireText).toContain('hide f1/s0 time="1926年秋" FACT');
-  expect(selectRerankCandidates(graph, request).find(candidate => candidate.id === 'hide')!.text).toContain('1926年秋');
+  expect(snapshot.humanReadableSummary).toContain('第 1 楼（D2·晨） · FACT：');
+  expect(snapshot.wireText).toContain('hide f1/s0 t="D2·晨" FACT');
+  expect(snapshot.wireText).toContain('D2·晨 (D2=1926年秋) (sent');
+  expect(selectRerankCandidates(graph, request).find(candidate => candidate.id === 'hide')!.text).not.toContain('D2·晨');
 });
 
 it.each([
@@ -193,8 +193,8 @@ it.each([
 });
 
 it('serializes recalled events and edges by floor with events first, keeping relevance order in selected IDs', () => {
-  const late = { ...event('late', 5, '高相关事件', [], []), storyTime: '1926年秋' };
-  const early = { ...event('early', 1, '早期事件', [], []), storyTime: '第2天·深夜' };
+  const late = { ...event('late', 5, '高相关事件', [], []) };
+  const early = { ...event('early', 1, '早期事件', [], []) };
   const middle = event('middle', 3, '中间事件', [], []);
   const edge = (id: string, sourceFloor: number): GraphEdge => ({ id, kind: 'CAUSES', fromId: 'late', toId: 'early', label: id, sourceFloor, sourceSwipeId: 0, validFromFloor: sourceFloor, weight: 1 });
   const output = encodeWire({ sentFloorIds: [10], truncatedFloorIds: [1, 3, 5], entities: [], bridgeEvents: [], recalledEvents: [late, early, middle], edges: [edge('edge5', 5), edge('edge3', 3)], verbatimQuotes: [], budget: { totalTokens: 3000, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 } });

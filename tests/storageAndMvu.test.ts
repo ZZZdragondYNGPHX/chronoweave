@@ -13,6 +13,33 @@ import { registerSecrets } from '../src/core/devLogger';
 const delta = (chatId: string, floorId = 0): FloorDelta => ({ key: `${chatId}::${floorId}::0`, chatId, floorId, swipeId: 0, inputHash: 'in', proseHash: 'p', mvuHash: 'm', extractedAt: 1, status: 'ok', upsertEntities: [], upsertEvents: [], upsertEdges: [], evidenceSpans: [], invalidateEdgeIds: [], resolveLoopIds: [] });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 describe('stable hashes and IndexedDB', () => {
+  it('serializes override updates against the latest record and initializes missing records', async () => {
+    const storage = new GraphStorage('atomic-overrides', new IDBFactory());
+    try {
+      const initial = await storage.updateOverrides('a', overrides => { overrides.floorTimeMarks!['0:0'] = { days: 5 }; });
+      expect(initial).toEqual({ ...createEmptyManualOverrides(), floorTimeMarks: { '0:0': { days: 5 } } });
+      await Promise.all([
+        storage.updateOverrides('a', overrides => { overrides.deletedEventIds.push('first'); }),
+        storage.updateOverrides('a', overrides => { overrides.deletedEventIds.push('second'); }),
+      ]);
+      expect(await storage.getOverrides('a')).toEqual({ ...initial, deletedEventIds: ['first', 'second'] });
+      expect(await storage.getOverrides('b')).toEqual(createEmptyManualOverrides());
+    } finally { await storage.close(); }
+  });
+
+  it('aborts an override update if its updater throws', async () => {
+    const storage = new GraphStorage('aborted-overrides', new IDBFactory());
+    try {
+      const original = createEmptyManualOverrides();
+      await storage.saveOverrides('a', original);
+      await expect(storage.updateOverrides('a', overrides => {
+        overrides.deletedEventIds.push('discarded');
+        throw new Error('invalid override');
+      })).rejects.toThrow('invalid override');
+      expect(await storage.getOverrides('a')).toEqual(original);
+    } finally { await storage.close(); }
+  });
+
   it('sorts object keys recursively while preserving arrays and input boundaries', () => {
     expect(canonicalJson({ z: { b: 2, a: 1 }, a: [2, 1] })).toBe('{"a":[2,1],"z":{"a":1,"b":2}}');
     expect(hashJson({ a: 1, b: 2 })).toBe(hashJson({ b: 2, a: 1 }));
@@ -676,53 +703,47 @@ it('validates complete locked snapshots and round-trips them without converting 
 });
 
 
-it.each(['', '   '])('keeps an explicitly cleared storyTime unset through projection and backup: %j', async storyTime => {
-  const storage = new GraphStorage('cleared-story-time', new IDBFactory());
-  const saved = delta('a');
-  saved.upsertEvents = [{ id: 'EV', floorId: 0, swipeId: 0, modality: 'FACT', actorIds: [], targetIds: [], atom: '抵达书房', verbatimQuotes: [], salience: 1, storyTime: '清晨' }];
-  const overrides = createEmptyManualOverrides();
-  overrides.eventPatches.EV = { storyTime };
-  const paths = [{ floorId: 0, swipeId: 0 }];
-  const graph = projectGraph('a', paths, [saved], overrides);
-  expect(graph.events.get('EV')).not.toHaveProperty('storyTime');
-  expect(graph.manualOverrides.eventPatches.EV.storyTime).toBe(storyTime);
-  expect(saved.upsertEvents[0].storyTime).toBe('清晨');
-  await storage.saveDelta(saved);
-  await storage.saveOverrides('a', graph.manualOverrides);
-  const json = await storage.exportJson('a');
-  expect(JSON.parse(json).manualOverrides.eventPatches.EV.storyTime).toBe(storyTime);
-  await storage.importJson(json, 'b');
-  const restored = projectGraph('b', paths, await storage.getDeltas('b'), await storage.getOverrides('b'));
-  expect(restored.events.get('EV')).not.toHaveProperty('storyTime');
-  expect(restored.manualOverrides.eventPatches.EV.storyTime).toBe(storyTime);
-  await storage.close();
-});
-
-it('round-trips optional storyTime in event deltas, patches and locked snapshots and rejects nonstrings', async () => {
-  const storage = new GraphStorage('story-time-import', new IDBFactory());
+it.each([false, true])('strips residual event storyTime when exporting with embeddings=%j', async includeEmbeddings => {
+  const storage = new GraphStorage('old-time-export', new IDBFactory());
   try {
     const saved = delta('a');
-    const event = { id: 'EV', floorId: 0, swipeId: 0, modality: 'FACT' as const, actorIds: [], targetIds: [], atom: '抵达书房', verbatimQuotes: [], salience: 1, storyTime: '第2天·深夜' };
+    const event = { id: 'EV', floorId: 0, swipeId: 0, modality: 'FACT' as const, actorIds: [], targetIds: [], atom: '抵达书房', verbatimQuotes: [], salience: 1, storyTime: '旧时间', embedding: [1, 0] };
     saved.upsertEvents = [event];
     const overrides = createEmptyManualOverrides();
-    overrides.eventPatches.EV = { storyTime: '1926年秋' };
+    overrides.eventPatches.EV = { ...{ storyTime: '旧时间' }, atom: event.atom };
     overrides.lockedSnapshots!.events.EV = { ...event, locked: true };
+    await storage.saveDelta(saved); await storage.saveOverrides('a', overrides);
+    const json = await storage.exportJson('a', { includeEmbeddings });
+    expect(json).not.toContain('storyTime');
+    await storage.importJson(json, 'b');
+    expect((await storage.getDeltas('b'))[0].upsertEvents[0]).not.toHaveProperty('storyTime');
+  } finally { await storage.close(); }
+});
+
+it('round-trips time marks and manual clears and rejects malformed marks and keys', async () => {
+  const storage = new GraphStorage('time-mark-import', new IDBFactory());
+  try {
+    const saved = delta('a'); saved.timeMark = { days: 2, slot: '夜', anchor: '1926年秋' };
+    const overrides = createEmptyManualOverrides();
+    overrides.floorTimeMarks = { '0:0': null, '1:0': { jump: '数年后', slot: '晨' } };
     await storage.saveDelta(saved); await storage.saveOverrides('a', overrides);
     const json = await storage.exportJson('a');
     await storage.importJson(json, 'b');
-    expect((await storage.getDeltas('b'))[0].upsertEvents).toEqual([event]);
-    expect(await storage.getOverrides('b')).toEqual(overrides);
-    const legacy = JSON.parse(json);
-    delete legacy.deltas[0].upsertEvents[0].storyTime;
-    delete legacy.manualOverrides.lockedSnapshots.events.EV.storyTime;
-    expect(() => parseExportBundle(JSON.stringify(legacy))).not.toThrow();
-    for (const mutate of [
-      (b: any) => { b.deltas[0].upsertEvents[0].storyTime = 1926; },
-      (b: any) => { b.manualOverrides.eventPatches.EV.storyTime = null; },
-      (b: any) => { b.manualOverrides.lockedSnapshots.events.EV.storyTime = []; },
-    ]) {
-      const invalid = JSON.parse(json); mutate(invalid);
-      await expect(storage.importJson(JSON.stringify(invalid), 'b')).rejects.toThrow('storyTime');
+    expect((await storage.getDeltas('b'))[0].timeMark).toEqual(saved.timeMark);
+    expect((await storage.getOverrides('b')).floorTimeMarks).toEqual(overrides.floorTimeMarks);
+    for (const mark of [{ days: '2' }, { days: 0 }, { days: 1.5 }, { slot: '14:00' }, { jump: [] }, { anchor: 7 }, { extra: 'bad' }, []]) {
+      for (const target of ['delta', 'override']) {
+        const invalid = JSON.parse(json);
+        if (target === 'delta') invalid.deltas[0].timeMark = mark;
+        else invalid.manualOverrides.floorTimeMarks['0:0'] = mark;
+        expect(() => parseExportBundle(JSON.stringify(invalid))).toThrow('timeMark');
+      }
     }
+    for (const key of ['__proto__', 'constructor', 'prototype', '1:-1', '-1:0', '0:1:2']) {
+      const invalid = JSON.parse(json); invalid.manualOverrides.floorTimeMarks = JSON.parse(`{"${key}":null}`);
+      expect(() => parseExportBundle(JSON.stringify(invalid))).toThrow('floorTimeMarks');
+    }
+    const legacy = JSON.parse(json); legacy.deltas[0].upsertEvents = [{ id: 'EV', floorId: 0, swipeId: 0, modality: 'FACT', actorIds: [], targetIds: [], atom: '抵达', verbatimQuotes: [], salience: 1, storyTime: '旧时间' }];
+    expect(() => parseExportBundle(JSON.stringify(legacy))).toThrow('storyTime');
   } finally { await storage.close(); }
 });

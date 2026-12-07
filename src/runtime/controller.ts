@@ -1,3 +1,4 @@
+import { normalizeFloorTimeMark } from '../core/timeline';
 import type { ChapterSummaryNode, EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
 import { createEmptyManualOverrides } from '../types/graph';
 import type { CleanResult, EmbeddingApiPreset, LlmApiPreset, MemoGraphSettings, RerankApiPreset, TagCleanRule } from '../types/settings';
@@ -277,7 +278,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       const deltasByPath = new Map(checkedDeltas.map(delta => [`${delta.floorId}::${delta.swipeId}`, delta]));
       const chronicle = chat.map((message, floorId) => {
         const delta = deltasByPath.get(`${floorId}::${message.swipe_id ?? 0}`);
-        return { floorId, swipeId: message.swipe_id ?? 0, role: message.is_user ? 'user' as const : 'assistant' as const, speaker: message.name ?? '', previewText: this.cachedProse(message, rules, rulesKey).cleanedProse.slice(0, 150), rawText: message.mes, isHidden: !!message.is_system, zone: plan.hiddenFloorIds.includes(floorId) ? 'hidden' as const : plan.sentFloorIds.includes(floorId) ? 'active' as const : plan.bridgeFloorIds.includes(floorId) ? 'bridge' as const : 'far' as const, status: delta?.status ?? 'unextracted' as const, canKeepAsIs: delta?.status === 'stale_edit' && delta.proseHash !== '' && delta.inputHash !== '' && persistedStatuses.get(delta.key) !== 'error' && persistedStatuses.get(delta.key) !== 'pending', errorMessage: delta?.errorMessage, entityCount: delta?.upsertEntities.length ?? 0, eventCount: delta?.upsertEvents.length ?? 0, edgeCount: delta?.upsertEdges.length ?? 0, hasMvuData: snapshots[floorId].valid, mvuChangedSinceExtract: !!delta && snapshots[floorId].valid && delta.mvuHash !== snapshots[floorId].hash };
+        const clock = projectedGraph.timeline?.floorClocks.get(floorId);
+        const timeKey = `${floorId}:${message.swipe_id ?? 0}`;
+        return { storyClock: clock?.spanLabel ?? clock?.label, timeMark: clock?.mark, extractedTimeMark: delta?.timeMark, timeMarkOverridden: Object.hasOwn(overrides.floorTimeMarks ?? {}, timeKey), floorId, swipeId: message.swipe_id ?? 0, role: message.is_user ? 'user' as const : 'assistant' as const, speaker: message.name ?? '', previewText: this.cachedProse(message, rules, rulesKey).cleanedProse.slice(0, 150), rawText: message.mes, isHidden: !!message.is_system, zone: plan.hiddenFloorIds.includes(floorId) ? 'hidden' as const : plan.sentFloorIds.includes(floorId) ? 'active' as const : plan.bridgeFloorIds.includes(floorId) ? 'bridge' as const : 'far' as const, status: delta?.status ?? 'unextracted' as const, canKeepAsIs: delta?.status === 'stale_edit' && delta.proseHash !== '' && delta.inputHash !== '' && persistedStatuses.get(delta.key) !== 'error' && persistedStatuses.get(delta.key) !== 'pending', errorMessage: delta?.errorMessage, entityCount: delta?.upsertEntities.length ?? 0, eventCount: delta?.upsertEvents.length ?? 0, edgeCount: delta?.upsertEdges.length ?? 0, hasMvuData: snapshots[floorId].valid, mvuChangedSinceExtract: !!delta && snapshots[floorId].valid && delta.mvuHash !== snapshots[floorId].hash };
       });
       let lastRecall = this.state.chatId === chatId ? this.state.lastRecall : await this.storage.getLatestRecall(chatId);
       if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
@@ -440,7 +443,13 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   }
   private async markDownstreamStale(floorId: number, source?: FloorDelta[], precomputed?: FloorDelta[], invalidateProseHash = false): Promise<void> {
     if (invalidateProseHash && !precomputed && this.host.chatId) {
-      const updated = new Set(await this.storage.invalidateDeltasFromFloor(this.host.chatId, floorId));
+      const chatId = this.host.chatId;
+      const updated = new Set(await this.storage.invalidateDeltasFromFloor(chatId, floorId));
+      if (this.host.chatId === chatId) {
+        for (const key of Object.keys(this.overrides.floorTimeMarks ?? {})) {
+          if (Number(key.split(':')[0]) >= floorId) delete this.overrides.floorTimeMarks![key];
+        }
+      }
       for (const delta of this.deltas) if (updated.has(delta.key)) { delta.status = 'stale_edit'; delta.proseHash = ''; this.persistedStaleKeys.add(delta.key); }
       return;
     }
@@ -1008,7 +1017,14 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const firstTruncatedFloor = Math.min(Infinity, ...historical);
     const entityOnlyFloors = new Set(plan.sentFloorIds.filter(floorId => historical.size > 0 && floorId < firstTruncatedFloor));
     const paths = this.host.chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 })).filter(path => historical.has(path.floorId) || entityOnlyFloors.has(path.floorId));
-    const graph = projectGraph(projected.chatId, paths, this.deltas, this.overrides, { currentProseHashes: this.currentProseHashes(), currentPairedUserProseHashes: this.currentPairedUserProseHashes(), entityOnlyFloors });
+    const currentProseHashes = this.currentProseHashes(), currentPairedUserProseHashes = this.currentPairedUserProseHashes();
+    const graph = projectGraph(projected.chatId, paths, this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes, entityOnlyFloors });
+    const maxFloor = Math.max(-1, ...plan.sentFloorIds, ...plan.truncatedFloorIds);
+    graph.timeline = maxFloor === this.host.chat.length - 1 ? projected.timeline : projectGraph(
+      projected.chatId,
+      this.host.chat.slice(0, maxFloor + 1).map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 })),
+      this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes },
+    ).timeline;
     const chatId = this.host.chatId;
     const chatChanged = () => this.hasChatMessagesChanged(initialChat);
     const queryMessage = [...this.host.chat].reverse().find(message => message.is_user) ?? this.host.chat.at(-1);
@@ -1209,73 +1225,99 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const graph = this.state.projectedGraph;
     const chatId = this.host.chatId;
     if (!graph || !chatId || this.loadedChatId === null || this.loadedChatId !== chatId || graph.chatId !== this.loadedChatId) throw new Error('聊天尚未加载完成或已切换，拒绝写入人工修正');
-    const overrides = structuredClone(this.overrides);
-    const snapshots = overrides.lockedSnapshots ??= { entities: {}, events: {}, edges: {} };
-    const toggle = <T extends EntityNode | EventNode | GraphEdge>(kind: 'entities' | 'events' | 'edges', node: T | undefined, saved: Record<string, T>, patches: Record<string, Partial<T>>) => {
-      if (!node) throw new Error('节点不存在');
-      if (saved[node.id] || node.locked || patches[node.id]?.locked) {
-        delete saved[node.id];
-        const patch = patches[node.id];
-        if (patch && 'locked' in patch) {
-          // Old v1 locks stored complete nodes in patches; those fields belong to the lock.
-          const full = kind === 'entities' ? 'firstFloor' in patch && 'lastFloor' in patch && 'summary' in patch
-            : kind === 'events' ? 'floorId' in patch && 'swipeId' in patch && 'atom' in patch
-              : 'sourceFloor' in patch && 'sourceSwipeId' in patch && 'label' in patch;
-          if (patch.locked && full) delete patches[node.id];
-          else { delete patch.locked; if (Object.keys(patch).every(key => key === 'id')) delete patches[node.id]; }
-        }
-      } else saved[node.id] = captureLockedSnapshot(kind, node, graph.activeFloorSwipes, this.deltas, overrides.mergedEntities);
-    };
     switch (action.type) {
-      case 'patch_entity': {
-        const merged = { ...overrides.entityPatches[action.entityId], ...action.patch, id: action.entityId };
-        const base = graph.entities.get(action.entityId);
-        const embeddingTextChanged = ('name' in action.patch && base?.name !== merged.name)
-          || ('aliases' in action.patch && JSON.stringify(base?.aliases) !== JSON.stringify(merged.aliases))
-          || ('summary' in action.patch && base?.summary !== merged.summary);
-        if (embeddingTextChanged && !Object.prototype.hasOwnProperty.call(action.patch, 'embedding')) delete merged.embedding;
-        overrides.entityPatches[action.entityId] = merged;
+      case 'set_floor_time_mark':
+      case 'clear_floor_time_override': {
+        const currentMessage = this.host.chat[action.floorId];
+        const projectedSwipe = graph.activeFloorSwipes.find(path => path.floorId === action.floorId)?.swipeId;
+        if (!Number.isInteger(action.floorId) || action.floorId < 0 || !Number.isInteger(action.swipeId) || action.swipeId < 0
+          || !currentMessage || this.trackedChatMessages[action.floorId] !== currentMessage
+          || projectedSwipe !== action.swipeId || (currentMessage.swipe_id ?? 0) !== action.swipeId) {
+          throw new Error('当前楼层或 Swipe 已切换，请刷新后再修改时间标桩');
+        }
         break;
       }
-      case 'patch_event': {
-        const prevPatch = overrides.eventPatches[action.eventId];
-        const merged = { ...prevPatch, ...action.patch, id: action.eventId };
-        const base = graph.events.get(action.eventId);
-        const prevAtom = prevPatch && 'atom' in prevPatch ? prevPatch.atom : base?.atom;
-        const prevCausal = prevPatch && 'causalNotes' in prevPatch ? prevPatch.causalNotes : base?.causalNotes;
-        const prevStoryTime = prevPatch && 'storyTime' in prevPatch ? prevPatch.storyTime : base?.storyTime;
-        const embeddingTextChanged = (
-          ('atom' in action.patch && prevAtom !== merged.atom)
-          || ('causalNotes' in action.patch && (prevCausal ?? '') !== (merged.causalNotes ?? ''))
-          || ('storyTime' in action.patch && (prevStoryTime?.trim() ?? '') !== (merged.storyTime?.trim() ?? ''))
-        );
-        if (embeddingTextChanged && !Object.prototype.hasOwnProperty.call(action.patch, 'embedding')) delete merged.embedding;
-        overrides.eventPatches[action.eventId] = merged;
-        break;
-      }
-      case 'patch_edge': overrides.edgePatches[action.edgeId] = { ...overrides.edgePatches[action.edgeId], ...action.patch, id: action.edgeId }; break;
-      case 'delete_entity': overrides.deletedEntityIds = [...new Set([...overrides.deletedEntityIds, action.entityId])]; break;
-      case 'delete_event': overrides.deletedEventIds = [...new Set([...overrides.deletedEventIds, action.eventId])]; break;
-      case 'delete_edge': overrides.deletedEdgeIds = [...new Set([...overrides.deletedEdgeIds, action.edgeId])]; break;
       case 'merge_entities': {
         if (this.host.chat.length !== graph.activeFloorSwipes.length || graph.activeFloorSwipes.some(path => (this.host.chat[path.floorId]?.swipe_id ?? 0) !== path.swipeId)) {
           throw new Error('当前聊天楼层或 Swipe 已切换，请刷新后再合并实体');
         }
         const source = graph.entities.get(action.sourceEntityId), targetEntity = graph.entities.get(action.targetEntityId);
         if (action.sourceEntityId === action.targetEntityId || !source || !targetEntity) throw new Error('请选择两个不同且存在的实体');
-        let target = action.targetEntityId;
-        const seen = new Set([action.sourceEntityId]);
-        while (overrides.mergedEntities[target]) { if (seen.has(target)) throw new Error('实体合并形成循环'); seen.add(target); target = overrides.mergedEntities[target]; }
-        if (seen.has(target)) throw new Error('实体合并形成循环');
-        overrides.mergedEntities[action.sourceEntityId] = target; break;
+        break;
       }
-      case 'toggle_lock_entity': toggle('entities', graph.entities.get(action.entityId), snapshots.entities, overrides.entityPatches); break;
-      case 'toggle_lock_event': toggle('events', graph.events.get(action.eventId), snapshots.events, overrides.eventPatches); break;
-      case 'toggle_lock_edge': toggle('edges', graph.edges.get(action.edgeId), snapshots.edges, overrides.edgePatches); break;
+      case 'toggle_lock_entity': if (!graph.entities.has(action.entityId)) throw new Error('节点不存在'); break;
+      case 'toggle_lock_event': if (!graph.events.has(action.eventId)) throw new Error('节点不存在'); break;
+      case 'toggle_lock_edge': if (!graph.edges.has(action.edgeId)) throw new Error('节点不存在'); break;
     }
     this.cancelAllRecalls();
     this.host.setMemoryPrompt('', this.state.settings);
-    await this.storage.saveOverrides(chatId, overrides);
+    const overrides = await this.storage.updateOverrides(chatId, overrides => {
+      const snapshots = overrides.lockedSnapshots ??= { entities: {}, events: {}, edges: {} };
+      const toggle = <T extends EntityNode | EventNode | GraphEdge>(kind: 'entities' | 'events' | 'edges', node: T | undefined, saved: Record<string, T>, patches: Record<string, Partial<T>>) => {
+        if (!node) throw new Error('节点不存在');
+        if (saved[node.id] || patches[node.id]?.locked) {
+          delete saved[node.id];
+          const patch = patches[node.id];
+          if (patch && 'locked' in patch) {
+            // Old v1 locks stored complete nodes in patches; those fields belong to the lock.
+            const full = kind === 'entities' ? 'firstFloor' in patch && 'lastFloor' in patch && 'summary' in patch
+              : kind === 'events' ? 'floorId' in patch && 'swipeId' in patch && 'atom' in patch
+                : 'sourceFloor' in patch && 'sourceSwipeId' in patch && 'label' in patch;
+            if (patch.locked && full) delete patches[node.id];
+            else { delete patch.locked; if (Object.keys(patch).every(key => key === 'id')) delete patches[node.id]; }
+          }
+        } else saved[node.id] = captureLockedSnapshot(kind, node, graph.activeFloorSwipes, this.deltas, overrides.mergedEntities);
+      };
+      switch (action.type) {
+        case 'set_floor_time_mark':
+        case 'clear_floor_time_override': {
+          const key = `${action.floorId}:${action.swipeId}`;
+          overrides.floorTimeMarks ??= {};
+          if (action.type === 'clear_floor_time_override') delete overrides.floorTimeMarks[key];
+          else overrides.floorTimeMarks[key] = normalizeFloorTimeMark(action.mark) ?? null;
+          break;
+        }
+        case 'patch_entity': {
+          const merged = { ...overrides.entityPatches[action.entityId], ...action.patch, id: action.entityId };
+          const base = graph.entities.get(action.entityId);
+          const embeddingTextChanged = ('name' in action.patch && base?.name !== merged.name)
+            || ('aliases' in action.patch && JSON.stringify(base?.aliases) !== JSON.stringify(merged.aliases))
+            || ('summary' in action.patch && base?.summary !== merged.summary);
+          if (embeddingTextChanged && !Object.prototype.hasOwnProperty.call(action.patch, 'embedding')) delete merged.embedding;
+          overrides.entityPatches[action.entityId] = merged;
+          break;
+        }
+        case 'patch_event': {
+          const prevPatch = overrides.eventPatches[action.eventId];
+          const merged = { ...prevPatch, ...action.patch, id: action.eventId };
+          const base = graph.events.get(action.eventId);
+          const prevAtom = prevPatch && 'atom' in prevPatch ? prevPatch.atom : base?.atom;
+          const prevCausal = prevPatch && 'causalNotes' in prevPatch ? prevPatch.causalNotes : base?.causalNotes;
+          const embeddingTextChanged = (
+            ('atom' in action.patch && prevAtom !== merged.atom)
+            || ('causalNotes' in action.patch && (prevCausal ?? '') !== (merged.causalNotes ?? ''))
+          );
+          if (embeddingTextChanged && !Object.prototype.hasOwnProperty.call(action.patch, 'embedding')) delete merged.embedding;
+          overrides.eventPatches[action.eventId] = merged;
+          break;
+        }
+        case 'patch_edge': overrides.edgePatches[action.edgeId] = { ...overrides.edgePatches[action.edgeId], ...action.patch, id: action.edgeId }; break;
+        case 'delete_entity': overrides.deletedEntityIds = [...new Set([...overrides.deletedEntityIds, action.entityId])]; break;
+        case 'delete_event': overrides.deletedEventIds = [...new Set([...overrides.deletedEventIds, action.eventId])]; break;
+        case 'delete_edge': overrides.deletedEdgeIds = [...new Set([...overrides.deletedEdgeIds, action.edgeId])]; break;
+        case 'merge_entities': {
+          let target = action.targetEntityId;
+          const seen = new Set([action.sourceEntityId]);
+          while (overrides.mergedEntities[target]) { if (seen.has(target)) throw new Error('实体合并形成循环'); seen.add(target); target = overrides.mergedEntities[target]; }
+          if (seen.has(target)) throw new Error('实体合并形成循环');
+          overrides.mergedEntities[action.sourceEntityId] = target; break;
+        }
+        case 'toggle_lock_entity': toggle('entities', graph.entities.get(action.entityId), snapshots.entities, overrides.entityPatches); break;
+        case 'toggle_lock_event': toggle('events', graph.events.get(action.eventId), snapshots.events, overrides.eventPatches); break;
+        case 'toggle_lock_edge': toggle('edges', graph.edges.get(action.edgeId), snapshots.edges, overrides.edgePatches); break;
+      }
+    });
+    if (this.host.chatId === chatId) this.overrides = overrides;
     await this.refresh();
   }
   async getDuplicateEntitySuggestions(): Promise<DuplicateEntitySuggestion[]> {

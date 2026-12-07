@@ -4,6 +4,7 @@ import type {
   EntityNode,
   EventNode,
   FloorDeltaStatus,
+  FloorTimeMark,
   GraphEdge,
   ProjectedGraph,
 } from './graph';
@@ -22,6 +23,10 @@ export type WorkbenchTab = 'atlas' | 'chronicle' | 'xray' | 'atelier';
 export type FloorZone = 'active' | 'bridge' | 'far' | 'hidden';
 
 export interface FloorChronicleItem {
+  storyClock?: string;
+  timeMark?: FloorTimeMark;
+  extractedTimeMark?: FloorTimeMark;
+  timeMarkOverridden?: boolean;
   floorId: number;
   swipeId: number;
   role: 'user' | 'assistant';
@@ -82,6 +87,8 @@ export interface StProfileOption {
 }
 
 export type ManualOverrideAction =
+  | { type: 'set_floor_time_mark'; floorId: number; swipeId: number; mark: FloorTimeMark | null }
+  | { type: 'clear_floor_time_override'; floorId: number; swipeId: number }
   | { type: 'patch_entity'; entityId: string; patch: Partial<EntityNode> }
   | { type: 'patch_event'; eventId: string; patch: Partial<EventNode> }
   | { type: 'patch_edge'; edgeId: string; patch: Partial<GraphEdge> }

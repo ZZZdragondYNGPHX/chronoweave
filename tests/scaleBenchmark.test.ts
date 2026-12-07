@@ -94,11 +94,14 @@ describe('M1 thousand-floor benchmark', () => {
     expect(context.events.length).toBeLessThanOrEqual(60);
     expect(context.events.filter(event => event.openLoop?.status === 'open')).toHaveLength(30);
     expect(context.events.map(event => event.id)).toEqual(expect.arrayContaining(['v1_0', 'v999_0', 'v50_0']));
+    input.graph.timeline = { active: true, floorClocks: new Map(), milestones: [], currentClock: 'P2·D3·晨', currentAnchor: 'P2·D1=承平元年' };
     const prompt = buildExtractionPrompt(input);
     const tokens = estimateTokens(prompt.map(message => message.content).join(''));
     const payload = JSON.parse(prompt[1].content);
     expect(tokens).toBeLessThanOrEqual(6500);
-    expect(payload.entityRegistry.map((entity: EntityNode) => entity.id)).toEqual(expect.arrayContaining(['p1', 'p2', 'p3']));
+    expect(payload.entityRegistry.map((entity: EntityNode) => entity.id)).toEqual(expect.arrayContaining(['p1', 'p2']));
+    expect(payload.storyClock).toEqual({ current: 'P2·D3·晨', anchor: 'P2·D1=承平元年' });
+    expect(context.entityTiers.get('p3')).toBe(2);
     // Recent entities and state edges are tier 2; focused open loops retain tier 1 under pressure.
     expect(context.entityTiers.get('p249')).toBe(2);
     expect(context.edgeTiers.get('g1_4')).toBe(2);

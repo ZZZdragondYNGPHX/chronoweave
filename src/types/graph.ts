@@ -44,7 +44,6 @@ export interface EventNode {
   atom: string;
   causalNotes?: string;
   sceneTag?: string;
-  storyTime?: string;
   verbatimQuotes: string[];
   openLoop?: OpenLoopInfo;
   mvuDiffNotes?: string[];
@@ -89,7 +88,38 @@ export type FloorDeltaStatus =
   | 'stale_edit'
   | 'error';
 
+export type TimeSlot = '晨' | '午' | '暮' | '夜';
+
+export interface FloorTimeMark {
+  days?: number;
+  slot?: TimeSlot;
+  jump?: string;
+  anchor?: string;
+}
+
+export interface FloorClockInfo {
+  floorId: number;
+  phase: number;
+  day: number;
+  slot?: TimeSlot;
+  label: string;
+  spanLabel?: string;
+  anchor?: string;
+  mark?: FloorTimeMark;
+  overridden?: boolean;
+}
+
+export interface ProjectedTimeline {
+  active: boolean;
+  floorClocks: Map<number, FloorClockInfo>;
+  milestones: FloorClockInfo[];
+  currentClock?: string;
+  currentAnchor?: string;
+  currentAnchorLabel?: string;
+}
+
 export interface FloorDelta {
+  timeMark?: FloorTimeMark;
   key: string; // `${chatId}::${floorId}::${swipeId}`
   chatId: string;
   floorId: number;
@@ -121,6 +151,7 @@ export interface LockedSnapshots {
 }
 
 export interface ManualGraphOverrides {
+  floorTimeMarks?: Record<string, FloorTimeMark | null>;
   entityPatches: Record<string, Partial<EntityNode>>;
   eventPatches: Record<string, Partial<EventNode>>;
   edgePatches: Record<string, Partial<GraphEdge>>;
@@ -133,6 +164,7 @@ export interface ManualGraphOverrides {
 
 export function createEmptyManualOverrides(): ManualGraphOverrides {
   return {
+    floorTimeMarks: {},
     entityPatches: {},
     eventPatches: {},
     edgePatches: {},
@@ -145,6 +177,7 @@ export function createEmptyManualOverrides(): ManualGraphOverrides {
 }
 
 export interface ProjectedGraph {
+  timeline?: ProjectedTimeline;
   chatId: string;
   activeFloorSwipes: Array<{ floorId: number; swipeId: number }>;
   entities: Map<string, EntityNode>;
