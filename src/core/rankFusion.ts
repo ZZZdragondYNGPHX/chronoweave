@@ -80,7 +80,7 @@ export function computeDynamicLexicalThresholds(
     const minIdf = Math.log(1 + 0.5 / (n + 0.5));
     const tinyFloor = Math.max(0.18, minIdf * 1.5);
     // For multi-char Chinese queries on tiny corpora, require more than a single accidental char match.
-    const bm25fTiny = hanCount >= 5 ? Math.max(tinyFloor, idfScale * 1.6) : tinyFloor;
+    const bm25fTiny = hanCount >= 4 ? Math.max(tinyFloor, idfScale * 1.6) : tinyFloor;
     return {
       bm25f: Math.min(CHANNEL_MIN_SIGNIFICANCE.bm25f, bm25fTiny),
       concept: Math.min(CHANNEL_MIN_SIGNIFICANCE.concept, tinyFloor),

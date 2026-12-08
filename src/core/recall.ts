@@ -45,13 +45,10 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   if (asOfFloor !== undefined) {
     const original = graph;
     const originalAuthority = authorityGraph;
-    graph = sliceProjectedGraphAsOfFloor(graph, asOfFloor);
-    authorityGraph = originalAuthority === original
-      ? graph
-      : sliceProjectedGraphAsOfFloor(originalAuthority, asOfFloor);
-    if (authorityGraph !== graph && authorityGraph.timeline) {
-      graph = { ...graph, timeline: authorityGraph.timeline };
-    }
+    authorityGraph = sliceProjectedGraphAsOfFloor(originalAuthority, asOfFloor);
+    // Use the same sliced authoritative boundary for candidate selection so candidate and
+    // authority projections never diverge on unscoped historical overrides.
+    graph = authorityGraph;
     for (const [nodeType, before, after] of [
       ['event', original.events, graph.events], ['edge', original.edges, graph.edges], ['span', original.spans, graph.spans],
     ] as const) for (const id of before.keys()) if (!after.has(id)) excludedItems.push({ id, nodeType, reason: `after asOfFloor ${asOfFloor}` });
@@ -524,13 +521,16 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   const bridgeIds = new Set(bridgeEvents.map(e => e.id));
   const activeEntities = new Set([...anchors.keys()].filter(id => entities.has(id)));
   const gapKinds = new Set(['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS']);
-  const protectedEvents = new Set((request.plannerLoopIds ?? []).filter(id => events.get(id)?.openLoop?.status === 'open'));
-  for (const event of events.values()) if (event.openLoop?.status === 'open' && [...event.actorIds, ...event.targetIds].some(id => activeEntities.has(id))) protectedEvents.add(event.id);
+  const isAuthoritativelyOpenLoop = (id: string) => isNext
+    ? authoritativeOpenLoopIds.has(id)
+    : events.get(id)?.openLoop?.status === 'open';
+  const protectedEvents = new Set((request.plannerLoopIds ?? []).filter(isAuthoritativelyOpenLoop));
+  for (const event of events.values()) if (isAuthoritativelyOpenLoop(event.id) && [...event.actorIds, ...event.targetIds].some(id => activeEntities.has(id))) protectedEvents.add(event.id);
   const protectedEdges = [...filtered.edges.values()].filter(edge => edge.invalidAtFloor === undefined && (edge.kind === 'STATE' || gapKinds.has(edge.kind)) && (activeEntities.has(edge.fromId) || activeEntities.has(edge.toId)));
   for (const edge of filtered.edges.values()) {
     if (edge.invalidAtFloor !== undefined) continue;
-    if (activeEntities.has(edge.fromId) && (gapKinds.has(edge.kind) || events.get(edge.toId)?.openLoop?.status === 'open')) protectedEvents.add(edge.toId);
-    if (activeEntities.has(edge.toId) && (gapKinds.has(edge.kind) || events.get(edge.fromId)?.openLoop?.status === 'open')) protectedEvents.add(edge.fromId);
+    if (activeEntities.has(edge.fromId) && (gapKinds.has(edge.kind) || isAuthoritativelyOpenLoop(edge.toId))) protectedEvents.add(edge.toId);
+    if (activeEntities.has(edge.toId) && (gapKinds.has(edge.kind) || isAuthoritativelyOpenLoop(edge.fromId))) protectedEvents.add(edge.fromId);
   }
   for (const edge of protectedEdges) for (const id of [edge.fromId, edge.toId]) if (events.has(id)) protectedEvents.add(id);
   const historicalStates = new Map<string, GraphEdge[]>();
@@ -566,7 +566,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
     : ppr;
   const prepareMs = Math.max(0, Number((performance.now() - prepareStart).toFixed(2)));
   return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, rankingScores, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent, fusionResult, prfResult, spanDirectScores, chapterDirectScores,
-    temporalGraph: graph, perspectiveGraph, excludedItems, asOfFloor, indexCacheHit, prepareMs };
+    temporalGraph: graph, perspectiveGraph, authoritativeOpenLoopIds, excludedItems, asOfFloor, indexCacheHit, prepareMs };
 }
 
 export type PreparedRecallCandidates = ReturnType<typeof prepareRecallCandidates>;
@@ -630,14 +630,14 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
   const preparedSupplied = prepared !== undefined;
   const resolvedPrepared = prepared ?? prepareRecallCandidates(graph, request);
   const { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seeds, rankingScores: ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores, intent, fusionResult, spanDirectScores, chapterDirectScores,
-    temporalGraph, perspectiveGraph, excludedItems: preparedExclusions, asOfFloor, indexCacheHit, prepareMs } = resolvedPrepared;
+    temporalGraph, perspectiveGraph, authoritativeOpenLoopIds, excludedItems: preparedExclusions, asOfFloor, indexCacheHit, prepareMs } = resolvedPrepared;
   if (request.engine === 'next') graph = temporalGraph;
   const excludedItems = [...preparedExclusions];
   const seedScores = baseSeedScores.map(score => ({ ...score, ...(request.rerankScores?.has(score.nodeId) ? { rerankScore: request.rerankScores.get(score.nodeId) } : {}) }));
   const farFloors = new Set(request.truncationPlan.farTruncatedFloorIds);
   const protectedEvents = new Set(baseProtectedEvents);
   const isFarEvent = (id: string) => events.has(id) && farFloors.has(events.get(id)!.floorId) && !bridgeIds.has(id) && !request.truncationPlan.bridgeFloorIds.includes(events.get(id)!.floorId);
-  const decisionLoopSet = new Set((decision?.triggeredLoopIds ?? []).filter(id => isFarEvent(id) && events.get(id)?.openLoop?.status === 'open'));
+  const decisionLoopSet = new Set((decision?.triggeredLoopIds ?? []).filter(id => isFarEvent(id) && (request.engine === 'next' ? authoritativeOpenLoopIds.has(id) : events.get(id)?.openLoop?.status === 'open')));
   const decisionEventSet = new Set([...decisionLoopSet, ...(decision?.selectedEventIds ?? []).filter(isFarEvent)]);
   const decisionChapterSet = new Set((decision?.selectedChapterIds ?? []).filter(id => chapters.some(c => c.id === id && farFloors.has(c.floorEnd))));
   const decisionSkipFar = Boolean(decision && request.decisionAllowSkipRecall && decision.skipFarRecall && !decisionEventSet.size && !decisionChapterSet.size && !decisionLoopSet.size);

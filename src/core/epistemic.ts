@@ -138,7 +138,11 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     if (!excludedItems.some(item => item.id === id && item.nodeType === nodeType)) excludedItems.push({ id, nodeType, reason });
     return false;
   };
-  const eventAllowed = (event: EventNode) => !hidden.has(event.id) || exclude(event.id, 'event', hidden.get(event.id)!);
+  const eventAllowed = (event: EventNode) => {
+    if (hidden.has(event.id)) return exclude(event.id, 'event', hidden.get(event.id)!);
+    if (containsSecret(eventWireText(event))) return exclude(event.id, 'event', 'event repeats inaccessible secret');
+    return true;
+  };
   const edgeAllowed = (edge: GraphEdge) => {
     const reason = hidden.get(edge.fromId) ?? hidden.get(edge.toId)
       ?? (secretFloors.has(edge.sourceFloor) ? 'edge sourced from inaccessible secret floor' : undefined)

@@ -1080,7 +1080,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         mixStrList(e.actorIds); mixStrList(e.targetIds);
         mixStr(e.atom); mixStr(e.causalNotes); mixStr(e.sceneTag);
         mixStrList(e.verbatimQuotes); mixStrList(e.mvuDiffNotes); mixStr(e.mvuDiscrepancy);
-        mixNum(e.salience); mixNum(e.locked ? 1 : 0); mixNum(e.embedding?.length ?? -1);
+        mixStr(e.salience === undefined ? 'undef' : String(e.salience)); mixNum(e.locked ? 1 : 0); mixNum(e.embedding?.length ?? -1);
         if (e.openLoop) {
           mixStr(e.openLoop.id); mixStr(e.openLoop.description); mixStr(e.openLoop.triggerCondition);
           mixStr(e.openLoop.status); mixNum(e.openLoop.resolvedAtFloor ?? -1);
@@ -1102,7 +1102,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         mixStr(e.id); mixStr(e.kind); mixStr(e.fromId); mixStr(e.toId);
         mixStr(e.label); mixStr(e.detail);
         mixNum(e.validFromFloor); mixNum(e.invalidAtFloor ?? -1);
-        mixNum(e.sourceFloor); mixNum(e.sourceSwipeId); mixNum(e.weight); mixNum(e.locked ? 1 : 0);
+        mixNum(e.sourceFloor); mixNum(e.sourceSwipeId); mixStr(String(e.weight)); mixNum(e.locked ? 1 : 0);
       }
       mixNum(d.evidenceSpans.length);
       for (const s of d.evidenceSpans) {
