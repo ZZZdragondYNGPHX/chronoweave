@@ -393,7 +393,7 @@ describe('WP6 prospective trigger recommendations and Wire compatibility', () =>
     const g = projectGraph('wp6', paths(4), deltas);
     expect(buildProspectiveIndex(g).entries).toHaveLength(0);
     expect(buildProspectiveIndex(g, { asOfFloor: 2 }).entries.map(entry => entry.eventId)).toEqual(['promise']);
-    expect(buildProspectiveIndex(g, { sentFloorIds: [4] }).entries.map(entry => entry.eventId)).toEqual(['promise']);
+    expect(buildProspectiveIndex(g, { sentFloorIds: [4] }).entries).toHaveLength(0);
     const req = request('返回集市', 3, { nextOptions: { perspective: { mode: 'omniscient' } } });
     const prepared = prepareRecallCandidates(g, req);
     expect(prepared.events.get('promise')!.openLoop!.status).toBe('open');
@@ -432,7 +432,7 @@ describe.skipIf(!fullBench)('WP6 A8 full L1+L2 ablation (no vectors)', () => {
     const reports = [false, true].map(enabled => runMemoGraphBench({
       label: enabled ? 'WP6' : 'WP4', budgets: [1024, 2048], useVector: false, bootstrapIterations: 0,
       recallFn: (g, req, context) => recall(g, { ...req, engine: 'next', nextOptions: {
-        perspective: context.probe.perspective, asOfFloor: context.probe.asOfFloor,
+        ...(enabled ? { perspective: context.probe.perspective, asOfFloor: context.probe.asOfFloor } : {}),
         useTemporal: enabled, useEpistemic: enabled, useProspective: enabled, usePmi: false, usePrf: false,
       } }, logger),
     }));

@@ -85,7 +85,7 @@ function sliceNodes(graph: ProjectedGraph, floor: number): ProjectedGraph {
     const clock = graph.timeline?.floorClocks.get(path.floorId);
     if (clock) clockDeltas.set(`${path.floorId}:${path.swipeId}`, { ...path, status: 'ok', timeMark: clock.mark } as FloorDelta);
   }
-  const timeline = replayTimeline(paths, clockDeltas, new Set());
+  const timeline = replayTimeline(paths, clockDeltas, new Set(), new Set(), overrides.floorTimeMarks);
   const sliced: ProjectedGraph = { ...graph, entities, events, edges,
     activeFloorSwipes: paths,
     spans: new Map([...graph.spans].filter(([, span]) => span.floorId <= floor).map(([id, span]) => [id, { ...span, eventIds: span.eventIds.filter(id => events.has(id)), entityIds: span.entityIds.filter(id => entities.has(id)) }])),

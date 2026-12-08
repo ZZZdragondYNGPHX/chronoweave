@@ -94,12 +94,9 @@ export function selectDiverseEventsMMR(
     }
     if (epistemicKinds.has(edge.kind) && subject) {
       const otherId = edge.fromId === subject ? edge.toId : edge.fromId;
-      const otherIsEvent = graph.events.has(otherId);
-      const targetKeys = otherIsEvent
-        ? [
-          `event:${otherId}`,
-          ...graph.events.get(otherId)!.targetIds.map(tid => `topic:${tid}`),
-        ]
+      const otherEvent = graph.events.get(otherId);
+      const targetKeys = otherEvent
+        ? [`event:${otherId}`, `atom:${normalizeForIndex(otherEvent.atom)}`]
         : [`entity:${otherId}`];
       for (const i of evidenceEvents) {
         for (const targetKey of targetKeys) {

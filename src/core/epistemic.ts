@@ -109,11 +109,25 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   for (const event of graph.events.values()) if ([...event.actorIds, ...event.targetIds].some(id => hidden.has(id))) hidden.set(event.id, 'references inaccessible secret');
   const secretEvents = [...graph.events.values()].filter(event => hidden.has(event.id));
   const secretFloors = new Set(secretEvents.map(event => event.floorId));
-  const secretTexts = secretEvents.flatMap(event => [event.atom, ...event.verbatimQuotes, event.openLoop?.description ?? '']).filter(text => text.trim().length > 0);
+  const eventWireText = (event: EventNode) => [
+    event.atom,
+    event.causalNotes ?? '',
+    event.sceneTag ?? '',
+    ...event.verbatimQuotes,
+    event.openLoop?.description ?? '',
+    event.openLoop?.triggerCondition ?? '',
+    ...(event.mvuDiffNotes ?? []),
+    event.mvuDiscrepancy ?? '',
+  ].join(' ');
+  const secretTexts = secretEvents.flatMap(event => [
+    event.atom,
+    ...event.verbatimQuotes,
+    event.openLoop?.description ?? '',
+  ]).filter(text => text.trim().length > 0);
   const containsSecret = (text: string) => secretTexts.some(secret => text.includes(secret));
   for (const event of graph.events.values()) {
     if (hidden.has(event.id)) continue;
-    if (containsSecret([event.atom, event.causalNotes ?? '', ...event.verbatimQuotes, event.openLoop?.description ?? ''].join(' '))) {
+    if (containsSecret(eventWireText(event))) {
       hidden.set(event.id, 'event repeats inaccessible secret');
       secretFloors.add(event.floorId);
       secretEvents.push(event);
@@ -126,7 +140,8 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   const eventAllowed = (event: EventNode) => !hidden.has(event.id) || exclude(event.id, 'event', hidden.get(event.id)!);
   const edgeAllowed = (edge: GraphEdge) => {
     const reason = hidden.get(edge.fromId) ?? hidden.get(edge.toId)
-      ?? (secretFloors.has(edge.sourceFloor) ? 'edge sourced from inaccessible secret floor' : undefined);
+      ?? (secretFloors.has(edge.sourceFloor) ? 'edge sourced from inaccessible secret floor' : undefined)
+      ?? (containsSecret(`${edge.label} ${edge.detail ?? ''}`) ? 'edge repeats inaccessible secret' : undefined);
     return !reason || exclude(edge.id, 'edge', reason);
   };
   const spanAllowed = (span: EvidenceSpan) => {
@@ -137,7 +152,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   const chapterAllowed = (chapter: ChapterSummaryNode) => {
     const reason = chapter.milestoneEventIds.some(id => hidden.has(id)) || chapter.keyEntityIds.some(id => hidden.has(id))
       || secretEvents.some(event => event.floorId >= chapter.floorStart && event.floorId <= chapter.floorEnd)
-      || containsSecret(`${chapter.summary} ${chapter.netStateChanges.join(' ')}`);
+      || containsSecret(`${chapter.title} ${chapter.summary} ${chapter.netStateChanges.join(' ')}`);
     return !reason || exclude(chapter.id, 'chapter', 'chapter covers inaccessible secret');
   };
   return { ...input,

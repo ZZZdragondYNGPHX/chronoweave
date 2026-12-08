@@ -178,6 +178,11 @@ export function selectBudgetedClosure(input: {
     .sort((a, b) => b.protectedPriority! - a.protectedPriority!
       || b.relevance - a.relevance || a.id.localeCompare(b.id));
   for (const candidate of protectedCandidates) {
+    // Allow overview-preferred chapters to yield when their covered events are already admitted
+    // (preserving hard protection on priority-3 state/epistemic edges and protected events).
+    if (candidate.protectedPriority! < 3 && candidate.hierarchyPenalty && candidate.hierarchyPenalty(meter.records) > candidate.relevance) {
+      continue;
+    }
     const trial = meter.preview(candidate.lines, candidate.replaces);
     if (trial.total <= totalBudget) accept(candidate, trial);
   }

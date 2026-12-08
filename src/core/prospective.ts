@@ -33,16 +33,10 @@ export function buildProspectiveIndex(graph: ProjectedGraph, options: Prospectiv
   const projected = options.asOfFloor === undefined ? graph : sliceProjectedGraphAsOfFloor(graph, options.asOfFloor);
   const sent = new Set(options.sentFloorIds ?? []);
   const entries: ProspectiveEntry[] = [];
-  for (const original of projected.events.values()) {
-    if (sent.has(original.floorId) || !original.openLoop) continue;
-    let event = original;
-    if (original.openLoop.resolvedAtFloor !== undefined && sent.has(original.openLoop.resolvedAtFloor)) {
-      const { resolvedAtFloor: _, ...loop } = original.openLoop;
-      event = { ...original, openLoop: { ...loop, status: 'open' } };
-    }
-    if (event.openLoop!.status !== 'open') continue;
-    const text = [event.openLoop!.description, event.openLoop!.triggerCondition, ...(event.retrievalCues?.implicitCues ?? [])].join(' ');
-    entries.push({ eventId: event.id, loopId: event.openLoop!.id, event,
+  for (const event of projected.events.values()) {
+    if (sent.has(event.floorId) || !event.openLoop || event.openLoop.status !== 'open') continue;
+    const text = [event.openLoop.description, event.openLoop.triggerCondition, ...(event.retrievalCues?.implicitCues ?? [])].join(' ');
+    entries.push({ eventId: event.id, loopId: event.openLoop.id, event,
       entityIds: new Set([...event.actorIds, ...event.targetIds]),
       tokens: new Set(tokenizeText(text).tokens), text: normalizeForIndex(text), scene: event.sceneTag,
       clock: projected.timeline?.floorClocks.get(event.floorId) });

@@ -83,10 +83,17 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   for (const chapter of chapters) for (const id of chapter.keyEntityIds) entityIds.add(id);
   let entities = new Map([...graph.entities].filter(([id, entity]) => entityIds.has(id) && entity.firstFloor <= Math.max(-1, ...allowed)));
   const exists = (id: string) => entities.has(id) || events.has(id);
-  const perspectiveGraph: ProjectedGraph = { ...graph, events, edges: new Map(validEdges.map(edge => [edge.id, edge])) };
+  // Keep full epistemic evidence up to asOfFloor (including sent-floor edges) for access control,
+  // while floor cropping (`allowed`) only determines which records may be recalled/emitted.
+  const perspectiveGraph: ProjectedGraph = graph;
+  const effectivePerspective = isNext && request.nextOptions?.perspective
+    ? (request.nextOptions.perspective.mode === 'character' || request.nextOptions.useEpistemic !== false
+      ? request.nextOptions.perspective
+      : undefined)
+    : undefined;
   // Omniscient preparation is an identity view; its highlights are only used at injection.
-  if (isNext && request.nextOptions?.useEpistemic !== false && request.nextOptions?.perspective?.mode === 'character') {
-    const view = filterByPerspective(perspectiveGraph, request.nextOptions?.perspective, {
+  if (effectivePerspective?.mode === 'character') {
+    const view = filterByPerspective(perspectiveGraph, effectivePerspective, {
       events: [...events.values()], edges: validEdges, spans: [...spans.values()], chapters, entities: [...entities.values()], asOfFloor,
     });
     excludedItems.push(...view.excludedItems);
@@ -141,8 +148,14 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
       retrievalIndex,
     });
     intent = resolvedIntent;
+    // Prospective trigger scoring must use authoritative open-loop status from `graph` (not reopened sent-floor loops).
+    const prospectiveEvents = new Map<string, typeof events extends Map<string, infer V> ? V : never>();
+    for (const id of events.keys()) {
+      const authoritative = graph.events.get(id);
+      if (authoritative) prospectiveEvents.set(id, authoritative);
+    }
     const prospectiveScores = nextOpts?.useProspective !== false
-      ? scoreProspectiveTriggers(buildProspectiveIndex(filtered), {
+      ? scoreProspectiveTriggers(buildProspectiveIndex({ ...filtered, events: prospectiveEvents }), {
         queryText: request.queryText, recentTexts: request.recentTexts,
         activeEntityIds: resolvedIntent.activeEntityIds,
         eventIds: request.plannerLoopIds, loopIds: request.plannerLoopIds,
@@ -776,9 +789,13 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
     chapters: rankedChapters, entities: [...entities.values()].filter(e => chosenEntityIds.has(e.id)), bridgeEvents,
     recalledEvents: rankedEvents, edges: chosenEdges, spans: rankedSpans, verbatimQuotes: quotes, protectedEvents, protectedEdges, asOfFloor,
   };
-  const perspective = request.engine === 'next' && request.nextOptions?.useEpistemic !== false ? request.nextOptions?.perspective : undefined;
+  const perspective = request.engine === 'next' && request.nextOptions?.perspective
+    ? (request.nextOptions.perspective.mode === 'character' || request.nextOptions.useEpistemic !== false
+      ? request.nextOptions.perspective
+      : undefined)
+    : undefined;
   // Without an explicit perspective, no highlights are serialized.
-  const view = request.engine === 'next' && request.nextOptions?.useEpistemic !== false && perspective
+  const view = perspective
     ? filterByPerspective(perspectiveGraph, perspective, injection) : injection;
   if ('excludedItems' in view) excludedItems.push(...view.excludedItems);
   const candidateScores = new Map<string, number>();
@@ -837,7 +854,10 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
         protectedEventIds: wireProtectedEvents, directEventIds, epistemicEventIds });
     }
   }
-  const wire = encodeWire({ timeline: graph.timeline, chapters: view.chapters, sentFloorIds: request.truncationPlan.sentFloorIds, truncatedFloorIds: [...allowed], entities: view.entities!, bridgeEvents: view.bridgeEvents!, recalledEvents: view.recalledEvents!, edges: view.edges!, verbatimQuotes: view.verbatimQuotes!, budget: request.budget,
+  const wireSentFloors = asOfFloor === undefined
+    ? request.truncationPlan.sentFloorIds
+    : request.truncationPlan.sentFloorIds.filter(floorId => floorId <= asOfFloor);
+  const wire = encodeWire({ timeline: graph.timeline, chapters: view.chapters, sentFloorIds: wireSentFloors, truncatedFloorIds: [...allowed], entities: view.entities!, bridgeEvents: view.bridgeEvents!, recalledEvents: view.recalledEvents!, edges: view.edges!, verbatimQuotes: view.verbatimQuotes!, budget: request.budget,
     ...(request.engine === 'next' ? { budgetMode: request.nextOptions?.budgetMode ?? 'marginal',
       candidateScores, protectedEventIds: wireProtectedEvents, protectedEdgeIds: wireProtectedEdges,
       intent, hierarchyPlan } : {}),
