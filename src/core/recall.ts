@@ -22,6 +22,7 @@ import { devLogger, type DevLogger } from './devLogger';
 import { buildStateSlotIndex, sliceProjectedGraphAsOfFloor } from './temporal';
 import { filterByPerspective } from './epistemic';
 import { buildProspectiveIndex, scoreProspectiveTriggers } from './prospective';
+import { coordinateHierarchy } from './hierarchy';
 
 /**
  * WP5 experimental defaults kept off after A7 ablation:
@@ -83,7 +84,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   let entities = new Map([...graph.entities].filter(([id, entity]) => entityIds.has(id) && entity.firstFloor <= Math.max(-1, ...allowed)));
   const exists = (id: string) => entities.has(id) || events.has(id);
   const perspectiveGraph: ProjectedGraph = { ...graph, events, edges: new Map(validEdges.map(edge => [edge.id, edge])) };
-  if (isNext && request.nextOptions?.useEpistemic !== false) {
+  // Omniscient preparation is an identity view; its highlights are only used at injection.
+  if (isNext && request.nextOptions?.useEpistemic !== false && request.nextOptions?.perspective?.mode === 'character') {
     const view = filterByPerspective(perspectiveGraph, request.nextOptions?.perspective, {
       events: [...events.values()], edges: validEdges, spans: [...spans.values()], chapters, entities: [...entities.values()], asOfFloor,
     });
@@ -775,10 +777,70 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
     recalledEvents: rankedEvents, edges: chosenEdges, spans: rankedSpans, verbatimQuotes: quotes, protectedEvents, protectedEdges, asOfFloor,
   };
   const perspective = request.engine === 'next' && request.nextOptions?.useEpistemic !== false ? request.nextOptions?.perspective : undefined;
-  const view = request.engine === 'next' && request.nextOptions?.useEpistemic !== false
+  // Without an explicit perspective, no highlights are serialized.
+  const view = request.engine === 'next' && request.nextOptions?.useEpistemic !== false && perspective
     ? filterByPerspective(perspectiveGraph, perspective, injection) : injection;
   if ('excludedItems' in view) excludedItems.push(...view.excludedItems);
+  const candidateScores = new Map<string, number>();
+  let hierarchyPlan: ReturnType<typeof coordinateHierarchy> | undefined;
+  let wireProtectedEvents: Set<string> | undefined;
+  let wireProtectedEdges: Set<string> | undefined;
+  if (request.engine === 'next') {
+    const wireEvents = [...view.bridgeEvents!, ...view.recalledEvents!];
+    const eventPeak = Math.max(Number.EPSILON, ...wireEvents.map(event => rank(event.id, event.floorId)));
+    const chapterPeak = Math.max(Number.EPSILON, ...(view.chapters ?? []).map(chapter =>
+      chapterDirectScores?.get(chapter.id) ?? ppr.get(chapter.id) ?? 0));
+    const spanPeak = Math.max(Number.EPSILON, ...(view.spans ?? []).map(span => spanDirectScores?.get(span.id) ?? ppr.get(span.id) ?? 0));
+    for (const event of wireEvents) candidateScores.set(event.id, Math.max(
+      decisionEventSet.has(event.id) ? 1 : 0,
+      rank(event.id, event.floorId) / eventPeak,
+    ));
+    for (const chapter of view.chapters ?? []) candidateScores.set(chapter.id, Math.max(
+      decisionChapterSet.has(chapter.id) ? 1 : 0,
+      (chapterDirectScores?.get(chapter.id) ?? ppr.get(chapter.id) ?? 0) / chapterPeak,
+    ));
+    // Dependency support belongs to the bounded edges, not to independent event roots.
+    let dependencyScores = new Map(candidateScores);
+    for (let depth = 0; depth < 2; depth++) {
+      const supported = new Map(dependencyScores);
+      for (const edge of view.edges ?? []) {
+        const relevance = Math.max(dependencyScores.get(edge.fromId) ?? 0, dependencyScores.get(edge.toId) ?? 0) * 0.5;
+        for (const id of [edge.fromId, edge.toId]) if (events.has(id)) supported.set(id, Math.max(supported.get(id) ?? 0, relevance));
+      }
+      dependencyScores = supported;
+    }
+    for (const edge of view.edges ?? []) candidateScores.set(edge.id, Math.max(
+      dependencyScores.get(edge.fromId) ?? 0, dependencyScores.get(edge.toId) ?? 0,
+      protectedEdges.some(protectedEdge => protectedEdge.id === edge.id) ? 1 : 0,
+    ) * 0.7);
+    for (const event of wireEvents) for (const text of event.verbatimQuotes) candidateScores.set(
+      `quote:${event.floorId}:${text}`, (candidateScores.get(event.id) ?? 0) * 0.6,
+    );
+    for (const span of view.spans ?? []) {
+      const id = `quote:${span.floorId}:${span.text}`;
+      candidateScores.set(id, Math.max(candidateScores.get(id) ?? 0,
+        span.eventIds.some(id => decisionEventSet.has(id)) ? 1 : 0,
+        (spanDirectScores?.get(span.id) ?? ppr.get(span.id) ?? 0) / spanPeak));
+    }
+    wireProtectedEvents = new Set([...protectedEvents, ...decisionEventSet]);
+    const coreEvent = view.recalledEvents?.find(event => (candidateScores.get(event.id) ?? 0) > 0);
+    if (coreEvent && !skipFar && intent?.primary !== 'overview') wireProtectedEvents.add(coreEvent.id);
+    wireProtectedEdges = new Set(protectedEdges.map(edge => edge.id));
+    if (request.nextOptions?.useHierarchy !== false && intent) {
+      const directEventIds = new Set(seedScores.filter(score => score.nodeType === 'event'
+        && (score.lexicalScore >= 0.75 || score.vectorScore >= 0.85)).map(score => score.nodeId));
+      const epistemicEventIds = new Set((view.edges ?? []).filter(edge =>
+        ['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(edge.kind))
+        .flatMap(edge => [edge.fromId, edge.toId]));
+      hierarchyPlan = coordinateHierarchy({ intent, events: wireEvents, chapters: view.chapters ?? [],
+        spans: view.spans, timeline: graph.timeline, candidateScores,
+        protectedEventIds: wireProtectedEvents, directEventIds, epistemicEventIds });
+    }
+  }
   const wire = encodeWire({ timeline: graph.timeline, chapters: view.chapters, sentFloorIds: request.truncationPlan.sentFloorIds, truncatedFloorIds: [...allowed], entities: view.entities!, bridgeEvents: view.bridgeEvents!, recalledEvents: view.recalledEvents!, edges: view.edges!, verbatimQuotes: view.verbatimQuotes!, budget: request.budget,
+    ...(request.engine === 'next' ? { budgetMode: request.nextOptions?.budgetMode ?? 'marginal',
+      candidateScores, protectedEventIds: wireProtectedEvents, protectedEdgeIds: wireProtectedEdges,
+      intent, hierarchyPlan } : {}),
     ...(perspective ? { perspective, epistemicHighlights: 'epistemicHighlights' in view ? view.epistemicHighlights : undefined } : {}) });
   logger.log('info', 'recall', '混合召回与 Wire 编码完成', { sent: request.truncationPlan.sentFloorIds, truncated: [...allowed], bridge: bridgeFloors, far: [...allowed].filter(id => !bridgeFloors.includes(id)), embeddingUsed: seedScores.some(s => s.vectorScore > 0), bm25Seeds: seedScores.filter(s => s.lexicalScore > 0).length, pprSeeds: seeds.size, activatedEvents: wire.includedBridgeEventIds.length + wire.includedRecalledEventIds.length, tokens: wire.tokenUsage });
   const activatedEdges = new Set(wire.includedEdgeIds);
@@ -786,6 +848,7 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
   const human = [...includedEventIds].map(id => { const event = events.get(id)!; const clock = graph.timeline?.active ? graph.timeline.floorClocks.get(event.floorId) : undefined; const time = clock?.spanLabel ?? clock?.label; return `第 ${event.floorId} 楼${time ? `（${time}）` : ''} · ${event.modality}：${event.atom}${event.causalNotes ? `（${event.causalNotes}）` : ''}`; });
   for (const edge of chosenEdges.filter(e => activatedEdges.has(e.id))) human.push(`${entities.get(edge.fromId)?.name ?? edge.fromId} → ${edge.kind} → ${entities.get(edge.toId)?.name ?? edge.toId}：${edge.label}${edge.invalidAtFloor === undefined ? '' : `（第 ${edge.invalidAtFloor} 楼起失效）`}`);
   return { id: `recall_${Date.now()}_${hashJson([graph.chatId, request.queryText])}`, timestamp: Date.now(), chatId: graph.chatId, queryText: request.queryText, ...metadata,
+    ...(wire.budgetDiagnostics ? { budgetDiagnostics: wire.budgetDiagnostics } : {}),
     ...(request.engine === 'next' ? { excludedItems: [...new Map(excludedItems.map(item => [`${item.nodeType}:${item.id}`, item])).values()].slice(0, 30) } : {}),
     usedEmbedding: documents.some(document => queryEmbeddings.some(vector => vector.length > 0 && document.embedding?.length === vector.length)), truncationPlan: { ...request.truncationPlan, bridgeFloorIds: bridgeFloors, farTruncatedFloorIds: [...allowed].filter(id => !bridgeFloors.includes(id)).sort((a, b) => a - b) }, totalCandidateCount: documents.length, seedScores: seedScores.sort((a, b) => (a.decisionRank ?? Infinity) - (b.decisionRank ?? Infinity)).slice(0, 60), activatedChapterIds: wire.includedChapterIds ?? [], activatedEntityIds: wire.includedEntityIds, activatedEventIds: [...includedEventIds], activatedEdgeIds: wire.includedEdgeIds, activatedSpanIds: (view.spans ?? []).filter(s => wire.wireText.includes(JSON.stringify(s.text))).map(s => s.id), bridgeEventIds: wire.includedBridgeEventIds, highlightedPaths: chosenEdges.filter(e => activatedEdges.has(e.id)).map(e => ({ edgeId: e.id, fromId: e.fromId, toId: e.toId, kind: e.kind, label: e.label, score: Math.max(ppr.get(e.fromId) ?? 0, ppr.get(e.toId) ?? 0) })), wireText: wire.wireText, humanReadableSummary: human.join('\n'), tokenUsage: wire.tokenUsage };
 }

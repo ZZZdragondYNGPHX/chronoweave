@@ -57,6 +57,7 @@ export interface WireTokenUsage {
 }
 
 export interface RecallSnapshot {
+  budgetDiagnostics?: WireBudgetDiagnostics;
   excludedItems?: RecallExcludedItem[];
   id: string;
   timestamp: number;
@@ -142,6 +143,8 @@ export interface RecallIntent {
 }
 
 export interface NextRecallOptions {
+  useHierarchy?: boolean;
+  budgetMode?: 'legacy' | 'marginal';
   perspective?: RecallPerspective;
   asOfFloor?: number;
   useTemporal?: boolean;
@@ -203,6 +206,12 @@ export interface RecallRequest {
 }
 
 export interface WireEncodeInput {
+  budgetMode?: 'legacy' | 'marginal';
+  candidateScores?: ReadonlyMap<string, number>;
+  protectedEventIds?: ReadonlySet<string>;
+  protectedEdgeIds?: ReadonlySet<string>;
+  intent?: RecallIntent;
+  hierarchyPlan?: HierarchyPlan;
   perspective?: RecallPerspective;
   epistemicHighlights?: Array<{ actorId: string; targetId: string; status: string; label?: string }>;
   timeline?: ProjectedTimeline;
@@ -226,6 +235,7 @@ export type RecallPerspective = { mode: 'omniscient' | 'character'; entityIds?: 
 export type RecallExcludedItem = { id: string; nodeType: 'event' | 'edge' | 'span' | 'chapter'; reason: string };
 
 export interface WireEncodeOutput {
+  budgetDiagnostics?: WireBudgetDiagnostics;
   includedChapterIds?: string[];
   wireText: string;
   humanReadableSummary: string;
@@ -234,4 +244,32 @@ export interface WireEncodeOutput {
   includedBridgeEventIds: string[];
   includedRecalledEventIds: string[];
   includedEdgeIds: string[];
+}
+
+export interface SceneGroup {
+  id: string;
+  floorStart: number;
+  floorEnd: number;
+  eventIds: string[];
+  entityIds: string[];
+  sceneTag?: string;
+  storyClock?: string;
+}
+
+/** A derived retrieval view; it never changes event/chapter ownership. */
+export interface HierarchyPlan {
+  intent: RecallIntent['primary'];
+  sceneGroups: SceneGroup[];
+  eventSceneIds: ReadonlyMap<string, string>;
+  eventChapterIds: ReadonlyMap<string, readonly string[]>;
+  chapterEventIds: ReadonlyMap<string, readonly string[]>;
+  scoreMultipliers: ReadonlyMap<string, number>;
+  exemptEventIds: ReadonlySet<string>;
+  preferredGranularity: 'chapter' | 'evidence';
+}
+
+export interface WireBudgetDiagnostics {
+  trimmedCount: number;
+  protectedTrimmedIds: string[];
+  reason: 'within_budget' | 'budget_limit' | 'protected_over_budget' | 'non_positive_gain';
 }
