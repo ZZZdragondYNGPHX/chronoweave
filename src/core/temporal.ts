@@ -38,18 +38,19 @@ export function projectGraphAsOfFloor(
   deltas: FloorDelta[],
   asOfFloor: number,
   manualOverrides: ManualGraphOverrides = createEmptyManualOverrides(),
-  options: ProjectionOptions = {},
+  options: ProjectionOptions & { historical?: boolean } = {},
 ): ProjectedGraph {
   assertFloor(asOfFloor);
-  const historical = activeFloorSwipes.some(path => path.floorId > asOfFloor) || deltas.some(delta => delta.chatId === chatId && delta.floorId > asOfFloor);
+  const { historical: requestedHistorical, ...projectionOptions } = options;
+  const historical = requestedHistorical ?? (activeFloorSwipes.some(path => path.floorId > asOfFloor) || deltas.some(delta => delta.chatId === chatId && delta.floorId > asOfFloor));
   const graph = projectGraph(chatId, activeFloorSwipes.filter(path => path.floorId <= asOfFloor), deltas.filter(delta => delta.floorId <= asOfFloor),
-    scopeOverrides(manualOverrides, asOfFloor, historical), options);
+    scopeOverrides(manualOverrides, asOfFloor, historical), projectionOptions);
   // Imported deltas may already carry later invalidation / resolution metadata.
-  return sliceNodes(graph, asOfFloor);
+  return sliceNodes(graph, asOfFloor, { historical });
 }
 
-function sliceNodes(graph: ProjectedGraph, floor: number): ProjectedGraph {
-  const overrides = scopeOverrides(graph.manualOverrides, floor, graph.activeFloorSwipes.some(path => path.floorId > floor));
+function sliceNodes(graph: ProjectedGraph, floor: number, options: { historical?: boolean } = {}): ProjectedGraph {
+  const overrides = scopeOverrides(graph.manualOverrides, floor, options.historical ?? graph.activeFloorSwipes.some(path => path.floorId > floor));
   const omitted = (before: object, after: object) => Object.keys(before).filter(id => !Object.hasOwn(after, id));
   const unsafeEntities = new Set([
     ...omitted(graph.manualOverrides.entityPatches, overrides.entityPatches),
@@ -98,12 +99,12 @@ function sliceNodes(graph: ProjectedGraph, floor: number): ProjectedGraph {
 }
 
 /** Exact replay when runtime provenance exists; conservative redaction otherwise. */
-export function sliceProjectedGraphAsOfFloor(graph: ProjectedGraph, asOfFloor: number): ProjectedGraph {
+export function sliceProjectedGraphAsOfFloor(graph: ProjectedGraph, asOfFloor: number, options: { historical?: boolean } = {}): ProjectedGraph {
   assertFloor(asOfFloor);
   const source = getProjectionSource(graph);
   return source
-    ? projectGraphAsOfFloor(source.chatId, source.activeFloorSwipes, source.deltas, asOfFloor, source.manualOverrides, source.options)
-    : sliceNodes(graph, asOfFloor);
+    ? projectGraphAsOfFloor(source.chatId, source.activeFloorSwipes, source.deltas, asOfFloor, source.manualOverrides, { ...source.options, ...options })
+    : sliceNodes(graph, asOfFloor, options);
 }
 
 export interface StateSlot {

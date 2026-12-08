@@ -1,4 +1,4 @@
-import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, GraphEdge, ProjectedGraph } from '../types/graph';
+import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorClockInfo, GraphEdge, ProjectedGraph, ProjectedTimeline } from '../types/graph';
 import type { RecallExcludedItem, RecallPerspective, WireEncodeInput } from '../types/recall';
 
 export type KnowledgeStatus = 'KNOWN' | 'BELIEVED' | 'MISBELIEVED' | 'UNAWARE' | 'UNKNOWN' | 'CONFLICTED';
@@ -60,6 +60,7 @@ export interface PerspectiveInput {
   protectedEvents?: Set<string>;
   protectedEdges?: GraphEdge[];
   asOfFloor?: number;
+  timeline?: ProjectedTimeline;
 }
 
 /**
@@ -109,8 +110,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   for (const event of graph.events.values()) if ([...event.actorIds, ...event.targetIds].some(id => hidden.has(id))) hidden.set(event.id, 'references inaccessible secret');
   const secretEvents = [...graph.events.values()].filter(event => hidden.has(event.id));
   const secretFloors = new Set(secretEvents.map(event => event.floorId));
-  const eventWireText = (event: EventNode) => [
-    event.atom,
+  const eventOtherText = (event: EventNode) => [
     event.causalNotes ?? '',
     event.sceneTag ?? '',
     ...event.verbatimQuotes,
@@ -119,28 +119,40 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     ...(event.mvuDiffNotes ?? []),
     event.mvuDiscrepancy ?? '',
   ].join(' ');
-  const secretTexts = secretEvents.flatMap(event => [
-    event.atom,
-    event.causalNotes ?? '',
-    ...event.verbatimQuotes,
-    event.openLoop?.description ?? '',
-  ]).filter(text => text.trim().length > 0);
-  const containsSecret = (text: string) => secretTexts.some(secret => text.includes(secret));
-  for (const event of graph.events.values()) {
-    if (hidden.has(event.id)) continue;
-    if (containsSecret(eventWireText(event))) {
-      hidden.set(event.id, 'event repeats inaccessible secret');
-      secretFloors.add(event.floorId);
-      secretEvents.push(event);
+  const secretTexts: string[] = [];
+  const triggerSecrets: Array<{ text: string; floorId: number }> = [];
+  const addSecrets = (event: EventNode) => {
+    secretTexts.push(...[event.atom, event.causalNotes ?? '', event.sceneTag ?? '', ...event.verbatimQuotes,
+      event.openLoop?.description ?? '', ...(event.mvuDiffNotes ?? []), event.mvuDiscrepancy ?? ''].filter(text => text.trim().length > 0));
+    if (event.openLoop?.triggerCondition.trim()) triggerSecrets.push({ text: event.openLoop.triggerCondition, floorId: event.floorId });
+  };
+  secretEvents.forEach(addSecrets);
+  const containsSecret = (text: string, atomFloor?: number) => secretTexts.some(secret => text.includes(secret))
+    || triggerSecrets.some(secret => (atomFloor === undefined || atomFloor >= secret.floorId) && text.includes(secret.text));
+  const eventContainsSecret = (event: EventNode) => containsSecret(event.atom, event.floorId) || containsSecret(eventOtherText(event));
+  let propagated = true;
+  while (propagated) {
+    propagated = false;
+    for (const event of graph.events.values()) {
+      if (hidden.has(event.id)) continue;
+      const secretReference = [...event.actorIds, ...event.targetIds].some(id => hidden.has(id));
+      if (secretReference || eventContainsSecret(event)) {
+        hidden.set(event.id, secretReference ? 'references inaccessible secret' : 'event repeats inaccessible secret');
+        secretFloors.add(event.floorId);
+        secretEvents.push(event);
+        addSecrets(event);
+        propagated = true;
+      }
     }
   }
+  const visibleFloors = new Set([...graph.events.values()].filter(event => !hidden.has(event.id)).map(event => event.floorId));
   const exclude = (id: string, nodeType: RecallExcludedItem['nodeType'], reason: string) => {
     if (!excludedItems.some(item => item.id === id && item.nodeType === nodeType)) excludedItems.push({ id, nodeType, reason });
     return false;
   };
   const eventAllowed = (event: EventNode) => {
     if (hidden.has(event.id)) return exclude(event.id, 'event', hidden.get(event.id)!);
-    if (containsSecret(eventWireText(event))) return exclude(event.id, 'event', 'event repeats inaccessible secret');
+    if (eventContainsSecret(event)) return exclude(event.id, 'event', 'event repeats inaccessible secret');
     return true;
   };
   const edgeAllowed = (edge: GraphEdge) => {
@@ -150,8 +162,8 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     return !reason || exclude(edge.id, 'edge', reason);
   };
   const spanAllowed = (span: EvidenceSpan) => {
-    const reason = span.eventIds.some(id => hidden.has(id)) || span.entityIds.some(id => hidden.has(id))
-      || containsSecret(span.text) || (!span.eventIds.length && secretFloors.has(span.floorId));
+    const reason = span.eventIds.some(id => !graph.events.has(id) || hidden.has(id)) || span.entityIds.some(id => hidden.has(id))
+      || containsSecret(span.text) || (!span.eventIds.length && (secretFloors.has(span.floorId) || !visibleFloors.has(span.floorId)));
     return !reason || exclude(span.id, 'span', 'span covers inaccessible secret');
   };
   const chapterAllowed = (chapter: ChapterSummaryNode) => {
@@ -160,7 +172,27 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       || containsSecret(`${chapter.title} ${chapter.storyTimeSpan ?? ''} ${chapter.summary} ${chapter.netStateChanges.join(' ')}`);
     return !reason || exclude(chapter.id, 'chapter', 'chapter covers inaccessible secret');
   };
-  return { ...input,
+  const redactClock = (clock: FloorClockInfo): FloorClockInfo => {
+    const secretFloor = secretFloors.has(clock.floorId);
+    const sensitive = secretFloor || containsSecret(`${clock.anchor ?? ''} ${clock.mark?.anchor ?? ''} ${clock.mark?.jump ?? ''} ${clock.spanLabel ?? ''}`);
+    if (!sensitive) return clock;
+    return { ...clock, anchor: undefined,
+      spanLabel: secretFloor || containsSecret(clock.spanLabel ?? '') ? undefined : clock.spanLabel,
+      ...(clock.mark ? { mark: { ...clock.mark, anchor: undefined,
+        jump: secretFloor || containsSecret(clock.mark.jump ?? '') ? undefined : clock.mark.jump } } : {}),
+    };
+  };
+  let timeline = input.timeline;
+  if (timeline) {
+    const floorClocks = new Map([...timeline.floorClocks].map(([id, clock]) => [id, redactClock(clock)]));
+    const milestones = timeline.milestones.map(redactClock);
+    const latestAnchor = [...milestones].reverse().find(clock => clock.anchor);
+    timeline = { ...timeline, floorClocks, milestones,
+      currentAnchor: latestAnchor ? `${latestAnchor.phase > 1 ? `P${latestAnchor.phase}·` : ''}D${latestAnchor.day}=${latestAnchor.anchor}` : undefined,
+      currentAnchorLabel: latestAnchor?.anchor,
+    };
+  }
+  return { ...input, timeline,
     events: input.events?.filter(eventAllowed),
     bridgeEvents: input.bridgeEvents?.filter(eventAllowed),
     recalledEvents: input.recalledEvents?.filter(eventAllowed),

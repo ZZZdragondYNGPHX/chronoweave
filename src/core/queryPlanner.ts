@@ -200,22 +200,34 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
   const explicitPovSeen = new Set<string>();
   if (rawText && explicitMatches.length > 0) {
     const normChars = Array.from(normalizeForIndex(rawText));
-    for (const m of explicitMatches) {
-      const entity = input.graph?.entities.get(m.entityId);
-      const prefix = normChars.slice(Math.max(0, m.start - 4), m.start).join('');
-      const suffix = normChars.slice(m.end, Math.min(normChars.length, m.end + 10)).join('');
+    const groups: typeof explicitMatches[] = [];
+    for (const match of [...explicitMatches].sort((a, b) => a.start - b.start || a.end - b.end)) {
+      const group = groups.at(-1);
+      const previous = group?.at(-1);
+      const connector = previous ? normChars.slice(previous.end, match.start).join('').replace(/\s/g, '') : '';
+      if (group && previous && ((match.start === previous.start && match.end === previous.end)
+        || /^(?:和|与|及|跟|同|、|,|，|&|\band\b)+$/i.test(connector))) group.push(match);
+      else groups.push([match]);
+    }
+    for (const group of groups) {
+      const first = group[0], last = group.at(-1)!;
+      const prefix = normChars.slice(Math.max(0, first.start - 8), first.start).join('').replace(/\s/g, '');
+      const suffix = normChars.slice(last.end, Math.min(normChars.length, last.end + 20)).join('').replace(/\s/g, '');
       const explicitPovFrame = (POV_PREFIX_RE.test(prefix) && POV_SUFFIX_RE.test(suffix))
         || (EYES_PREFIX_RE.test(prefix) && EYES_SUFFIX_RE.test(suffix))
         || POV_SUFFIX_RE.test(suffix);
-      const epistemicSubject = (!entity || entity.kind === 'character' || entity.kind === 'faction')
-        && EPISTEMIC_SUBJECT_SUFFIX_RE.test(suffix);
-      if (explicitPovFrame && !explicitPovSeen.has(m.entityId)) {
-        explicitPovSeen.add(m.entityId);
-        explicitPovIds.push(m.entityId);
-      }
-      if ((explicitPovFrame || epistemicSubject) && !povSeen.has(m.entityId)) {
-        povSeen.add(m.entityId);
-        povIds.push(m.entityId);
+      const epistemicSubject = EPISTEMIC_SUBJECT_SUFFIX_RE.test(suffix);
+      for (const m of group) {
+        const entity = input.graph?.entities.get(m.entityId);
+        if (entity && entity.kind !== 'character' && entity.kind !== 'faction') continue;
+        if (explicitPovFrame && !explicitPovSeen.has(m.entityId)) {
+          explicitPovSeen.add(m.entityId);
+          explicitPovIds.push(m.entityId);
+        }
+        if ((explicitPovFrame || epistemicSubject) && !povSeen.has(m.entityId)) {
+          povSeen.add(m.entityId);
+          povIds.push(m.entityId);
+        }
       }
     }
     if (povIds.length === 0 && scores.has('epistemic') && input.graph) {

@@ -629,6 +629,24 @@ describe('WP2 local multi-intent classification & recentTexts decay gating', () 
     expect(multi.actorPerspectiveIds).toContain('e_lin');
   });
 
+  it.each(['和', '与', '及', '跟', '同', '、', ',', '，', '&', ' and '])('keeps every coordinated POV actor joined by %s', (connector) => {
+    const povGraph = projectGraph('pov', [{ floorId: 0, swipeId: 0 }], [makeDelta('pov', 0, 0, {
+      upsertEntities: [makeEntity('lin', '林青'), makeEntity('shen', '沈墨'), makeEntity('guild', '青龙会', { kind: 'faction' }),
+        makeEntity('key', '钥匙', { kind: 'item' })],
+    })]);
+    const result = classifyRecallIntent({ graph: povGraph, latestUserText: `从 林青 ${connector} 沈墨 的视角回忆钥匙` });
+    expect(result.explicitPerspectiveIds).toEqual(['lin', 'shen']);
+    expect(result.actorPerspectiveIds).toEqual(['lin', 'shen']);
+    const three = classifyRecallIntent({ graph: povGraph, latestUserText: '在林青、沈墨和青龙会的眼里，钥匙在哪里？' });
+    expect(three.explicitPerspectiveIds).toEqual(['lin', 'shen', 'guild']);
+    const subject = classifyRecallIntent({ graph: povGraph, latestUserText: `林青${connector}沈墨知不知道钥匙的下落？` });
+    expect(subject.actorPerspectiveIds).toEqual(['lin', 'shen']);
+    expect(subject.explicitPerspectiveIds).toBeUndefined();
+    const ordinary = classifyRecallIntent({ graph: povGraph, latestUserText: `林青${connector}沈墨在书房聊天` });
+    expect(ordinary.explicitPerspectiveIds).toBeUndefined();
+    expect(ordinary.actorPerspectiveIds).toBeUndefined();
+  });
+
   it('strictly isolates explicitEntityIds from activeEntityIds and extracts floor timeConstraint & actorPerspectiveIds', () => {
     const intent = classifyRecallIntent({
       latestUserText: '从沈砚视角看，第12楼之前青玉佩发生了什么？',

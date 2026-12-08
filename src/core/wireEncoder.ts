@@ -93,7 +93,10 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     if (event.openLoop) lines.push({ key: `loop:${event.id}`, section: '@OPEN_LOOPS', channel: 'graph', text: `${event.id} ${event.openLoop.status}${event.openLoop.resolvedAtFloor === undefined ? '' : `@f${event.openLoop.resolvedAtFloor}`} ${safe(event.openLoop.description)} trigger=${safe(event.openLoop.triggerCondition)}` });
     if (input.perspective?.mode === 'omniscient') for (const highlight of input.epistemicHighlights ?? []) {
       if (highlight.targetId !== event.id || !entities.has(highlight.actorId)) continue;
-      if (highlight.status !== 'CONFLICTED' && edges.some(edge => edge.fromId === highlight.actorId && edge.toId === highlight.targetId && epistemic.has(edge.kind) && edge.kind !== 'CONCEALS')) continue;
+      const matchingKind = highlight.status === 'KNOWN' ? 'KNOWS' : highlight.status === 'UNAWARE' ? 'UNAWARE_OF'
+        : highlight.status === 'MISBELIEVED' ? 'MISBELIEVES' : undefined;
+      if (matchingKind && edges.some(edge => edge.fromId === highlight.actorId && edge.toId === highlight.targetId
+        && edge.invalidAtFloor === undefined && edge.kind === matchingKind)) continue;
       lines.push(entityLine(entities.get(highlight.actorId)!));
       lines.push({ key: `knowledge:${highlight.actorId}:${highlight.targetId}`, section: '@EPISTEMIC', channel: 'graph',
         text: `${highlight.actorId} perspective ${highlight.status} -> ${highlight.targetId}${highlight.label ? ` ${safe(highlight.label)}` : ''}` });

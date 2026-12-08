@@ -23,6 +23,7 @@ import { buildStateSlotIndex, sliceProjectedGraphAsOfFloor } from './temporal';
 import { filterByPerspective } from './epistemic';
 import { buildProspectiveIndex, scoreProspectiveTriggers } from './prospective';
 import { coordinateHierarchy } from './hierarchy';
+import { getProjectionSource } from './ledger';
 
 /**
  * WP5 experimental defaults kept off after A7 ablation:
@@ -36,22 +37,36 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   const prepareStart = performance.now();
   const excludedItems: RecallExcludedItem[] = [];
   const temporalIntent = request.nextOptions?.intent ?? classifyRecallIntent({ latestUserText: request.queryText, recentTexts: request.recentTexts });
+  const timeConstraint = request.nextOptions?.useTemporal !== false ? temporalIntent?.timeConstraint : undefined;
   const asOfFloor = request.nextOptions?.useTemporal !== false
-    ? request.nextOptions?.asOfFloor ?? temporalIntent?.timeConstraint?.asOfFloor : undefined;
+    ? request.nextOptions?.asOfFloor ?? timeConstraint?.asOfFloor ?? timeConstraint?.toFloor : undefined;
+  const lowerFloor = request.nextOptions?.asOfFloor === undefined ? timeConstraint?.fromFloor : undefined;
+  const fromFloor = lowerFloor !== undefined && Number.isInteger(lowerFloor) && lowerFloor >= 0 ? lowerFloor : undefined;
   let authorityGraph: ProjectedGraph = request.nextOptions?.authorityGraph ?? graph;
   if (asOfFloor !== undefined) {
     const original = graph;
     const originalAuthority = authorityGraph;
-    authorityGraph = sliceProjectedGraphAsOfFloor(originalAuthority, asOfFloor);
-    // Use the same sliced authoritative boundary for candidate selection so candidate and
-    // authority projections never diverge on unscoped historical overrides.
-    graph = authorityGraph;
+    const historical = originalAuthority.activeFloorSwipes.some(path => path.floorId > asOfFloor)
+      || (getProjectionSource(originalAuthority)?.deltas ?? []).some(delta => delta.chatId === originalAuthority.chatId && delta.floorId > asOfFloor);
+    authorityGraph = sliceProjectedGraphAsOfFloor(originalAuthority, asOfFloor, { historical });
+    graph = original === originalAuthority ? authorityGraph : sliceProjectedGraphAsOfFloor(original, asOfFloor, { historical });
+    graph.timeline = authorityGraph.timeline;
     for (const [nodeType, before, after] of [
       ['event', original.events, graph.events], ['edge', original.edges, graph.edges], ['span', original.spans, graph.spans],
     ] as const) for (const id of before.keys()) if (!after.has(id)) excludedItems.push({ id, nodeType, reason: `after asOfFloor ${asOfFloor}` });
     for (const chapter of request.chapters ?? []) if (chapter.floorEnd > asOfFloor) excludedItems.push({ id: chapter.id, nodeType: 'chapter', reason: `after asOfFloor ${asOfFloor}` });
   }
   const allowed = new Set(request.truncationPlan.truncatedFloorIds.filter(id => !request.truncationPlan.sentFloorIds.includes(id)));
+  if (fromFloor !== undefined) {
+    for (const [nodeType, nodes] of [['event', graph.events], ['edge', graph.edges], ['span', graph.spans]] as const) {
+      for (const node of nodes.values()) {
+        const floorId = 'sourceFloor' in node ? node.sourceFloor : node.floorId;
+        if (allowed.has(floorId) && floorId < fromFloor) excludedItems.push({ id: node.id, nodeType, reason: `before fromFloor ${fromFloor}` });
+      }
+    }
+    for (const chapter of request.chapters ?? []) if (chapter.floorStart < fromFloor) excludedItems.push({ id: chapter.id, nodeType: 'chapter', reason: `before fromFloor ${fromFloor}` });
+    for (const id of allowed) if (id < fromFloor || (asOfFloor !== undefined && fromFloor > asOfFloor)) allowed.delete(id);
+  }
   const queries = [...new Set((request.queries?.length ? request.queries : [request.queryText, ...request.recentTexts]).map(text => text.trim()).filter(Boolean))];
   const sent = new Set(request.truncationPlan.sentFloorIds);
   let events = new Map([...graph.events].filter(([, e]) => allowed.has(e.floorId)).map(([id, e]) => {
@@ -64,7 +79,11 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   let spans = new Map([...graph.spans].filter(([, s]) => allowed.has(s.floorId)));
   const entityIds = new Set([...events.values()].flatMap(e => [...e.actorIds, ...e.targetIds]).concat([...spans.values()].flatMap(s => s.entityIds)));
   let validEdges: GraphEdge[] = [...graph.edges.values()].filter(e => allowed.has(e.sourceFloor)).map(e => {
-    if (e.invalidAtFloor !== undefined && sent.has(e.invalidAtFloor)) { const { invalidAtFloor: _, ...historical } = e; return historical; }
+    if (['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(e.kind)) {
+      const invalidAtFloor = authorityGraph.edges.get(e.id)?.invalidAtFloor;
+      if (invalidAtFloor !== undefined) return { ...e, invalidAtFloor };
+    }
+    if (e.kind === 'STATE' && e.invalidAtFloor !== undefined && sent.has(e.invalidAtFloor)) { const { invalidAtFloor: _, ...historical } = e; return historical; }
     return e;
   });
   if (request.nextOptions?.useTemporal !== false) {
@@ -80,6 +99,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   let chapters = (request.chapters ?? []).filter(chapter => {
     if (chapter.chatId !== graph.chatId || chapter.status !== 'ok') return false;
     if (asOfFloor !== undefined && chapter.floorEnd > asOfFloor) return false;
+    if (fromFloor !== undefined && chapter.floorStart < fromFloor) return false;
     for (let f = chapter.floorStart; f <= chapter.floorEnd; f++) if (!request.truncationPlan.farTruncatedFloorIds.includes(f)) return false;
     return true;
   });
@@ -763,7 +783,7 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
         : chapters.filter(chapter => farFloors.has(chapter.floorEnd) && (ppr.get(chapter.id) ?? 0) > 0).sort((a, b) => (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)).slice(0, 3);
   const injection = {
     chapters: rankedChapters, entities: [...entities.values()].filter(e => chosenEntityIds.has(e.id)), bridgeEvents,
-    recalledEvents: rankedEvents, edges: chosenEdges, spans: rankedSpans, verbatimQuotes: quotes, protectedEvents, protectedEdges, asOfFloor,
+    recalledEvents: rankedEvents, edges: chosenEdges, spans: rankedSpans, verbatimQuotes: quotes, protectedEvents, protectedEdges, asOfFloor, timeline: graph.timeline,
   };
   const perspective = request.nextOptions?.perspective
     ? (request.nextOptions.perspective.mode === 'character' || request.nextOptions.useEpistemic !== false
@@ -825,14 +845,14 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
       ['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(edge.kind))
       .flatMap(edge => [edge.fromId, edge.toId]));
     hierarchyPlan = coordinateHierarchy({ intent, events: wireEvents, chapters: view.chapters ?? [],
-      spans: view.spans, timeline: graph.timeline, candidateScores,
+      spans: view.spans, timeline: view.timeline, candidateScores,
       protectedEventIds: wireProtectedEvents, directEventIds, epistemicEventIds });
   }
   const wireSentFloors = asOfFloor === undefined
     ? request.truncationPlan.sentFloorIds
     : request.truncationPlan.sentFloorIds.filter(floorId => floorId <= asOfFloor);
   const encodeStart = performance.now();
-  const wire = encodeWire({ timeline: graph.timeline, chapters: view.chapters, sentFloorIds: wireSentFloors, truncatedFloorIds: [...allowed], entities: view.entities!, bridgeEvents: view.bridgeEvents!, recalledEvents: view.recalledEvents!, edges: view.edges!, verbatimQuotes: view.verbatimQuotes!, budget: request.budget,
+  const wire = encodeWire({ timeline: view.timeline, chapters: view.chapters, sentFloorIds: wireSentFloors, truncatedFloorIds: [...allowed], entities: view.entities!, bridgeEvents: view.bridgeEvents!, recalledEvents: view.recalledEvents!, edges: view.edges!, verbatimQuotes: view.verbatimQuotes!, budget: request.budget,
     budgetMode: request.nextOptions?.budgetMode ?? 'marginal',
     candidateScores, protectedEventIds: wireProtectedEvents, protectedEdgeIds: wireProtectedEdges,
     intent, hierarchyPlan,
@@ -842,7 +862,7 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
   const activatedEdges = new Set(wire.includedEdgeIds);
   const recalledIds = new Set(wire.includedRecalledEventIds);
   const includedEventIds = new Set([...wire.includedBridgeEventIds, ...rankedEvents.filter(event => recalledIds.has(event.id)).map(event => event.id)]);
-  const human = [...includedEventIds].map(id => { const event = events.get(id)!; const clock = graph.timeline?.active ? graph.timeline.floorClocks.get(event.floorId) : undefined; const time = clock?.spanLabel ?? clock?.label; return `第 ${event.floorId} 楼${time ? `（${time}）` : ''} · ${event.modality}：${event.atom}${event.causalNotes ? `（${event.causalNotes}）` : ''}`; });
+  const human = [...includedEventIds].map(id => { const event = events.get(id)!; const clock = view.timeline?.active ? view.timeline.floorClocks.get(event.floorId) : undefined; const time = clock?.spanLabel ?? clock?.label; return `第 ${event.floorId} 楼${time ? `（${time}）` : ''} · ${event.modality}：${event.atom}${event.causalNotes ? `（${event.causalNotes}）` : ''}`; });
   for (const edge of chosenEdges.filter(e => activatedEdges.has(e.id))) human.push(`${entities.get(edge.fromId)?.name ?? edge.fromId} → ${edge.kind} → ${entities.get(edge.toId)?.name ?? edge.toId}：${edge.label}${edge.invalidAtFloor === undefined ? '' : `（第 ${edge.invalidAtFloor} 楼起失效）`}`);
   const recallElapsedMs = performance.now() - recallStart;
   const diagnostics: RecallDiagnostics = {

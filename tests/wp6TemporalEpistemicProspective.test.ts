@@ -207,9 +207,183 @@ describe('WP6 temporal projection and exclusive state slots', () => {
       expect(snap.excludedItems).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'future', nodeType: 'event' }), expect.objectContaining({ id: 'chapter', nodeType: 'chapter' })]));
     }
   });
+  it('enforces both floor-range bounds before retrieval, keeps entity dependencies and records every excluded node type', () => {
+    const g = graph([event('before', 1, { actorIds: ['viewer'] }), event('inside', 2, { actorIds: ['viewer'] }),
+      event('later', 4, { actorIds: ['viewer'] })], [edge('before-edge', 'STATE', 'viewer', 'keeper')]);
+    g.spans.set('before-span', { id: 'before-span', floorId: 1, swipeId: 0, role: 'assistant', speaker: '', text: '早期切片', eventIds: ['before'], entityIds: ['viewer'] });
+    const chapters = [chapter({ id: 'before-chapter', floorStart: 1, floorEnd: 1 }), chapter({ id: 'inside-chapter', floorStart: 2, floorEnd: 2, milestoneEventIds: ['inside'] })];
+    const req = request('第2楼到第3楼', 4, { chapters });
+    const prepared = prepareRecallCandidates(g, req);
+    expect([...prepared.events.keys()]).toEqual(['inside']);
+    expect(prepared.entities.has('viewer')).toBe(true);
+    expect(prepared.chapters.map(c => c.id)).toEqual(['inside-chapter']);
+    expect(prepared.excludedItems).toEqual(expect.arrayContaining([
+      ...[['before', 'event'], ['before-edge', 'edge'], ['before-span', 'span'], ['before-chapter', 'chapter']].map(([id, nodeType]) =>
+        expect.objectContaining({ id, nodeType, reason: 'before fromFloor 2' })),
+      expect.objectContaining({ id: 'later', reason: 'after asOfFloor 3' }),
+    ]));
+    expect(selectRerankCandidates(g, req, prepared).every(row => row.id === 'inside')).toBe(true);
+    const snap = recall(g, { ...req, decisionResult: { selectedEventIds: ['before', 'inside', 'later'], selectedChapterIds: [],
+      triggeredLoopIds: [], skipFarRecall: false, rationale: '', latencyMs: 0 } }, logger);
+    expect(snap.activatedEventIds).toEqual(['inside']);
+    expect(prepareRecallCandidates(g, { ...req, nextOptions: { useTemporal: false } }).events.size).toBe(3);
+    expect(prepareRecallCandidates(g, { ...req, nextOptions: { asOfFloor: 1 } }).events.has('before')).toBe(true);
+    for (const fromFloor of [-1, 1.5]) expect(prepareRecallCandidates(g, { ...req, nextOptions: {
+      intent: intent('history', { timeConstraint: { fromFloor, toFloor: 3 } }),
+    } }).events.has('before')).toBe(true);
+    const empty = prepareRecallCandidates(g, { ...req, nextOptions: { intent: intent('history', { timeConstraint: { fromFloor: 3, toFloor: 2 } }) } });
+    expect(empty.events.size).toBe(0);
+    expect(empty.chapters).toHaveLength(0);
+    const firstTwo = prepareRecallCandidates(g, request('第1楼到第2楼', 4));
+    expect([...firstTwo.events.keys()]).toEqual(['before', 'inside']);
+  });
+  it.each([3, 4])('keeps sent-floor entity updates out of history when the authority ends at f%i', (end) => {
+    const deltas = [delta(1, { upsertEntities: [entity('viewer', { name: '旧身份', summary: '旧摘要', lastFloor: 1 })],
+      upsertEvents: [event('earlier', 1, { atom: '旧身份保管密函', actorIds: ['viewer'] })] }),
+    delta(3, { upsertEntities: [entity('viewer', { name: '新身份', summary: '新摘要', aliases: ['新别名'], lastFloor: 3 })] })];
+    const overrides = createEmptyManualOverrides();
+    overrides.entityPatches.viewer = { summary: '未标楼层的修订' };
+    const authorityGraph = projectGraph('wp6', paths(end), deltas, overrides);
+    const candidates = projectGraph('wp6', paths(2), deltas, overrides);
+    const req = request('截至第3楼旧身份密函', 2, { nextOptions: { authorityGraph, asOfFloor: 3 } });
+    const prepared = prepareRecallCandidates(candidates, req);
+    expect(prepared.entities.get('viewer')!.name).toBe('旧身份');
+    expect(prepared.entities.get('viewer')!.aliases).toEqual([]);
+    const expectedSummary = end === 3 ? '未标楼层的修订' : '旧摘要';
+    expect(prepared.entities.get('viewer')!.summary).toBe(expectedSummary);
+    expect(prepared.perspectiveGraph.entities.get('viewer')!.summary).toBe(end === 3 ? '未标楼层的修订' : '新摘要');
+    expect(prepared.perspectiveGraph.entities.get('viewer')!.name).toBe('新身份');
+    expect(prepared.temporalGraph.timeline).toBe(prepared.perspectiveGraph.timeline);
+    const snap = recall(candidates, req, logger, prepared);
+    expect(snap.wireText).toContain('旧身份');
+    expect(snap.wireText).not.toContain('新身份');
+    expect(snap.wireText).not.toContain('新别名');
+  });
+  it('scopes an explicit historical override to one projection so a later earlier cutoff re-evaluates it', () => {
+    const overrides = createEmptyManualOverrides();
+    overrides.entityPatches.viewer = { summary: '无时间的人工摘要' };
+    const deltas = [delta(1, { upsertEntities: [entity('viewer', { summary: '旧摘要', lastFloor: 1 })] }), delta(3)];
+    const latest = projectGraphAsOfFloor('wp6', paths(3), deltas, 3, overrides, { historical: false });
+    expect(latest.entities.get('viewer')!.summary).toBe('无时间的人工摘要');
+    expect(sliceProjectedGraphAsOfFloor(latest, 1).entities.get('viewer')!.summary).toBe('旧摘要');
+    const detached = structuredClone(projectGraph('wp6', paths(1), deltas, overrides));
+    expect(sliceProjectedGraphAsOfFloor(detached, 1, { historical: true }).entities.get('viewer')!.summary).toBe('');
+  });
 });
 
 describe('WP6 actor knowledge and perspective isolation', () => {
+  it('rejects orphan raw spans and missing event references before rerank and verbatim injection', () => {
+    const g = graph([event('public', 1, { actorIds: ['viewer'] })]);
+    const base = { floorId: 1, swipeId: 0, role: 'assistant' as const, speaker: '', entityIds: [], text: '私密原文青灯口令' };
+    const spans = [
+      { ...base, id: 'safe', text: '公开原文', eventIds: [] },
+      { ...base, id: 'orphan', floorId: 2, eventIds: [] },
+      { ...base, id: 'missing', eventIds: ['nonexistent'] },
+      { ...base, id: 'mixed', eventIds: ['public', 'nonexistent'] },
+    ];
+    g.spans = new Map(spans.map(span => [span.id, span]));
+    const req = request('私密原文青灯口令', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    const prepared = prepareRecallCandidates(g, req);
+    expect([...prepared.spans.keys()]).toEqual(['safe']);
+    expect(prepared.excludedItems.filter(item => item.nodeType === 'span').map(item => item.id).sort()).toEqual(['missing', 'mixed', 'orphan']);
+    expect(selectRerankCandidates(g, req, prepared).some(row => ['orphan', 'missing', 'mixed'].includes(row.id))).toBe(false);
+    expect(recall(g, req, logger, prepared).wireText).not.toContain('私密原文青灯口令');
+    expect(filterByPerspective(g, { mode: 'omniscient' }, { spans }).spans).toHaveLength(4);
+  });
+  it.each([
+    { sceneTag: '密码松柏九七' },
+    { mvuDiffNotes: ['密码松柏九七'] },
+    { mvuDiscrepancy: '密码松柏九七' },
+    { openLoop: { id: 'hidden-loop', description: '隐蔽计划', triggerCondition: '密码松柏九七', status: 'open' as const } },
+  ])('propagates hidden metadata secrets through copied scene tags and further visible events: %j', (metadata) => {
+    const hidden = event('hidden', 2, { actorIds: ['keeper'], atom: '独占私事', ...metadata });
+    const copy = event('copy', 3, { actorIds: ['viewer'], atom: '复制事件的独立内容', sceneTag: '密码松柏九七' });
+    const chain = event('chain', 4, { actorIds: ['viewer'], atom: '二次传播', causalNotes: copy.atom });
+    const g = graph([chain, copy, hidden]);
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { events: [chain, copy, hidden] });
+    expect(view.events).toEqual([]);
+    const req = request('密码松柏九七', 4, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    expect(selectRerankCandidates(g, req)).toEqual([]);
+    expect(recall(g, req, logger).wireText).not.toContain('密码松柏九七');
+  });
+  it.each([
+    { sceneTag: '集市约定' }, { causalNotes: '集市约定' }, { verbatimQuotes: ['集市约定'] },
+    { openLoop: { id: 'copy', description: '集市约定', triggerCondition: '公开条件', status: 'open' as const } },
+    { openLoop: { id: 'copy', description: '公开描述', triggerCondition: '集市约定', status: 'open' as const } },
+    { mvuDiffNotes: ['集市约定'] }, { mvuDiscrepancy: '集市约定' },
+  ])('scans trigger secrets in non-atom fields even on earlier floors: %j', (metadata) => {
+    const hidden = event('hidden', 2, { actorIds: ['keeper'], openLoop: { id: 'secret', description: '保密计划', triggerCondition: '集市约定', status: 'open' } });
+    const publicEvent = event('public', 1, { actorIds: ['viewer'], atom: '公开早期事件' });
+    const copy = event('copy', 1, { actorIds: ['viewer'], atom: '早期记录', ...metadata });
+    const later = event('later', 3, { actorIds: ['viewer'], atom: '后续集市约定' });
+    const g = graph([publicEvent, copy, hidden, later]);
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { events: [publicEvent, copy, later] });
+    expect(view.events!.map(event => event.id)).toEqual(['public']);
+  });
+  it('scans trigger secrets in edges, raw evidence, quotes and every chapter field', () => {
+    const hidden = event('hidden', 2, { actorIds: ['keeper'], openLoop: { id: 'secret', description: '保密计划', triggerCondition: '松柏九七', status: 'open' } });
+    const g = graph([event('public', 1, { actorIds: ['viewer'] }), hidden]);
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, {
+      edges: [edge('label', 'STATE', 'viewer', 'keeper', { label: '松柏九七' }), edge('detail', 'STATE', 'viewer', 'keeper', { detail: '松柏九七' })],
+      spans: [{ id: 'span', floorId: 1, swipeId: 0, role: 'assistant', speaker: '', text: '松柏九七', eventIds: ['public'], entityIds: [] }],
+      verbatimQuotes: [{ floorId: 1, text: '松柏九七' }],
+      chapters: [{ title: '松柏九七' }, { storyTimeSpan: '松柏九七' }, { summary: '松柏九七' }, { netStateChanges: ['松柏九七'] }]
+        .map((metadata, i) => chapter({ id: `chapter-${i}`, floorStart: 1, floorEnd: 1, milestoneEventIds: ['public'], ...metadata })),
+    });
+    expect(view.edges).toEqual([]);
+    expect(view.spans).toEqual([]);
+    expect(view.verbatimQuotes).toEqual([]);
+    expect(view.chapters).toEqual([]);
+  });
+  it.each([false, true])('redacts manual secret timeline anchors and copied jumps while retaining safe clocks (safe anchor=%s)', (safeAnchor) => {
+    const overrides = createEmptyManualOverrides();
+    overrides.floorTimeMarks = { '1:0': { anchor: '密库位于井底' } };
+    const g = projectGraph('wp6', paths(3), [
+      delta(0, { timeMark: safeAnchor ? { anchor: '启程' } : undefined, upsertEntities: [entity('viewer'), entity('keeper')] }),
+      delta(1, { upsertEvents: [event('secret', 1, { actorIds: ['keeper'], atom: '密码松柏九七' })] }),
+      delta(2, { timeMark: { jump: '密码松柏九七', anchor: '密码松柏九七' }, upsertEvents: [event('public', 2, { actorIds: ['viewer'], atom: '公开行程' })] }),
+      delta(3),
+    ], overrides);
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { timeline: g.timeline });
+    expect(view.timeline!.currentAnchor).toBe(safeAnchor ? 'D1=启程' : undefined);
+    expect(view.timeline!.currentAnchorLabel).toBe(safeAnchor ? '启程' : undefined);
+    expect(view.timeline!.floorClocks.get(1)!.anchor).toBeUndefined();
+    expect(view.timeline!.floorClocks.get(1)!.mark!.anchor).toBeUndefined();
+    expect(view.timeline!.floorClocks.get(2)).toMatchObject({ label: 'P2·D1', spanLabel: undefined, anchor: undefined, mark: { jump: undefined } });
+    const req = request('公开行程', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    const snap = recall(g, req, logger);
+    expect(snap.wireText).toContain('P2·D1');
+    expect(snap.wireText).not.toContain('密库位于井底');
+    expect(snap.wireText).not.toContain('密码松柏九七');
+    expect(snap.humanReadableSummary).not.toContain('密码松柏九七');
+    expect(g.timeline!.currentAnchor).toContain('密码松柏九七');
+  });
+  it('keeps sent-floor epistemic invalidations and emits current KNOWS beside historical UNAWARE_OF', () => {
+    const deltas = [delta(1, { upsertEntities: [entity('viewer'), entity('keeper')],
+      upsertEvents: [event('secret', 1, { actorIds: ['keeper'], atom: '密函藏于井底' })],
+      upsertEdges: [edge('unaware', 'UNAWARE_OF', 'viewer', 'secret')] }),
+    delta(2, { invalidateEdgeIds: [{ edgeId: 'unaware', invalidAtFloor: 2 }],
+      upsertEdges: [edge('learn', 'KNOWS', 'viewer', 'secret', { sourceFloor: 2, validFromFloor: 2 })] })];
+    const authorityGraph = projectGraph('wp6', paths(2), deltas);
+    const candidates = projectGraph('wp6', paths(1), deltas);
+    const req = request('密函井底', 1, { nextOptions: { authorityGraph, perspective: { mode: 'omniscient' } } });
+    const snap = recall(candidates, req, logger);
+    expect(snap.wireText).toContain('viewer-UNAWARE_OF->secret "UNAWARE_OF" [f1,f2)');
+    expect(snap.wireText).toContain('viewer perspective KNOWN -> secret');
+    expect(snap.wireText).not.toContain('[f1,now)');
+  });
+  it.each(['KNOWN', 'UNAWARE', 'MISBELIEVED', 'CONFLICTED'] as const)('does not suppress %s Wire highlights with inactive or mismatched cognitive edges', (status) => {
+    const target = event('target', 1, { actorIds: ['viewer'] });
+    const matching = status === 'KNOWN' ? 'KNOWS' : status === 'UNAWARE' ? 'UNAWARE_OF' : 'MISBELIEVES';
+    const old = edge('old', matching, 'viewer', 'target', { invalidAtFloor: 2 });
+    const other = edge('other', matching === 'KNOWS' ? 'UNAWARE_OF' : 'KNOWS', 'viewer', 'target');
+    const input: WireEncodeInput = { entities: [entity('viewer')], bridgeEvents: [], recalledEvents: [target],
+      edges: [old, other], verbatimQuotes: [], sentFloorIds: [2], truncatedFloorIds: [1],
+      budget: request('', 1).budget, perspective: { mode: 'omniscient' }, epistemicHighlights: [{ actorId: 'viewer', targetId: 'target', status }] };
+    expect(encodeWire(input).wireText).toContain(`viewer perspective ${status} -> target`);
+    const active = encodeWire({ ...input, edges: [{ ...old, invalidAtFloor: undefined }] });
+    expect(active.wireText.includes(`viewer perspective ${status} -> target`)).toBe(status === 'CONFLICTED');
+  });
   it.each([
     ['KNOWN', ['KNOWS']], ['MISBELIEVED', ['MISBELIEVES']], ['UNAWARE', ['UNAWARE_OF']], ['UNKNOWN', []],
     ['CONFLICTED', ['KNOWS', 'UNAWARE_OF']], ['CONFLICTED', ['KNOWS', 'MISBELIEVES']],

@@ -176,6 +176,183 @@ afterEach(() => {
 });
 
 describe('WP8 runtime integration, caching, compatibility, and degradation', () => {
+  it.each([
+    { query: '从林辞的视角回忆约定', learnsOnSentFloor: false, allowedLoops: ['public-loop', 'later-loop'] },
+    { query: '从林辞和沈墨的视角回忆约定', learnsOnSentFloor: false, allowedLoops: [] },
+    { query: '从林辞的视角截至第1楼的约定', learnsOnSentFloor: true, allowedLoops: ['public-loop'] },
+    { query: '截至第1楼的约定', learnsOnSentFloor: false, allowedLoops: ['public-loop'] },
+    { query: '第2楼到第3楼的约定', learnsOnSentFloor: false, allowedLoops: ['secret-loop', 'later-loop'] },
+  ])('crops Query Rewrite inputs before its first LLM request: $query', async ({ query, learnsOnSentFloor, allowedLoops }) => {
+    const rawChatId = 'wp8-planner-privacy', chatId = `default::chat::${rawChatId}`;
+    const messages = Array.from({ length: 5 }, (_, i) => ({ mes: `历史记录${i}`, is_user: i === 4, name: i === 4 ? '用户' : '旁白', swipe_id: 0 }));
+    const loop = (id: string, floor: number, actor: string, description: string, triggerCondition: string) =>
+      makeEvent(id, floor, `事件${id}`, { actorIds: [actor], openLoop: { id: `lp-${id}`, description, triggerCondition, status: 'open' } });
+    const deltas = [
+      makeDelta(chatId, 0, messages[0].mes, { upsertEntities: [makeEntity('e_lin', '林辞'), makeEntity('e_shen', '沈墨')] }),
+      makeDelta(chatId, 1, messages[1].mes, { upsertEvents: [loop('public-loop', 1, 'e_lin', '公开约定', '抵达灯会')] }),
+      makeDelta(chatId, 2, messages[2].mes, { upsertEvents: [loop('secret-loop', 2, 'e_shen', '私密伏笔紫砂', '密码松柏九七')],
+        upsertEdges: [{ id: 'unaware', kind: 'UNAWARE_OF', fromId: 'e_lin', toId: 'secret-loop', label: '不知情',
+          sourceFloor: 2, sourceSwipeId: 0, validFromFloor: 2, weight: 1 }] }),
+      makeDelta(chatId, 3, messages[3].mes, { upsertEntities: [makeEntity('future', '未来实体', 3)],
+        upsertEvents: [loop('later-loop', 3, 'e_lin', '后续伏笔', '雨夜抵达')] }),
+      makeDelta(chatId, 4, messages[4].mes, learnsOnSentFloor ? {
+        invalidateEdgeIds: [{ edgeId: 'unaware', invalidAtFloor: 4 }],
+        upsertEdges: [{ id: 'learn', kind: 'KNOWS', fromId: 'e_lin', toId: 'secret-loop', label: '得知',
+          sourceFloor: 4, sourceSwipeId: 0, validFromFloor: 4, weight: 1 }],
+      } : {}),
+    ];
+    const f = await createRuntimeHarness({ chatId: rawChatId, messages, deltas });
+    try {
+      const preset = createDefaultLlmPreset();
+      await f.controller.updateSettings(s => ({ ...s, llmPresets: [preset], activeExtractPresetId: preset.id,
+        retrieval: { ...s.retrieval, queryRewriteEnabled: true } }));
+      const complete = vi.spyOn(f.controller['llm'], 'complete').mockResolvedValue('{"queries":["约定"],"entityIds":[],"loopIds":[]}');
+      const snapshot = await f.controller.runRecallPreview(query);
+      expect(snapshot).not.toBeNull();
+      expect(complete).toHaveBeenCalledOnce();
+      const body = JSON.parse(complete.mock.calls[0][1][1].content);
+      expect(body.openLoops.map((item: { eventId: string }) => item.eventId).sort()).toEqual([...allowedLoops].sort());
+      if (!allowedLoops.includes('secret-loop')) {
+        expect(complete.mock.calls[0][1][1].content).not.toContain('私密伏笔紫砂');
+        expect(complete.mock.calls[0][1][1].content).not.toContain('密码松柏九七');
+      }
+      if (query.includes('第1楼')) expect(body.entityRegistry.map((item: { id: string }) => item.id)).not.toContain('future');
+      expect(f.controller.getState().projectedGraph!.events.size).toBe(3);
+    } finally { await f.finish(); }
+  });
+
+  it('uses sent-floor knowledge and resolved loop status in Query Rewrite without reopening historical loops', async () => {
+    const rawChatId = 'wp8-planner-authority', chatId = `default::chat::${rawChatId}`;
+    const messages = Array.from({ length: 4 }, (_, i) => ({ mes: `记录${i}`, is_user: i === 3, name: '旁白', swipe_id: 0 }));
+    const deltas = [
+      makeDelta(chatId, 0, messages[0].mes, { upsertEntities: [makeEntity('e_lin', '林辞'), makeEntity('keeper', '沈墨')] }),
+      makeDelta(chatId, 1, messages[1].mes, { upsertEvents: [makeEvent('resolved', 1, '旧约定', {
+        openLoop: { id: 'lp-resolved', description: '已兑现的约定', triggerCondition: '日出赴约', status: 'open' },
+      })] }),
+      makeDelta(chatId, 2, messages[2].mes, { upsertEvents: [makeEvent('learned', 2, '已获准的秘密', { actorIds: ['keeper'],
+        openLoop: { id: 'lp-learned', description: '已经知情的伏笔', triggerCondition: '午夜暗号', status: 'open' } })],
+        upsertEdges: [{ id: 'unaware', fromId: 'e_lin', toId: 'learned', kind: 'UNAWARE_OF', label: '', sourceFloor: 2, sourceSwipeId: 0, validFromFloor: 2, weight: 1 }] }),
+      makeDelta(chatId, 3, messages[3].mes, {
+        resolveLoopIds: [{ eventId: 'resolved', status: 'resolved', resolvedAtFloor: 3 }],
+        invalidateEdgeIds: [{ edgeId: 'unaware', invalidAtFloor: 3 }],
+        upsertEdges: [{ id: 'knows', fromId: 'e_lin', toId: 'learned', kind: 'KNOWS', label: '', sourceFloor: 3, sourceSwipeId: 0, validFromFloor: 3, weight: 1 }],
+      }),
+    ];
+    const f = await createRuntimeHarness({ chatId: rawChatId, messages, deltas });
+    try {
+      const preset = createDefaultLlmPreset();
+      await f.controller.updateSettings(s => ({ ...s, llmPresets: [preset], activeExtractPresetId: preset.id,
+        retrieval: { ...s.retrieval, queryRewriteEnabled: true }, budget: { ...s.budget, bridgeMaxFloors: 0 } }));
+      const complete = vi.spyOn(f.controller['llm'], 'complete').mockResolvedValue('{"queries":["约定伏笔"],"entityIds":[],"loopIds":[]}');
+      await f.controller.runRecallPreview('从林辞的视角回忆伏笔');
+      const body = JSON.parse(complete.mock.calls[0][1][1].content);
+      expect(body.openLoops.map((item: { eventId: string }) => item.eventId)).toEqual(['learned']);
+    } finally { await f.finish(); }
+  });
+
+  it.each(['countTokens', 'beforeSave', 'saveRecall'] as const)('returns a frozen preview without overwriting lastRecall or IndexedDB after refresh during %s', async (pauseAt) => {
+    const rawChatId = 'wp8-stale-preview', chatId = `default::chat::${rawChatId}`;
+    const messages = Array.from({ length: 4 }, (_, i) => ({ mes: `历史消息${i}`, is_user: i === 3, name: '旁白', swipe_id: 0 }));
+    const old = makeDelta(chatId, 1, messages[1].mes, { upsertEntities: [makeEntity('e_lin', '林辞')],
+      upsertEvents: [makeEvent('letter', 1, '旧密函藏在书房')] });
+    const f = await createRuntimeHarness({ chatId: rawChatId, messages, deltas: [old] });
+    const entered = deferred<void>(), gate = deferred<void>();
+    try {
+      const previous = (await f.controller.runRecallPreview('密函'))!;
+      const rollback = vi.spyOn(f.storage, 'rollbackRecall');
+      const saveRecall = f.storage.saveRecall.bind(f.storage);
+      const save = vi.spyOn(f.storage, 'saveRecall');
+      if (pauseAt === 'countTokens') vi.spyOn(f.host, 'countTokens').mockImplementationOnce(async () => { entered.resolve(); await gate.promise; return 1; });
+      else {
+        save.mockImplementationOnce(async (...args) => {
+          if (pauseAt === 'beforeSave') { entered.resolve(); await gate.promise; }
+          const result = await saveRecall(...args);
+          entered.resolve(); await gate.promise;
+          return result;
+        });
+      }
+      const pending = f.controller.runRecallPreview('旧密函');
+      await entered.promise;
+      await f.storage.saveDelta({ ...old, extractedAt: old.extractedAt + 100, upsertEvents: [makeEvent('letter', 1, '新密函藏在码头')] });
+      await f.controller['refresh']();
+      gate.resolve();
+      const frozen = (await pending)!;
+      expect(frozen.wireText).toContain('旧密函');
+      if (pauseAt === 'countTokens') expect(save).not.toHaveBeenCalled();
+      else if (pauseAt === 'saveRecall') expect(rollback).toHaveBeenCalledWith(frozen.id, expect.any(Array));
+      else expect(rollback).not.toHaveBeenCalled();
+      expect(f.controller.getState().lastRecall!.id).toBe(previous.id);
+      expect((await f.storage.getLatestRecall(chatId))!.id).toBe(previous.id);
+    } finally { gate.resolve(); await f.finish(); }
+  });
+
+  it.each([
+    { mode: 'interceptor', source: 'extraction' }, { mode: 'regex', source: 'extraction' },
+    { mode: 'interceptor', source: 'external refresh' }, { mode: 'regex', source: 'external refresh' },
+  ] as const)('retries generation after $source before mutating $mode chatCopy', async ({ mode, source }) => {
+    const rawChatId = 'wp8-generation-race', chatId = `default::chat::${rawChatId}`;
+    const messages: ChatMessage[] = Array.from({ length: 4 }, (_, i) => ({ mes: i === 3 ? '密函在哪里' : `完整原文${i}`, is_user: i === 3, name: '旁白', swipe_id: 0 }));
+    const old = makeDelta(chatId, 1, messages[1].mes, { upsertEntities: [makeEntity('e_lin', '林辞')], upsertEvents: [makeEvent('letter', 1, '旧密函藏在书房')] });
+    const f = await createRuntimeHarness({ chatId: rawChatId, messages, deltas: [old] });
+    const entered = deferred<void>(), gate = deferred<void>();
+    try {
+      const preset = createDefaultLlmPreset();
+      await f.controller.updateSettings(s => ({ ...s, llmPresets: [preset], activeExtractPresetId: preset.id,
+        truncation: { ...s.truncation, mode }, budget: { ...s.budget, bridgeMaxFloors: 0 } }));
+      const updated = { ...old, extractedAt: 9999, upsertEvents: [makeEvent('letter', 1, '新密函藏在码头')] };
+      vi.spyOn(f.controller['extractor'], 'extract').mockResolvedValue(updated);
+      vi.spyOn(f.host, 'countTokens').mockImplementationOnce(async () => { entered.resolve(); await gate.promise; return 1; });
+      const save = vi.spyOn(f.storage, 'saveRecall');
+      const original = structuredClone(messages), copy = structuredClone(messages);
+      copy[1].extra = { file: { name: '密函附件' }, display_text: '完整附件文本' };
+      const untouched = structuredClone(copy);
+      const pending = f.controller.generateInterceptor(copy);
+      await entered.promise;
+      expect(copy).toEqual(untouched);
+      if (source === 'extraction') await f.controller.reextractFloor(1);
+      else { await f.storage.saveDelta(updated); await f.controller['refresh'](); }
+      expect(copy).toEqual(untouched);
+      gate.resolve();
+      await pending;
+      const snapshot = f.controller.getState().lastRecall!;
+      expect(snapshot.wireText).toContain('新密函');
+      expect(snapshot.wireText).not.toContain('旧密函');
+      expect(save).toHaveBeenCalledOnce();
+      expect((await f.storage.getLatestRecall(chatId))!.id).toBe(snapshot.id);
+      expect(f.context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', snapshot.wireText, 1, 1, false, 0);
+      if (mode === 'interceptor') expect(copy.length).toBeLessThan(untouched.length);
+      else {
+        expect(copy[1].mes).toBe('');
+        expect(copy[1].extra).not.toHaveProperty('file');
+        expect(copy[1].extra).not.toHaveProperty('display_text');
+      }
+      expect(messages).toEqual(original);
+    } finally { gate.resolve(); await f.finish(); }
+  });
+
+  it('bounds generation retries at three and retains full history when every external refresh invalidates recall', async () => {
+    const rawChatId = 'wp8-generation-bound', chatId = `default::chat::${rawChatId}`;
+    const messages = Array.from({ length: 4 }, (_, i) => ({ mes: i === 3 ? '密函' : `完整原文${i}`, is_user: i === 3, name: '旁白', swipe_id: 0 }));
+    const old = makeDelta(chatId, 1, messages[1].mes, { upsertEntities: [makeEntity('e_lin', '林辞')], upsertEvents: [makeEvent('letter', 1, '密函版本0')] });
+    const f = await createRuntimeHarness({ chatId: rawChatId, messages, deltas: [old] });
+    try {
+      let version = 0;
+      const count = vi.spyOn(f.host, 'countTokens').mockImplementation(async () => {
+        version++;
+        await f.storage.saveDelta({ ...old, extractedAt: 9999 + version, upsertEvents: [makeEvent('letter', 1, `密函版本${version}`)] });
+        await f.controller['refresh']();
+        return 1;
+      });
+      const copy = structuredClone(messages), untouched = structuredClone(copy);
+      await f.controller.generateInterceptor(copy);
+      expect(count).toHaveBeenCalledTimes(3);
+      expect(copy).toEqual(untouched);
+      expect(f.controller.getState().lastRecall).toBeNull();
+      expect(await f.storage.getLatestRecall(chatId)).toBeNull();
+      expect(f.context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', '', 1, 1, false, 0);
+    } finally { await f.finish(); }
+  });
+
   it.each([undefined, 'legacy', 'next'])('normalizes saved retrieval.engine=%s away and applies memory modes', async (savedEngine) => {
     const saved = createDefaultSettings();
     expect(saved.retrieval).not.toHaveProperty('engine');

@@ -7,7 +7,9 @@ import type { DuplicateEntitySuggestion, ExtractionJobInfo, ManualOverrideAction
 import type { RecallDecisionResult, RecallSnapshot, TruncationPlan } from '../types/recall';
 import { GraphStorage, type DeltaStatusUpdate } from '../core/storage';
 import { ChapterCompactor, computeChapterFingerprints, projectChapterGraph, refreshChapterStatuses } from '../core/chapterCompactor';
-import { captureLockedSnapshot, projectGraph } from '../core/ledger';
+import { captureLockedSnapshot, getProjectionSource, projectGraph } from '../core/ledger';
+import { filterByPerspective } from '../core/epistemic';
+import { sliceProjectedGraphAsOfFloor } from '../core/temporal';
 import { findDuplicateEntitySuggestions } from '../core/entityDedupe';
 import { buildSeasonHandoverMarkdown, buildSeasonWorldInfoJson } from '../core/seasonExport';
 import { cleanTags } from '../core/tagCleaner';
@@ -46,6 +48,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private readonly historicalGraphCache = new Map<string, { graph: ProjectedGraph; authorityGraph: ProjectedGraph }>();
   private static readonly MAX_HISTORICAL_GRAPH_CACHE = 4;
   private graphRevision = 0;
+  private graphContentVersion = 0;
   private lastGraphContentKey = '';
   private persistedStaleKeys = new Set<string>();
   private persistedStatuses = new Map<string, FloorDelta['status']>();
@@ -298,6 +301,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       this.deltas = checkedDeltas; this.persistedStatuses = persistedStatuses; this.persistedStaleKeys = new Set(deltas.filter(delta => delta.status === 'stale_edit').map(delta => delta.key)); this.overrides = overrides;
       const nextContentKey = this.computeDeltaOverrideContentKey(chatId);
       if (nextContentKey !== this.lastGraphContentKey) {
+        this.graphContentVersion++;
         this.lastGraphContentKey = nextContentKey;
         this.historicalGraphCache.clear();
       }
@@ -767,7 +771,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (job.chatId === this.host.chatId) {
       this.graphRevision++;
       this.historicalGraphCache.clear();
-      this.cancelAllRecalls();
+      this.cancelRecallLane('preview');
     }
     this.editedUnextractedFloors.get(job.chatId)?.delete(job.floorId);
     if (!previous || hashJsonExtraction(previous) !== hashJsonExtraction(delta)) await this.markDownstreamStale(job.floorId, [...(previous ? [previous] : []), delta]);
@@ -1194,6 +1198,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const projected = this.state.projectedGraph;
     if (!projected) return null;
     const startGraphRevision = this.graphRevision;
+    const startGraphContentVersion = this.graphContentVersion;
+    const contentStale = () => this.graphContentVersion !== startGraphContentVersion;
     const { graph, authorityGraph } = this.getOrBuildHistoricalGraph(projected, plan);
     const chatId = this.host.chatId;
     const chatChanged = () => this.hasChatMessagesChanged(initialChat);
@@ -1228,7 +1234,34 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       const rewritePreset = settings.llmPresets.find(item => item.id === (settings.retrieval.queryRewritePresetId ?? settings.activeExtractPresetId));
       if (plan.farTruncatedFloorIds.length > 0 && settings.retrieval.queryRewriteEnabled && rewritePreset) {
         try {
-          const result = await planRecallQueries(this.llm, rewritePreset, { recentTexts: [...new Set([...recentTexts.filter(text => text !== queryText), queryText])].slice(-3), shortContinue: local.shortContinue, graph }, abort.signal, this.logger);
+          const constraint = local.intent.timeConstraint;
+          const upperFloor = constraint?.asOfFloor ?? constraint?.toFloor;
+          let plannerGraph = graph, plannerAuthority = authorityGraph;
+          if (upperFloor !== undefined) {
+            const historical = authorityGraph.activeFloorSwipes.some(path => path.floorId > upperFloor)
+              || (getProjectionSource(authorityGraph)?.deltas ?? []).some(delta => delta.chatId === authorityGraph.chatId && delta.floorId > upperFloor);
+            plannerAuthority = sliceProjectedGraphAsOfFloor(authorityGraph, upperFloor, { historical });
+            plannerGraph = graph === authorityGraph ? plannerAuthority : sliceProjectedGraphAsOfFloor(graph, upperFloor, { historical });
+          }
+          const fromFloor = constraint?.fromFloor;
+          plannerGraph = { ...plannerGraph,
+            events: new Map([...plannerGraph.events].filter(([, event]) => fromFloor === undefined || event.floorId >= fromFloor)
+              .map(([id, event]) => [id, { ...event, openLoop: plannerAuthority.events.get(id)?.openLoop }])),
+            edges: new Map([...plannerGraph.edges].filter(([, edge]) => fromFloor === undefined || edge.sourceFloor >= fromFloor)),
+            spans: new Map([...plannerGraph.spans].filter(([, span]) => fromFloor === undefined || span.floorId >= fromFloor)),
+          };
+          if (nextOptions.perspective?.mode === 'character') {
+            const view = filterByPerspective(plannerAuthority, nextOptions.perspective, {
+              entities: [...plannerGraph.entities.values()], events: [...plannerGraph.events.values()],
+              edges: [...plannerGraph.edges.values()], spans: [...plannerGraph.spans.values()], asOfFloor: upperFloor,
+            });
+            plannerGraph = { ...plannerGraph, entities: new Map(view.entities!.map(entity => [entity.id, entity])),
+              events: new Map(view.events!.map(event => [event.id, event])),
+              edges: new Map(view.edges!.map(edge => [edge.id, edge])),
+              spans: new Map(view.spans!.map(span => [span.id, span])),
+            };
+          }
+          const result = await planRecallQueries(this.llm, rewritePreset, { recentTexts: [...new Set([...recentTexts.filter(text => text !== queryText), queryText])].slice(-3), shortContinue: local.shortContinue, graph: plannerGraph }, abort.signal, this.logger);
           if (stale()) return null;
           queries = rewrittenQueries = result.queries; plannerEntityIds = result.entityIds; plannerLoopIds = result.loopIds;
         } catch (error) {
@@ -1334,12 +1367,17 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     }
     if (stale()) return null;
     snapshot.tokenUsage.totalBudget = totalBudget;
+    if (contentStale()) return lane === 'generation' ? null : snapshot;
     let evictedRecalls: RecallSnapshot[] | undefined;
-    try { evictedRecalls = await this.storage.saveRecall(snapshot, abort.signal, stale); }
-    catch (error) { if (stale()) return null; this.toast('warning', `召回快照保存失败，仍继续注入记忆：${redactText(String(error))}`); }
-    if (stale()) {
+    try { evictedRecalls = await this.storage.saveRecall(snapshot, abort.signal, () => stale() || contentStale()); }
+    catch (error) {
+      if (stale()) return null;
+      if (contentStale()) return lane === 'generation' ? null : snapshot;
+      this.toast('warning', `召回快照保存失败，仍继续注入记忆：${redactText(String(error))}`);
+    }
+    if (stale() || contentStale()) {
       if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
-      return null;
+      return stale() || lane === 'generation' ? null : snapshot;
     }
     this.setState({ lastRecall: snapshot });
     return snapshot;
@@ -1371,28 +1409,40 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         throw error;
       }
       if (abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId || settings !== this.state.settings || !this.state.truncationPlan) return;
-      const plan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
-      this.logger.log('info', 'truncator', '生成拦截计划', { generationType, sent: plan.sentFloorIds, truncated: plan.truncatedFloorIds, bridge: plan.bridgeFloorIds, far: plan.farTruncatedFloorIds });
-      this.setState({ truncationPlan: plan });
-      if (settings.truncation.mode === 'interceptor') {
-        const result = applyInterceptorTruncation(chatCopy, settings, this.host.chat, plan, this.host.toolCallingSupported);
-        chatCopy.splice(0, chatCopy.length, ...result);
-      }
-      if (settings.truncation.mode === 'regex') {
-        const floorIds = mapInterceptorFloors(chatCopy, this.host.chat, this.host.toolCallingSupported);
-        for (let index = 0; index < chatCopy.length; index++) {
-          const message = chatCopy[index], floorId = floorIds[index];
-          if (!plan.truncatedFloorIds.includes(floorId)) continue;
-          const extra = { ...message.extra };
-          const hasAttachments = !!(extra.file || extra.files || extra.media || extra.tool_invocations || extra.display_text);
-          for (const key of ['file', 'files', 'fileLength', 'media', 'tool_invocations', 'display_text']) delete extra[key];
-          chatCopy[index] = { ...message, mes: '', extra };
-          if (hasAttachments) this.logger.log('warn', 'truncator', '已清除截断楼层在 Regex 后拼入的附件文本与临时引用', { floorId });
+      const cancelled = () => abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat)
+        || this.disposed || chatId !== this.host.chatId || settings !== this.state.settings;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (cancelled()) return;
+        const plan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
+        this.logger.log('info', 'truncator', '生成拦截计划', { generationType, sent: plan.sentFloorIds, truncated: plan.truncatedFloorIds, bridge: plan.bridgeFloorIds, far: plan.farTruncatedFloorIds });
+        this.setState({ truncationPlan: plan });
+        const graphRevision = this.graphRevision, contentVersion = this.graphContentVersion;
+        snapshot = await this.computeRecall('generation', undefined, plan, revision, abort, initialChat);
+        if (cancelled()) return;
+        if (this.graphRevision !== graphRevision || this.graphContentVersion !== contentVersion) snapshot = null;
+        if (!snapshot) {
+          if (attempt < 2) await this.refresh();
+          continue;
         }
+        if (settings.truncation.mode === 'interceptor') {
+          const result = applyInterceptorTruncation(chatCopy, settings, this.host.chat, plan, this.host.toolCallingSupported);
+          chatCopy.splice(0, chatCopy.length, ...result);
+        }
+        if (settings.truncation.mode === 'regex') {
+          const floorIds = mapInterceptorFloors(chatCopy, this.host.chat, this.host.toolCallingSupported);
+          for (let index = 0; index < chatCopy.length; index++) {
+            const message = chatCopy[index], floorId = floorIds[index];
+            if (!plan.truncatedFloorIds.includes(floorId)) continue;
+            const extra = { ...message.extra };
+            const hasAttachments = !!(extra.file || extra.files || extra.media || extra.tool_invocations || extra.display_text);
+            for (const key of ['file', 'files', 'fileLength', 'media', 'tool_invocations', 'display_text']) delete extra[key];
+            chatCopy[index] = { ...message, mes: '', extra };
+            if (hasAttachments) this.logger.log('warn', 'truncator', '已清除截断楼层在 Regex 后拼入的附件文本与临时引用', { floorId });
+          }
+        }
+        this.host.setMemoryPrompt(snapshot.wireText, settings);
+        return;
       }
-      snapshot = await this.computeRecall('generation', undefined, plan, revision, abort, initialChat);
-      if (!snapshot || abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || chatId !== this.host.chatId || settings !== this.state.settings) return;
-      this.host.setMemoryPrompt(snapshot.wireText, settings);
     } finally {
       if (lane.abort === abort) { lane.abort = undefined; lane.chat = undefined; }
       generation.resolve(snapshot ?? null);
