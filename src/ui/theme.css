@@ -3724,6 +3724,35 @@
   border-bottom: 1px solid var(--mg-border);
 }
 
+#memograph-root .mg-log-thought-block {
+  padding: 10px 12px;
+  background: var(--mg-bg);
+  border-left: 3px solid var(--mg-loop);
+  border-bottom: 1px solid var(--mg-border);
+}
+
+#memograph-root .mg-log-thought-title {
+  font-family: var(--mg-font-serif);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--mg-loop);
+  margin-bottom: 6px;
+}
+
+#memograph-root .mg-log-thought-body {
+  font-family: var(--mg-font-sans);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--mg-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-height: 260px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 #memograph-root .mg-log-detail-pre {
   margin: 0;
   padding: 10px 12px;
@@ -5152,6 +5181,17 @@
   #memograph-root .mg-log-detail-wrap {
     margin: 0 10px 10px 10px;
     max-width: calc(100% - 20px);
+  }
+
+  #memograph-root .mg-log-thought-block {
+    padding: 9px 10px;
+  }
+
+  #memograph-root .mg-log-thought-body {
+    font-size: 12.5px;
+    line-height: 1.6;
+    max-height: 300px;
+    -webkit-overflow-scrolling: touch;
   }
 
   #memograph-root .mg-log-detail-pre {

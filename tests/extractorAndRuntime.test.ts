@@ -35,13 +35,15 @@ it('matches distinct actions across reordered re-extraction independently of the
 });
 
 describe('structured extraction', () => {
-  it('uses positive instructions without prohibition wording across extraction rules', () => {
+  it('uses positive think-then-execute instructions without prohibition wording across extraction rules', () => {
     const system = buildExtractionPrompt(input)[0].content;
     for (const constraint of [
+      '采用“先思考、后执行”形式',
+      '先在顶层首字段 "thought" 写简明思考与逐项核对，再输出其余执行字段完成落库',
       '专注抽取 currentProse（含 pairedUserMessage）带来的新增结果、关系或立场转折、持久状态净变化、关键决策、秘密认知差与伏笔',
-      '将同一场景（日常/移动/战斗/对话/亲密/情绪）的连续互动收束为 1 条结果事件',
+      '将同一场景（日常/移动/战斗/对话/亲密/情绪）连续互动收束为 1 条结果事件',
       '单楼常规 1~3 条事件，多个独立转折/承诺/认知变化时相应增加',
-      '实体收录跨回合持续参与剧情的对象；已有对象复用 entityRegistry 的 id',
+      '实体收录跨回合持续参与剧情的对象，已有对象复用 entityRegistry 的 id',
       '实体 name 填唯一专有规范名，aliases 仅填唯一专有别称/字号',
       'verbatimQuotes 逐字摘自 currentProse，仅支撑关键承诺/反转/披露（每条 0~1 句，普通留空 []）',
       'salience：0.8~1.0 主线转折/持久状态/关键秘密伏笔，0.5~0.7 常规推进，0.4 以下并入结果事件',
@@ -49,7 +51,7 @@ describe('structured extraction', () => {
     expect(system).not.toMatch(/禁|严禁|勿|绝非|不要|不得/);
   });
 
-  it('requires resolved epistemic gaps and active openLoops to be checked affirmatively', () => {
+  it('requires resolved epistemic gaps and active openLoops to be checked affirmatively in thought and execution', () => {
     const output = JSON.parse(modelJson);
     output.edges = [
       { id: 'unaware', kind: 'UNAWARE_OF', fromId: 'person', toId: 'event', label: '不知道钥匙位置', detail: '林尚未听到第二格的线索' },
@@ -65,12 +67,71 @@ describe('structured extraction', () => {
       'KNOWS 仅在正文明确交代角色在场目击或获报并知晓完整事实时建立',
       '异地/切视角段落（如 <平行世界>）仅对实际在场或获报角色建 KNOWS',
       '将对应旧边 id 填入 invalidateEdgeIds（格式 {"edgeId":"旧边id"}），以时间区间保留历史',
-      '只要输入含 openLoops，须逐条对照 currentProse 核对',
-      '核心悬念、危机、对峙或承诺在本楼兑现、落幕，或进入新阶段并由本楼新建的 openLoop 接管时，立刻在 resolveLoopIds 填 {"eventId":"对应eventId","status":"resolved"}',
+      '②伏笔核对：若输入含 openLoops，逐条列出每条 eventId 并对照 currentProse 判定去留',
+      '严格按 thought ② 的核对结论填写 resolveLoopIds',
     ]) expect(prompt[0].content).toContain(constraint);
     expect(JSON.parse(prompt[1].content).existingEdges).toEqual(delta.upsertEdges.map(({ id, kind, fromId, toId, label, sourceFloor, detail }) => ({
       id, kind, fromId, toId, label, sourceFloor, ...(detail ? { detail } : {}),
     })));
+  });
+
+  it('strips leading <think> blocks containing JSON snippets and logs explicit thought and execution output without persisting thought', () => {
+    const output = JSON.parse(modelJson);
+    output.events[0].openLoop = { description: '院中对峙', triggerCondition: '危机解除' };
+    const prior = createFloorDelta(input, JSON.stringify(output));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const logger = new DevLogger({ mirrorToConsole: false });
+    const raw = `<think>草稿提及 {"slot":"午"} 不应抢占正文 JSON</think>\n${JSON.stringify({
+      thought: '①时间：无推进\n②伏笔核对：EV_0 已落幕 -> resolved',
+      entities: [],
+      events: [],
+      edges: [],
+      resolveLoopIds: [{ eventId: prior.upsertEvents[0].id, status: 'resolved' }],
+    })}`;
+    const next = createFloorDelta({ ...input, floorId: 1, graph }, raw, undefined, logger);
+    expect(next).not.toHaveProperty('thought');
+    expect(next.resolveLoopIds).toEqual([{ eventId: prior.upsertEvents[0].id, status: 'resolved', resolvedAtFloor: 1 }]);
+    const traceLog = logger.getEntries().find(entry => entry.message === '抽取结果与 ID 匹配');
+    expect(traceLog).toBeDefined();
+    expect(traceLog!.level).toBe('info');
+    expect(traceLog!.detail).toMatchObject({
+      floorId: 1,
+      swipeId: 0,
+      thought: '草稿提及 {"slot":"午"} 不应抢占正文 JSON\n\n①时间：无推进\n②伏笔核对：EV_0 已落幕 -> resolved',
+      inputOpenLoops: [{ eventId: prior.upsertEvents[0].id, floorId: 0, description: '院中对峙', triggerCondition: '危机解除' }],
+      appliedResolveLoops: [{ eventId: prior.upsertEvents[0].id, status: 'resolved', resolvedAtFloor: 1 }],
+    });
+    expect((traceLog!.detail as Record<string, any>).output).not.toHaveProperty('thought');
+  });
+
+  it.each([
+    ['zero-width prefix', `\u200B<think>{"slot":"午"}</think>\n${modelJson}`],
+    ['fenced thinking', `\`\`\`json\n<think>{"slot":"午"}</think>\n${modelJson}\n\`\`\``],
+    ['nested analysis tag', `<think><analysis>x</analysis>{"draft":1}</think>\n${modelJson}`],
+    ['prefill brace before full JSON', `{<think>x</think>\n${modelJson}`],
+    ['prefill brace continued after think', `{<think>x</think>${modelJson.slice(1)}`],
+    ['prefill brace with zero-width before think', `{\u200B<think>x</think>\n${modelJson}`],
+  ])('parses execution JSON after leading thinking blocks (%s)', (_label, raw) => {
+    const parsed = parseModelJson(raw);
+    expect(parsed.entities).toHaveLength(1);
+    expect(parsed.events).toHaveLength(1);
+  });
+
+  it('redacts secrets spanning the 6000-char boundary and multi-escaped nested apiKey before truncating rawOutput on failure', async () => {
+    const { registerSecrets } = await import('../src/core/devLogger');
+    const boundarySecret = 'TEST_BOUNDARY_SECRET_9876543210';
+    registerSecrets([boundarySecret]);
+    const tripleEscaped = JSON.stringify(JSON.stringify(JSON.stringify({ apiKey: 'DUMMY_PRIVATE_VALUE' })));
+    const raw = `<think>${tripleEscaped}</think>${'x'.repeat(5950)}${boundarySecret}invalid`;
+    const llm = new LlmClient(new HostBridge(), vi.fn(async () => Response.json({ choices: [{ message: { content: raw } }] })));
+    const logger = new DevLogger({ mirrorToConsole: false });
+    await expect(new Extractor(llm, new EmbeddingClient(), logger).extract(input, { ...createDefaultLlmPreset(), stream: false })).rejects.toThrow();
+    const errLog = logger.getEntries().find(entry => entry.level === 'error' && entry.message === '抽取 JSON 校验失败');
+    expect(errLog).toBeDefined();
+    const logged = JSON.stringify(errLog!.detail);
+    expect(logged).not.toContain('DUMMY_PRIVATE_VALUE');
+    expect(logged).not.toContain(boundarySecret.slice(0, 10));
+    expect(logged).toContain('[REDACTED]');
   });
 
   it('surfaces active openLoops at top level using eventId and omits closed or absent loops', () => {
@@ -112,7 +173,7 @@ describe('structured extraction', () => {
     const payload = JSON.parse(buildExtractionPrompt({
       ...input,
       floorId: 2,
-      cleanedProse: '丙'.repeat(1400),
+      cleanedProse: '丙'.repeat(1200),
       previousProse: [],
       graph,
     })[1].content);

@@ -77,6 +77,21 @@ function formatDetail(detail: unknown): string {
   }
 }
 
+function extractThoughtDetail(detail: unknown): { thought: string | null; rest: unknown } {
+  if (detail !== null && typeof detail === 'object' && !Array.isArray(detail)) {
+    const record = detail as Record<string, unknown>;
+    if (typeof record.thought === 'string') {
+      const trimmed = record.thought.trim();
+      if (trimmed) {
+        const rest: Record<string, unknown> = { ...record };
+        delete rest.thought;
+        return { thought: trimmed, rest };
+      }
+    }
+  }
+  return { thought: null, rest: detail };
+}
+
 async function copyToClipboard(text: string): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
     try {
@@ -161,7 +176,11 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
   };
 
   const handleCopyDetail = async (entry: DevLogEntry) => {
-    const ok = await copyToClipboard(formatDetail(entry.detail));
+    const { thought, rest } = extractThoughtDetail(entry.detail);
+    const text = thought
+      ? `【思考过程】\n${thought}\n\n【执行输出】\n${formatDetail(rest)}`
+      : formatDetail(entry.detail);
+    const ok = await copyToClipboard(text);
     if (ok) {
       setCopiedDetailId(entry.id);
       window.setTimeout(() => {
@@ -400,6 +419,10 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
             {filteredLogs.map((entry) => {
               const hasDetail = entry.detail !== undefined;
               const isExpanded = Boolean(expandedIds[entry.id]);
+              const { thought, rest } = hasDetail
+                ? extractThoughtDetail(entry.detail)
+                : { thought: null, rest: entry.detail };
+              const detailHint = thought ? '思考/JSON' : 'JSON';
 
               return (
                 <div
@@ -448,7 +471,7 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
 
                       {hasDetail && !isExpanded && (
                         <span class="mg-log-detail-hint mg-mono mg-log-detail-hint--mobile">
-                          JSON
+                          {detailHint}
                         </span>
                       )}
                     </div>
@@ -457,7 +480,7 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
 
                     {hasDetail && !isExpanded && (
                       <span class="mg-log-detail-hint mg-mono mg-log-detail-hint--desktop">
-                        JSON
+                        {detailHint}
                       </span>
                     )}
                   </div>
@@ -477,7 +500,13 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
                           {copiedDetailId === entry.id ? '已复制' : '复制详情'}
                         </button>
                       </div>
-                      <pre class="mg-log-detail-pre">{formatDetail(entry.detail)}</pre>
+                      {thought && (
+                        <div class="mg-log-thought-block">
+                          <div class="mg-log-thought-title">思考过程</div>
+                          <div class="mg-log-thought-body">{thought}</div>
+                        </div>
+                      )}
+                      <pre class="mg-log-detail-pre">{formatDetail(rest)}</pre>
                     </div>
                   )}
                 </div>

@@ -22,7 +22,7 @@ export function redactText(text: string): string {
   return text
     .replace(/\bBearer\s+(?:\[REDACTED\]|[^\s"'<>;,}\]]+)/gi, 'Bearer [REDACTED]')
     .replace(/([?&]key=)[^&#\s"'<>]*/gi, '$1[REDACTED]')
-    .replace(/(["']?(?:api[-_]?key|authorization|x-api-key|x-goog-api-key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;}&\]]+)/gi, '$1[REDACTED]')
+    .replace(/((?:\\*["'])?(?:api[-_]?key|authorization|x-api-key|x-goog-api-key)(?:\\*["'])?\s*[:=]\s*)(?:(\\+")(?:(?!\2)[\s\S])*?\2|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;}&\]]+)/gi, '$1[REDACTED]')
     .replace(/(Incorrect API key provided:\s*)[^\s"',.}]+/gi, '$1[REDACTED]')
     .replace(/\b(?:sk-[A-Za-z0-9_-]{6,}|AIza[A-Za-z0-9_-]{10,}|key-[A-Za-z0-9_-]{6,})/g, '[REDACTED]');
 }
