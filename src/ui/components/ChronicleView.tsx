@@ -1351,7 +1351,7 @@ export function ChronicleView({
                       >
                         <div class="mg-time-mark-grid">
                           <label class="mg-time-mark-field">
-                            <span class="mg-time-mark-label">天数</span>
+                            <span class="mg-time-mark-label">跨日（+天）</span>
                             <input
                               type="number"
                               min={1}

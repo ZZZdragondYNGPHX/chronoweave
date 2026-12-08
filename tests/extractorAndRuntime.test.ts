@@ -44,6 +44,7 @@ describe('structured extraction', () => {
       '单楼通常1~3条，仅多个独立转折/承诺/认知变化才增',
       '无新事实的描写/重复互动允许0~1条或仅更新STATE',
       '实体限持续剧情对象，排除临时路人、杂物、身体部位、动作',
+      '实体name用专有规范名、aliases仅收唯一专有别称，均禁放多人共用的泛称/官职/头衔（如裸的皇帝/皇后/尚书）',
       'verbatimQuotes仅支撑关键承诺/反转/披露，限0~1短句，普通描写留空',
       'salience：0.8~1.0主线转折/持久状态/关键秘密伏笔，0.5~0.7常规推进，<0.4琐碎过程合并或省略',
     ]) expect(system).toContain(constraint);
@@ -59,17 +60,246 @@ describe('structured extraction', () => {
     const delta = createFloorDelta(input, JSON.stringify(output));
     const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [delta]);
     const prompt = buildExtractionPrompt({ ...input, floorId: 1, graph });
-    expect(prompt[0].content).toContain('状态变迁加 STATE；认知差用 UNAWARE_OF/MISBELIEVES/CONCEALS 连人物与事件；状态更新或真相揭露/误解消除/隐瞒戳破时均须在 invalidateEdgeIds 标记旧边（仅正文表明已获知事实时加 KNOWS），永不删除历史');
+    for (const constraint of [
+      'UNAWARE_OF/MISBELIEVES/CONCEALS 连人物与事件，仅记本楼结束时仍存在的认知差',
+      '已向某方揭露的事实禁对该知情方新建 UNAWARE_OF，已败露/不再隐瞒的事实禁新建 CONCEALS',
+      '仅正文表明已获知完整事实时加 KNOWS',
+      '异地/切视角段落（如<平行世界>）中未在场且未获报的角色禁连 KNOWS',
+      '仅猜测或只知部分事实不连 KNOWS',
+      '状态/位置变更或真相揭露/误解消除/隐瞒戳破时须在 invalidateEdgeIds 标记旧边',
+      '须逐条核对 existingEvents 中 openLoop.status="open" 的伏笔',
+      '本楼已触发/兑现/作废须在 resolveLoopIds 填对应事件 id（eventId），标 resolved 或 broken',
+    ]) expect(prompt[0].content).toContain(constraint);
     expect(JSON.parse(prompt[1].content).existingEdges).toEqual(delta.upsertEdges.map(({ id, kind, fromId, toId, label, sourceFloor, detail }) => ({
       id, kind, fromId, toId, label, sourceFloor, ...(detail ? { detail } : {}),
     })));
   });
 
-  it.each(['夜', [], { days: '2' }, { days: 0 }, { days: -1 }, { days: 'abc' }, { days: 1.5 }, { slot: '14:00' }, { jump: 2 }, { anchor: 123 }, { slot: 123 }])('rejects invalid time marks %j', timeMark => {
+  it('provides loop context without exposing loop IDs or empty loop keys', () => {
+    const output = JSON.parse(modelJson);
+    output.events[0].openLoop = { description: '交还钥匙', triggerCondition: '再次见面' };
+    output.events.push({ ...output.events[0], id: 'no-loop', atom: '林离开房间', openLoop: undefined });
+    const prior = createFloorDelta(input, JSON.stringify(output));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const context = JSON.parse(buildExtractionPrompt({ ...input, floorId: 1, graph })[1].content);
+    expect(context.existingEvents).toHaveLength(2);
+    expect(context.existingEvents.find((event: { id: string }) => event.id === prior.upsertEvents[0].id)).toEqual({
+      id: prior.upsertEvents[0].id, floorId: 0, atom: prior.upsertEvents[0].atom,
+      openLoop: { description: '交还钥匙', triggerCondition: '再次见面', status: 'open' },
+    });
+    expect(context.existingEvents.find((event: { id: string }) => event.id === prior.upsertEvents[1].id)).not.toHaveProperty('openLoop');
+  });
+
+  it.each(['event', 'loop'])('normalizes a resolved loop referenced by its %s ID', reference => {
+    const output = JSON.parse(modelJson);
+    output.events[0].openLoop = { description: '交还钥匙', triggerCondition: '再次见面' };
+    const prior = createFloorDelta(input, JSON.stringify(output));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const event = prior.upsertEvents[0];
+    const next = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({ entities: [], events: [], edges: [],
+      resolveLoopIds: [{ eventId: reference === 'event' ? event.id : event.openLoop!.id, status: reference === 'event' ? 'resolved' : 'broken' }],
+    }));
+    expect(next.resolveLoopIds).toEqual([{ eventId: event.id, status: reference === 'event' ? 'resolved' : 'broken', resolvedAtFloor: 1 }]);
+  });
+
+  it.each(['loop', 'event'])('keeps only the first loop resolution when repeated via its %s ID', reference => {
+    const output = JSON.parse(modelJson);
+    output.events[0].openLoop = { description: '交还钥匙', triggerCondition: '再次见面' };
+    const prior = createFloorDelta(input, JSON.stringify(output));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const event = prior.upsertEvents[0];
+    const logger = new DevLogger({ mirrorToConsole: false });
+    const resolutions = [
+      { eventId: event.id, status: 'resolved' },
+      { eventId: reference === 'loop' ? event.openLoop!.id : event.id, status: 'broken' },
+    ];
+    const nextInput = { ...input, floorId: 1, graph };
+    const next = createFloorDelta(nextInput, JSON.stringify({ entities: [], events: [], edges: [], resolveLoopIds: resolutions }), undefined, logger);
+    expect(next.resolveLoopIds).toEqual([{ eventId: event.id, status: 'resolved', resolvedAtFloor: 1 }]);
+    expect(logger.getEntries().filter(entry => entry.level === 'warn')).toHaveLength(1);
+    resolutions[1].status = 'open';
+    expect(() => createFloorDelta(nextInput, JSON.stringify({ entities: [], events: [], edges: [], resolveLoopIds: resolutions }), undefined, logger)).toThrow('无效伏笔回收记录');
+  });
+
+  it.each(['resolved', 'broken'] as const)('ignores later resolutions of a loop already %s', status => {
+    const output = JSON.parse(modelJson);
+    output.events[0].openLoop = { description: '交还钥匙', triggerCondition: '再次见面' };
+    const prior = createFloorDelta(input, JSON.stringify(output));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const event = prior.upsertEvents[0];
+    const closed = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({ entities: [], events: [], edges: [], resolveLoopIds: [{ eventId: event.id, status }] }));
+    const floors = [{ floorId: 0, swipeId: 0 }, { floorId: 1, swipeId: 0 }];
+    const closedGraph = projectGraph('chat', floors, [prior, closed]);
+    const logger = new DevLogger({ mirrorToConsole: false });
+    const next = createFloorDelta({ ...input, floorId: 2, graph: closedGraph }, JSON.stringify({ entities: [], events: [], edges: [], resolveLoopIds: [{ eventId: event.id, status: status === 'resolved' ? 'broken' : 'resolved' }] }), undefined, logger);
+    expect(next.resolveLoopIds).toEqual([]);
+    expect(logger.getEntries().filter(entry => entry.level === 'warn')).toHaveLength(1);
+    const projected = projectGraph('chat', [...floors, { floorId: 2, swipeId: 0 }], [prior, closed, next]);
+    expect(projected.events.get(event.id)!.openLoop).toMatchObject({ status, resolvedAtFloor: 1 });
+  });
+
+  it('skips ambiguous loop IDs and prefers a direct event ID over loop IDs', () => {
+    const output = JSON.parse(modelJson);
+    output.events[0].openLoop = { description: '交还钥匙', triggerCondition: '再次见面' };
+    output.events.push({ ...output.events[0], id: 'other', atom: '林答应修好门锁' });
+    const prior = createFloorDelta(input, JSON.stringify(output));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    for (const event of graph.events.values()) event.openLoop!.id = prior.upsertEvents[0].id;
+    const logger = new DevLogger({ mirrorToConsole: false });
+    const model = (eventId: string) => JSON.stringify({ entities: [], events: [], edges: [], resolveLoopIds: [{ eventId, status: 'resolved' }] });
+    expect(createFloorDelta({ ...input, floorId: 1, graph }, model(prior.upsertEvents[0].id), undefined, logger).resolveLoopIds)
+      .toEqual([{ eventId: prior.upsertEvents[0].id, status: 'resolved', resolvedAtFloor: 1 }]);
+    for (const event of graph.events.values()) event.openLoop!.id = 'shared-loop';
+    expect(createFloorDelta({ ...input, floorId: 1, graph }, model('shared-loop'), undefined, logger).resolveLoopIds).toEqual([]);
+    expect(logger.getEntries().filter(entry => entry.level === 'warn')).toHaveLength(1);
+  });
+
+  it('reuses a character when the new aliases contain its canonical name and retains the new name as an alias', () => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: [{ id: 'emperor', name: '朱由检', kind: 'character', aliases: [] }], events: [], edges: [] }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const next = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({ entities: [{ id: 'tmp', name: '路易', kind: 'character', aliases: ['崇祯', ' 朱由检 ', '崇祯', ''] }], events: [], edges: [] }));
+    expect(next.upsertEntities).toHaveLength(1);
+    expect(next.upsertEntities[0]).toMatchObject({ id: prior.upsertEntities[0].id, name: '朱由检', aliases: ['崇祯', '路易'] });
+  });
+
+  it('keeps a new character separate when only its alias matches an existing generic alias', () => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: [{ id: 'chongzhen', name: '朱由检', kind: 'character', aliases: ['皇帝'] }], events: [], edges: [] }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const next = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({ entities: [{ id: 'tmp', name: '努尔哈赤', kind: 'character', aliases: ['皇帝'] }], events: [], edges: [] }));
+    expect(next.upsertEntities).toHaveLength(1);
+    expect(next.upsertEntities[0]).toMatchObject({ name: '努尔哈赤', aliases: ['皇帝'] });
+    expect(graph.entities.has(next.upsertEntities[0].id)).toBe(false);
+  });
+
+  it('prefers a canonical name in new aliases over an existing generic alias matching the new name', () => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: [
+      { id: 'chongzhen', name: '朱由检', kind: 'character', aliases: ['皇帝'] },
+      { id: 'nurhaci', name: '努尔哈赤', kind: 'character', aliases: [] },
+    ], events: [], edges: [] }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const next = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({ entities: [{ id: 'tmp', name: '皇帝', kind: 'character', aliases: ['努尔哈赤'] }], events: [], edges: [] }));
+    expect(next.upsertEntities).toHaveLength(1);
+    expect(next.upsertEntities[0]).toMatchObject({ id: prior.upsertEntities[1].id, name: '努尔哈赤', aliases: [] });
+  });
+
+  it('allocates a deterministic new ID when canonical names are ambiguous and the base ID is occupied', () => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: ['Alice', 'ALICE'].map(name => ({ id: name, name, kind: 'character', aliases: [] })), events: [], edges: [] }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const nextInput = { ...input, floorId: 1, graph };
+    const raw = JSON.stringify({ entities: [{ id: 'tmp', name: 'Alice', kind: 'character', aliases: [] }], events: [], edges: [] });
+    const next = createFloorDelta(nextInput, raw);
+    expect(next.upsertEntities).toHaveLength(1);
+    expect(next.upsertEntities[0]).toMatchObject({ id: `${prior.upsertEntities[0].id}_1`, name: 'Alice', aliases: [] });
+    expect(graph.entities.has(next.upsertEntities[0].id)).toBe(false);
+    expect(createFloorDelta(nextInput, raw).upsertEntities).toEqual(next.upsertEntities);
+  });
+
+  it('keeps an ambiguous generic name separate when multiple characters share that alias', () => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: ['朱由检', '努尔哈赤'].map(name => ({ id: name, name, kind: 'character', aliases: ['皇帝'] })), events: [], edges: [] }));
+    expect(prior.upsertEntities.map(entity => entity.aliases)).toEqual([['皇帝'], ['皇帝']]);
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const next = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({ entities: [{ id: 'tmp', name: '皇帝', kind: 'character', aliases: [] }], events: [], edges: [] }));
+    expect(next.upsertEntities).toHaveLength(1);
+    expect(next.upsertEntities[0]).toMatchObject({ name: '皇帝', aliases: [] });
+    expect(graph.entities.has(next.upsertEntities[0].id)).toBe(false);
+  });
+
+  it.each(['后者摘要', ''])('merges same-floor aliases for one canonical entity with summary %j', summary => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: [{ id: 'original', name: '甲', kind: 'character', aliases: [] }], events: [], edges: [] }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const next = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({ entities: [
+      { id: 'second', name: '乙', kind: 'character', aliases: ['甲', '共同别名'], summary: '前者摘要' },
+      { id: 'third', name: '丙', kind: 'character', aliases: ['甲', '共同别名'], summary },
+    ], events: [], edges: [] }));
+    expect(next.upsertEntities).toHaveLength(1);
+    expect(next.upsertEntities[0]).toMatchObject({ id: prior.upsertEntities[0].id, name: '甲', aliases: ['共同别名', '乙', '丙'], summary: summary || '前者摘要', firstFloor: 0, lastFloor: 1 });
+    const projected = projectGraph('chat', [{ floorId: 0, swipeId: 0 }, { floorId: 1, swipeId: 0 }], [prior, next]);
+    expect(projected.entities.get(prior.upsertEntities[0].id)!.aliases).toEqual(['共同别名', '乙', '丙']);
+  });
+
+  it('deduplicates evidence entities and links unquoted events through merged aliases', () => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: [{ id: 'original', name: '甲', kind: 'character', aliases: [] }], events: [], edges: [] }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const next = createFloorDelta({ ...input, floorId: 1, graph, cleanedProse: '乙改称丙，丙答应归还钥匙。' }, JSON.stringify({ entities: [
+      { id: 'second', name: '乙', kind: 'character', aliases: ['甲'] },
+      { id: 'third', name: '丙', kind: 'character', aliases: ['甲'] },
+    ], events: [{ id: 'promise', modality: 'FACT', actorIds: ['third'], targetIds: [], atom: '丙答应归还钥匙。', verbatimQuotes: [] }], edges: [] }));
+    expect(next.upsertEntities).toHaveLength(1);
+    expect(next.upsertEvents[0].actorIds).toEqual([prior.upsertEntities[0].id]);
+    expect(next.upsertEvents[0].verbatimQuotes).toEqual([]);
+    expect(next.evidenceSpans[0].entityIds).toEqual([prior.upsertEntities[0].id]);
+    expect(next.evidenceSpans[0].eventIds).toEqual([next.upsertEvents[0].id]);
+  });
+
+  it('links evidence and unquoted events through a historical alias omitted from the current extraction', () => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: [{ id: 'person', name: '林', kind: 'character', aliases: ['黑鸦'] }], events: [], edges: [] }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const next = createFloorDelta({ ...input, floorId: 1, graph, cleanedProse: '黑鸦归还钥匙' }, JSON.stringify({
+      entities: [{ id: 'person', name: '林', kind: 'character', aliases: [] }],
+      events: [{ id: 'return', modality: 'FACT', actorIds: ['person'], targetIds: [], atom: '林归还钥匙', verbatimQuotes: [] }], edges: [],
+    }));
+    expect(next.upsertEntities[0].aliases).toEqual([]);
+    expect(next.evidenceSpans[0].entityIds).toEqual([prior.upsertEntities[0].id]);
+    expect(next.evidenceSpans[0].eventIds).toEqual([next.upsertEvents[0].id]);
+  });
+
+  it.each(['actorIds', 'targetIds'] as const)('links unquoted evidence through a historical entity referenced only by %s', field => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: [{ id: 'person', name: '林', kind: 'character', aliases: ['黑鸦'] }], events: [], edges: [] }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const personId = prior.upsertEntities[0].id;
+    const next = createFloorDelta({ ...input, floorId: 1, graph, cleanedProse: '黑鸦归还钥匙' }, JSON.stringify({
+      entities: [],
+      events: [{ id: 'return', modality: 'FACT', actorIds: [], targetIds: [], [field]: [personId, personId], atom: '林归还钥匙', verbatimQuotes: [] }], edges: [],
+    }));
+    expect(next.upsertEntities).toEqual([]);
+    expect(next.evidenceSpans[0].entityIds).toEqual([personId]);
+    expect(next.evidenceSpans[0].eventIds).toEqual([next.upsertEvents[0].id]);
+  });
+
+  it('does not backfill a reported name claimed by another historical character alias', () => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: [
+      { id: 'lin', name: '林', kind: 'character', aliases: ['黑鸦'] },
+      { id: 'shen', name: '沈', kind: 'character', aliases: [] },
+    ], events: [], edges: [] }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const shenId = prior.upsertEntities[1].id;
+    const next = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({ entities: [
+      { id: shenId, name: '黑鸦', kind: 'character', aliases: [] },
+    ], events: [], edges: [] }));
+    expect(next.upsertEntities).toHaveLength(1);
+    expect(next.upsertEntities[0]).toMatchObject({ id: shenId, name: '沈', aliases: [] });
+    expect(graph.entities.get(prior.upsertEntities[0].id)!.aliases).toEqual(['黑鸦']);
+  });
+
+  it.each(['name', 'alias'] as const)('blocks shared same-floor backfill names but retains explicit aliases (%s)', field => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: ['林', '沈'].map(name => ({ id: name, name, kind: 'character', aliases: [] })), events: [], edges: [] }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const next = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({ entities: prior.upsertEntities.map(entity => ({
+      id: entity.id, name: field === 'name' ? '赤羽' : entity.name, kind: entity.kind, aliases: field === 'alias' ? ['皇帝'] : [],
+    })), events: [], edges: [] }));
+    expect(next.upsertEntities.map(({ id, name, aliases }) => ({ id, name, aliases }))).toEqual(
+      prior.upsertEntities.map(({ id, name }) => ({ id, name, aliases: field === 'alias' ? ['皇帝'] : [] })),
+    );
+  });
+
+  it('keeps an entity separate when its aliases match multiple canonical names of the same kind', () => {
+    const prior = createFloorDelta(input, JSON.stringify({ entities: ['甲', '乙'].map(name => ({ id: name, name, kind: 'character', aliases: [] })), events: [], edges: [] }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const next = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({ entities: [{ id: 'tmp', name: '新角色', kind: 'character', aliases: ['甲', '乙'] }], events: [], edges: [] }));
+    expect(next.upsertEntities[0]).toMatchObject({ name: '新角色', aliases: ['甲', '乙'] });
+    expect(graph.entities.has(next.upsertEntities[0].id)).toBe(false);
+  });
+
+  it.each(['夜', [], { days: '2' }, { days: -1 }, { days: 'abc' }, { days: 1.5 }, { slot: '14:00' }, { jump: 2 }, { anchor: 123 }, { slot: 123 }])('rejects invalid time marks %j', timeMark => {
     expect(() => createFloorDelta(input, JSON.stringify({ ...JSON.parse(modelJson), timeMark }))).toThrow('timeMark');
   });
   it.each([
     [{ slot: '晨', days: null }, { slot: '晨' }],
+    [{ days: 0, slot: '午' }, { slot: '午' }],
+    [{ days: 0 }, undefined],
+    [{ anchor: 'D1=崇祯七年七月初六日' }, { anchor: '崇祯七年七月初六日' }],
+    [{ anchor: 'D6=D3=崇祯七年七月初六日' }, undefined],
+    [{ anchor: 'D3=' }, undefined],
     [{ days: 1, slot: '' }, { days: 1 }],
     [{ days: 1, slot: '   ' }, { days: 1 }],
     [{ jump: '数年后', anchor: null }, { jump: '数年后' }],
@@ -81,6 +311,22 @@ describe('structured extraction', () => {
     expect(delta.status).toBe('ok');
     expect(delta.upsertEvents).toHaveLength(1);
   });
+  it.each([
+    ['D3=七月初六', undefined],
+    ['七月初六', undefined],
+    ['D6=D3=七月初六', undefined],
+    ['D6=七月初九', '七月初九'],
+    ['七月初九', '七月初九'],
+  ])('uses the current timeline to normalize extracted anchors: %s', (anchor, expected) => {
+    const prior = createFloorDelta(input, JSON.stringify({ ...JSON.parse(modelJson), timeMark: { days: 2, slot: '晨', anchor: '七月初六' } }));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const next = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({ ...JSON.parse(modelJson), timeMark: { days: 3, anchor } }));
+    expect(next.timeMark).toEqual({ days: 3, ...(expected ? { anchor: expected } : {}) });
+    const timeline = projectGraph('chat', [{ floorId: 0, swipeId: 0 }, { floorId: 1, swipeId: 0 }], [prior, next]).timeline!;
+    expect(timeline.currentClock).toBe('D6');
+    expect(timeline.currentAnchor).toBe(expected ? `D6=${expected}` : 'D3=七月初六');
+  });
+
   it('passes a protected story clock and anchor while keeping events timeless', () => {
     const output = JSON.parse(modelJson); output.timeMark = { slot: '晨', anchor: '1926年秋' };
     output.events[0].storyTime = '旧字段';
@@ -90,7 +336,14 @@ describe('structured extraction', () => {
     const prompt = buildExtractionPrompt({ ...input, floorId: 1, graph });
     expect(JSON.parse(prompt[1].content).storyClock).toEqual({ current: 'D1·晨', anchor: 'D1=1926年秋' });
     expect(JSON.parse(prompt[1].content).existingEvents[0]).not.toHaveProperty('storyTime');
-    expect(prompt[0].content).toContain('倒叙/回忆在atom写明背景且不推动时钟');
+    for (const constraint of [
+      '倒叙/回忆在atom写明背景',
+      '倒叙/回忆/计划/期限不推动时钟',
+      'days仅填相对storyClock新经过的跨日增量正整数（次日填1），绝非当前第几天',
+      '开场首日及同日仅变时段（D3·晨→D3·午）禁填days，同日变时段只写{"slot":"午"}',
+      'anchor仅首次确立或历法变更时写纯历法日期（如"崇祯七年七月初六"）',
+      '禁带"D3="等时钟前缀，未变更省略',
+    ]) expect(prompt[0].content).toContain(constraint);
     expect(prompt[0].content).toContain('禁公历与年号自行换算');
   });
 

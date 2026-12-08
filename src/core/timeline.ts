@@ -2,25 +2,38 @@ import type { FloorClockInfo, FloorDelta, FloorTimeMark, ProjectedGraph, Project
 
 export const TIME_SLOTS: readonly TimeSlot[] = ['晨', '午', '暮', '夜'];
 
-export function normalizeFloorTimeMark(raw: unknown): FloorTimeMark | undefined {
+export function normalizeFloorTimeMark(raw: unknown, context?: { targetDayKey?: string; currentAnchor?: string; currentAnchorLabel?: string; dropRedundantLabel?: boolean }): FloorTimeMark | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const value = raw as Record<string, unknown>;
   const mark: FloorTimeMark = {};
   if (TIME_SLOTS.includes(value.slot as TimeSlot)) mark.slot = value.slot as TimeSlot;
   if (typeof value.jump === 'string' && value.jump.trim()) mark.jump = value.jump.trim();
-  if (typeof value.anchor === 'string' && value.anchor.trim()) mark.anchor = value.anchor.trim();
+  if (typeof value.anchor === 'string') {
+    const rawAnchor = value.anchor.trim();
+    let mismatchedPrefix = false;
+    const anchor = rawAnchor.replace(/^(?:(?:P\d+\s*·\s*)?D\d+\s*=\s*)+/, prefixes => {
+      mismatchedPrefix = !!context?.targetDayKey && prefixes.split('=').slice(0, -1).some(prefix => prefix.replace(/\s/g, '') !== context.targetDayKey);
+      return '';
+    }).trim();
+    if (anchor && !(context?.currentAnchor && rawAnchor === context.currentAnchor) && !mismatchedPrefix && !(context?.dropRedundantLabel && context.currentAnchorLabel && anchor === context.currentAnchorLabel)) mark.anchor = anchor;
+  }
   if (!mark.jump && typeof value.days === 'number' && Number.isInteger(value.days) && value.days >= 1) mark.days = value.days;
   return Object.keys(mark).length ? mark : undefined;
 }
 
-export function parseFloorTimeMark(raw: unknown): FloorTimeMark | undefined {
+export function parseFloorTimeMark(raw: unknown, timeline?: ProjectedTimeline): FloorTimeMark | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== 'object' || Array.isArray(raw) || ![Object.prototype, null].includes(Object.getPrototypeOf(raw))) throw new Error('抽取 timeMark 必须是普通对象');
   const value = raw as Record<string, unknown>;
-  if (value.days != null && !(typeof value.days === 'number' && Number.isInteger(value.days) && value.days >= 1)) throw new Error('抽取 timeMark.days 必须为正整数');
+  if (value.days != null && !(typeof value.days === 'number' && Number.isInteger(value.days) && value.days >= 0)) throw new Error('抽取 timeMark.days 必须为非负整数');
   if (value.slot != null && !(typeof value.slot === 'string' && !value.slot.trim()) && !TIME_SLOTS.includes(value.slot as TimeSlot)) throw new Error('抽取 timeMark.slot 必须为晨、午、暮或夜');
   for (const key of ['jump', 'anchor']) if (value[key] != null && typeof value[key] !== 'string') throw new Error(`抽取 timeMark.${key} 必须为字符串`);
-  return normalizeFloorTimeMark(value);
+  if (!timeline) return normalizeFloorTimeMark(value);
+  const clock = timeline.active ? timeline.currentClock?.match(/^(?:P(\d+)·)?D(\d+)/) : undefined;
+  const phase = Number(clock?.[1] ?? 1), day = Number(clock?.[2] ?? 1);
+  const jump = typeof value.jump === 'string' && value.jump.trim();
+  const targetDayKey = jump ? formatClock(phase + 1, 1) : formatClock(phase, day + (typeof value.days === 'number' && value.days >= 1 ? value.days : 0));
+  return normalizeFloorTimeMark(value, { targetDayKey, currentAnchor: timeline.currentAnchor, currentAnchorLabel: timeline.currentAnchorLabel, dropRedundantLabel: true });
 }
 
 export function formatClock(phase: number, day: number, slot?: TimeSlot): string {
@@ -41,7 +54,12 @@ export function replayTimeline(
     const key = `${floorId}:${swipeId}`, delta = deltaByPath.get(key);
     if (!delta || blockedFloors.has(floorId) || entityOnlyFloors.has(floorId) || !['ok', 'stale_mvu'].includes(delta.status)) continue;
     const overridden = Object.hasOwn(floorTimeMarks, key);
-    const mark = normalizeFloorTimeMark(overridden ? floorTimeMarks[key] : delta.timeMark);
+    const rawMark = overridden ? floorTimeMarks[key] : delta.timeMark;
+    const movement = normalizeFloorTimeMark(rawMark);
+    const nextPhase = movement?.jump ? phase + 1 : phase;
+    const nextDay = movement?.jump ? 1 : day + (movement?.days ?? 0);
+    const targetDayKey = formatClock(nextPhase, nextDay);
+    const mark = normalizeFloorTimeMark(rawMark, { targetDayKey, currentAnchor: timeline.currentAnchor, ...(!overridden ? { currentAnchorLabel: timeline.currentAnchorLabel, dropRedundantLabel: true } : {}) });
     if (!timeline.active && !mark) { preActiveFloors.push({ floorId, overridden }); continue; }
     const prevLabel = formatClock(phase, day, slot);
     const first = !timeline.active;

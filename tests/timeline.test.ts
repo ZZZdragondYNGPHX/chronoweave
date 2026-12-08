@@ -20,6 +20,95 @@ describe('floor timeline replay', () => {
     expect(formatClock(2, 1, '暮')).toBe('P2·D1·暮');
   });
 
+  it.each([
+    ['D3=崇祯七年七月初六日', '崇祯七年七月初六日'],
+    ['D6=D3=崇祯七年七月初六日', '崇祯七年七月初六日'],
+    [' P2·D6 = P1·D3 = 崇祯七年七月初六日 ', '崇祯七年七月初六日'],
+    ['D3=', undefined],
+  ])('strips clock prefixes from calendar anchors %j', (anchor, expected) => {
+    expect(normalizeFloorTimeMark({ anchor })).toEqual(expected ? { anchor: expected } : undefined);
+  });
+
+  it.each([
+    [{ days: 0, slot: '午' }, { slot: '午' }],
+    [{ days: 0 }, undefined],
+  ])('normalizes same-day model marks %j', (mark, expected) => {
+    expect(parseFloorTimeMark(mark)).toEqual(expected);
+  });
+
+  it.each([-1, 1.5, '0', '2', NaN, Infinity])('rejects invalid model day increments %j', days => {
+    expect(() => parseFloorTimeMark({ days })).toThrow('抽取 timeMark.days 必须为非负整数');
+  });
+
+  it.each(['D3=七月初六', 'D6=D3=七月初六', ' P2·D6 = D3 = 七月初六 '])('rejects stale prefixed anchors across days: %s', anchor => {
+    const prior = [delta(0, { days: 2, slot: '晨', anchor: '七月初六' })];
+    const raw = { days: 3, anchor };
+    expect(parseFloorTimeMark(raw, project(prior).timeline)).toEqual({ days: 3 });
+    const timeline = project([...prior, delta(1, raw)]).timeline!;
+    expect(timeline.currentClock).toBe('D6');
+    expect(timeline.currentAnchor).toBe('D3=七月初六');
+    expect(timeline.floorClocks.get(1)?.mark).toEqual({ days: 3 });
+  });
+
+  it('drops unprefixed model echoes while preserving manual calendar annotations', () => {
+    const prior = [delta(0, { days: 2, slot: '晨', anchor: '七月初六' })];
+    const mark = parseFloorTimeMark({ days: 3, anchor: '七月初六' }, project(prior).timeline);
+    expect(mark).toEqual({ days: 3 });
+    expect(project([...prior, delta(1, mark)]).timeline?.currentAnchor).toBe('D3=七月初六');
+    const deltas = [...prior, delta(1, { days: 3, anchor: '七月初六' })];
+    const timeline = project(deltas).timeline!;
+    expect(timeline.currentClock).toBe('D6');
+    expect(timeline.currentAnchor).toBe('D3=七月初六');
+    expect(timeline.floorClocks.get(1)?.mark).toEqual({ days: 3 });
+
+    const overrides = createEmptyManualOverrides();
+    overrides.floorTimeMarks = { '1:0': { days: 3, anchor: '七月初六' } };
+    const manualTimeline = projectGraph('chat', paths(deltas), deltas, overrides).timeline!;
+    expect(manualTimeline.currentClock).toBe('D6');
+    expect(manualTimeline.currentAnchor).toBe('D6=七月初六');
+    expect(manualTimeline.floorClocks.get(1)?.mark).toEqual({ days: 3, anchor: '七月初六' });
+    expect(manualTimeline.floorClocks.get(1)?.overridden).toBe(true);
+  });
+
+  it.each(['D6=七月初九', '七月初九'])('accepts a new calendar date across days: %s', anchor => {
+    const prior = [delta(0, { days: 2, slot: '晨', anchor: '七月初六' })];
+    const mark = parseFloorTimeMark({ days: 3, anchor }, project(prior).timeline);
+    expect(mark).toEqual({ days: 3, anchor: '七月初九' });
+    expect(project([...prior, delta(1, mark)]).timeline?.currentAnchor).toBe('D6=七月初九');
+    expect(project([...prior, delta(1, { days: 3, anchor })]).timeline?.currentAnchor).toBe('D6=七月初九');
+  });
+
+  it('accepts the first calendar annotation for the current day', () => {
+    const prior = [delta(0, { anchor: '七月初四' }), delta(1, { days: 2, slot: '晨' })];
+    const mark = parseFloorTimeMark({ slot: '午', anchor: 'D3=七月初六' }, project(prior).timeline);
+    expect(mark).toEqual({ slot: '午', anchor: '七月初六' });
+    expect(project([...prior, delta(2, mark)]).timeline?.currentAnchor).toBe('D3=七月初六');
+  });
+
+  it('does not activate or add milestones for stale anchor-only deltas', () => {
+    expect(project([delta(0, { anchor: 'D3=七月初六' })]).timeline).toEqual({ active: false, floorClocks: new Map(), milestones: [] });
+    const timeline = project([delta(0, { days: 2, anchor: '七月初六' }), delta(1, { anchor: 'D3=七月初六' })]).timeline!;
+    expect(timeline.currentAnchor).toBe('D3=七月初六');
+    expect(timeline.milestones).toHaveLength(1);
+    expect(timeline.floorClocks.get(1)?.mark).toBeUndefined();
+  });
+
+  it('validates phase prefixes against the jump destination', () => {
+    const timeline = project([delta(0, { slot: '晨' })]).timeline!;
+    expect(parseFloorTimeMark({ jump: '数年后', anchor: ' P2·D1 = 承平元年 ' }, timeline)).toEqual({ jump: '数年后', anchor: '承平元年' });
+    expect(parseFloorTimeMark({ jump: '数年后', anchor: 'P2·D1=D1=承平元年' }, timeline)).toEqual({ jump: '数年后' });
+  });
+
+  it('keeps same-day advancement on D3 and adds only one calendar prefix during replay', () => {
+    const timeline = project([
+      delta(0, { days: 2, slot: '晨' }),
+      delta(1, parseFloorTimeMark({ days: 0, slot: '午', anchor: 'D6=D3=崇祯七年七月初六日' })),
+    ]).timeline!;
+    expect(timeline.currentClock).toBe('D3·午');
+    expect(timeline.floorClocks.get(1)?.spanLabel).toBe('D3·晨→D3·午');
+    expect(timeline.currentAnchor).toBe('D3=崇祯七年七月初六日');
+  });
+
   it('stays silent without marks and backfills only projected floors after activation', () => {
     const deltas = [delta(0), delta(1), delta(2)];
     expect(project(deltas).timeline).toEqual({ active: false, floorClocks: new Map(), milestones: [] });
