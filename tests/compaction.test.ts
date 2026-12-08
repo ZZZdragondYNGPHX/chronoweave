@@ -312,10 +312,10 @@ describe('runtime compaction orchestration', () => {
       await f.controller.ready; await f.controller.extractFloor(1);
       const eventId = [...f.controller.getState().projectedGraph!.events.keys()][0];
       await f.controller.generateChapterSummary(1, 4);
-      expect((await f.controller.runRecallPreview('钥匙'))?.activatedChapterIds).toContain('CH_1_4');
+      expect((await f.controller.runRecallPreview('总结钥匙'))?.activatedChapterIds).toContain('CH_1_4');
       await f.controller.applyManualOverride({ type: 'delete_event', eventId });
       expect(f.controller.getState().chapters[0].status).toBe('stale');
-      const result = await f.controller.runRecallPreview('钥匙');
+      const result = await f.controller.runRecallPreview('总结钥匙之约');
       expect(result?.activatedChapterIds).toEqual([]);
       expect(result?.wireText).not.toContain('@ARCS');
     } finally { await f.finish(); }
@@ -350,7 +350,7 @@ describe('runtime compaction orchestration', () => {
   it('invalidates an in-flight interceptor when a chapter is deleted during host token counting', async () => {
     const f = setup(), gate = deferred<number>();
     try {
-      f.context.chat!.at(-1)!.mes = '钥匙';
+      f.context.chat!.at(-1)!.mes = '总结钥匙';
       await f.controller.ready; await f.controller.extractFloor(1);
       await f.controller.generateChapterSummary(1, 4);
       const count = vi.spyOn(f.host, 'countTokens').mockReturnValueOnce(gate.promise);
@@ -396,7 +396,7 @@ describe('runtime compaction orchestration', () => {
       expect(f.llm.complete).not.toHaveBeenCalled();
       await f.controller.extractFloor(5);
       await vi.waitFor(() => expect(f.controller.getState().chapters.map(c => c.id)).toEqual(['CH_1_5']));
-      const result = await f.controller.runRecallPreview('钥匙');
+      const result = await f.controller.runRecallPreview('总结钥匙之约');
       expect(result?.truncationPlan.sentFloorIds).toContain(0);
       expect(result?.activatedChapterIds).toContain('CH_1_5');
       expect(result?.wireText).toContain('@ARCS');

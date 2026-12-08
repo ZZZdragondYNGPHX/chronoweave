@@ -56,7 +56,16 @@ export interface WireTokenUsage {
   headerUsed: number;
 }
 
+export interface RecallDiagnostics {
+  engine: 'next' | 'legacy';
+  indexCacheHit?: boolean;
+  prepareMs?: number;
+  encodeMs?: number;
+  totalMs?: number;
+}
+
 export interface RecallSnapshot {
+  diagnostics?: RecallDiagnostics;
   budgetDiagnostics?: WireBudgetDiagnostics;
   excludedItems?: RecallExcludedItem[];
   id: string;

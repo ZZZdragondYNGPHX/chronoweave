@@ -43,6 +43,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private deltas: FloorDelta[] = [];
   private trackedChatMessages: ChatMessage[] = [];
   private readonly proseCache = new WeakMap<ChatMessage, { rawMes: string; rulesKey: string; cleanedProse: string; proseHash: string }>();
+  private readonly historicalGraphCache = new Map<string, ProjectedGraph>();
+  private static readonly MAX_HISTORICAL_GRAPH_CACHE = 4;
   private persistedStaleKeys = new Set<string>();
   private persistedStatuses = new Map<string, FloorDelta['status']>();
   private readonly editedUnextractedFloors = new Map<string, Set<number>>();
@@ -177,7 +179,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.pendingAutoChapterCheck = false;
     this.cancelChapterCompaction();
     this.refreshRevision++; this.cancelAllRecalls();
-    this.deltas = []; this.trackedChatMessages = []; this.persistedStaleKeys.clear(); this.persistedStatuses.clear(); this.overrides = createEmptyManualOverrides(); this.loadedChatId = null;
+    this.deltas = []; this.trackedChatMessages = []; this.persistedStaleKeys.clear(); this.persistedStatuses.clear(); this.overrides = createEmptyManualOverrides(); this.loadedChatId = null; this.historicalGraphCache.clear();
     this.setState({ chatId: null, projectedGraph: null, chapters: [], chronicle: [], truncationPlan: null, lastRecall: null });
   }
   clearMemoryPrompt(): void { this.host.setMemoryPrompt('', this.state.settings); }
@@ -216,7 +218,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.registerPresetSecrets(settings);
     if (!Number.isFinite(settings.budget.totalTokens) || settings.budget.totalTokens < 0 || !Number.isFinite(settings.truncation.keepRecentFloors) || settings.truncation.keepRecentFloors < 0) throw new Error('Token 预算和保留楼层必须为非负数');
     for (const preset of settings.rerankPresets) if (!Number.isFinite(preset.topN) || preset.topN < 1 || !Number.isFinite(preset.scoreThreshold) || preset.scoreThreshold < 0 || preset.scoreThreshold > 1) throw new Error('Rerank topN 必须 >= 1，scoreThreshold 必须在 0..1 之间');
-    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls();
+    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls(); this.historicalGraphCache.clear();
     if (!settings.compaction.autoChapterEnabled) this.pendingAutoChapterCheck = false;
     this.host.extensionSettings.memograph = settings;
     this.host.saveSettings();
@@ -442,6 +444,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     return new Set([floorId, floorId + 1, floorId + 2, ...this.affectedDownstreamDeltas(floorId, source).map(delta => delta.floorId)]);
   }
   private async markDownstreamStale(floorId: number, source?: FloorDelta[], precomputed?: FloorDelta[], invalidateProseHash = false): Promise<void> {
+    this.historicalGraphCache.clear();
     if (invalidateProseHash && !precomputed && this.host.chatId) {
       const chatId = this.host.chatId;
       const updated = new Set(await this.storage.invalidateDeltasFromFloor(chatId, floorId));
@@ -1008,31 +1011,120 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (lane.abort === abort) { lane.abort = undefined; lane.chat = undefined; }
     }
   }
+  private computeHistoricalGraphCacheKey(
+    chatId: string,
+    paths: ReadonlyArray<{ floorId: number; swipeId: number }>,
+    entityOnlyFloors: ReadonlySet<number>,
+    maxFloor: number,
+    fullPaths: ReadonlyArray<{ floorId: number; swipeId: number }>,
+    currentProseHashes: ReadonlyMap<number, string>,
+    currentPairedUserProseHashes: ReadonlyMap<number, string>,
+  ): string {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    const mixNum = (v: number) => {
+      const n = Number.isFinite(v) ? Math.round(v * 1e4) : 0;
+      h1 = Math.imul(h1 ^ (n & 0xffff), 0x01000193);
+      h1 = Math.imul(h1 ^ ((n >>> 16) & 0xffff), 0x01000193);
+      h2 = Math.imul(h2 ^ n, 0x85ebca6b);
+    };
+    const mixStr = (s: string | undefined) => {
+      if (!s) { mixNum(-1); return; }
+      const len = s.length;
+      mixNum(len);
+      for (let i = 0; i < len; i++) {
+        const ch = s.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 0x01000193);
+        h2 = Math.imul(h2 ^ ((ch << 5) ^ i), 0x85ebca6b);
+      }
+    };
+    mixStr(chatId);
+    mixNum(maxFloor);
+    mixNum(paths.length);
+    for (const p of paths) { mixNum(p.floorId); mixNum(p.swipeId); }
+    mixNum(entityOnlyFloors.size);
+    for (const f of [...entityOnlyFloors].sort((a, b) => a - b)) mixNum(f);
+    mixNum(fullPaths.length);
+    for (const p of fullPaths) {
+      mixNum(p.floorId);
+      mixNum(p.swipeId);
+      mixStr(currentProseHashes.get(p.floorId));
+      mixStr(currentPairedUserProseHashes.get(p.floorId));
+    }
+    mixNum(this.deltas.length);
+    for (const d of this.deltas) {
+      mixStr(d.key);
+      mixNum(d.extractedAt);
+      mixStr(d.status);
+      mixStr(d.proseHash);
+      mixStr(d.pairedUserProseHash);
+      mixStr(d.inputHash);
+      if (d.timeMark) mixStr(JSON.stringify(d.timeMark));
+      else mixNum(-2);
+      mixNum(d.upsertEntities.length);
+      for (const e of d.upsertEntities) {
+        mixStr(e.id); mixStr(e.name); mixStr(e.summary); mixNum(e.aliases.length); mixNum(e.embedding?.length ?? -1);
+      }
+      mixNum(d.upsertEvents.length);
+      for (const e of d.upsertEvents) {
+        mixStr(e.id); mixStr(e.atom); mixStr(e.openLoop?.status); mixNum(e.embedding?.length ?? -1);
+      }
+      mixNum(d.upsertEdges.length);
+      for (const e of d.upsertEdges) {
+        mixStr(e.id); mixStr(e.label); mixNum(e.invalidAtFloor ?? -1);
+      }
+      mixNum(d.evidenceSpans.length);
+      for (const s of d.evidenceSpans) {
+        mixStr(s.id); mixNum(s.text.length); mixNum(s.embedding?.length ?? -1);
+      }
+      mixNum(d.invalidateEdgeIds.length);
+      mixNum(d.resolveLoopIds.length);
+    }
+    mixStr(JSON.stringify(this.overrides));
+    return `${chatId}::${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+  }
+  private getOrBuildHistoricalGraph(projected: ProjectedGraph, plan: TruncationPlan): ProjectedGraph {
+    const historical = new Set(plan.truncatedFloorIds);
+    const firstTruncatedFloor = Math.min(Infinity, ...historical);
+    const entityOnlyFloors = new Set(plan.sentFloorIds.filter(floorId => historical.size > 0 && floorId < firstTruncatedFloor));
+    const paths = this.host.chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 })).filter(path => historical.has(path.floorId) || entityOnlyFloors.has(path.floorId));
+    const maxFloor = Math.max(-1, ...plan.sentFloorIds, ...plan.truncatedFloorIds);
+    const fullPaths = this.host.chat.slice(0, maxFloor + 1).map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 }));
+    const currentProseHashes = this.currentProseHashes(), currentPairedUserProseHashes = this.currentPairedUserProseHashes();
+    const cacheKey = this.computeHistoricalGraphCacheKey(projected.chatId, paths, entityOnlyFloors, maxFloor, fullPaths, currentProseHashes, currentPairedUserProseHashes);
+    const cached = this.historicalGraphCache.get(cacheKey);
+    if (cached) {
+      this.historicalGraphCache.delete(cacheKey);
+      this.historicalGraphCache.set(cacheKey, cached);
+      return cached;
+    }
+    const graph = projectGraph(projected.chatId, paths, this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes, entityOnlyFloors });
+    graph.timeline = maxFloor === this.host.chat.length - 1
+      ? projected.timeline
+      : projectGraph(projected.chatId, fullPaths, this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes }).timeline;
+    this.historicalGraphCache.set(cacheKey, graph);
+    if (this.historicalGraphCache.size > MemoGraphRuntimeController.MAX_HISTORICAL_GRAPH_CACHE) {
+      const oldestKey = this.historicalGraphCache.keys().next().value;
+      if (oldestKey !== undefined) this.historicalGraphCache.delete(oldestKey);
+    }
+    return graph;
+  }
   private async computeRecall(lane: RecallLane, queryOverride: string | undefined, plan: TruncationPlan, revision: number, abort: AbortController, initialChat: NonNullable<RecallLaneState['chat']>): Promise<RecallSnapshot | null> {
     const state = this.recallLanes[lane];
     if (revision !== state.revision) return null;
     const projected = this.state.projectedGraph;
     if (!projected) return null;
-    const historical = new Set(plan.truncatedFloorIds);
-    const firstTruncatedFloor = Math.min(Infinity, ...historical);
-    const entityOnlyFloors = new Set(plan.sentFloorIds.filter(floorId => historical.size > 0 && floorId < firstTruncatedFloor));
-    const paths = this.host.chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 })).filter(path => historical.has(path.floorId) || entityOnlyFloors.has(path.floorId));
-    const currentProseHashes = this.currentProseHashes(), currentPairedUserProseHashes = this.currentPairedUserProseHashes();
-    const graph = projectGraph(projected.chatId, paths, this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes, entityOnlyFloors });
-    const maxFloor = Math.max(-1, ...plan.sentFloorIds, ...plan.truncatedFloorIds);
-    graph.timeline = maxFloor === this.host.chat.length - 1 ? projected.timeline : projectGraph(
-      projected.chatId,
-      this.host.chat.slice(0, maxFloor + 1).map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 })),
-      this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes },
-    ).timeline;
+    const graph = this.getOrBuildHistoricalGraph(projected, plan);
     const chatId = this.host.chatId;
     const chatChanged = () => this.hasChatMessagesChanged(initialChat);
     const queryMessage = [...this.host.chat].reverse().find(message => message.is_user) ?? this.host.chat.at(-1);
     const queryText = queryOverride ?? (queryMessage ? this.cachedProse(queryMessage).cleanedProse : '');
     const settings = this.state.settings;
+    const engine: 'next' | 'legacy' = settings.retrieval.engine === 'legacy' ? 'legacy' : 'next';
     const recentTexts = plan.sentFloorIds.slice(-3).map(id => this.host.chat[id] ? this.cachedProse(this.host.chat[id]).cleanedProse : '');
     const latestAssistantId = [...plan.sentFloorIds].reverse().find(id => !this.host.chat[id]?.is_user);
     const local = buildLocalRecallContext({ latestUserText: queryText, recentTexts, latestAssistantText: latestAssistantId === undefined ? '' : this.cachedProse(this.host.chat[latestAssistantId]).cleanedProse, truncationPlan: plan, deltas: this.deltas, graph: projected });
+    const nextOptions = engine === 'next' ? { intent: local.intent, usePmi: false, usePrf: false } : undefined;
     let queries = local.queries, rewrittenQueries: string[] = [], plannerEntityIds: string[] = [], plannerLoopIds: string[] = [];
     let prepared: PreparedRecallCandidates | undefined;
     let decisionResult: RecallDecisionResult | undefined;
@@ -1088,7 +1180,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         }
         if (stale()) return null;
       }
-      const request = { chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, truncationPlan: plan, budget: settings.budget };
+      const request = { engine, ...(nextOptions ? { nextOptions } : {}), chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, truncationPlan: plan, budget: settings.budget };
       prepared = prepareRecallCandidates(graph, request);
       const rerankPreset = settings.rerankPresets.find(item => item.id === settings.activeRerankPresetId);
       if (plan.farTruncatedFloorIds.length > 0 && rerankPreset) {
@@ -1128,7 +1220,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const totalBudget = Math.max(0, Math.floor(budget.totalTokens));
     let encodingBudget = totalBudget;
     const encode = () => {
-      const result = recall(graph, { decisionResult, decisionAllowSkipRecall: settings.retrieval.decisionAllowSkipRecall, chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, rewrittenQueries, usedQueryRewrite: rewrittenQueries.length > 0, rerankScores, rerankThreshold, truncationPlan: plan, budget: { ...budget, totalTokens: encodingBudget } }, this.logger, prepared);
+      const result = recall(graph, { engine, ...(nextOptions ? { nextOptions } : {}), decisionResult, decisionAllowSkipRecall: settings.retrieval.decisionAllowSkipRecall, chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, rewrittenQueries, usedQueryRewrite: rewrittenQueries.length > 0, rerankScores, rerankThreshold, truncationPlan: plan, budget: { ...budget, totalTokens: encodingBudget } }, this.logger, prepared);
       if (result.wireText && this.state.settings.compatibility.fenceWireForGuards) {
         const wrapped = wrapWireForGuards(result.wireText);
         const overhead = estimateTokens(wrapped) - estimateTokens(result.wireText);
@@ -1317,7 +1409,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         case 'toggle_lock_edge': toggle('edges', graph.edges.get(action.edgeId), snapshots.edges, overrides.edgePatches); break;
       }
     });
-    if (this.host.chatId === chatId) this.overrides = overrides;
+    if (this.host.chatId === chatId) { this.overrides = overrides; this.historicalGraphCache.clear(); }
     await this.refresh();
   }
   async getDuplicateEntitySuggestions(): Promise<DuplicateEntitySuggestion[]> {
@@ -1368,14 +1460,14 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   async importChatMemoryJson(jsonText: string): Promise<void> {
     await this.ready; await this.host.ensureAccountResolved();
     if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天');
-    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls();
+    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls(); this.historicalGraphCache.clear();
     await this.storage.importJson(jsonText, this.host.chatId);
     this.host.setMemoryPrompt('', this.state.settings); this.setState({ lastRecall: null });
     await this.refresh(); this.toast('success', '聊天记忆已导入');
   }
   dispose(): void {
     this.pendingAutoChapterCheck = false;
-    this.disposed = true; this.refreshRevision++; this.cancelAllRecalls();
+    this.disposed = true; this.refreshRevision++; this.cancelAllRecalls(); this.historicalGraphCache.clear();
     this.clearMemoryPrompt();
     disableManagedTruncationRegex(this.host);
     this.cancelChapterCompaction(); this.cancelActiveJobs(); this.observer.stop();
@@ -1400,7 +1492,8 @@ function normalizeCompaction(value?: Partial<MemoGraphSettings['compaction']>): 
 
 function normalizeRetrieval(value?: Partial<MemoGraphSettings['retrieval']>): MemoGraphSettings['retrieval'] {
   const settings = { ...createDefaultSettings().retrieval, ...value };
-  return { queryRewriteEnabled: settings.queryRewriteEnabled === true, queryRewritePresetId: typeof settings.queryRewritePresetId === 'string' && settings.queryRewritePresetId ? settings.queryRewritePresetId : null, decisionEnabled: settings.decisionEnabled === true,
+  return { engine: settings.engine === 'legacy' ? 'legacy' : 'next',
+    queryRewriteEnabled: settings.queryRewriteEnabled === true, queryRewritePresetId: typeof settings.queryRewritePresetId === 'string' && settings.queryRewritePresetId ? settings.queryRewritePresetId : null, decisionEnabled: settings.decisionEnabled === true,
     decisionPresetId: typeof settings.decisionPresetId === 'string' && settings.decisionPresetId ? settings.decisionPresetId : null,
     decisionMaxCandidates: Number.isFinite(settings.decisionMaxCandidates) ? Math.max(10, Math.min(48, Math.floor(settings.decisionMaxCandidates))) : 30,
     decisionAllowSkipRecall: settings.decisionAllowSkipRecall === true };

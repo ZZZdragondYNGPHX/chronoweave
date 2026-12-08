@@ -73,6 +73,19 @@ export function computeDynamicLexicalThresholds(
   const hanMatches = primaryQuery.match(/\p{Script=Han}/gu);
   const hanCount = hanMatches ? hanMatches.length : 0;
 
+  // On tiny corpora (n < 8), every document can legitimately share the query term so
+  // BM25F IDF drops to ln(1 + 0.5 / (n + 0.5)); scale the floor proportionally to avoid
+  // rejecting genuine exact matches in newly started chats.
+  if (n < 8) {
+    const minIdf = Math.log(1 + 0.5 / (n + 0.5));
+    const tinyFloor = Math.max(0.18, minIdf * 1.5);
+    return {
+      bm25f: Math.min(CHANNEL_MIN_SIGNIFICANCE.bm25f, tinyFloor),
+      concept: Math.min(CHANNEL_MIN_SIGNIFICANCE.concept, tinyFloor),
+      chapter: Math.min(CHAPTER_MIN_SIGNIFICANCE, tinyFloor),
+    };
+  }
+
   // In multi-char Chinese queries, a single accidental rare Han unigram scores ~1.2*idfScale,
   // while a genuine 2-char bigram match (2 unigrams + 1 bigram) scores ~2.5-3.8*idfScale.
   const bm25fFactor = hanCount >= 6 ? 2.2 : hanCount >= 2 ? 1.15 : 0.8;
@@ -875,7 +888,11 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
   let suppressReason: string | null = null;
 
   if (enableEmptyGating) {
-    if (intent.primary === 'low_info' && !hasExplicitAnchor) {
+    if (
+      intent.primary === 'low_info'
+      && !hasExplicitAnchor
+      && (intent.confidence >= 0.8 || (activeDirectChannels.length === 0 && !hasSignificantChapter && !hasSignificantSpan))
+    ) {
       suppressFarRecall = true;
       suppressReason = 'low_info_no_anchor';
     } else if (

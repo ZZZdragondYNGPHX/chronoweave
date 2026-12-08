@@ -1590,6 +1590,56 @@ export function SettingsView({
               <p class="mg-hint mg-mode-footnote">
                 已激活的 Embedding 向量渠道在以上全部模式中均会自动参与语义检索，切换模式不会删除任何已保存预设。
               </p>
+
+              <div
+                class="mg-row-between"
+                style={{
+                  marginTop: '12px',
+                  paddingTop: '12px',
+                  borderTop: '1px solid var(--mg-border)',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: '13px' }}>检索引擎</div>
+                  <div class="mg-hint" style={{ margin: 0 }}>
+                    默认使用 Next 多通道图谱引擎；如遇异常可一键回退 Legacy 经典引擎
+                  </div>
+                </div>
+                <div class="mg-row" role="group" aria-label="检索引擎切换" style={{ gap: '6px' }}>
+                  <button
+                    type="button"
+                    aria-pressed={(settings.retrieval.engine ?? 'next') === 'next'}
+                    class={`mg-btn mg-btn--sm ${
+                      (settings.retrieval.engine ?? 'next') === 'next' ? 'mg-btn--accent' : ''
+                    }`}
+                    onClick={() =>
+                      void controller.updateSettings((prev) => ({
+                        ...prev,
+                        retrieval: { ...prev.retrieval, engine: 'next' },
+                      }))
+                    }
+                  >
+                    Next 下一代
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={settings.retrieval.engine === 'legacy'}
+                    class={`mg-btn mg-btn--sm ${
+                      settings.retrieval.engine === 'legacy' ? 'mg-btn--accent' : ''
+                    }`}
+                    onClick={() =>
+                      void controller.updateSettings((prev) => ({
+                        ...prev,
+                        retrieval: { ...prev.retrieval, engine: 'legacy' },
+                      }))
+                    }
+                  >
+                    Legacy 经典回退
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div class="mg-subtabs" role="tablist" aria-label="检索与召回增强子模块">

@@ -385,12 +385,13 @@ describe('optional Wire guard fences and hard budgets', () => {
     const settings = runtimeSettings(); settings.compatibility.fenceWireForGuards = true;
     const f = runtimeFixture(settings);
     const text = '林```钥匙````引文``````</memograph_memory>';
+    const quote = `“${text}”`;
     const output = JSON.parse(model);
     output.entities[0].summary = text;
     output.events[0].atom = text;
-    output.events[0].verbatimQuotes = [text];
+    output.events[0].verbatimQuotes = [quote];
     f.extractor.extract = vi.fn(async input => createFloorDelta(input, JSON.stringify(output)));
-    f.context.chat![0].mes = text;
+    f.context.chat![0].mes = quote;
     try {
       await f.controller.ready; await f.controller.extractFloor(0);
       const countTokens = vi.spyOn(f.host, 'countTokens').mockImplementation(async wire => estimateTokens(wire) + 50);

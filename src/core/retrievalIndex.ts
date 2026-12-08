@@ -895,21 +895,20 @@ function buildRetrievalIndexFromScope(
 let indexCache = new WeakMap<ProjectedGraph, Map<string, RetrievalIndex>>();
 
 /**
- * Retrieve a cached RetrievalIndex for `(graph, scope)` or build and cache a fresh one.
- * Automatically invalidates whenever content, swipe path, allowed floors, overrides,
- * index version, or BM25F weights change.
+ * Retrieve a cached RetrievalIndex for `(graph, scope)` or build and cache a fresh one,
+ * along with whether the entry was served from the in-memory cache.
  */
-export function getOrBuildRetrievalIndex(
+export function getOrBuildRetrievalIndexWithStatus(
   graph: ProjectedGraph,
   options: RetrievalIndexOptions = {},
-): RetrievalIndex {
+): { index: RetrievalIndex; cacheHit: boolean } {
   const scope = resolveScope(graph, options);
   const fingerprint = hashResolvedScope(graph, scope);
 
   let byFingerprint = indexCache.get(graph);
   const hit = byFingerprint?.get(fingerprint);
   if (hit) {
-    return hit;
+    return { index: hit, cacheHit: true };
   }
 
   const built = buildRetrievalIndexFromScope(fingerprint, scope);
@@ -926,7 +925,19 @@ export function getOrBuildRetrievalIndex(
     }
   }
 
-  return built;
+  return { index: built, cacheHit: false };
+}
+
+/**
+ * Retrieve a cached RetrievalIndex for `(graph, scope)` or build and cache a fresh one.
+ * Automatically invalidates whenever content, swipe path, allowed floors, overrides,
+ * index version, or BM25F weights change.
+ */
+export function getOrBuildRetrievalIndex(
+  graph: ProjectedGraph,
+  options: RetrievalIndexOptions = {},
+): RetrievalIndex {
+  return getOrBuildRetrievalIndexWithStatus(graph, options).index;
 }
 
 /** Reset the in-memory WeakMap cache (intended for tests and cold-start benchmarks). */

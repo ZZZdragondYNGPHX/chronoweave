@@ -551,7 +551,7 @@ describe('M2 storage and thousand-floor benchmarks', () => {
       const deltas = dataset(); f.context.chat![999].mes = '旅程'; deltas[999].proseHash = hashText('旅程');
       await f.storage.saveDeltas(deltas);
       const preset = createDefaultRerankPreset();
-      await f.controller.updateSettings(settings => ({ ...settings, retrieval: { ...settings.retrieval, queryRewriteEnabled: false }, activeRerankPresetId: preset.id, rerankPresets: [preset], truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, totalTokens: 8000, bridgeMaxFloors: 1 } }));
+      await f.controller.updateSettings(settings => ({ ...settings, retrieval: { ...settings.retrieval, engine: 'legacy', queryRewriteEnabled: false }, activeRerankPresetId: preset.id, rerankPresets: [preset], truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, totalTokens: 8000, bridgeMaxFloors: 1 } }));
       const rerank = vi.spyOn(RerankClient.prototype, 'rerank').mockImplementation(async (_preset, _query, documents) => documents.map((_, index) => ({ index, relevanceScore: 0.9 })));
       const count = vi.spyOn(f.host, 'countTokens').mockImplementation(async text => estimateTokens(text)).mockResolvedValueOnce(16000).mockResolvedValueOnce(16000);
       const lexical = vi.spyOn(BM25Index.prototype, 'search'), rank = vi.spyOn(ppr, 'personalizedPageRank');
@@ -801,7 +801,7 @@ describe('M2 storage and thousand-floor benchmarks', () => {
     try {
       f.context.chat![4].mes = '银钥匙';
       const embedding = createDefaultEmbeddingPreset();
-      await f.controller.updateSettings(settings => ({ ...settings, embeddingPresets: [embedding], activeEmbeddingPresetId: embedding.id, retrieval: { ...settings.retrieval, queryRewriteEnabled: false }, truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, bridgeMaxFloors: 1 } }));
+      await f.controller.updateSettings(settings => ({ ...settings, embeddingPresets: [embedding], activeEmbeddingPresetId: embedding.id, retrieval: { ...settings.retrieval, engine: 'legacy', queryRewriteEnabled: false }, truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, bridgeMaxFloors: 1 } }));
       const vectors = vi.spyOn(f.storage, 'getEmbeddingsForChat').mockRejectedValue(new DOMException('vectors unavailable', 'UnknownError'));
       const embed = vi.spyOn(f.controller['embeddings'], 'embed'), prompt = vi.spyOn(f.host, 'setMemoryPrompt');
       const lexical = vi.spyOn(BM25Index.prototype, 'search'), rank = vi.spyOn(ppr, 'personalizedPageRank');

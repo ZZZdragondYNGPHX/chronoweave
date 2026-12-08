@@ -1,5 +1,5 @@
 import type { GraphEdge, ProjectedGraph } from '../types/graph';
-import type { RecallExcludedItem, RecallIntent, RecallRequest, RecallSeedScore, RecallSnapshot } from '../types/recall';
+import type { RecallDiagnostics, RecallExcludedItem, RecallIntent, RecallRequest, RecallSeedScore, RecallSnapshot } from '../types/recall';
 import { BM25Index, cosineSimilarity } from './bm25';
 import { classifyRecallIntent } from './queryPlanner';
 import {
@@ -11,7 +11,7 @@ import {
   type GatedSeedCandidate,
 } from './rankFusion';
 import { getOrBuildAssociativeIndex } from './associativeIndex';
-import { getOrBuildRetrievalIndex } from './retrievalIndex';
+import { getOrBuildRetrievalIndexWithStatus } from './retrievalIndex';
 import { buildAdjacency, DEFAULT_PPR_DAMPING, directedPersonalizedPageRank, personalizedPageRank } from './ppr';
 import { reconstructBoundedEvidence, type ReconstructResult } from './reconstruct';
 import { buildRelationGraph } from './relationGraph';
@@ -35,17 +35,29 @@ export const DEFAULT_USE_PRF = false;
 const bm25Cache = new WeakMap<ProjectedGraph, { key: string; index: BM25Index }>();
 
 export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRequest) {
+  const prepareStart = performance.now();
   const isNext = request.engine === 'next';
   const excludedItems: RecallExcludedItem[] = [];
   const temporalIntent = isNext ? request.nextOptions?.intent ?? classifyRecallIntent({ latestUserText: request.queryText, recentTexts: request.recentTexts }) : undefined;
   const asOfFloor = isNext && request.nextOptions?.useTemporal !== false
     ? request.nextOptions?.asOfFloor ?? temporalIntent?.timeConstraint?.asOfFloor : undefined;
-  if (asOfFloor !== undefined) {
+  const maxPlanFloor = Math.max(-1, ...request.truncationPlan.sentFloorIds, ...request.truncationPlan.truncatedFloorIds);
+  const needsTemporalSlice = asOfFloor !== undefined && (
+    asOfFloor < maxPlanFloor
+    || graph.activeFloorSwipes.some(path => path.floorId > asOfFloor)
+    || [...graph.entities.values()].some(entity => entity.firstFloor > asOfFloor || entity.lastFloor > asOfFloor)
+    || [...graph.events.values()].some(event => event.floorId > asOfFloor || (event.openLoop?.resolvedAtFloor ?? -1) > asOfFloor)
+    || [...graph.edges.values()].some(edge => edge.sourceFloor > asOfFloor || edge.validFromFloor > asOfFloor || (edge.invalidAtFloor ?? -1) > asOfFloor)
+    || [...graph.spans.values()].some(span => span.floorId > asOfFloor)
+  );
+  if (needsTemporalSlice) {
     const original = graph;
     graph = sliceProjectedGraphAsOfFloor(graph, asOfFloor);
     for (const [nodeType, before, after] of [
       ['event', original.events, graph.events], ['edge', original.edges, graph.edges], ['span', original.spans, graph.spans],
     ] as const) for (const id of before.keys()) if (!after.has(id)) excludedItems.push({ id, nodeType, reason: `after asOfFloor ${asOfFloor}` });
+  }
+  if (asOfFloor !== undefined) {
     for (const chapter of request.chapters ?? []) if (chapter.floorEnd > asOfFloor) excludedItems.push({ id: chapter.id, nodeType: 'chapter', reason: `after asOfFloor ${asOfFloor}` });
   }
   const allowed = new Set(request.truncationPlan.truncatedFloorIds.filter(id => !request.truncationPlan.sentFloorIds.includes(id)));
@@ -125,12 +137,13 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   let seedScores: RecallSeedScore[];
   let seeds: Map<string, number>;
   let ppr: Map<string, number>;
+  let indexCacheHit = false;
 
   if (isNext) {
     const nextOpts = request.nextOptions;
     const useEntityChannel = nextOpts?.useEntityChannel ?? true;
     const fusionMode = nextOpts?.fusionMode ?? 'intent_rrf';
-    const retrievalIndex = getOrBuildRetrievalIndex(graph, {
+    const indexLookup = getOrBuildRetrievalIndexWithStatus(graph, {
       allowedFloors: allowed,
       entities,
       events,
@@ -140,6 +153,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
       useUniformWeights: nextOpts?.useUniformWeights,
       cueMode: nextOpts?.cueMode,
     });
+    const retrievalIndex = indexLookup.index;
+    indexCacheHit = indexLookup.cacheHit;
     const resolvedIntent = nextOpts?.intent ?? classifyRecallIntent({
       latestUserText: request.queryText,
       recentTexts: request.recentTexts,
@@ -318,6 +333,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
       const hasPlannerAnchor = (request.plannerEntityIds?.length ?? 0) > 0 || (request.plannerLoopIds?.length ?? 0) > 0;
       const suppressAnchorsForLowInfo = (nextOpts?.enableEmptyGating ?? true)
         && resolvedIntent.primary === 'low_info'
+        && resolvedIntent.confidence >= 0.8
         && resolvedIntent.explicitEntityIds.length === 0
         && !hasPlannerAnchor;
       const seedAlloc = allocateGatedSeeds(gatedCandidates, {
@@ -454,6 +470,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
     const lexical = new Map<string, number>();
     const key = hashJson([[...allowed].sort((a, b) => a - b), chapters.map(chapter => [chapter.id, chapter.title, chapter.summary, chapter.netStateChanges])]);
     let cached = bm25Cache.get(graph);
+    indexCacheHit = Boolean(cached && cached.key === key);
     if (!cached || cached.key !== key) {
       cached = { key, index: new BM25Index(documents.map(({ id, text, names }) => ({ id, text, names }))) };
       bm25Cache.set(graph, cached);
@@ -530,8 +547,9 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   const rankingScores = isNext && request.nextOptions?.pprMode === 'none' && !fusionResult
     ? new Map(seedScores.map(score => [score.nodeId, score.fusedSeedScore]))
     : ppr;
+  const prepareMs = Math.max(0, Number((performance.now() - prepareStart).toFixed(2)));
   return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, rankingScores, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent, fusionResult, prfResult, spanDirectScores, chapterDirectScores,
-    temporalGraph: graph, perspectiveGraph, excludedItems, asOfFloor };
+    temporalGraph: graph, perspectiveGraph, excludedItems, asOfFloor, indexCacheHit, prepareMs };
 }
 
 export type PreparedRecallCandidates = ReturnType<typeof prepareRecallCandidates>;
@@ -571,6 +589,8 @@ export function selectRerankCandidates(graph: ProjectedGraph, request: RecallReq
 }
 
 export function recall(graph: ProjectedGraph, request: RecallRequest, logger: DevLogger = devLogger, prepared?: PreparedRecallCandidates): RecallSnapshot {
+  const recallStart = performance.now();
+  const engine: 'next' | 'legacy' = request.engine === 'next' ? 'next' : 'legacy';
   const allowed = new Set(request.truncationPlan.truncatedFloorIds.filter(id => !request.truncationPlan.sentFloorIds.includes(id)));
   const queries = [...new Set((request.queries?.length ? request.queries : [request.queryText, ...request.recentTexts]).map(text => text.trim()).filter(Boolean))];
   const decision = request.decisionResult;
@@ -584,12 +604,16 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
   };
   if (!allowed.size) return {
     id: `recall_${Date.now()}_${hashJson([graph.chatId, request.queryText])}`, timestamp: Date.now(), chatId: graph.chatId,
-    queryText: request.queryText, ...metadata, usedEmbedding: false, usedQueryRewrite: false, usedRerank: false,
+    queryText: request.queryText, ...metadata,
+    diagnostics: { engine, prepareMs: 0, encodeMs: 0, totalMs: Math.max(0, Number((performance.now() - recallStart).toFixed(2))) },
+    usedEmbedding: false, usedQueryRewrite: false, usedRerank: false,
     truncationPlan: request.truncationPlan, totalCandidateCount: 0, seedScores: [], activatedChapterIds: [], activatedEntityIds: [], activatedEventIds: [], activatedEdgeIds: [], activatedSpanIds: [], bridgeEventIds: [], highlightedPaths: [], wireText: '', humanReadableSummary: '',
     tokenUsage: { totalBudget: request.budget.totalTokens, totalUsed: 0, bridgeUsed: 0, graphUsed: 0, quoteUsed: 0, headerUsed: 0 },
   };
+  const preparedSupplied = prepared !== undefined;
+  const resolvedPrepared = prepared ?? prepareRecallCandidates(graph, request);
   const { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seeds, rankingScores: ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores, intent, fusionResult, spanDirectScores, chapterDirectScores,
-    temporalGraph, perspectiveGraph, excludedItems: preparedExclusions, asOfFloor } = prepared ?? prepareRecallCandidates(graph, request);
+    temporalGraph, perspectiveGraph, excludedItems: preparedExclusions, asOfFloor, indexCacheHit, prepareMs } = resolvedPrepared;
   if (request.engine === 'next') graph = temporalGraph;
   const excludedItems = [...preparedExclusions];
   const seedScores = baseSeedScores.map(score => ({ ...score, ...(request.rerankScores?.has(score.nodeId) ? { rerankScore: request.rerankScores.get(score.nodeId) } : {}) }));
@@ -857,17 +881,27 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
   const wireSentFloors = asOfFloor === undefined
     ? request.truncationPlan.sentFloorIds
     : request.truncationPlan.sentFloorIds.filter(floorId => floorId <= asOfFloor);
+  const encodeStart = performance.now();
   const wire = encodeWire({ timeline: graph.timeline, chapters: view.chapters, sentFloorIds: wireSentFloors, truncatedFloorIds: [...allowed], entities: view.entities!, bridgeEvents: view.bridgeEvents!, recalledEvents: view.recalledEvents!, edges: view.edges!, verbatimQuotes: view.verbatimQuotes!, budget: request.budget,
     ...(request.engine === 'next' ? { budgetMode: request.nextOptions?.budgetMode ?? 'marginal',
       candidateScores, protectedEventIds: wireProtectedEvents, protectedEdgeIds: wireProtectedEdges,
       intent, hierarchyPlan } : {}),
     ...(perspective ? { perspective, epistemicHighlights: 'epistemicHighlights' in view ? view.epistemicHighlights : undefined } : {}) });
+  const encodeMs = Math.max(0, Number((performance.now() - encodeStart).toFixed(2)));
   logger.log('info', 'recall', '混合召回与 Wire 编码完成', { sent: request.truncationPlan.sentFloorIds, truncated: [...allowed], bridge: bridgeFloors, far: [...allowed].filter(id => !bridgeFloors.includes(id)), embeddingUsed: seedScores.some(s => s.vectorScore > 0), bm25Seeds: seedScores.filter(s => s.lexicalScore > 0).length, pprSeeds: seeds.size, activatedEvents: wire.includedBridgeEventIds.length + wire.includedRecalledEventIds.length, tokens: wire.tokenUsage });
   const activatedEdges = new Set(wire.includedEdgeIds);
   const includedEventIds = new Set([...wire.includedBridgeEventIds, ...wire.includedRecalledEventIds]);
   const human = [...includedEventIds].map(id => { const event = events.get(id)!; const clock = graph.timeline?.active ? graph.timeline.floorClocks.get(event.floorId) : undefined; const time = clock?.spanLabel ?? clock?.label; return `第 ${event.floorId} 楼${time ? `（${time}）` : ''} · ${event.modality}：${event.atom}${event.causalNotes ? `（${event.causalNotes}）` : ''}`; });
   for (const edge of chosenEdges.filter(e => activatedEdges.has(e.id))) human.push(`${entities.get(edge.fromId)?.name ?? edge.fromId} → ${edge.kind} → ${entities.get(edge.toId)?.name ?? edge.toId}：${edge.label}${edge.invalidAtFloor === undefined ? '' : `（第 ${edge.invalidAtFloor} 楼起失效）`}`);
-  return { id: `recall_${Date.now()}_${hashJson([graph.chatId, request.queryText])}`, timestamp: Date.now(), chatId: graph.chatId, queryText: request.queryText, ...metadata,
+  const recallElapsedMs = performance.now() - recallStart;
+  const diagnostics: RecallDiagnostics = {
+    engine,
+    indexCacheHit,
+    prepareMs,
+    encodeMs,
+    totalMs: Math.max(0, Number((preparedSupplied ? prepareMs + recallElapsedMs : recallElapsedMs).toFixed(2))),
+  };
+  return { id: `recall_${Date.now()}_${hashJson([graph.chatId, request.queryText])}`, timestamp: Date.now(), chatId: graph.chatId, queryText: request.queryText, ...metadata, diagnostics,
     ...(wire.budgetDiagnostics ? { budgetDiagnostics: wire.budgetDiagnostics } : {}),
     ...(request.engine === 'next' ? { excludedItems: [...new Map(excludedItems.map(item => [`${item.nodeType}:${item.id}`, item])).values()].slice(0, 30) } : {}),
     usedEmbedding: documents.some(document => queryEmbeddings.some(vector => vector.length > 0 && document.embedding?.length === vector.length)), truncationPlan: { ...request.truncationPlan, bridgeFloorIds: bridgeFloors, farTruncatedFloorIds: [...allowed].filter(id => !bridgeFloors.includes(id)).sort((a, b) => a - b) }, totalCandidateCount: documents.length, seedScores: seedScores.sort((a, b) => (a.decisionRank ?? Infinity) - (b.decisionRank ?? Infinity)).slice(0, 60), activatedChapterIds: wire.includedChapterIds ?? [], activatedEntityIds: wire.includedEntityIds, activatedEventIds: [...includedEventIds], activatedEdgeIds: wire.includedEdgeIds, activatedSpanIds: (view.spans ?? []).filter(s => wire.wireText.includes(JSON.stringify(s.text))).map(s => s.id), bridgeEventIds: wire.includedBridgeEventIds, highlightedPaths: chosenEdges.filter(e => activatedEdges.has(e.id)).map(e => ({ edgeId: e.id, fromId: e.fromId, toId: e.toId, kind: e.kind, label: e.label, score: Math.max(ppr.get(e.fromId) ?? 0, ppr.get(e.toId) ?? 0) })), wireText: wire.wireText, humanReadableSummary: human.join('\n'), tokenUsage: wire.tokenUsage };
