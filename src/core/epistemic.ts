@@ -1,5 +1,6 @@
 import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorClockInfo, GraphEdge, ProjectedGraph, ProjectedTimeline } from '../types/graph';
 import type { RecallExcludedItem, RecallPerspective, WireEncodeInput } from '../types/recall';
+import { getProjectionSource } from './ledger';
 
 export type KnowledgeStatus = 'KNOWN' | 'BELIEVED' | 'MISBELIEVED' | 'UNAWARE' | 'UNKNOWN' | 'CONFLICTED';
 export interface ActorKnowledge {
@@ -127,6 +128,18 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     if (event.openLoop?.triggerCondition.trim()) triggerSecrets.push({ text: event.openLoop.triggerCondition, floorId: event.floorId });
   };
   secretEvents.forEach(addSecrets);
+  const sourceTimeline = input.timeline ?? graph.timeline;
+  const addClockSecrets = (floorId: number) => {
+    // Candidate preparation may already have redacted the supplied timeline;
+    // authoritative clocks must still guard subsequent filtering passes.
+    for (const timeline of new Set([sourceTimeline, graph.timeline])) {
+      const clocks = [timeline?.floorClocks.get(floorId), ...(timeline?.milestones.filter(clock => clock.floorId === floorId) ?? [])];
+      for (const clock of clocks) for (const text of [clock?.anchor, clock?.mark?.anchor, clock?.mark?.jump]) {
+        if (text?.trim() && !secretTexts.includes(text)) secretTexts.push(text);
+      }
+    }
+  };
+  secretFloors.forEach(addClockSecrets);
   const containsSecret = (text: string, atomFloor?: number) => secretTexts.some(secret => text.includes(secret))
     || triggerSecrets.some(secret => (atomFloor === undefined || atomFloor >= secret.floorId) && text.includes(secret.text));
   const eventContainsSecret = (event: EventNode) => containsSecret(event.atom, event.floorId) || containsSecret(eventOtherText(event));
@@ -139,13 +152,13 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       if (secretReference || eventContainsSecret(event)) {
         hidden.set(event.id, secretReference ? 'references inaccessible secret' : 'event repeats inaccessible secret');
         secretFloors.add(event.floorId);
+        addClockSecrets(event.floorId);
         secretEvents.push(event);
         addSecrets(event);
         propagated = true;
       }
     }
   }
-  const visibleFloors = new Set([...graph.events.values()].filter(event => !hidden.has(event.id)).map(event => event.floorId));
   const exclude = (id: string, nodeType: RecallExcludedItem['nodeType'], reason: string) => {
     if (!excludedItems.some(item => item.id === id && item.nodeType === nodeType)) excludedItems.push({ id, nodeType, reason });
     return false;
@@ -162,8 +175,8 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     return !reason || exclude(edge.id, 'edge', reason);
   };
   const spanAllowed = (span: EvidenceSpan) => {
-    const reason = span.eventIds.some(id => !graph.events.has(id) || hidden.has(id)) || span.entityIds.some(id => hidden.has(id))
-      || containsSecret(span.text) || (!span.eventIds.length && (secretFloors.has(span.floorId) || !visibleFloors.has(span.floorId)));
+    const reason = !span.eventIds.length || !span.eventIds.every(id => graph.events.has(id) && !hidden.has(id))
+      || span.entityIds.some(id => hidden.has(id)) || containsSecret(span.text);
     return !reason || exclude(span.id, 'span', 'span covers inaccessible secret');
   };
   const chapterAllowed = (chapter: ChapterSummaryNode) => {
@@ -182,7 +195,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
         jump: secretFloor || containsSecret(clock.mark.jump ?? '') ? undefined : clock.mark.jump } } : {}),
     };
   };
-  let timeline = input.timeline;
+  let timeline = sourceTimeline;
   if (timeline) {
     const floorClocks = new Map([...timeline.floorClocks].map(([id, clock]) => [id, redactClock(clock)]));
     const milestones = timeline.milestones.map(redactClock);
@@ -191,6 +204,29 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       currentAnchor: latestAnchor ? `${latestAnchor.phase > 1 ? `P${latestAnchor.phase}·` : ''}D${latestAnchor.day}=${latestAnchor.anchor}` : undefined,
       currentAnchorLabel: latestAnchor?.anchor,
     };
+  }
+  const safeNames = new Map<string, string>();
+  const source = getProjectionSource(graph);
+  if (source && input.entities?.some(entity => containsSecret(entity.name) || secretFloors.has(entity.lastFloor))) {
+    const activePaths = new Map(source.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
+    const latest = new Map<number, typeof source.deltas[number]>();
+    for (const delta of source.deltas) {
+      if (delta.chatId !== source.chatId || activePaths.get(delta.floorId) !== delta.swipeId) continue;
+      if (!latest.has(delta.floorId) || latest.get(delta.floorId)!.extractedAt <= delta.extractedAt) latest.set(delta.floorId, delta);
+    }
+    for (const delta of [...latest.values()].sort((a, b) => a.floorId - b.floorId)) {
+      if (secretFloors.has(delta.floorId) || delta.floorId > floor || delta.status === 'error' || !delta.proseHash
+        || source.options.currentProseHashes?.has(delta.floorId) && source.options.currentProseHashes.get(delta.floorId) !== delta.proseHash
+        || delta.pairedUserProseHash !== undefined && source.options.currentPairedUserProseHashes?.has(delta.floorId)
+          && source.options.currentPairedUserProseHashes.get(delta.floorId) !== delta.pairedUserProseHash) continue;
+      for (const entity of delta.upsertEntities) {
+        if (!entity.name.trim() || containsSecret(entity.name)) continue;
+        let id = entity.id;
+        const visited = new Set<string>();
+        while (source.manualOverrides.mergedEntities[id] && !visited.has(id)) { visited.add(id); id = source.manualOverrides.mergedEntities[id]; }
+        safeNames.set(id, entity.name);
+      }
+    }
   }
   return { ...input, timeline,
     events: input.events?.filter(eventAllowed),
@@ -202,7 +238,9 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     verbatimQuotes: input.verbatimQuotes?.filter((quote, index) => !(secretFloors.has(quote.floorId) || containsSecret(quote.text))
       || exclude(`quote:${quote.floorId}:${index}`, 'span', 'quote covers inaccessible secret')),
     // Free-form entity summaries may themselves repeat secrets with no source link.
-    entities: input.entities?.filter(entity => !hidden.has(entity.id)).map(entity => ({ ...entity, summary: '', aliases: [] })),
+    entities: input.entities?.filter(entity => !hidden.has(entity.id)).map(entity => ({ ...entity,
+      name: containsSecret(entity.name) || secretFloors.has(entity.lastFloor) ? safeNames.get(entity.id) ?? entity.id : entity.name,
+      summary: '', aliases: [] })),
     protectedEvents: input.protectedEvents ? new Set([...input.protectedEvents].filter(id => !hidden.has(id) || exclude(id, 'event', hidden.get(id)!))) : undefined,
     protectedEdges: input.protectedEdges?.filter(edgeAllowed),
     excludedItems,

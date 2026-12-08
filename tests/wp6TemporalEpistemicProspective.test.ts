@@ -4,6 +4,7 @@ import { assessActorKnowledge, filterByPerspective } from '../src/core/epistemic
 import { captureLockedSnapshot, projectGraph } from '../src/core/ledger';
 import { buildProspectiveIndex, scoreProspectiveTriggers } from '../src/core/prospective';
 import { prepareRecallCandidates, recall, selectRerankCandidates } from '../src/core/recall';
+import { selectDecisionCandidates } from '../src/core/recallDecider';
 import { buildStateSlotIndex, describeEventTemporalMeta, projectGraphAsOfFloor, sliceProjectedGraphAsOfFloor } from '../src/core/temporal';
 import { encodeWire, estimateTokens } from '../src/core/wireEncoder';
 import { createEmptyManualOverrides, type ChapterSummaryNode, type EntityNode, type EventNode, type FloorDelta, type GraphEdge, type ProjectedGraph } from '../src/types/graph';
@@ -284,11 +285,89 @@ describe('WP6 actor knowledge and perspective isolation', () => {
     g.spans = new Map(spans.map(span => [span.id, span]));
     const req = request('私密原文青灯口令', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
     const prepared = prepareRecallCandidates(g, req);
-    expect([...prepared.spans.keys()]).toEqual(['safe']);
-    expect(prepared.excludedItems.filter(item => item.nodeType === 'span').map(item => item.id).sort()).toEqual(['missing', 'mixed', 'orphan']);
-    expect(selectRerankCandidates(g, req, prepared).some(row => ['orphan', 'missing', 'mixed'].includes(row.id))).toBe(false);
+    expect([...prepared.spans.keys()]).toEqual([]);
+    expect(prepared.excludedItems.filter(item => item.nodeType === 'span').map(item => item.id).sort()).toEqual(['missing', 'mixed', 'orphan', 'safe']);
+    expect(selectRerankCandidates(g, req, prepared).some(row => spans.some(span => span.id === row.id))).toBe(false);
     expect(recall(g, req, logger, prepared).wireText).not.toContain('私密原文青灯口令');
     expect(filterByPerspective(g, { mode: 'omniscient' }, { spans }).spans).toHaveLength(4);
+  });
+  it('drops spans orphaned by deletedEventIds on the actual projection path before rerank and @VERBATIM', () => {
+    const base = { floorId: 1, swipeId: 0, role: 'assistant' as const, speaker: '', entityIds: [] };
+    const spans = [
+      { ...base, id: 'removed-span', text: '已删秘密原文青灯口令', eventIds: ['removed'] },
+      { ...base, id: 'public-span', text: '公开踏青原文', eventIds: ['public'] },
+      { ...base, id: 'partial-span', text: '公开简记', eventIds: ['public', 'removed'] },
+      { ...base, id: 'unbound', text: '无见证秘密', eventIds: [] },
+    ];
+    const overrides = createEmptyManualOverrides(); overrides.deletedEventIds = ['removed'];
+    const g = projectGraph('wp6', paths(2), [
+      delta(0, { upsertEntities: [entity('viewer'), entity('keeper')] }),
+      delta(1, { upsertEvents: [event('public', 1, { actorIds: ['viewer'], atom: '公开踏青' }),
+        event('removed', 1, { actorIds: ['keeper'], atom: '已删秘密原文青灯口令' })], evidenceSpans: spans }),
+      delta(2),
+    ], overrides);
+    expect(g.spans.has('removed-span')).toBe(false);
+    expect(g.spans.get('partial-span')!.eventIds).toEqual(['public']);
+    expect(g.spans.get('unbound')!.eventIds).toEqual([]);
+    const req = request('公开踏青 青灯口令', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    const prepared = prepareRecallCandidates(g, req);
+    expect([...prepared.spans.keys()]).toEqual(['public-span', 'partial-span']);
+    const rerank = JSON.stringify(selectRerankCandidates(g, req, prepared));
+    const snap = recall(g, req, logger, prepared);
+    expect(snap.wireText).toContain('@VERBATIM');
+    expect(snap.wireText).toContain('公开踏青原文');
+    for (const output of [rerank, snap.wireText]) {
+      expect(output).not.toContain('青灯口令');
+      expect(output).not.toContain('无见证秘密');
+    }
+  });
+  it('drops detached temporal spans when their last event lies beyond the requested floor', () => {
+    const g = graph([event('past', 1), event('future', 3)]);
+    const base = { floorId: 1, swipeId: 0, role: 'assistant' as const, speaker: '', entityIds: [], text: '证据' };
+    for (const span of [{ ...base, id: 'orphan', eventIds: ['future'] }, { ...base, id: 'partial', eventIds: ['past', 'future'] },
+      { ...base, id: 'unbound', eventIds: [] }]) g.spans.set(span.id, span);
+    const sliced = sliceProjectedGraphAsOfFloor(g, 2);
+    expect([...sliced.spans.keys()]).toEqual(['partial', 'unbound']);
+    expect(sliced.spans.get('partial')!.eventIds).toEqual(['past']);
+    expect(g.spans.get('orphan')!.eventIds).toEqual(['future']);
+  });
+  it.each(['history', 'merged history', 'no history', 'detached'] as const)('redacts entity names last updated on hidden floors with %s', variant => {
+    const overrides = createEmptyManualOverrides();
+    if (variant === 'merged history') overrides.mergedEntities = { oldBox: 'middleBox', middleBox: 'box' };
+    const deltas = [
+      delta(0, { upsertEntities: [entity('viewer'), entity('keeper')] }),
+      delta(1, { upsertEntities: variant === 'no history' ? [] : [entity(variant === 'merged history' ? 'oldBox' : 'box', { name: '木匣', kind: 'item', firstFloor: 1, lastFloor: 1 })],
+        upsertEvents: [event('public', 1, { actorIds: ['viewer'], targetIds: ['box'], atom: '查看木匣' })] }),
+      delta(2, { upsertEntities: [entity('box', { name: '乌木黑匣', kind: 'item', firstFloor: 1, lastFloor: 2, aliases: ['黑匣'], summary: '秘密身份' })],
+        upsertEvents: [event('hidden', 2, { actorIds: ['keeper'], atom: '独自改装' })] }),
+    ];
+    const projected = projectGraph('wp6', paths(2), deltas, overrides);
+    const g = variant === 'detached' ? structuredClone(projected) : projected;
+    const req = request('查看木匣', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    const prepared = prepareRecallCandidates(g, req);
+    expect(prepared.entities.get('box')).toMatchObject({ name: ['history', 'merged history'].includes(variant) ? '木匣' : 'box', summary: '', aliases: [] });
+    expect(recall(g, req, logger, prepared).wireText).not.toContain('乌木黑匣');
+    expect(g.entities.get('box')!.name).toBe('乌木黑匣');
+  });
+  it.each(['empty hash', 'prose mismatch', 'paired mismatch'])('restores the latest safe active historical name, excluding future, blocked (%s), error and inactive writes', blocked => {
+    const deltas = [
+      delta(0, { upsertEntities: [entity('viewer'), entity('keeper'), entity('box', { name: '旧木匣', kind: 'item' })] }),
+      delta(1, { upsertEntities: [entity('box', { name: '木匣', kind: 'item', lastFloor: 1 })] }),
+      delta(1, { swipeId: 1, extractedAt: 9999, upsertEntities: [entity('box', { name: '旧分支' })] }),
+      delta(2, { proseHash: blocked === 'empty hash' ? '' : 'prose', pairedUserProseHash: blocked === 'paired mismatch' ? 'old' : undefined,
+        upsertEntities: [entity('box', { name: '失效正文名称' })] }),
+      delta(3, { status: 'error', upsertEntities: [entity('box', { name: '错误名称' })] }),
+      delta(4, { upsertEntities: [entity('box', { name: '秘密代号', kind: 'item', lastFloor: 1 })],
+        upsertEvents: [event('hidden', 4, { actorIds: ['keeper'], atom: '秘密代号' })] }),
+      delta(5, { upsertEntities: [entity('box', { name: '未来安全名称', kind: 'item', lastFloor: 5 })] }),
+    ];
+    const g = projectGraph('wp6', paths(5), deltas, createEmptyManualOverrides(), {
+      ...(blocked === 'prose mismatch' ? { currentProseHashes: new Map([[2, 'changed']]) } : {}),
+      ...(blocked === 'paired mismatch' ? { currentPairedUserProseHashes: new Map([[2, 'new']]) } : {}),
+    });
+    const box = { ...g.entities.get('box')!, name: '秘密代号', lastFloor: 1 };
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { entities: [box], asOfFloor: 4 });
+    expect(view.entities![0].name).toBe('木匣');
   });
   it.each([
     { sceneTag: '密码松柏九七' },
@@ -351,12 +430,63 @@ describe('WP6 actor knowledge and perspective isolation', () => {
     expect(view.timeline!.floorClocks.get(1)!.mark!.anchor).toBeUndefined();
     expect(view.timeline!.floorClocks.get(2)).toMatchObject({ label: 'P2·D1', spanLabel: undefined, anchor: undefined, mark: { jump: undefined } });
     const req = request('公开行程', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    const prepared = prepareRecallCandidates(g, req);
+    expect(prepared.temporalGraph.timeline!.floorClocks.get(2)!.spanLabel).toBeUndefined();
+    const candidates = selectDecisionCandidates(g, req, prepared);
+    expect(candidates.events.find(event => event.id === 'public')!.storyTime).toBe('P2·D1');
+    expect(JSON.stringify(candidates)).not.toContain('密码松柏九七');
     const snap = recall(g, req, logger);
     expect(snap.wireText).toContain('P2·D1');
     expect(snap.wireText).not.toContain('密库位于井底');
     expect(snap.wireText).not.toContain('密码松柏九七');
     expect(snap.humanReadableSummary).not.toContain('密码松柏九七');
     expect(g.timeline!.currentAnchor).toContain('密码松柏九七');
+  });
+  it('keeps secret historical names redacted when injection filters an already sanitized timeline again', () => {
+    const overrides = createEmptyManualOverrides(); overrides.floorTimeMarks = { '2:0': { anchor: '密库井底' } };
+    const g = projectGraph('wp6', paths(2), [
+      delta(0, { upsertEntities: [entity('viewer'), entity('keeper')] }),
+      delta(1, { upsertEntities: [entity('box', { name: '密库井底', kind: 'item', firstFloor: 1, lastFloor: 1 })],
+        upsertEvents: [event('public', 1, { actorIds: ['viewer'], targetIds: ['box'], atom: '查看箱子' })] }),
+      delta(2, { upsertEntities: [entity('box', { name: '乌木黑匣', kind: 'item', firstFloor: 1, lastFloor: 2 })],
+        upsertEvents: [event('hidden', 2, { actorIds: ['keeper'], atom: '改装箱子' })] }),
+    ], overrides);
+    const req = request('查看箱子', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    const prepared = prepareRecallCandidates(g, req);
+    expect(prepared.entities.get('box')!.name).toBe('box');
+    expect(prepared.temporalGraph.timeline!.floorClocks.get(2)!.anchor).toBeUndefined();
+    const snap = recall(g, req, logger, prepared);
+    expect(snap.wireText).toContain('box="box"');
+    expect(snap.wireText).not.toContain('密库井底');
+    expect(snap.wireText).not.toContain('乌木黑匣');
+  });
+  it.each(['anchor', 'jump'] as const)('propagates secret manual %s text and newly hidden floor clocks across every output', field => {
+    const overrides = createEmptyManualOverrides();
+    overrides.floorTimeMarks = { '1:0': { [field]: '密库井底' }, '3:0': { anchor: '第二秘密锚点' } };
+    const g = projectGraph('wp6', paths(5), [
+      delta(0, { upsertEntities: [entity('viewer'), entity('keeper')], timeMark: { anchor: '启程' } }),
+      delta(1, { upsertEvents: [event('hidden', 1, { actorIds: ['keeper'], atom: '保密行动' })] }),
+      delta(2, { timeMark: { jump: '密库井底', anchor: '密库井底' }, upsertEvents: [event('public', 2, { actorIds: ['viewer'], atom: '公开行程' })] }),
+      delta(3, { upsertEvents: [event('copy', 3, { actorIds: ['viewer'], atom: '前往密库井底' })] }),
+      delta(4, { upsertEvents: [event('chain', 4, { actorIds: ['viewer'], atom: '重述第二秘密锚点' })] }),
+      delta(5),
+    ], overrides);
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, {
+      events: [...g.events.values()], entities: [...g.entities.values()],
+      edges: [edge('copy-edge', 'STATE', 'viewer', 'keeper', { label: '密库井底' })],
+      spans: [{ id: 'copy-span', floorId: 2, swipeId: 0, role: 'assistant', speaker: '', text: '密库井底', entityIds: [], eventIds: ['public'] }],
+      chapters: [chapter({ floorStart: 2, floorEnd: 2, milestoneEventIds: ['public'], summary: '第二秘密锚点' })],
+    });
+    expect(view.events!.map(event => event.id)).toEqual(['public']);
+    expect(view.edges).toEqual([]); expect(view.spans).toEqual([]); expect(view.chapters).toEqual([]);
+    const req = request('公开行程', 4, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    const snap = recall(g, req, logger);
+    for (const output of [JSON.stringify([...view.timeline!.floorClocks.values()]), snap.wireText, snap.humanReadableSummary,
+      JSON.stringify(selectDecisionCandidates(g, req))]) {
+      expect(output).not.toContain('密库井底');
+      expect(output).not.toContain('第二秘密锚点');
+    }
+    expect(g.timeline!.milestones.some(clock => clock.anchor === '第二秘密锚点')).toBe(true);
   });
   it('keeps sent-floor epistemic invalidations and emits current KNOWS beside historical UNAWARE_OF', () => {
     const deltas = [delta(1, { upsertEntities: [entity('viewer'), entity('keeper')],

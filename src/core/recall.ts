@@ -117,7 +117,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   // Omniscient preparation is an identity view; its highlights are only used at injection.
   if (effectivePerspective?.mode === 'character') {
     const view = filterByPerspective(perspectiveGraph, effectivePerspective, {
-      events: [...events.values()], edges: validEdges, spans: [...spans.values()], chapters, entities: [...entities.values()], asOfFloor,
+      events: [...events.values()], edges: validEdges, spans: [...spans.values()], chapters, entities: [...entities.values()], asOfFloor, timeline: graph.timeline,
     });
     excludedItems.push(...view.excludedItems);
     events = new Map(view.events!.map(event => [event.id, event]));
@@ -125,6 +125,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
     entities = new Map(view.entities!.map(entity => [entity.id, entity]));
     chapters = view.chapters!;
     validEdges = view.edges!;
+    graph = { ...graph, timeline: view.timeline };
   }
   const filtered: ProjectedGraph = { ...graph, entities, events, spans, edges: new Map(validEdges.filter(e => exists(e.fromId) && exists(e.toId)).map(e => [e.id, e])) };
   const documents = [

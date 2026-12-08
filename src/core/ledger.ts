@@ -220,9 +220,11 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     edge.fromId = canonical(edge.fromId); edge.toId = canonical(edge.toId);
     if (manualOverrides.deletedEdgeIds.includes(id) || !exists(edge.fromId) || !exists(edge.toId)) graph.edges.delete(id);
   }
-  for (const span of graph.spans.values()) {
+  for (const [id, span] of graph.spans) {
     span.entityIds = [...new Set(span.entityIds.map(canonical))].filter(id => graph.entities.has(id));
-    span.eventIds = span.eventIds.filter(id => graph.events.has(id));
+    const eventIds = span.eventIds.filter(id => graph.events.has(id));
+    if (span.eventIds.length && !eventIds.length) graph.spans.delete(id);
+    else span.eventIds = eventIds;
   }
   graph.timeline = replayTimeline(graph.activeFloorSwipes, newest, blockedFloors, options.entityOnlyFloors, manualOverrides.floorTimeMarks);
   projectionSources.set(graph, { chatId, activeFloorSwipes: graph.activeFloorSwipes, deltas, manualOverrides: graph.manualOverrides, options });

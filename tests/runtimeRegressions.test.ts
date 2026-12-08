@@ -4,9 +4,9 @@ import { HostBridge, type StContext } from '../src/st/hostBridge';
 import { MemoGraphRuntimeController } from '../src/runtime/controller';
 import { GraphStorage, parseExportBundle } from '../src/core/storage';
 import { Extractor, createFloorDelta } from '../src/core/extractor';
-import { EmbeddingClient } from '../src/core/llmClient';
+import { EmbeddingClient, LlmClient } from '../src/core/llmClient';
 import { createDefaultSettings, createDefaultLlmPreset, createDefaultEmbeddingPreset, MANAGED_TRUNCATION_REGEX_ID } from '../src/types/settings';
-import { createEmptyManualOverrides, type FloorDelta } from '../src/types/graph';
+import { createEmptyManualOverrides, type ChapterSummaryNode, type FloorDelta } from '../src/types/graph';
 import { devLogger } from '../src/core/devLogger';
 import { MvuObserver } from '../src/st/mvuObserver';
 import { recall } from '../src/core/recall';
@@ -2364,6 +2364,230 @@ describe('keep memory atomicity regressions', () => {
       ]);
       expect((await f.storage.getDeltas(f.host.chatId!)).map(delta => delta.status)).toEqual(['ok', 'ok']);
       expect(f.controller.getState().chapters[0].status).toBe('ok');
+    } finally { await f.finish(); }
+  });
+});
+
+describe('restricted recall request and generation recovery regressions', () => {
+  async function restrictedFixture(queryText: string, recent: 'safe' | 'mixed' | 'unwitnessed' | 'copied' = 'safe') {
+    const f = setup(6);
+    const texts = ['林辞查看木匣', '守门人暗中议事', '林辞踏青', '守门人密谋改装木匣', '林辞公开回程', queryText];
+    for (let floorId = 0; floorId < texts.length; floorId++) f.context.chat![floorId].mes = texts[floorId];
+    f.context.chat![5].is_user = true;
+    await f.controller.ready;
+    await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, keepRecentFloors: 3 },
+      budget: { ...s.budget, bridgeMaxFloors: 0, totalTokens: 12000 },
+      retrieval: { ...s.retrieval, queryRewriteEnabled: true, decisionEnabled: true } }));
+    for (let floorId = 0; floorId < 5; floorId++) await f.controller.extractFloor(floorId);
+    const deltas = await f.storage.getDeltas(f.host.chatId!);
+    for (const delta of deltas) {
+      delta.upsertEntities = []; delta.upsertEvents = []; delta.upsertEdges = []; delta.evidenceSpans = [];
+      delta.resolveLoopIds = []; delta.invalidateEdgeIds = []; delete delta.nextTurnHooks;
+    }
+    const node = (id: string, name: string, kind: 'character' | 'item' = 'character', lastFloor = 0) =>
+      ({ id, name, kind, firstFloor: 0, lastFloor, aliases: [], summary: id === 'old' ? '仅第零楼存在的无关摘要' : '' });
+    deltas[0].upsertEntities = [node('viewer', '林辞'), node('keeper', '守门人'), node('box', '木匣', 'item'), node('old', '旧盟友')];
+    for (const delta of deltas) delta.upsertEvents = [{
+      id: `event-${delta.floorId}`, floorId: delta.floorId, swipeId: 0, actorIds: [delta.floorId === 1 || delta.floorId === 3 ? 'keeper' : 'viewer'],
+      targetIds: delta.floorId === 0 ? ['old'] : delta.floorId === 2 ? ['box'] : [],
+      modality: 'FACT', atom: delta.floorId === 1 ? '暗号松柏' : texts[delta.floorId], salience: 1, verbatimQuotes: [],
+    }];
+    deltas[1].timeMark = { anchor: '秘密井底' };
+    deltas[2].timeMark = { jump: '暗号松柏' };
+    deltas[3].upsertEntities = [node('box', '乌木黑匣', 'item', 3)];
+    if (recent === 'mixed') deltas[4].upsertEvents.push({ ...deltas[4].upsertEvents[0], id: 'mixed-hidden', actorIds: ['keeper'], atom: '隐藏旁支' });
+    if (recent === 'unwitnessed') deltas[4].upsertEvents = [];
+    if (recent === 'copied') {
+      f.context.chat![4].mes += '，旁注暗号松柏';
+      deltas[4].proseHash = hashText(f.context.chat![4].mes);
+    }
+    for (const delta of deltas) await f.storage.saveDelta(delta);
+    const complete = vi.spyOn(LlmClient.prototype, 'complete').mockImplementation(async (_preset, messages) => {
+      const input = JSON.parse(messages[1].content);
+      return input.candidates ? '{"selectedEventIds":["event-2"]}' : '{"queries":["踏青"],"entityIds":["viewer","box"],"loopIds":[]}';
+    });
+    return { ...f, complete };
+  }
+
+  it.each(['从林辞的视角截至第2楼回忆踏青', '第2楼到第2楼回忆踏青'])('crops the first rewrite and Decision recentTexts to the floor bounds: %s', async queryText => {
+    const f = await restrictedFixture(queryText);
+    try {
+      await f.controller.runRecallPreview();
+      expect(f.complete).toHaveBeenCalledTimes(2);
+      const [rewrite, decision] = f.complete.mock.calls.map(([, messages]) => JSON.parse(messages[1].content));
+      expect(rewrite.recentTexts).toEqual([queryText]);
+      expect(decision.recentTexts).toEqual([queryText]);
+      for (const payload of [rewrite, decision]) expect(JSON.stringify(payload)).not.toContain('守门人密谋改装木匣');
+      if (queryText.startsWith('第2楼')) {
+        expect(rewrite.entityRegistry.map((entity: { id: string }) => entity.id).sort()).toEqual(['box', 'viewer']);
+        expect(JSON.stringify(rewrite.entityRegistry)).not.toContain('仅第零楼存在的无关摘要');
+      }
+    } finally { await f.finish(); }
+  });
+
+  it.each(['safe', 'mixed', 'unwitnessed', 'copied'] as const)('checks whole recent floor prose and every event before rewrite and Decision (%s)', async recent => {
+    const queryText = '从林辞的视角回忆踏青';
+    const f = await restrictedFixture(queryText, recent);
+    try {
+      const snap = await f.controller.runRecallPreview();
+      expect(f.complete).toHaveBeenCalledTimes(2);
+      const [rewrite, decision] = f.complete.mock.calls.map(([, messages]) => JSON.parse(messages[1].content));
+      for (const payload of [rewrite, decision]) {
+        expect(payload.recentTexts).toEqual(recent === 'safe' ? ['林辞公开回程', queryText] : [queryText]);
+        expect(JSON.stringify(payload)).not.toContain('乌木黑匣');
+        expect(JSON.stringify(payload)).not.toContain('暗号松柏');
+        expect(JSON.stringify(payload)).not.toContain('秘密井底');
+        expect(payload.recentTexts).not.toContain('守门人密谋改装木匣');
+      }
+      expect(rewrite.entityRegistry.find((entity: { id: string }) => entity.id === 'box').name).toBe('木匣');
+      expect(decision.activeEntityNames).toContain('木匣');
+      expect(decision.candidates.events.find((event: { id: string }) => event.id === 'event-2').storyTime).toBe('P2·D1');
+      expect(snap!.wireText).not.toContain('暗号松柏');
+    } finally { await f.finish(); }
+  });
+
+  it('excludes a kept opening below fromFloor while retaining event, edge and span entity references inside the range', async () => {
+    const queryText = '第2楼到第2楼回忆踏青', f = await restrictedFixture(queryText);
+    try {
+      await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, alwaysKeepFloor0: true, keepRecentFloors: 2 } }));
+      const deltas = await f.storage.getDeltas(f.host.chatId!);
+      deltas[0].upsertEntities.push(...['edge-left', 'edge-right', 'span-only'].map(id => ({
+        id, name: id, kind: 'item' as const, firstFloor: 0, lastFloor: 0, summary: '', aliases: [],
+      })));
+      deltas[2].upsertEdges = [{ id: 'inside-edge', fromId: 'edge-left', toId: 'edge-right', kind: 'STATE', label: '同箱保存',
+        sourceFloor: 2, sourceSwipeId: 0, validFromFloor: 2, weight: 1 }];
+      deltas[2].evidenceSpans = [{ id: 'inside-span', floorId: 2, swipeId: 0, role: 'assistant', speaker: '', text: '踏青拾物',
+        eventIds: ['event-2'], entityIds: ['span-only'] }];
+      await f.storage.saveDelta(deltas[0]); await f.storage.saveDelta(deltas[2]);
+      const snap = await f.controller.runRecallPreview();
+      expect(snap!.truncationPlan.sentFloorIds).toEqual([0, 4, 5]);
+      const [rewrite, decision] = f.complete.mock.calls.map(([, messages]) => JSON.parse(messages[1].content));
+      for (const payload of [rewrite, decision]) expect(payload.recentTexts).toEqual([queryText]);
+      expect(rewrite.entityRegistry.map((entity: { id: string }) => entity.id).sort()).toEqual(['box', 'edge-left', 'edge-right', 'span-only', 'viewer']);
+    } finally { await f.finish(); }
+  });
+
+  it.each(['interceptor', 'regex'] as const)('invalidates a pending %s snapshot when an external chapter deletion is refreshed', async mode => {
+    const f = setup(3);
+    const entered = deferred<void>(), release = deferred<void>();
+    try {
+      f.context.chat![2].mes = '帮我总结钥匙章节';
+      f.context.chat![2].is_user = true;
+      await f.controller.ready; await f.controller.extractFloor(1);
+      await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, mode }, budget: { ...s.budget, bridgeMaxFloors: 0, totalTokens: 12000 } }));
+      const graph = f.controller.getState().projectedGraph!, deltas = await f.storage.getDeltas(f.host.chatId!);
+      const chapter = createChapterSummary(f.host.chatId!, 1, 1, graph.activeFloorSwipes, deltas, graph,
+        JSON.stringify({ title: '钥匙章节', summary: '待删除章节正文：林保管铜钥匙', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }));
+      expect(chapter.id).toBe('CH_1_1');
+      await f.storage.saveChapter(chapter);
+      const internal = f.controller as unknown as { refresh(): Promise<void>; graphContentVersion: number };
+      await internal.refresh();
+      const originalVersion = internal.graphContentVersion;
+      const count = vi.spyOn(f.host, 'countTokens').mockResolvedValue(1).mockImplementationOnce(async () => {
+        entered.resolve(); await release.promise; return 1;
+      });
+      const saved = vi.spyOn(f.storage, 'saveRecall'), memory = vi.spyOn(f.host, 'setMemoryPrompt');
+      const copy = f.host.chat.map((message, index) => ({ ...message, index, mes: mode === 'regex' && index < 2 ? '' : message.mes }));
+      const pending = f.controller.generateInterceptor(copy);
+      await entered.promise;
+      expect(count.mock.calls[0][0]).toContain('待删除章节正文');
+      await f.storage.deleteChapter(f.host.chatId!, chapter.id);
+      await internal.refresh();
+      expect(internal.graphContentVersion).toBeGreaterThan(originalVersion);
+      release.resolve(); await pending;
+      expect(count).toHaveBeenCalledTimes(2);
+      expect(saved).toHaveBeenCalledOnce();
+      expect(saved.mock.calls[0][0].activatedChapterIds).not.toContain(chapter.id);
+      expect(memory.mock.calls.filter(([wire]) => wire).every(([wire]) => !wire.includes('待删除章节正文'))).toBe(true);
+      expect(f.controller.getState().lastRecall!.wireText).not.toContain('待删除章节正文');
+    } finally { release.resolve(); await f.finish(); }
+  });
+
+  it('changes chapter content keys for every requested chapter field and list addition/deletion', async () => {
+    const f = setup();
+    try {
+      await f.controller.ready;
+      const chapter: ChapterSummaryNode = { id: 'CH_1_1', chatId: f.host.chatId!, floorStart: 1, floorEnd: 1, createdAt: 1000,
+        status: 'ok', title: '章节', storyTimeSpan: 'D1', summary: '摘要', netStateChanges: ['变化'], keyEntityIds: ['lin'],
+        milestoneEventIds: ['ev'], embedding: [1, 0], sourceDeltaHash: '', swipeSignature: '' };
+      const internal = f.controller as unknown as { computeDeltaOverrideContentKey(chatId: string, chapters: ChapterSummaryNode[]): string };
+      const key = (chapters: ChapterSummaryNode[]) => internal.computeDeltaOverrideContentKey(f.host.chatId!, chapters);
+      const original = key([chapter]);
+      const patches: Partial<ChapterSummaryNode>[] = [{ id: 'CH_2_2' }, { status: 'stale' }, { floorStart: 0 }, { floorEnd: 2 },
+        { createdAt: 1000.00001 }, { title: '新标题' }, { storyTimeSpan: 'D2' }, { summary: '新摘要' }, { netStateChanges: ['新变化'] },
+        { keyEntityIds: ['other'] }, { milestoneEventIds: ['other'] }, { embedding: [1, 0, 0] }];
+      for (const patch of patches) expect(key([{ ...chapter, ...patch }]), JSON.stringify(patch)).not.toBe(original);
+      expect(key([])).not.toBe(original); expect(key([chapter, { ...chapter, id: 'CH_2_2' }])).not.toBe(original);
+    } finally { await f.finish(); }
+  });
+
+  it('increments the content version on external chapter addition, text updates and embedding length changes', async () => {
+    const f = setup();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(1);
+      const internal = f.controller as unknown as { refresh(): Promise<void>; graphContentVersion: number };
+      const graph = f.controller.getState().projectedGraph!, deltas = await f.storage.getDeltas(f.host.chatId!);
+      let chapter = createChapterSummary(f.host.chatId!, 1, 1, graph.activeFloorSwipes, deltas, graph,
+        JSON.stringify({ title: '钥匙', summary: '章节内容', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }));
+      let version = internal.graphContentVersion;
+      for (const patch of [{ embedding: [1, 0] }, { summary: '外部改写内容' }, { embedding: [1, 0, 0] }]) {
+        chapter = { ...chapter, ...patch };
+        await f.storage.saveChapter(chapter); await internal.refresh();
+        expect(internal.graphContentVersion).toBeGreaterThan(version);
+        version = internal.graphContentVersion;
+        await internal.refresh();
+        expect(internal.graphContentVersion).toBe(version);
+      }
+    } finally { await f.finish(); }
+  });
+
+  it.each(['interceptor', 'regex'] as const)('preserves original history after all three %s recall retries become stale', async mode => {
+    const f = setup(5);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(1);
+      await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, mode, alwaysKeepFloor0: true },
+        budget: { ...s.budget, bridgeMaxFloors: 0 } }));
+      f.context.chat![1].extra = { display_text: '临时替代显示', other: 'keep' };
+      f.context.chat![2].is_system = true; // ST coreChat indices differ from persisted floor IDs.
+      const original = structuredClone(f.host.chat);
+      const copy = f.host.chat.filter(message => !message.is_system).map((message, index) => ({
+        ...message, index, mes: mode === 'regex' && index > 0 && index < 3 ? '' : message.mes,
+      }));
+      const saved = vi.spyOn(f.storage, 'saveRecall'), memory = vi.spyOn(f.host, 'setMemoryPrompt');
+      const internal = f.controller as unknown as { refresh(): Promise<void> };
+      let attempts = 0;
+      vi.spyOn(f.host, 'countTokens').mockImplementation(async () => {
+        const deltas = await f.storage.getDeltas(f.host.chatId!);
+        const delta = deltas.find(delta => delta.floorId === 1)!;
+        delta.upsertEvents[0].atom = `刷新事实 ${++attempts}`;
+        await f.storage.saveDelta(delta); await internal.refresh();
+        return 1;
+      });
+      await f.controller.generateInterceptor(copy);
+      expect(attempts).toBe(3);
+      expect(copy.map(message => message.mes)).toEqual(original.filter(message => !message.is_system).map(message => message.mes));
+      if (mode === 'regex') {
+        expect(copy[1].extra).toEqual({ other: 'keep' });
+        expect(copy[1].extra).not.toBe(f.host.chat[1].extra);
+      }
+      expect(f.host.chat).toEqual(original);
+      expect(saved).not.toHaveBeenCalled();
+      expect(memory.mock.calls.every(([wire]) => wire === '')).toBe(true);
+      expect(f.controller.getState().lastRecall).toBeNull();
+    } finally { await f.finish(); }
+  });
+
+  it('leaves already empty Regex copies alone after the generation is cancelled', async () => {
+    const f = setup();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(1);
+      await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, mode: 'regex' } }));
+      const copy = f.host.chat.map((message, index) => ({ ...message, index, mes: index < 2 ? '' : message.mes }));
+      const original = structuredClone(f.host.chat), saved = vi.spyOn(f.storage, 'saveRecall');
+      vi.spyOn(f.host, 'countTokens').mockImplementation(async () => { f.controller.dispose(); return 1; });
+      await f.controller.generateInterceptor(copy);
+      expect(copy[0].mes).toBe(''); expect(copy[1].mes).toBe('');
+      expect(f.host.chat).toEqual(original); expect(saved).not.toHaveBeenCalled();
     } finally { await f.finish(); }
   });
 });

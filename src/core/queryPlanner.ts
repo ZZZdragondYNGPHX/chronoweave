@@ -41,7 +41,7 @@ interface IntentRule {
 const INTENT_RULES: readonly IntentRule[] = [
   {
     kind: 'epistemic',
-    strong: /知不知道|是否知道|知道吗|是否知晓|知晓|知情|蒙在鼓里|误以为|误会|隐瞒|瞒着|泄密|露馅|谁知道|以为.{0,8}(?:是|已经|被|把|还)|在.{1,10}(?:眼里|看来|眼中)|从.{1,10}视角|以.{1,10}视角|\b(?:know|knows|knew|aware|unaware|believe|believes|misbelieve|conceal|conceals|secret|perspective|pov)\b/i,
+    strong: /知不知道|是否知道|知道吗|是否知晓|知晓|知情|蒙在鼓里|误以为|误会|隐瞒|瞒着|泄密|露馅|谁知道|以为.{0,8}(?:是|已经|被|把|还)|在.{1,80}(?:眼里|看来|眼中)|从.{1,80}视角|以.{1,80}视角|\b(?:know|knows|knew|aware|unaware|believe|believes|misbelieve|conceal|conceals|secret|perspective|pov)\b/i,
     moderate: /知道|以为|相信|怀疑|秘密|真相|得知|听说|视角/,
   },
   {
@@ -77,10 +77,11 @@ const INTENT_RULES: readonly IntentRule[] = [
 ];
 
 const POV_PREFIX_RE = /(?:从|以|站在)$/;
-const POV_SUFFIX_RE = /^(?:的?视角|角度|立场)/;
+const GROUP_MODIFIERS = "(?:(?:两|二|三|四|五|几|多|众|等)[人位]|俩人?|双方|彼此|他们|她们|的?各自|的?共同|一起|的?联合|'s?|both|together){0,2}";
+const POV_SUFFIX_RE = new RegExp(`^${GROUP_MODIFIERS}(?:的?视角|角度|立场)`, 'i');
 const EYES_PREFIX_RE = /(?:在)$/;
-const EYES_SUFFIX_RE = /^(?:的?(?:眼里|看来|心中|眼中))/;
-const EPISTEMIC_SUBJECT_SUFFIX_RE = /^(?:还|究竟|到底|现在|目前|至今|是否|是不是)?(?:知不知道|是否知道|知道吗|是否知晓|知晓|知情|知道|不知道|不知情|以为|误以为|误会|相信|怀疑|隐瞒|瞒着|蒙在鼓里)/;
+const EYES_SUFFIX_RE = new RegExp(`^${GROUP_MODIFIERS}(?:的?(?:眼里|看来|心中|眼中))`, 'i');
+const EPISTEMIC_SUBJECT_SUFFIX_RE = new RegExp(`^${GROUP_MODIFIERS}(?:还|究竟|到底|现在|目前|至今|是否|是不是)?(?:知不知道|是否知道|知道吗|是否知晓|知晓|知情|知道|不知道|不知情|以为|误以为|误会|相信|怀疑|隐瞒|瞒着|蒙在鼓里)`, 'i');
 const DEICTIC_REF_RE = /(?:他们|她们|这个|那个|这些|那些|此事|那事|这次|那次|这件事|那件事|对方|前者|后者|上面|刚才|他|她|它)/u;
 
 function resolveCanonicalEntityId(id: string, graph?: ProjectedGraph): string {
@@ -206,7 +207,7 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
       const previous = group?.at(-1);
       const connector = previous ? normChars.slice(previous.end, match.start).join('').replace(/\s/g, '') : '';
       if (group && previous && ((match.start === previous.start && match.end === previous.end)
-        || /^(?:和|与|及|跟|同|、|,|，|&|\band\b)+$/i.test(connector))) group.push(match);
+        || /^(?:以及|还有|连同|加上|乃至|并且|并|和|与|及|跟|同|、|,|，|&|\band\b)+$/i.test(connector))) group.push(match);
       else groups.push([match]);
     }
     for (const group of groups) {
