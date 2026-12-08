@@ -2,8 +2,10 @@ import type {
   EdgeKind,
   EntityKind,
   EventModality,
+  EventNode,
   FloorDeltaStatus,
   FloorZone,
+  ProjectedGraph,
   TagAction,
   ThinkingEffort,
 } from '../../types';
@@ -89,3 +91,40 @@ export const JOB_STAGE_LABELS: Record<string, string> = {
   embedding: '计算向量',
   saving: '写入手稿账本',
 };
+
+export function buildManualLoopPatch(
+  graph: ProjectedGraph,
+  event: EventNode,
+  status: 'open' | 'resolved' | 'broken',
+): Partial<EventNode> {
+  const loop = event.openLoop;
+  if (!loop) {
+    throw new Error(`Event ${event.id} has no openLoop`);
+  }
+  if (status === 'open') {
+    return {
+      openLoop: {
+        id: loop.id,
+        description: loop.description,
+        triggerCondition: loop.triggerCondition,
+        status: 'open',
+      },
+    };
+  }
+  let resolvedAtFloor = event.floorId;
+  for (const p of graph.activeFloorSwipes) {
+    const deltaStatus = graph.floorDeltaStatus.get(p.floorId);
+    if ((deltaStatus === 'ok' || deltaStatus === 'stale_mvu') && p.floorId > resolvedAtFloor) {
+      resolvedAtFloor = p.floorId;
+    }
+  }
+  return {
+    openLoop: {
+      id: loop.id,
+      description: loop.description,
+      triggerCondition: loop.triggerCondition,
+      status,
+      resolvedAtFloor,
+    },
+  };
+}

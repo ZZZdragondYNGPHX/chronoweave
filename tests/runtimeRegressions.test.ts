@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { HostBridge, type StContext } from '../src/st/hostBridge';
 import { MemoGraphRuntimeController } from '../src/runtime/controller';
-import { GraphStorage } from '../src/core/storage';
+import { GraphStorage, parseExportBundle } from '../src/core/storage';
 import { Extractor, createFloorDelta } from '../src/core/extractor';
 import { EmbeddingClient } from '../src/core/llmClient';
 import { createDefaultSettings, createDefaultLlmPreset, createDefaultEmbeddingPreset, MANAGED_TRUNCATION_REGEX_ID } from '../src/types/settings';
@@ -12,6 +12,8 @@ import { MvuObserver } from '../src/st/mvuObserver';
 import { recall } from '../src/core/recall';
 import { createChapterSummary } from '../src/core/chapterCompactor';
 import { hashInput, hashJson, hashPairedUser, hashText } from '../src/core/hash';
+import { rankOpenLoops } from '../src/core/contextSelector';
+import { encodeWire } from '../src/core/wireEncoder';
 
 const model = (atom = '林保管铜钥匙', summary = '旧摘要') => JSON.stringify({ entities: [{ id: 'lin', name: '林', kind: 'character', aliases: [], summary }], events: [{ id: 'ev', modality: 'FACT', atom, actorIds: ['lin'], targetIds: [], verbatimQuotes: [], salience: 1, openLoop: { description: '交还钥匙', triggerCondition: '见面', status: 'open' } }], edges: [] });
 const empty = '{"entities":[],"events":[],"edges":[]}';
@@ -33,6 +35,55 @@ function setup(count = 3, legacyDeveloper = false, factory = new IDBFactory()) {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('runtime audit regressions', () => {
+  it('keeps manually resolved, broken and reopened loops consistent across routing, Wire, backups and locked re-extraction', async () => {
+    const f = setup(2);
+    try {
+      await f.controller.ready;
+      await f.controller.extractFloor(0);
+      const eventId = [...f.controller.getState().projectedGraph!.events.keys()][0];
+      await f.controller.extractFloor(1);
+      const original = f.controller.getState().projectedGraph!.events.get(eventId)!.openLoop!;
+      const { id, description, triggerCondition } = original;
+      expect(original.status).toBe('open');
+      expect(rankOpenLoops(f.controller.getState().projectedGraph!, new Map()).map(event => event.id)).toContain(eventId);
+
+      const resolved = { id, description, triggerCondition, status: 'resolved' as const, resolvedAtFloor: 1 };
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { openLoop: resolved } });
+      const graph = f.controller.getState().projectedGraph!;
+      expect(graph.events.get(eventId)!.openLoop).toEqual(resolved);
+      expect(rankOpenLoops(graph, new Map()).map(event => event.id)).not.toContain(eventId);
+      const wire = encodeWire({
+        sentFloorIds: [1], truncatedFloorIds: [0], entities: [...graph.entities.values()],
+        bridgeEvents: [], recalledEvents: [graph.events.get(eventId)!], edges: [], verbatimQuotes: [],
+        budget: { totalTokens: 2000, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 },
+      });
+      expect(wire.wireText).toContain(`@OPEN_LOOPS\n${eventId} resolved@f1`);
+
+      const backup = await f.storage.exportJson(f.host.chatId!);
+      expect(parseExportBundle(backup).manualOverrides.eventPatches[eventId].openLoop).toEqual(resolved);
+      await f.storage.importJson(backup, 'loop-roundtrip');
+      expect(parseExportBundle(await f.storage.exportJson('loop-roundtrip')).manualOverrides.eventPatches[eventId].openLoop).toEqual(resolved);
+
+      await f.controller.applyManualOverride({ type: 'toggle_lock_event', eventId });
+      await f.controller.reextractFloor(0);
+      expect(f.controller.getState().projectedGraph!.events.get(eventId)).toMatchObject({ locked: true, openLoop: resolved });
+      await f.controller.applyManualOverride({ type: 'toggle_lock_event', eventId });
+
+      const broken = { ...resolved, status: 'broken' as const };
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { openLoop: broken } });
+      expect(f.controller.getState().projectedGraph!.events.get(eventId)!.openLoop).toEqual(broken);
+      expect(parseExportBundle(await f.storage.exportJson(f.host.chatId!)).manualOverrides.eventPatches[eventId].openLoop).toEqual(broken);
+
+      const reopened = { id, description, triggerCondition, status: 'open' as const };
+      await f.controller.applyManualOverride({ type: 'patch_event', eventId, patch: { openLoop: reopened } });
+      const reopenedGraph = f.controller.getState().projectedGraph!;
+      expect(reopenedGraph.events.get(eventId)!.openLoop).toEqual(reopened);
+      expect(reopenedGraph.events.get(eventId)!.openLoop!.resolvedAtFloor).toBeUndefined();
+      expect(rankOpenLoops(reopenedGraph, new Map()).map(event => event.id)).toContain(eventId);
+      expect(parseExportBundle(await f.storage.exportJson(f.host.chatId!)).manualOverrides.eventPatches[eventId].openLoop).toEqual(reopened);
+    } finally { await f.finish(); }
+  });
+
   it('invalidates a prior manual embedding when a subsequent patch changes causalNotes and recalls by corrected text', async () => {
     const f = setup();
     try {

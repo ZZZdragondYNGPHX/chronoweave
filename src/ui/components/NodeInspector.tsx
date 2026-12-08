@@ -2,15 +2,18 @@ import {
   AlertTriangle,
   ArrowRight,
   Bookmark,
+  CheckCircle2,
   ExternalLink,
   GitMerge,
   Lock,
   Plus,
   Quote,
+  RotateCcw,
   Save,
   Trash2,
   Unlock,
   X,
+  XCircle,
 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
@@ -26,6 +29,7 @@ import {
   ENTITY_KIND_LABELS,
   EVENT_MODALITY_LABELS,
   TOM_EDGE_KINDS,
+  buildManualLoopPatch,
 } from './labels';
 
 interface NodeInspectorProps {
@@ -44,6 +48,11 @@ export function NodeInspector({
   onClose,
 }: NodeInspectorProps) {
   const [saving, setSaving] = useState(false);
+  const [loopSaving, setLoopSaving] = useState(false);
+  const [locking, setLocking] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [loopError, setLoopError] = useState<string | null>(null);
+  const isBusy = saving || loopSaving || locking || deleting;
 
   // Entity edit state
   const [entName, setEntName] = useState('');
@@ -183,31 +192,50 @@ export function NodeInspector({
   const edge =
     selection?.kind === 'edge' && graph ? graph.edges.get(selection.id) : undefined;
 
+  const eventQuotesKey = event ? JSON.stringify(event.verbatimQuotes) : '';
+
   useEffect(() => {
     setConfirmDelete(false);
     setMergeTargetId('');
     setNewAlias('');
     setNewQuote('');
-    if (entity) {
-      setEntName(entity.name);
-      setEntKind(entity.kind);
-      setEntSummary(entity.summary);
-      setEntAliases([...entity.aliases]);
-    } else if (event) {
-      setEvModality(event.modality);
-      setEvAtom(event.atom);
-      setEvCausal(event.causalNotes ?? '');
-      setEvSceneTag(event.sceneTag ?? '');
-      setEvQuotes([...event.verbatimQuotes]);
-    } else if (edge) {
-      setEdgeKind(edge.kind);
-      setEdgeLabel(edge.label);
-      setEdgeDetail(edge.detail ?? '');
-      setEdgeInvalidFloor(
-        edge.invalidAtFloor !== undefined ? String(edge.invalidAtFloor) : '',
-      );
-    }
-  }, [selection?.kind, selection?.id, entity, event, edge]);
+    setLoopError(null);
+  }, [selection?.kind, selection?.id]);
+
+  useEffect(() => {
+    if (!entity) return;
+    setEntName(entity.name);
+    setEntKind(entity.kind);
+    setEntSummary(entity.summary);
+    setEntAliases([...entity.aliases]);
+  }, [selection?.kind, selection?.id, entity]);
+
+  useEffect(() => {
+    if (!event) return;
+    setEvModality(event.modality);
+    setEvAtom(event.atom);
+    setEvCausal(event.causalNotes ?? '');
+    setEvSceneTag(event.sceneTag ?? '');
+    setEvQuotes([...event.verbatimQuotes]);
+  }, [
+    selection?.kind,
+    selection?.id,
+    event?.modality,
+    event?.atom,
+    event?.causalNotes,
+    event?.sceneTag,
+    eventQuotesKey,
+  ]);
+
+  useEffect(() => {
+    if (!edge) return;
+    setEdgeKind(edge.kind);
+    setEdgeLabel(edge.label);
+    setEdgeDetail(edge.detail ?? '');
+    setEdgeInvalidFloor(
+      edge.invalidAtFloor !== undefined ? String(edge.invalidAtFloor) : '',
+    );
+  }, [selection?.kind, selection?.id, edge]);
 
   const relatedForEntity = useMemo(() => {
     if (!entity || !graph) return { events: [], tomEdges: [], otherEdges: [] };
@@ -243,6 +271,7 @@ export function NodeInspector({
   };
 
   const handleSave = async () => {
+    if (isBusy) return;
     setSaving(true);
     try {
       if (entity) {
@@ -291,37 +320,49 @@ export function NodeInspector({
   };
 
   const handleToggleLock = async () => {
-    if (entity) {
-      await controller.applyManualOverride({
-        type: 'toggle_lock_entity',
-        entityId: entity.id,
-      });
-    } else if (event) {
-      await controller.applyManualOverride({
-        type: 'toggle_lock_event',
-        eventId: event.id,
-      });
-    } else if (edge) {
-      await controller.applyManualOverride({
-        type: 'toggle_lock_edge',
-        edgeId: edge.id,
-      });
+    if (isBusy) return;
+    setLocking(true);
+    try {
+      if (entity) {
+        await controller.applyManualOverride({
+          type: 'toggle_lock_entity',
+          entityId: entity.id,
+        });
+      } else if (event) {
+        await controller.applyManualOverride({
+          type: 'toggle_lock_event',
+          eventId: event.id,
+        });
+      } else if (edge) {
+        await controller.applyManualOverride({
+          type: 'toggle_lock_edge',
+          edgeId: edge.id,
+        });
+      }
+    } finally {
+      setLocking(false);
     }
   };
 
   const handleDelete = async () => {
+    if (isBusy) return;
     if (!confirmDelete) {
       setConfirmDelete(true);
       return;
     }
-    if (entity) {
-      await controller.applyManualOverride({ type: 'delete_entity', entityId: entity.id });
-    } else if (event) {
-      await controller.applyManualOverride({ type: 'delete_event', eventId: event.id });
-    } else if (edge) {
-      await controller.applyManualOverride({ type: 'delete_edge', edgeId: edge.id });
+    setDeleting(true);
+    try {
+      if (entity) {
+        await controller.applyManualOverride({ type: 'delete_entity', entityId: entity.id });
+      } else if (event) {
+        await controller.applyManualOverride({ type: 'delete_event', eventId: event.id });
+      } else if (edge) {
+        await controller.applyManualOverride({ type: 'delete_edge', edgeId: edge.id });
+      }
+      onClose();
+    } finally {
+      setDeleting(false);
     }
-    onClose();
   };
 
   const handleMergeEntity = async () => {
@@ -335,6 +376,23 @@ export function NodeInspector({
   };
 
   const isLocked = Boolean(entity?.locked ?? event?.locked ?? edge?.locked);
+
+  const handleLoopStatusChange = async (nextStatus: 'open' | 'resolved' | 'broken') => {
+    if (!event?.openLoop || !graph || isLocked || isBusy) return;
+    setLoopError(null);
+    setLoopSaving(true);
+    try {
+      await controller.applyManualOverride({
+        type: 'patch_event',
+        eventId: event.id,
+        patch: buildManualLoopPatch(graph, event, nextStatus),
+      });
+    } catch (err) {
+      setLoopError(err instanceof Error ? err.message : '更新伏笔状态失败');
+    } finally {
+      setLoopSaving(false);
+    }
+  };
   const floorClock =
     event && graph.timeline?.active ? graph.timeline.floorClocks.get(event.floorId) : undefined;
   const floorClockTitle = floorClock
@@ -670,7 +728,9 @@ export function NodeInspector({
                       ? '未决 Open'
                       : event.openLoop.status === 'resolved'
                         ? `已回收 #${event.openLoop.resolvedAtFloor ?? '?'}`
-                        : '已打破 Broken'}
+                        : event.openLoop.resolvedAtFloor !== undefined
+                          ? `已打破 #${event.openLoop.resolvedAtFloor}`
+                          : '已打破 Broken'}
                   </span>
                 </div>
                 <div style={{ fontSize: '12.5px', color: 'var(--mg-ink)' }}>
@@ -678,6 +738,51 @@ export function NodeInspector({
                 </div>
                 {event.openLoop.triggerCondition && (
                   <div class="mg-hint">触发条件：{event.openLoop.triggerCondition}</div>
+                )}
+                <div class="mg-loop-actions">
+                  {(event.openLoop.status === 'open' || event.openLoop.status === 'broken') && (
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs mg-btn--primary"
+                      disabled={isLocked || isBusy}
+                      onClick={() => void handleLoopStatusChange('resolved')}
+                    >
+                      <CheckCircle2 size={12} />
+                      手动回收
+                    </button>
+                  )}
+                  {(event.openLoop.status === 'open' || event.openLoop.status === 'resolved') && (
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs"
+                      disabled={isLocked || isBusy}
+                      onClick={() => void handleLoopStatusChange('broken')}
+                    >
+                      <XCircle size={12} />
+                      标记破灭
+                    </button>
+                  )}
+                  {(event.openLoop.status === 'resolved' || event.openLoop.status === 'broken') && (
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs mg-btn--ghost"
+                      disabled={isLocked || isBusy}
+                      onClick={() => void handleLoopStatusChange('open')}
+                    >
+                      <RotateCcw size={12} />
+                      重新打开
+                    </button>
+                  )}
+                </div>
+                {isLocked && (
+                  <div class="mg-hint mg-loop-lock-hint">
+                    已锁定防覆写，请先解锁再变更伏笔状态
+                  </div>
+                )}
+                {loopError && (
+                  <div class="mg-hint" style={{ color: 'var(--mg-danger)' }} role="alert">
+                    {loopError}
+                  </div>
                 )}
               </div>
             )}
@@ -891,6 +996,7 @@ export function NodeInspector({
           <button
             type="button"
             class={`mg-btn mg-btn--sm ${isLocked ? 'mg-btn--xray' : ''}`}
+            disabled={isBusy}
             title="锁定后，后续重抽楼层不会覆写此条目"
             onClick={handleToggleLock}
           >
@@ -900,6 +1006,7 @@ export function NodeInspector({
           <button
             type="button"
             class="mg-btn mg-btn--sm mg-btn--danger"
+            disabled={isBusy}
             onClick={handleDelete}
           >
             <Trash2 size={13} />
@@ -910,7 +1017,7 @@ export function NodeInspector({
         <button
           type="button"
           class="mg-btn mg-btn--sm mg-btn--primary"
-          disabled={saving}
+          disabled={isBusy}
           onClick={handleSave}
         >
           <Save size={13} />

@@ -8,6 +8,7 @@ import {
   Loader2,
   Moon,
   Radar,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -23,6 +24,7 @@ import type {
 } from '../types';
 import { ChronicleView } from './components/ChronicleView';
 import { GraphCanvas, type GraphSelection } from './components/GraphCanvas';
+import { GraphSearchModal } from './components/GraphSearchModal';
 import { NodeInspector } from './components/NodeInspector';
 import { RecallXRayView } from './components/RecallXRayView';
 import { SettingsView, type AtelierSection } from './components/SettingsView';
@@ -74,6 +76,7 @@ export function App({ controller }: AppProps) {
   const [scrubberFloor, setScrubberFloor] = useState<number | null>(null);
   const [xrayOverlay, setXrayOverlay] = useState(false);
   const [atelierSection, setAtelierSection] = useState<AtelierSection>('llm');
+  const [searchOpen, setSearchOpen] = useState(false);
 
   useEffect(() => {
     setState(controller.getState());
@@ -104,28 +107,60 @@ export function App({ controller }: AppProps) {
     };
   }, [state.workbenchOpen]);
 
-  // Reset local graph selection & scrubber when chat switches
+  // Reset local graph selection, scrubber & search modal when chat switches
   useEffect(() => {
     setSelection(null);
     setScrubberFloor(null);
     setXrayOverlay(false);
+    setSearchOpen(false);
   }, [state.chatId]);
 
-  // ESC closes workbench modal
+  // Reset search modal when workbench closes
+  useEffect(() => {
+    if (!state.workbenchOpen) {
+      setSearchOpen(false);
+    }
+  }, [state.workbenchOpen]);
+
+  // Keyboard shortcuts while workbench modal is open
   useEffect(() => {
     if (!state.workbenchOpen) return;
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (target.isContentEditable) return true;
+      return Boolean(target.closest('[contenteditable="true"]'));
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (selection) {
+        if (e.isComposing) return;
+        if (searchOpen) {
+          e.preventDefault();
+          setSearchOpen(false);
+        } else if (selection) {
+          e.preventDefault();
           setSelection(null);
         } else {
           controller.closeWorkbench();
+        }
+        return;
+      }
+
+      if (!isEditableTarget(e.target)) {
+        if (
+          (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) ||
+          ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')
+        ) {
+          e.preventDefault();
+          setSearchOpen(true);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state.workbenchOpen, selection, controller]);
+  }, [state.workbenchOpen, searchOpen, selection, controller]);
 
   const latestExtractableFloor = useMemo(() => {
     for (let i = state.chronicle.length - 1; i >= 0; i -= 1) {
@@ -183,6 +218,26 @@ export function App({ controller }: AppProps) {
   const handleOpenDevLogs = () => {
     setAtelierSection('devlogs');
     controller.setActiveTab('atelier');
+  };
+
+  const handleSelectSearchResult = (sel: GraphSelection) => {
+    if (!sel) return;
+    controller.setActiveTab('atlas');
+    if (scrubberFloor !== null && state.projectedGraph) {
+      if (sel.kind === 'event') {
+        const ev = state.projectedGraph.events.get(sel.id);
+        if (ev && ev.floorId > scrubberFloor) {
+          setScrubberFloor(null);
+        }
+      } else if (sel.kind === 'entity') {
+        const ent = state.projectedGraph.entities.get(sel.id);
+        if (ent && ent.firstFloor > scrubberFloor) {
+          setScrubberFloor(null);
+        }
+      }
+    }
+    setSelection(sel);
+    setSearchOpen(false);
   };
 
   const renderToastIcon = (level: MemoToast['level']) => {
@@ -338,6 +393,18 @@ export function App({ controller }: AppProps) {
                   )}
                   <span class="mg-extract-label-full">抽取本楼</span>
                   <span class="mg-extract-label-short">抽取</span>
+                </button>
+
+                <button
+                  type="button"
+                  class={`mg-icon-btn mg-search-shortcut-btn ${
+                    searchOpen ? 'mg-icon-btn--active' : ''
+                  }`}
+                  title="搜索实体、事件或未决伏笔 (/)"
+                  aria-label="搜索实体或事件"
+                  onClick={() => setSearchOpen((prev) => !prev)}
+                >
+                  <Search size={14} />
                 </button>
 
                 <button
@@ -502,6 +569,15 @@ export function App({ controller }: AppProps) {
                 );
               })}
             </nav>
+
+            <GraphSearchModal
+              open={searchOpen}
+              chatId={state.chatId}
+              graph={state.projectedGraph}
+              controller={controller}
+              onSelect={handleSelectSearchResult}
+              onClose={() => setSearchOpen(false)}
+            />
           </div>
         </div>
       )}
