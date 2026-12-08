@@ -1,6 +1,15 @@
 import type { GraphEdge, ProjectedGraph } from '../types/graph';
-import type { RecallRequest, RecallSeedScore, RecallSnapshot } from '../types/recall';
+import type { RecallIntent, RecallRequest, RecallSeedScore, RecallSnapshot } from '../types/recall';
 import { BM25Index, cosineSimilarity } from './bm25';
+import { classifyRecallIntent } from './queryPlanner';
+import {
+  allocateGatedSeeds,
+  collectDirectChannelScores,
+  computeNodeVectorScores,
+  fuseEventCandidates,
+  type EventFusionResult,
+  type GatedSeedCandidate,
+} from './rankFusion';
 import { getOrBuildRetrievalIndex } from './retrievalIndex';
 import { buildAdjacency, personalizedPageRank } from './ppr';
 import { encodeWire } from './wireEncoder';
@@ -43,11 +52,25 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
     ...[...events.values()].map(e => ({ id: e.id, text: isNext ? '' : `${e.atom} ${e.causalNotes ?? ''} ${e.sceneTag ?? ''} ${e.verbatimQuotes.join(' ')}`, names: [] as string[], type: 'event' as const, embedding: e.embedding ?? (graph.invalidatedEmbeddingIds?.has(e.id) ? undefined : request.nodeEmbeddings?.get(e.id)) })),
     ...[...spans.values()].map(s => ({ id: s.id, text: isNext ? '' : s.text, names: [] as string[], type: 'span' as const, embedding: s.embedding ?? request.nodeEmbeddings?.get(s.id) })),
   ];
+  const queryEmbeddings = request.queryEmbeddings?.length ? request.queryEmbeddings : request.queryEmbedding ? [request.queryEmbedding] : [];
+  const anchors = new Map<string, number>();
+  for (const { entityId, weight } of request.activeEntityAnchors ?? []) if (entities.has(entityId) && Number.isFinite(weight) && weight > 0) anchors.set(entityId, Math.max(anchors.get(entityId) ?? 0, weight));
+  for (const id of request.plannerEntityIds ?? []) if (entities.has(id)) anchors.set(id, Math.max(anchors.get(id) ?? 0, 1));
+  for (const id of request.plannerLoopIds ?? []) if (events.get(id)?.openLoop?.status === 'open') anchors.set(id, 1);
+
   const lexicalNormalized = new Map<string, number>();
+  let intent: RecallIntent | undefined;
+  let fusionResult: EventFusionResult | undefined;
+  let spanDirectScores: Map<string, number> | undefined;
+  let chapterDirectScores: Map<string, number> | undefined;
+  let seedScores: RecallSeedScore[];
+  let seeds: Map<string, number>;
+  let ppr: Map<string, number>;
+
   if (isNext) {
     const nextOpts = request.nextOptions;
     const useEntityChannel = nextOpts?.useEntityChannel ?? true;
-    const decaySecondary = !request.queries?.length;
+    const fusionMode = nextOpts?.fusionMode ?? 'intent_rrf';
     const retrievalIndex = getOrBuildRetrievalIndex(graph, {
       allowedFloors: allowed,
       entities,
@@ -58,32 +81,222 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
       useUniformWeights: nextOpts?.useUniformWeights,
       cueMode: nextOpts?.cueMode,
     });
-    const bm25Scores = retrievalIndex.searchBm25fMulti(queries, decaySecondary);
-    const entityChannelScores = useEntityChannel
-      ? retrievalIndex.matchEntitiesMulti(queries, decaySecondary)
-      : new Map<string, number>();
+    const resolvedIntent = nextOpts?.intent ?? classifyRecallIntent({
+      latestUserText: request.queryText,
+      recentTexts: request.recentTexts,
+      graph: filtered,
+      activeEntityIds: [...anchors.keys()].filter(id => entities.has(id)),
+      retrievalIndex,
+    });
+    intent = resolvedIntent;
 
-    // Normalize per node type to eliminate cross-type lexicalMax suppression (V1③ / V3①).
-    const typeMax: Record<'chapter' | 'entity' | 'event' | 'span', number> = {
-      chapter: 1,
-      entity: 1,
-      event: 1,
-      span: 1,
-    };
-    for (const document of documents) {
-      const raw = bm25Scores.get(document.id) ?? 0;
-      if (raw > typeMax[document.type]) typeMax[document.type] = raw;
-    }
-    for (const document of documents) {
-      const raw = bm25Scores.get(document.id) ?? 0;
-      const bm25Norm = raw > 0 ? raw / typeMax[document.type] : 0;
-      if (document.type === 'entity' && useEntityChannel) {
-        const entityScore = entityChannelScores.get(document.id) ?? 0;
-        const combined = 0.65 * entityScore + 0.35 * bm25Norm;
-        if (combined > 0) lexicalNormalized.set(document.id, Math.min(1, combined));
-      } else if (bm25Norm > 0) {
-        lexicalNormalized.set(document.id, bm25Norm);
+    if (fusionMode === 'legacy_linear') {
+      const decaySecondary = !request.queries?.length;
+      const bm25Scores = retrievalIndex.searchBm25fMulti(queries, decaySecondary);
+      const entityChannelScores = useEntityChannel
+        ? retrievalIndex.matchEntitiesMulti(queries, decaySecondary)
+        : new Map<string, number>();
+
+      // Normalize per node type to eliminate cross-type lexicalMax suppression (V1③ / V3①).
+      const typeMax: Record<'chapter' | 'entity' | 'event' | 'span', number> = {
+        chapter: 1,
+        entity: 1,
+        event: 1,
+        span: 1,
+      };
+      for (const document of documents) {
+        const raw = bm25Scores.get(document.id) ?? 0;
+        if (raw > typeMax[document.type]) typeMax[document.type] = raw;
       }
+      for (const document of documents) {
+        const raw = bm25Scores.get(document.id) ?? 0;
+        const bm25Norm = raw > 0 ? raw / typeMax[document.type] : 0;
+        if (document.type === 'entity' && useEntityChannel) {
+          const entityScore = entityChannelScores.get(document.id) ?? 0;
+          const combined = 0.65 * entityScore + 0.35 * bm25Norm;
+          if (combined > 0) lexicalNormalized.set(document.id, Math.min(1, combined));
+        } else if (bm25Norm > 0) {
+          lexicalNormalized.set(document.id, bm25Norm);
+        }
+      }
+
+      seedScores = documents.map(document => {
+        const lexicalScore = lexicalNormalized.get(document.id) ?? 0;
+        const vectors = queryEmbeddings.filter(vector => vector.length > 0 && vector.length === document.embedding?.length);
+        const hasVector = vectors.length > 0;
+        const vectorScore = hasVector ? Math.max(0, ...vectors.map(vector => cosineSimilarity(vector, document.embedding!))) : 0;
+        return {
+          nodeId: document.id, nodeType: document.type, lexicalScore, vectorScore,
+          fusedSeedScore: hasVector ? 0.35 * lexicalScore + 0.65 * vectorScore : lexicalScore, pprScore: 0,
+          ...(anchors.has(document.id) ? { anchorScore: anchors.get(document.id) } : {}),
+        };
+      });
+      seeds = new Map<string, number>();
+      for (const type of ['entity', 'event', 'span', 'chapter'] as const) {
+        const group = seedScores.filter(score => score.nodeType === type && score.fusedSeedScore > 0).sort((a, b) => b.fusedSeedScore - a.fusedSeedScore).slice(0, 8);
+        const total = group.reduce((sum, score) => sum + score.fusedSeedScore, 0) || 1;
+        for (const score of group) seeds.set(score.nodeId, score.fusedSeedScore / total);
+      }
+      const anchorTotal = [...anchors.values()].reduce((sum, score) => sum + score, 0) || 1;
+      for (const [id, weight] of anchors) seeds.set(id, (seeds.get(id) ?? 0) + weight / anchorTotal);
+      ppr = personalizedPageRank(buildAdjacency(filtered, chapters), seeds);
+      for (const score of seedScores) score.pprScore = ppr.get(score.nodeId) ?? 0;
+      seedScores.sort((a, b) => b.pprScore - a.pprScore || b.fusedSeedScore - a.fusedSeedScore);
+    } else {
+      const nodeVectors = computeNodeVectorScores(documents, queryEmbeddings);
+      const direct = collectDirectChannelScores({
+        retrievalIndex,
+        request,
+        intent: resolvedIntent,
+        events,
+        spans,
+        chapters,
+        queryEmbeddings,
+        nodeVectorScores: nodeVectors.scores,
+        nodeHasVector: nodeVectors.hasVector,
+      });
+      spanDirectScores = direct.spanDirectScores;
+      chapterDirectScores = direct.chapterDirectScores;
+
+      // Normalize per node type for diagnostic `lexicalScore` without cross-type suppression.
+      const typeMax: Record<'chapter' | 'entity' | 'event' | 'span', number> = {
+        chapter: 1,
+        entity: 1,
+        event: 1,
+        span: 1,
+      };
+      for (const document of documents) {
+        const raw = document.type === 'event'
+          ? Math.max(
+              direct.bm25fEvents.get(document.id) ?? 0,
+              direct.conceptEvents.get(document.id) ?? 0,
+              direct.openLoopEvents.get(document.id) ?? 0,
+            )
+          : (direct.bm25RawByDoc.get(document.id) ?? 0);
+        if (raw > typeMax[document.type]) typeMax[document.type] = raw;
+      }
+
+      const gatedCandidates: GatedSeedCandidate[] = [];
+      seedScores = documents.map(document => {
+        const rawBm25 = direct.bm25RawByDoc.get(document.id) ?? 0;
+        let rawLexicalScore = rawBm25;
+        let lexicalScore = 0;
+
+        if (document.type === 'entity') {
+          const entityConf = direct.entityConfById.get(document.id) ?? 0;
+          const bm25Norm = rawBm25 > 0 ? rawBm25 / typeMax.entity : 0;
+          if (useEntityChannel) {
+            lexicalScore = Math.min(1, 0.65 * entityConf + 0.35 * bm25Norm);
+            rawLexicalScore = Math.max(entityConf, rawBm25 / 3.5);
+          } else {
+            lexicalScore = bm25Norm;
+            rawLexicalScore = rawBm25 / 3.5;
+          }
+        } else if (document.type === 'event') {
+          const evBm25 = direct.bm25fEvents.get(document.id) ?? 0;
+          const evLoopRaw = direct.openLoopEvents.get(document.id) ?? 0;
+          const evLoop = evLoopRaw >= 1.15 ? evLoopRaw : 0;
+          const loopBoost = resolvedIntent.primary === 'prospective' || resolvedIntent.kinds.includes('prospective') ? 1.5 : 0.9;
+          rawLexicalScore = Math.max(evBm25, evLoop * loopBoost);
+          const lexPeak = Math.max(evBm25, evLoop);
+          lexicalScore = lexPeak > 0 ? Math.min(1, lexPeak / typeMax.event) : 0;
+        } else {
+          lexicalScore = rawBm25 > 0 ? rawBm25 / typeMax[document.type] : 0;
+          rawLexicalScore = rawBm25;
+        }
+        if (lexicalScore > 0) lexicalNormalized.set(document.id, lexicalScore);
+
+        const hasVector = nodeVectors.hasVector.has(document.id);
+        const vectorScore = hasVector ? (nodeVectors.scores.get(document.id) ?? 0) : 0;
+        const fusedSeedScore = hasVector ? 0.35 * lexicalScore + 0.65 * vectorScore : lexicalScore;
+
+        gatedCandidates.push({
+          nodeId: document.id,
+          nodeType: document.type,
+          rawLexicalScore,
+          lexicalScore,
+          vectorScore,
+          hasVector,
+        });
+
+        return {
+          nodeId: document.id,
+          nodeType: document.type,
+          lexicalScore,
+          vectorScore,
+          fusedSeedScore,
+          pprScore: 0,
+          ...(anchors.has(document.id) ? { anchorScore: anchors.get(document.id) } : {}),
+        };
+      });
+
+      const hasPlannerAnchor = (request.plannerEntityIds?.length ?? 0) > 0 || (request.plannerLoopIds?.length ?? 0) > 0;
+      const suppressAnchorsForLowInfo = (nextOpts?.enableEmptyGating ?? true)
+        && resolvedIntent.primary === 'low_info'
+        && resolvedIntent.explicitEntityIds.length === 0
+        && !hasPlannerAnchor;
+      const seedAlloc = allocateGatedSeeds(gatedCandidates, {
+        anchors: suppressAnchorsForLowInfo ? undefined : anchors,
+        minRawLexicalByType: {
+          event: direct.dynamicThresholds.bm25f * 0.55,
+          span: direct.dynamicThresholds.bm25f * 0.5,
+          chapter: direct.dynamicThresholds.chapter,
+        },
+      });
+      seeds = seedAlloc.seeds;
+      ppr = personalizedPageRank(buildAdjacency(filtered, chapters), seeds);
+
+      const eventPprScores = new Map<string, number>();
+      for (const score of seedScores) {
+        score.pprScore = ppr.get(score.nodeId) ?? 0;
+        if (score.nodeType === 'event' && score.pprScore > 0) {
+          eventPprScores.set(score.nodeId, score.pprScore);
+        }
+      }
+
+      fusionResult = fuseEventCandidates({
+        intent: resolvedIntent,
+        events,
+        channels: {
+          bm25f: direct.bm25fEvents,
+          entity: direct.entityEvents,
+          concept: direct.conceptEvents,
+          openLoop: direct.openLoopEvents,
+          vector: direct.vectorEvents,
+          ppr: eventPprScores,
+        },
+        channelAvailability: {
+          entityEnabled: direct.entityChannelEnabled,
+          hasVectorQuery: direct.hasVectorQuery,
+          hasMatchingEventEmbeddings: direct.hasMatchingEventEmbeddings,
+        },
+        hasPlannerAnchor,
+        hasSignificantChapter: direct.chapterDirectScores.size > 0,
+        fusionMode,
+        rrfK: nextOpts?.rrfK,
+        channelTopK: nextOpts?.channelTopK,
+        eventPoolSize: nextOpts?.eventPoolSize,
+        enableEmptyGating: nextOpts?.enableEmptyGating,
+        minSignificanceOverrides: {
+          bm25f: direct.dynamicThresholds.bm25f,
+          concept: direct.dynamicThresholds.concept,
+        },
+      });
+
+      for (const score of seedScores) {
+        if (score.nodeType !== 'event') continue;
+        const fused = fusionResult.candidateMap.get(score.nodeId);
+        if (!fused) continue;
+        score.fusionScore = fused.fusionScore;
+        score.channelRanks = fused.channelRanks;
+        score.fusionReasons = fused.fusionReasons;
+      }
+
+      seedScores.sort((a, b) =>
+        (b.fusionScore ?? 0) - (a.fusionScore ?? 0)
+        || b.pprScore - a.pprScore
+        || b.fusedSeedScore - a.fusedSeedScore,
+      );
     }
   } else {
     const lexical = new Map<string, number>();
@@ -97,33 +310,29 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
     for (const query of queries) for (const [id, score] of index.search(query)) lexical.set(id, Math.max(lexical.get(id) ?? 0, score));
     const lexicalMax = Math.max(1, ...lexical.values());
     for (const [id, score] of lexical) if (score > 0) lexicalNormalized.set(id, score / lexicalMax);
+
+    seedScores = documents.map(document => {
+      const lexicalScore = lexicalNormalized.get(document.id) ?? 0;
+      const vectors = queryEmbeddings.filter(vector => vector.length > 0 && vector.length === document.embedding?.length);
+      const hasVector = vectors.length > 0;
+      const vectorScore = hasVector ? Math.max(0, ...vectors.map(vector => cosineSimilarity(vector, document.embedding!))) : 0;
+      return { nodeId: document.id, nodeType: document.type, lexicalScore, vectorScore, fusedSeedScore: hasVector ? 0.35 * lexicalScore + 0.65 * vectorScore : lexicalScore, pprScore: 0,
+        ...(anchors.has(document.id) ? { anchorScore: anchors.get(document.id) } : {}),
+      };
+    });
+    seeds = new Map<string, number>();
+    for (const type of ['entity', 'event', 'span', 'chapter'] as const) {
+      const group = seedScores.filter(score => score.nodeType === type && score.fusedSeedScore > 0).sort((a, b) => b.fusedSeedScore - a.fusedSeedScore).slice(0, 8);
+      const total = group.reduce((sum, score) => sum + score.fusedSeedScore, 0) || 1;
+      for (const score of group) seeds.set(score.nodeId, score.fusedSeedScore / total);
+    }
+    // Anchor mass is normalized independently from each lexical/vector document group.
+    const anchorTotal = [...anchors.values()].reduce((sum, score) => sum + score, 0) || 1;
+    for (const [id, weight] of anchors) seeds.set(id, (seeds.get(id) ?? 0) + weight / anchorTotal);
+    ppr = personalizedPageRank(buildAdjacency(filtered, chapters), seeds);
+    for (const score of seedScores) score.pprScore = ppr.get(score.nodeId) ?? 0;
+    seedScores.sort((a, b) => b.pprScore - a.pprScore || b.fusedSeedScore - a.fusedSeedScore);
   }
-  const queryEmbeddings = request.queryEmbeddings?.length ? request.queryEmbeddings : request.queryEmbedding ? [request.queryEmbedding] : [];
-  const anchors = new Map<string, number>();
-  for (const { entityId, weight } of request.activeEntityAnchors ?? []) if (entities.has(entityId) && Number.isFinite(weight) && weight > 0) anchors.set(entityId, Math.max(anchors.get(entityId) ?? 0, weight));
-  for (const id of request.plannerEntityIds ?? []) if (entities.has(id)) anchors.set(id, Math.max(anchors.get(id) ?? 0, 1));
-  for (const id of request.plannerLoopIds ?? []) if (events.get(id)?.openLoop?.status === 'open') anchors.set(id, 1);
-  const seedScores: RecallSeedScore[] = documents.map(document => {
-    const lexicalScore = lexicalNormalized.get(document.id) ?? 0;
-    const vectors = queryEmbeddings.filter(vector => vector.length > 0 && vector.length === document.embedding?.length);
-    const hasVector = vectors.length > 0;
-    const vectorScore = hasVector ? Math.max(0, ...vectors.map(vector => cosineSimilarity(vector, document.embedding!))) : 0;
-    return { nodeId: document.id, nodeType: document.type, lexicalScore, vectorScore, fusedSeedScore: hasVector ? 0.35 * lexicalScore + 0.65 * vectorScore : lexicalScore, pprScore: 0,
-      ...(anchors.has(document.id) ? { anchorScore: anchors.get(document.id) } : {}),
-    };
-  });
-  const seeds = new Map<string, number>();
-  for (const type of ['entity', 'event', 'span', 'chapter'] as const) {
-    const group = seedScores.filter(score => score.nodeType === type && score.fusedSeedScore > 0).sort((a, b) => b.fusedSeedScore - a.fusedSeedScore).slice(0, 8);
-    const total = group.reduce((sum, score) => sum + score.fusedSeedScore, 0) || 1;
-    for (const score of group) seeds.set(score.nodeId, score.fusedSeedScore / total);
-  }
-  // Anchor mass is normalized independently from each lexical/vector document group.
-  const anchorTotal = [...anchors.values()].reduce((sum, score) => sum + score, 0) || 1;
-  for (const [id, weight] of anchors) seeds.set(id, (seeds.get(id) ?? 0) + weight / anchorTotal);
-  const ppr = personalizedPageRank(buildAdjacency(filtered, chapters), seeds);
-  for (const score of seedScores) score.pprScore = ppr.get(score.nodeId) ?? 0;
-  seedScores.sort((a, b) => b.pprScore - a.pprScore || b.fusedSeedScore - a.fusedSeedScore);
   const bridgeFloors = request.budget.bridgeMaxFloors <= 0 ? [] : request.truncationPlan.bridgeFloorIds.filter(id => allowed.has(id));
   const bridgeEvents = [...events.values()].filter(e => bridgeFloors.includes(e.floorId)).sort((a, b) => a.floorId - b.floorId);
   const bridgeIds = new Set(bridgeEvents.map(e => e.id));
@@ -154,15 +363,34 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
       edges.push(edge); edgesByNode.set(id, edges);
     }
   }
-  return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges };
+  return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent, fusionResult, spanDirectScores, chapterDirectScores };
 }
 
 export type PreparedRecallCandidates = ReturnType<typeof prepareRecallCandidates>;
 
 /** Select remote rerank inputs before applying the final Wire budget. */
 export function selectRerankCandidates(graph: ProjectedGraph, request: RecallRequest, prepared?: PreparedRecallCandidates): Array<{ id: string; text: string }> {
-  const { events, spans, ppr, bridgeIds, protectedEvents } = prepared ?? prepareRecallCandidates(graph, request);
+  const { events, spans, ppr, bridgeIds, protectedEvents, fusionResult, spanDirectScores } = prepared ?? prepareRecallCandidates(graph, request);
+  if (fusionResult?.suppressFarRecall) return [];
   const far = new Set(request.truncationPlan.farTruncatedFloorIds);
+  if (fusionResult) {
+    const candidates = [...events.values()]
+      .filter(event => far.has(event.floorId) && !bridgeIds.has(event.id) && ((fusionResult.candidateMap.get(event.id)?.fusionScore ?? 0) > 0 || protectedEvents.has(event.id)))
+      .sort((a, b) =>
+        Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id))
+        || (fusionResult.candidateMap.get(b.id)?.fusionScore ?? 0) - (fusionResult.candidateMap.get(a.id)?.fusionScore ?? 0)
+        || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)
+        || b.salience - a.salience,
+      )
+      .slice(0, 32);
+    return [
+      ...candidates.map(event => ({ id: event.id, text: `${event.atom} ${event.causalNotes ?? ''} ${event.verbatimQuotes.join(' ')}` })),
+      ...[...spans.values()]
+        .filter(span => far.has(span.floorId) && !request.truncationPlan.bridgeFloorIds.includes(span.floorId) && ((spanDirectScores?.get(span.id) ?? 0) > 0 || (ppr.get(span.id) ?? 0) > 0))
+        .sort((a, b) => ((spanDirectScores?.get(b.id) ?? 0) - (spanDirectScores?.get(a.id) ?? 0)) || ((ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)))
+        .map(span => ({ id: span.id, text: span.text })),
+    ];
+  }
   const candidates = [...events.values()]
     .filter(event => far.has(event.floorId) && !bridgeIds.has(event.id) && ((ppr.get(event.id) ?? 0) > 0 || protectedEvents.has(event.id)))
     .sort((a, b) => Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id)) || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0) || b.salience - a.salience)
@@ -192,7 +420,7 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
     truncationPlan: request.truncationPlan, totalCandidateCount: 0, seedScores: [], activatedChapterIds: [], activatedEntityIds: [], activatedEventIds: [], activatedEdgeIds: [], activatedSpanIds: [], bridgeEventIds: [], highlightedPaths: [], wireText: '', humanReadableSummary: '',
     tokenUsage: { totalBudget: request.budget.totalTokens, totalUsed: 0, bridgeUsed: 0, graphUsed: 0, quoteUsed: 0, headerUsed: 0 },
   };
-  const { chapters, events, spans, entities, edgesByNode, documents, queryEmbeddings, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores } = prepared ?? prepareRecallCandidates(graph, request);
+  const { chapters, events, spans, entities, edgesByNode, documents, queryEmbeddings, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores, intent, fusionResult, spanDirectScores, chapterDirectScores } = prepared ?? prepareRecallCandidates(graph, request);
   const seedScores = baseSeedScores.map(score => ({ ...score, ...(request.rerankScores?.has(score.nodeId) ? { rerankScore: request.rerankScores.get(score.nodeId) } : {}) }));
   const farFloors = new Set(request.truncationPlan.farTruncatedFloorIds);
   const protectedEvents = new Set(baseProtectedEvents);
@@ -200,23 +428,38 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
   const decisionLoopSet = new Set((decision?.triggeredLoopIds ?? []).filter(id => isFarEvent(id) && events.get(id)?.openLoop?.status === 'open'));
   const decisionEventSet = new Set([...decisionLoopSet, ...(decision?.selectedEventIds ?? []).filter(isFarEvent)]);
   const decisionChapterSet = new Set((decision?.selectedChapterIds ?? []).filter(id => chapters.some(c => c.id === id && farFloors.has(c.floorEnd))));
-  const skipFar = Boolean(decision && request.decisionAllowSkipRecall && decision.skipFarRecall && !decisionEventSet.size && !decisionChapterSet.size && !decisionLoopSet.size);
+  const decisionSkipFar = Boolean(decision && request.decisionAllowSkipRecall && decision.skipFarRecall && !decisionEventSet.size && !decisionChapterSet.size && !decisionLoopSet.size);
   const hasSelection = decisionEventSet.size > 0 || decisionChapterSet.size > 0;
+  const skipFar = decisionSkipFar || Boolean(fusionResult?.suppressFarRecall && !hasSelection);
   const decisionRanks = new Map([...decisionEventSet].map((id, index) => [id, index + 1]));
   for (const [index, id] of [...decisionChapterSet].entries()) decisionRanks.set(id, index + 1);
   for (const id of decisionLoopSet) protectedEvents.add(id);
   for (const score of seedScores) if (decisionRanks.has(score.nodeId)) score.decisionRank = decisionRanks.get(score.nodeId);
-  Object.assign(metadata, { decisionSkippedFar: skipFar });
+  Object.assign(metadata, {
+    decisionSkippedFar: decisionSkipFar,
+    ...(intent ? { intent } : {}),
+    ...(fusionResult ? { activeChannels: fusionResult.activeChannels, skippedChannels: fusionResult.skippedChannels } : {}),
+  });
   const threshold = request.rerankThreshold ?? 0.15;
   const passesRerank = (id: string, floorId: number) => !request.rerankScores || !farFloors.has(floorId) || protectedEvents.has(id) || (request.rerankScores.get(id) ?? 0) >= threshold;
   const maxPpr = Math.max(Number.EPSILON, ...ppr.values());
+  const maxFusion = fusionResult
+    ? Math.max(Number.EPSILON, ...fusionResult.candidates.map(c => c.fusionScore))
+    : Number.EPSILON;
   const rank = (id: string, floorId: number) => {
-    const score = request.rerankScores && farFloors.has(floorId) ? 0.7 * (request.rerankScores.get(id) ?? 0) + 0.3 * (ppr.get(id) ?? 0) / maxPpr : (ppr.get(id) ?? 0);
     const event = events.get(id);
+    if (fusionResult && event) {
+      const fused = fusionResult.candidateMap.get(id)?.fusionScore ?? 0;
+      const score = request.rerankScores && farFloors.has(floorId)
+        ? 0.7 * (request.rerankScores.get(id) ?? 0) + 0.3 * (fused / maxFusion)
+        : fused;
+      return score * (farFloors.has(floorId) && event.salience < 0.35 && event.openLoop?.status !== 'open' && !protectedEvents.has(id) ? 0.7 : 1);
+    }
+    const score = request.rerankScores && farFloors.has(floorId) ? 0.7 * (request.rerankScores.get(id) ?? 0) + 0.3 * (ppr.get(id) ?? 0) / maxPpr : (ppr.get(id) ?? 0);
     return score * (event && farFloors.has(floorId) && event.salience < 0.35 && event.openLoop?.status !== 'open' && !protectedEvents.has(id) ? 0.7 : 1);
   };
-  const rankedEvents = [...events.values()].filter(e => !bridgeIds.has(e.id) && (skipFar ? false : hasSelection ? decisionEventSet.has(e.id) : ((ppr.get(e.id) ?? 0) > 0 || protectedEvents.has(e.id)) && passesRerank(e.id, e.floorId)))
-    .sort((a, b) => (decisionRanks.get(a.id) ?? Infinity) - (decisionRanks.get(b.id) ?? Infinity) || Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id)) || rank(b.id, b.floorId) - rank(a.id, a.floorId) || b.salience - a.salience).slice(0, hasSelection ? 48 : 32);
+  const rankedEvents = [...events.values()].filter(e => !bridgeIds.has(e.id) && (skipFar ? false : hasSelection ? decisionEventSet.has(e.id) : ((fusionResult ? ((fusionResult.candidateMap.get(e.id)?.fusionScore ?? 0) > 0) : ((ppr.get(e.id) ?? 0) > 0)) || protectedEvents.has(e.id)) && passesRerank(e.id, e.floorId)))
+    .sort((a, b) => (decisionRanks.get(a.id) ?? Infinity) - (decisionRanks.get(b.id) ?? Infinity) || Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id)) || rank(b.id, b.floorId) - rank(a.id, a.floorId) || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0) || b.salience - a.salience).slice(0, hasSelection ? 48 : 32);
   const eventIds = new Set([...bridgeIds, ...rankedEvents.map(e => e.id)]);
   const chosenEntityIds = new Set([...(skipFar ? [] : activeEntities), ...[...bridgeEvents, ...rankedEvents].flatMap(e => [...e.actorIds, ...e.targetIds])]);
   const chosenEdges: GraphEdge[] = [];
@@ -259,10 +502,33 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
     if (!farFloors.has(s.floorId)) return (ppr.get(s.id) ?? 0) > 0 && passesRerank(s.id, s.floorId);
     if (skipFar) return false;
     if (hasSelection) return decisionEventSet.size > 0 && alignedSpan(s);
+    if (fusionResult) return (((spanDirectScores?.get(s.id) ?? 0) > 0) || (ppr.get(s.id) ?? 0) > 0) && passesRerank(s.id, s.floorId);
     return (ppr.get(s.id) ?? 0) > 0 && passesRerank(s.id, s.floorId);
-  }).sort((a, b) => rank(b.id, b.floorId) - rank(a.id, a.floorId));
+  }).sort((a, b) => {
+    if (fusionResult && !request.rerankScores) {
+      const directDiff = (spanDirectScores?.get(b.id) ?? 0) - (spanDirectScores?.get(a.id) ?? 0);
+      if (Math.abs(directDiff) > 1e-6) return directDiff;
+    }
+    return rank(b.id, b.floorId) - rank(a.id, a.floorId);
+  });
   const quotes = [...new Map([...rankedEvents, ...bridgeEvents].flatMap(e => e.verbatimQuotes.map(text => ({ floorId: e.floorId, text }))).concat(rankedSpans.map(s => ({ floorId: s.floorId, speaker: s.speaker, text: s.text }))).map(q => [`${q.floorId}:${q.text}`, q])).values()];
-  const rankedChapters = skipFar ? [] : hasSelection ? [...decisionChapterSet].slice(0, 3).map(id => chapters.find(c => c.id === id)!) : chapters.filter(chapter => farFloors.has(chapter.floorEnd) && (ppr.get(chapter.id) ?? 0) > 0).sort((a, b) => (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)).slice(0, 3);
+  const rankedChapters = skipFar
+    ? []
+    : hasSelection
+      ? [...decisionChapterSet].slice(0, 3).map(id => chapters.find(c => c.id === id)!)
+      : fusionResult
+        ? chapters
+            .filter(chapter =>
+              farFloors.has(chapter.floorEnd)
+              && ((chapterDirectScores?.get(chapter.id) ?? 0) > 0
+                || (intent?.primary === 'overview' && (ppr.get(chapter.id) ?? 0) > 0)),
+            )
+            .sort((a, b) =>
+              (chapterDirectScores?.get(b.id) ?? 0) - (chapterDirectScores?.get(a.id) ?? 0)
+              || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0),
+            )
+            .slice(0, 3)
+        : chapters.filter(chapter => farFloors.has(chapter.floorEnd) && (ppr.get(chapter.id) ?? 0) > 0).sort((a, b) => (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)).slice(0, 3);
   const wire = encodeWire({ timeline: graph.timeline, chapters: rankedChapters, sentFloorIds: request.truncationPlan.sentFloorIds, truncatedFloorIds: [...allowed], entities: [...entities.values()].filter(e => chosenEntityIds.has(e.id)), bridgeEvents, recalledEvents: rankedEvents, edges: chosenEdges, verbatimQuotes: quotes, budget: request.budget });
   logger.log('info', 'recall', '混合召回与 Wire 编码完成', { sent: request.truncationPlan.sentFloorIds, truncated: [...allowed], bridge: bridgeFloors, far: [...allowed].filter(id => !bridgeFloors.includes(id)), embeddingUsed: seedScores.some(s => s.vectorScore > 0), bm25Seeds: seedScores.filter(s => s.lexicalScore > 0).length, pprSeeds: seeds.size, activatedEvents: wire.includedBridgeEventIds.length + wire.includedRecalledEventIds.length, tokens: wire.tokenUsage });
   const activatedEdges = new Set(wire.includedEdgeIds);

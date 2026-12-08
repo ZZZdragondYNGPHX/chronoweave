@@ -19,6 +19,10 @@ export interface RecallDecisionResult {
   latencyMs: number;
 }
 
+export type RecallChannelId = 'bm25f' | 'entity' | 'concept' | 'openLoop' | 'vector' | 'ppr';
+
+export type RecallFusionMode = 'legacy_linear' | 'uniform_rrf' | 'intent_rrf';
+
 export interface RecallSeedScore {
   decisionRank?: number;
   nodeId: string;
@@ -29,6 +33,9 @@ export interface RecallSeedScore {
   pprScore: number;
   anchorScore?: number;
   rerankScore?: number;
+  channelRanks?: Partial<Record<RecallChannelId, number>>;
+  fusionScore?: number;
+  fusionReasons?: string[];
 }
 
 export interface RecallPathEdge {
@@ -65,6 +72,9 @@ export interface RecallSnapshot {
   activeAnchorEntityIds?: string[];
   usedQueryRewrite?: boolean;
   usedRerank?: boolean;
+  intent?: RecallIntent;
+  activeChannels?: RecallChannelId[];
+  skippedChannels?: Array<{ channel: RecallChannelId; reason: string }>;
   skipReason?: 'no_truncated_floors' | 'bridge_only' | null;
   truncationPlan: TruncationPlan;
   totalCandidateCount?: number;
@@ -136,6 +146,11 @@ export interface NextRecallOptions {
   useEntityChannel?: boolean;
   cueMode?: RetrievalCueMode;
   intent?: RecallIntent;
+  fusionMode?: RecallFusionMode;
+  rrfK?: number;
+  channelTopK?: number;
+  eventPoolSize?: number;
+  enableEmptyGating?: boolean;
 }
 
 export interface RecallRequest {
