@@ -315,7 +315,7 @@ describe('runtime compaction orchestration', () => {
       expect((await f.controller.runRecallPreview('总结钥匙'))?.activatedChapterIds).toContain('CH_1_4');
       await f.controller.applyManualOverride({ type: 'delete_event', eventId });
       expect(f.controller.getState().chapters[0].status).toBe('stale');
-      const result = await f.controller.runRecallPreview('总结钥匙之约');
+      const result = await f.controller.runRecallPreview('总结钥匙');
       expect(result?.activatedChapterIds).toEqual([]);
       expect(result?.wireText).not.toContain('@ARCS');
     } finally { await f.finish(); }

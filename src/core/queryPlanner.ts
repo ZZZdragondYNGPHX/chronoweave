@@ -196,6 +196,8 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
   // Extract explicit actor perspective cues from entity positions in normalized text.
   const povIds: string[] = [];
   const povSeen = new Set<string>();
+  const explicitPovIds: string[] = [];
+  const explicitPovSeen = new Set<string>();
   if (rawText && explicitMatches.length > 0) {
     const normChars = Array.from(normalizeForIndex(rawText));
     for (const m of explicitMatches) {
@@ -207,6 +209,10 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
         || POV_SUFFIX_RE.test(suffix);
       const epistemicSubject = (!entity || entity.kind === 'character' || entity.kind === 'faction')
         && EPISTEMIC_SUBJECT_SUFFIX_RE.test(suffix);
+      if (explicitPovFrame && !explicitPovSeen.has(m.entityId)) {
+        explicitPovSeen.add(m.entityId);
+        explicitPovIds.push(m.entityId);
+      }
       if ((explicitPovFrame || epistemicSubject) && !povSeen.has(m.entityId)) {
         povSeen.add(m.entityId);
         povIds.push(m.entityId);
@@ -221,6 +227,7 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
     }
   }
   const actorPerspectiveIds = povIds.length > 0 ? povIds : undefined;
+  const explicitPerspectiveIds = explicitPovIds.length > 0 ? explicitPovIds : undefined;
   if (actorPerspectiveIds && !scores.has('epistemic')) {
     scores.set('epistemic', 0.84);
   }
@@ -261,6 +268,7 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
     activeEntityIds,
     explicitEntityIds,
     ...(actorPerspectiveIds ? { actorPerspectiveIds } : {}),
+    ...(explicitPerspectiveIds ? { explicitPerspectiveIds } : {}),
     ...(timeConstraint ? { timeConstraint } : {}),
     confidence,
   };

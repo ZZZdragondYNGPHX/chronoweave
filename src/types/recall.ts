@@ -1,4 +1,4 @@
-import type { ChapterSummaryNode, EntityNode, EventNode, GraphEdge, ProjectedTimeline } from './graph';
+import type { ChapterSummaryNode, EntityNode, EventNode, GraphEdge, ProjectedGraph, ProjectedTimeline } from './graph';
 
 export interface TruncationPlan {
   totalFloors: number;
@@ -147,6 +147,8 @@ export interface RecallIntent {
   activeEntityIds: string[];
   explicitEntityIds: string[];
   actorPerspectiveIds?: string[];
+  /** Entity IDs explicitly framed as a character POV (e.g. "从X视角"), distinct from omniscient epistemic queries. */
+  explicitPerspectiveIds?: string[];
   timeConstraint?: RecallIntentTimeConstraint;
   confidence: number;
 }
@@ -164,6 +166,8 @@ export interface NextRecallOptions {
   useEntityChannel?: boolean;
   cueMode?: RetrievalCueMode;
   intent?: RecallIntent;
+  /** Optional full active-path graph (including sent floors) for epistemic access control, authoritative open-loop status, and asOfFloor timeline replay. */
+  authorityGraph?: ProjectedGraph;
   fusionMode?: RecallFusionMode;
   rrfK?: number;
   channelTopK?: number;

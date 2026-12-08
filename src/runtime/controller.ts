@@ -43,8 +43,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private deltas: FloorDelta[] = [];
   private trackedChatMessages: ChatMessage[] = [];
   private readonly proseCache = new WeakMap<ChatMessage, { rawMes: string; rulesKey: string; cleanedProse: string; proseHash: string }>();
-  private readonly historicalGraphCache = new Map<string, ProjectedGraph>();
+  private readonly historicalGraphCache = new Map<string, { graph: ProjectedGraph; authorityGraph: ProjectedGraph }>();
   private static readonly MAX_HISTORICAL_GRAPH_CACHE = 4;
+  private graphRevision = 0;
+  private lastGraphContentKey = '';
   private persistedStaleKeys = new Set<string>();
   private persistedStatuses = new Map<string, FloorDelta['status']>();
   private readonly editedUnextractedFloors = new Map<string, Set<number>>();
@@ -179,7 +181,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.pendingAutoChapterCheck = false;
     this.cancelChapterCompaction();
     this.refreshRevision++; this.cancelAllRecalls();
-    this.deltas = []; this.trackedChatMessages = []; this.persistedStaleKeys.clear(); this.persistedStatuses.clear(); this.overrides = createEmptyManualOverrides(); this.loadedChatId = null; this.historicalGraphCache.clear();
+    this.deltas = []; this.trackedChatMessages = []; this.persistedStaleKeys.clear(); this.persistedStatuses.clear(); this.overrides = createEmptyManualOverrides(); this.loadedChatId = null; this.historicalGraphCache.clear(); this.graphRevision++; this.lastGraphContentKey = '';
     this.setState({ chatId: null, projectedGraph: null, chapters: [], chronicle: [], truncationPlan: null, lastRecall: null });
   }
   clearMemoryPrompt(): void { this.host.setMemoryPrompt('', this.state.settings); }
@@ -294,6 +296,11 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
       if (this.loadedChatId !== chatId) this.logger.log('info', 'runtime', '聊天已加载', { chatId, floors: chat.length, deltas: checkedDeltas.length });
       this.deltas = checkedDeltas; this.persistedStatuses = persistedStatuses; this.persistedStaleKeys = new Set(deltas.filter(delta => delta.status === 'stale_edit').map(delta => delta.key)); this.overrides = overrides;
+      const nextContentKey = this.computeDeltaOverrideContentKey(chatId);
+      if (nextContentKey !== this.lastGraphContentKey) {
+        this.lastGraphContentKey = nextContentKey;
+        this.historicalGraphCache.clear();
+      }
       this.loadedChatId = chatId; this.trackedChatMessages = chat;
       this.setState({ chatId, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph, chapters: refreshChapterStatuses(chapters, activeFloorSwipes, checkedDeltas, overrides, { currentProseHashes: this.currentProseHashes(chat, rules), currentPairedUserProseHashes }), chronicle, truncationPlan: plan, lastRecall, mvuDetected: snapshots.some(snapshot => snapshot.detected) });
       this.logger.log('debug', 'mvu', '聊天 MVU 扫描完成', { floors: chat.length, mvuDetectedFloors: snapshots.filter(snapshot => snapshot.detected).length });
@@ -445,6 +452,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   }
   private async markDownstreamStale(floorId: number, source?: FloorDelta[], precomputed?: FloorDelta[], invalidateProseHash = false): Promise<void> {
     this.historicalGraphCache.clear();
+    this.graphRevision++;
     if (invalidateProseHash && !precomputed && this.host.chatId) {
       const chatId = this.host.chatId;
       const updated = new Set(await this.storage.invalidateDeltasFromFloor(chatId, floorId));
@@ -756,6 +764,11 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (this.pendingMvuFollowup.get(job.id) === snapshot.hash) this.pendingMvuFollowup.delete(job.id);
     this.stage(job, 'saving');
     await this.storage.saveDelta(delta);
+    if (job.chatId === this.host.chatId) {
+      this.graphRevision++;
+      this.historicalGraphCache.clear();
+      this.cancelAllRecalls();
+    }
     this.editedUnextractedFloors.get(job.chatId)?.delete(job.floorId);
     if (!previous || hashJsonExtraction(previous) !== hashJsonExtraction(delta)) await this.markDownstreamStale(job.floorId, [...(previous ? [previous] : []), delta]);
     if (job.chatId !== this.host.chatId) return;
@@ -1011,6 +1024,99 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (lane.abort === abort) { lane.abort = undefined; lane.chat = undefined; }
     }
   }
+  private computeDeltaOverrideContentKey(chatId: string): string {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    const mixNum = (v: number) => {
+      const n = Number.isFinite(v) ? Math.round(v * 1e4) : 0;
+      h1 = Math.imul(h1 ^ (n & 0xffff), 0x01000193);
+      h1 = Math.imul(h1 ^ ((n >>> 16) & 0xffff), 0x01000193);
+      h2 = Math.imul(h2 ^ n, 0x85ebca6b);
+    };
+    const mixStr = (s: string | undefined) => {
+      if (s === undefined) { mixNum(-1); return; }
+      const len = s.length;
+      mixNum(len);
+      for (let i = 0; i < len; i++) {
+        const ch = s.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 0x01000193);
+        h2 = Math.imul(h2 ^ ((ch << 5) ^ i), 0x85ebca6b);
+      }
+    };
+    const mixStrList = (list: readonly string[] | undefined) => {
+      if (!list) { mixNum(-1); return; }
+      mixNum(list.length);
+      for (const item of list) mixStr(item);
+    };
+    mixStr(chatId);
+    mixNum(this.deltas.length);
+    for (const d of this.deltas) {
+      mixStr(d.key);
+      mixNum(d.floorId);
+      mixNum(d.swipeId);
+      mixNum(d.extractedAt);
+      mixStr(d.status);
+      mixStr(d.proseHash);
+      mixStr(d.pairedUserProseHash);
+      mixStr(d.inputHash);
+      mixStr(d.mvuHash);
+      if (d.timeMark) {
+        mixNum(d.timeMark.days ?? -1);
+        mixStr(d.timeMark.slot);
+        mixStr(d.timeMark.jump);
+        mixStr(d.timeMark.anchor);
+      } else {
+        mixNum(-2);
+      }
+      mixNum(d.upsertEntities.length);
+      for (const e of d.upsertEntities) {
+        mixStr(e.id); mixStr(e.name); mixStr(e.kind); mixStr(e.summary);
+        mixStrList(e.aliases); mixNum(e.firstFloor); mixNum(e.lastFloor); mixNum(e.locked ? 1 : 0);
+        mixNum(e.embedding?.length ?? -1);
+      }
+      mixNum(d.upsertEvents.length);
+      for (const e of d.upsertEvents) {
+        mixStr(e.id); mixNum(e.floorId); mixNum(e.swipeId); mixStr(e.modality);
+        mixStrList(e.actorIds); mixStrList(e.targetIds);
+        mixStr(e.atom); mixStr(e.causalNotes); mixStr(e.sceneTag);
+        mixStrList(e.verbatimQuotes); mixStrList(e.mvuDiffNotes); mixStr(e.mvuDiscrepancy);
+        mixNum(e.salience); mixNum(e.locked ? 1 : 0); mixNum(e.embedding?.length ?? -1);
+        if (e.openLoop) {
+          mixStr(e.openLoop.id); mixStr(e.openLoop.description); mixStr(e.openLoop.triggerCondition);
+          mixStr(e.openLoop.status); mixNum(e.openLoop.resolvedAtFloor ?? -1);
+        } else {
+          mixNum(-2);
+        }
+        if (e.retrievalCues) {
+          mixNum(e.retrievalCues.version);
+          mixStrList(e.retrievalCues.concepts);
+          mixStrList(e.retrievalCues.searchAliases);
+          mixStrList(e.retrievalCues.implicitCues);
+          mixStr(e.retrievalCues.contextHint);
+        } else {
+          mixNum(-2);
+        }
+      }
+      mixNum(d.upsertEdges.length);
+      for (const e of d.upsertEdges) {
+        mixStr(e.id); mixStr(e.kind); mixStr(e.fromId); mixStr(e.toId);
+        mixStr(e.label); mixStr(e.detail);
+        mixNum(e.validFromFloor); mixNum(e.invalidAtFloor ?? -1);
+        mixNum(e.sourceFloor); mixNum(e.sourceSwipeId); mixNum(e.weight); mixNum(e.locked ? 1 : 0);
+      }
+      mixNum(d.evidenceSpans.length);
+      for (const s of d.evidenceSpans) {
+        mixStr(s.id); mixNum(s.floorId); mixNum(s.swipeId); mixStr(s.role); mixStr(s.speaker);
+        mixStr(s.text); mixStrList(s.entityIds); mixStrList(s.eventIds); mixNum(s.embedding?.length ?? -1);
+      }
+      mixNum(d.invalidateEdgeIds.length);
+      for (const inv of d.invalidateEdgeIds) { mixStr(inv.edgeId); mixNum(inv.invalidAtFloor); }
+      mixNum(d.resolveLoopIds.length);
+      for (const res of d.resolveLoopIds) { mixStr(res.eventId); mixStr(res.status); mixNum(res.resolvedAtFloor); }
+    }
+    mixStr(JSON.stringify(this.overrides));
+    return `${chatId}::${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+  }
   private computeHistoricalGraphCacheKey(
     chatId: string,
     paths: ReadonlyArray<{ floorId: number; swipeId: number }>,
@@ -1051,39 +1157,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       mixStr(currentProseHashes.get(p.floorId));
       mixStr(currentPairedUserProseHashes.get(p.floorId));
     }
-    mixNum(this.deltas.length);
-    for (const d of this.deltas) {
-      mixStr(d.key);
-      mixNum(d.extractedAt);
-      mixStr(d.status);
-      mixStr(d.proseHash);
-      mixStr(d.pairedUserProseHash);
-      mixStr(d.inputHash);
-      if (d.timeMark) mixStr(JSON.stringify(d.timeMark));
-      else mixNum(-2);
-      mixNum(d.upsertEntities.length);
-      for (const e of d.upsertEntities) {
-        mixStr(e.id); mixStr(e.name); mixStr(e.summary); mixNum(e.aliases.length); mixNum(e.embedding?.length ?? -1);
-      }
-      mixNum(d.upsertEvents.length);
-      for (const e of d.upsertEvents) {
-        mixStr(e.id); mixStr(e.atom); mixStr(e.openLoop?.status); mixNum(e.embedding?.length ?? -1);
-      }
-      mixNum(d.upsertEdges.length);
-      for (const e of d.upsertEdges) {
-        mixStr(e.id); mixStr(e.label); mixNum(e.invalidAtFloor ?? -1);
-      }
-      mixNum(d.evidenceSpans.length);
-      for (const s of d.evidenceSpans) {
-        mixStr(s.id); mixNum(s.text.length); mixNum(s.embedding?.length ?? -1);
-      }
-      mixNum(d.invalidateEdgeIds.length);
-      mixNum(d.resolveLoopIds.length);
-    }
-    mixStr(JSON.stringify(this.overrides));
+    mixStr(this.computeDeltaOverrideContentKey(chatId));
     return `${chatId}::${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
   }
-  private getOrBuildHistoricalGraph(projected: ProjectedGraph, plan: TruncationPlan): ProjectedGraph {
+  private getOrBuildHistoricalGraph(projected: ProjectedGraph, plan: TruncationPlan): { graph: ProjectedGraph; authorityGraph: ProjectedGraph } {
     const historical = new Set(plan.truncatedFloorIds);
     const firstTruncatedFloor = Math.min(Infinity, ...historical);
     const entityOnlyFloors = new Set(plan.sentFloorIds.filter(floorId => historical.size > 0 && floorId < firstTruncatedFloor));
@@ -1099,22 +1176,25 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       return cached;
     }
     const graph = projectGraph(projected.chatId, paths, this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes, entityOnlyFloors });
-    graph.timeline = maxFloor === this.host.chat.length - 1
-      ? projected.timeline
-      : projectGraph(projected.chatId, fullPaths, this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes }).timeline;
-    this.historicalGraphCache.set(cacheKey, graph);
+    const authorityGraph = maxFloor === this.host.chat.length - 1
+      ? projected
+      : projectGraph(projected.chatId, fullPaths, this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes });
+    graph.timeline = authorityGraph.timeline;
+    const entry = { graph, authorityGraph };
+    this.historicalGraphCache.set(cacheKey, entry);
     if (this.historicalGraphCache.size > MemoGraphRuntimeController.MAX_HISTORICAL_GRAPH_CACHE) {
       const oldestKey = this.historicalGraphCache.keys().next().value;
       if (oldestKey !== undefined) this.historicalGraphCache.delete(oldestKey);
     }
-    return graph;
+    return entry;
   }
   private async computeRecall(lane: RecallLane, queryOverride: string | undefined, plan: TruncationPlan, revision: number, abort: AbortController, initialChat: NonNullable<RecallLaneState['chat']>): Promise<RecallSnapshot | null> {
     const state = this.recallLanes[lane];
     if (revision !== state.revision) return null;
     const projected = this.state.projectedGraph;
     if (!projected) return null;
-    const graph = this.getOrBuildHistoricalGraph(projected, plan);
+    const startGraphRevision = this.graphRevision;
+    const { graph, authorityGraph } = this.getOrBuildHistoricalGraph(projected, plan);
     const chatId = this.host.chatId;
     const chatChanged = () => this.hasChatMessagesChanged(initialChat);
     const queryMessage = [...this.host.chat].reverse().find(message => message.is_user) ?? this.host.chat.at(-1);
@@ -1124,7 +1204,15 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const recentTexts = plan.sentFloorIds.slice(-3).map(id => this.host.chat[id] ? this.cachedProse(this.host.chat[id]).cleanedProse : '');
     const latestAssistantId = [...plan.sentFloorIds].reverse().find(id => !this.host.chat[id]?.is_user);
     const local = buildLocalRecallContext({ latestUserText: queryText, recentTexts, latestAssistantText: latestAssistantId === undefined ? '' : this.cachedProse(this.host.chat[latestAssistantId]).cleanedProse, truncationPlan: plan, deltas: this.deltas, graph: projected });
-    const nextOptions = engine === 'next' ? { intent: local.intent, usePmi: false, usePrf: false } : undefined;
+    const nextOptions = engine === 'next' ? {
+      intent: local.intent,
+      authorityGraph,
+      ...(local.intent.explicitPerspectiveIds?.length
+        ? { perspective: { mode: 'character' as const, entityIds: local.intent.explicitPerspectiveIds } }
+        : {}),
+      usePmi: false,
+      usePrf: false,
+    } : undefined;
     let queries = local.queries, rewrittenQueries: string[] = [], plannerEntityIds: string[] = [], plannerLoopIds: string[] = [];
     let prepared: PreparedRecallCandidates | undefined;
     let decisionResult: RecallDecisionResult | undefined;
@@ -1135,7 +1223,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     });
     const nodeEmbeddings = new Map<string, Float32Array>();
     let queryEmbeddings: number[][] | undefined, rerankScores: Map<string, number> | undefined, rerankThreshold: number | undefined;
-    const stale = () => abort.signal.aborted || revision !== state.revision || chatId !== this.host.chatId || chatChanged() || this.disposed;
+    const stale = () => abort.signal.aborted || revision !== state.revision || this.graphRevision !== startGraphRevision || chatId !== this.host.chatId || chatChanged() || this.disposed;
     if (stale()) return null;
     if (plan.truncatedFloorIds.length > 0) {
       const rewritePreset = settings.llmPresets.find(item => item.id === (settings.retrieval.queryRewritePresetId ?? settings.activeExtractPresetId));
@@ -1409,7 +1497,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         case 'toggle_lock_edge': toggle('edges', graph.edges.get(action.edgeId), snapshots.edges, overrides.edgePatches); break;
       }
     });
-    if (this.host.chatId === chatId) { this.overrides = overrides; this.historicalGraphCache.clear(); }
+    if (this.host.chatId === chatId) { this.overrides = overrides; this.historicalGraphCache.clear(); this.graphRevision++; }
     await this.refresh();
   }
   async getDuplicateEntitySuggestions(): Promise<DuplicateEntitySuggestion[]> {

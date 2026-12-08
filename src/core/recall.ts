@@ -41,23 +41,20 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   const temporalIntent = isNext ? request.nextOptions?.intent ?? classifyRecallIntent({ latestUserText: request.queryText, recentTexts: request.recentTexts }) : undefined;
   const asOfFloor = isNext && request.nextOptions?.useTemporal !== false
     ? request.nextOptions?.asOfFloor ?? temporalIntent?.timeConstraint?.asOfFloor : undefined;
-  const maxPlanFloor = Math.max(-1, ...request.truncationPlan.sentFloorIds, ...request.truncationPlan.truncatedFloorIds);
-  const needsTemporalSlice = asOfFloor !== undefined && (
-    asOfFloor < maxPlanFloor
-    || graph.activeFloorSwipes.some(path => path.floorId > asOfFloor)
-    || [...graph.entities.values()].some(entity => entity.firstFloor > asOfFloor || entity.lastFloor > asOfFloor)
-    || [...graph.events.values()].some(event => event.floorId > asOfFloor || (event.openLoop?.resolvedAtFloor ?? -1) > asOfFloor)
-    || [...graph.edges.values()].some(edge => edge.sourceFloor > asOfFloor || edge.validFromFloor > asOfFloor || (edge.invalidAtFloor ?? -1) > asOfFloor)
-    || [...graph.spans.values()].some(span => span.floorId > asOfFloor)
-  );
-  if (needsTemporalSlice) {
+  let authorityGraph: ProjectedGraph = (isNext ? request.nextOptions?.authorityGraph : undefined) ?? graph;
+  if (asOfFloor !== undefined) {
     const original = graph;
+    const originalAuthority = authorityGraph;
     graph = sliceProjectedGraphAsOfFloor(graph, asOfFloor);
+    authorityGraph = originalAuthority === original
+      ? graph
+      : sliceProjectedGraphAsOfFloor(originalAuthority, asOfFloor);
+    if (authorityGraph !== graph && authorityGraph.timeline) {
+      graph = { ...graph, timeline: authorityGraph.timeline };
+    }
     for (const [nodeType, before, after] of [
       ['event', original.events, graph.events], ['edge', original.edges, graph.edges], ['span', original.spans, graph.spans],
     ] as const) for (const id of before.keys()) if (!after.has(id)) excludedItems.push({ id, nodeType, reason: `after asOfFloor ${asOfFloor}` });
-  }
-  if (asOfFloor !== undefined) {
     for (const chapter of request.chapters ?? []) if (chapter.floorEnd > asOfFloor) excludedItems.push({ id: chapter.id, nodeType: 'chapter', reason: `after asOfFloor ${asOfFloor}` });
   }
   const allowed = new Set(request.truncationPlan.truncatedFloorIds.filter(id => !request.truncationPlan.sentFloorIds.includes(id)));
@@ -97,7 +94,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   const exists = (id: string) => entities.has(id) || events.has(id);
   // Keep full epistemic evidence up to asOfFloor (including sent-floor edges) for access control,
   // while floor cropping (`allowed`) only determines which records may be recalled/emitted.
-  const perspectiveGraph: ProjectedGraph = graph;
+  const perspectiveGraph: ProjectedGraph = authorityGraph;
   const effectivePerspective = isNext && request.nextOptions?.perspective
     ? (request.nextOptions.perspective.mode === 'character' || request.nextOptions.useEpistemic !== false
       ? request.nextOptions.perspective
@@ -123,10 +120,18 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
     ...[...spans.values()].map(s => ({ id: s.id, text: isNext ? '' : s.text, names: [] as string[], type: 'span' as const, embedding: s.embedding ?? request.nodeEmbeddings?.get(s.id) })),
   ];
   const queryEmbeddings = request.queryEmbeddings?.length ? request.queryEmbeddings : request.queryEmbedding ? [request.queryEmbedding] : [];
+  const authoritativeOpenLoopIds = new Set<string>();
+  for (const [id, event] of events) {
+    const authEvent = authorityGraph.events.get(id) ?? graph.events.get(id) ?? event;
+    if (authEvent.openLoop?.status === 'open') authoritativeOpenLoopIds.add(id);
+  }
   const anchors = new Map<string, number>();
   for (const { entityId, weight } of request.activeEntityAnchors ?? []) if (entities.has(entityId) && Number.isFinite(weight) && weight > 0) anchors.set(entityId, Math.max(anchors.get(entityId) ?? 0, weight));
   for (const id of request.plannerEntityIds ?? []) if (entities.has(id)) anchors.set(id, Math.max(anchors.get(id) ?? 0, 1));
-  for (const id of request.plannerLoopIds ?? []) if (events.get(id)?.openLoop?.status === 'open') anchors.set(id, 1);
+  for (const id of request.plannerLoopIds ?? []) {
+    const loopOpen = isNext ? authoritativeOpenLoopIds.has(id) : events.get(id)?.openLoop?.status === 'open';
+    if (loopOpen) anchors.set(id, 1);
+  }
 
   const lexicalNormalized = new Map<string, number>();
   let intent: RecallIntent | undefined;
@@ -163,15 +168,18 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
       retrievalIndex,
     });
     intent = resolvedIntent;
-    // Prospective trigger scoring must use authoritative open-loop status from `graph` (not reopened sent-floor loops).
+    // Prospective trigger scoring must use authoritative open-loop status from `authorityGraph` (not reopened sent-floor loops).
     const prospectiveEvents = new Map<string, typeof events extends Map<string, infer V> ? V : never>();
     for (const id of events.keys()) {
-      const authoritative = graph.events.get(id);
+      const authoritative = authorityGraph.events.get(id) ?? graph.events.get(id);
       if (authoritative) prospectiveEvents.set(id, authoritative);
     }
+    const prospectiveRecentTexts = resolvedIntent.primary === 'low_info' && resolvedIntent.explicitEntityIds.length === 0
+      ? []
+      : request.recentTexts;
     const prospectiveScores = nextOpts?.useProspective !== false
       ? scoreProspectiveTriggers(buildProspectiveIndex({ ...filtered, events: prospectiveEvents }), {
-        queryText: request.queryText, recentTexts: request.recentTexts,
+        queryText: request.queryText, recentTexts: prospectiveRecentTexts,
         activeEntityIds: resolvedIntent.activeEntityIds,
         eventIds: request.plannerLoopIds, loopIds: request.plannerLoopIds,
       }) : new Map<string, number>();
@@ -254,7 +262,16 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
         nodeVectorScores: nodeVectors.scores,
         nodeHasVector: nodeVectors.hasVector,
       });
-      for (const [id, score] of prospectiveScores) direct.openLoopEvents.set(id, Math.max(direct.openLoopEvents.get(id) ?? 0, score * triggerWeight));
+      // Remove any loops that were already resolved/broken in authoritative state (e.g. on sent floors)
+      // so sent-floor Wire display rollback never reactivates the openLoop trigger channel.
+      for (const id of [...direct.openLoopEvents.keys()]) {
+        if (!authoritativeOpenLoopIds.has(id)) direct.openLoopEvents.delete(id);
+      }
+      for (const [id, score] of prospectiveScores) {
+        if (authoritativeOpenLoopIds.has(id)) {
+          direct.openLoopEvents.set(id, Math.max(direct.openLoopEvents.get(id) ?? 0, score * triggerWeight));
+        }
+      }
       spanDirectScores = direct.spanDirectScores;
       chapterDirectScores = direct.chapterDirectScores;
 

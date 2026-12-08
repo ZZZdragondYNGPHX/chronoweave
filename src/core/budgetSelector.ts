@@ -177,10 +177,12 @@ export function selectBudgetedClosure(input: {
   const protectedCandidates = candidates.filter(candidate => (candidate.protectedPriority ?? 0) > 0)
     .sort((a, b) => b.protectedPriority! - a.protectedPriority!
       || b.relevance - a.relevance || a.id.localeCompare(b.id));
+  const hierarchySkipped = new Set<BudgetClosureCandidate>();
   for (const candidate of protectedCandidates) {
     // Allow overview-preferred chapters to yield when their covered events are already admitted
     // (preserving hard protection on priority-3 state/epistemic edges and protected events).
     if (candidate.protectedPriority! < 3 && candidate.hierarchyPenalty && candidate.hierarchyPenalty(meter.records) > candidate.relevance) {
+      hierarchySkipped.add(candidate);
       continue;
     }
     const trial = meter.preview(candidate.lines, candidate.replaces);
@@ -211,7 +213,8 @@ export function selectBudgetedClosure(input: {
   const trimmed = candidates.filter(candidate => !chosen.has(candidate)
     && !(candidate.requiredKeys ?? candidate.lines.map(line => line.key)).every(key => meter.records.has(key)));
   const protectedTrimmedIds = [...new Set(protectedCandidates.flatMap(candidate =>
-    (candidate.requiredKeys ?? candidate.lines.map(line => line.key)).every(key => meter.records.has(key))
+    hierarchySkipped.has(candidate)
+      || (candidate.requiredKeys ?? candidate.lines.map(line => line.key)).every(key => meter.records.has(key))
       ? [] : candidate.protectedIds ?? [candidate.id]))];
   const budgetLimited = trimmed.some(candidate => gain(candidate) > 0 && meter.preview(candidate.lines, candidate.replaces).total > totalBudget);
   return { selectedCandidateIds, diagnostics: {

@@ -121,6 +121,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   ].join(' ');
   const secretTexts = secretEvents.flatMap(event => [
     event.atom,
+    event.causalNotes ?? '',
     ...event.verbatimQuotes,
     event.openLoop?.description ?? '',
   ]).filter(text => text.trim().length > 0);
@@ -152,7 +153,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   const chapterAllowed = (chapter: ChapterSummaryNode) => {
     const reason = chapter.milestoneEventIds.some(id => hidden.has(id)) || chapter.keyEntityIds.some(id => hidden.has(id))
       || secretEvents.some(event => event.floorId >= chapter.floorStart && event.floorId <= chapter.floorEnd)
-      || containsSecret(`${chapter.title} ${chapter.summary} ${chapter.netStateChanges.join(' ')}`);
+      || containsSecret(`${chapter.title} ${chapter.storyTimeSpan ?? ''} ${chapter.summary} ${chapter.netStateChanges.join(' ')}`);
     return !reason || exclude(chapter.id, 'chapter', 'chapter covers inaccessible secret');
   };
   return { ...input,
