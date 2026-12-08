@@ -32,7 +32,12 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     const end = sentFloors[index];
     ranges.push(start === end ? `f${start}` : `f${start}-f${end}`);
   }
-  const header = `MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical.${sentFloors.length ? ` Now: f${sentFloors.at(-1)}${input.timeline?.active && input.timeline.currentClock ? ` ${input.timeline.currentClock}${input.timeline.currentAnchor ? ` (${input.timeline.currentAnchor})` : ''}` : ''} (sent ${ranges.join(',')}).` : ''}\n`;
+  const pov = input.perspective ? input.perspective.mode === 'character'
+    ? ` POV: ${safe((input.perspective.entityIds ?? []).join(','))} (restricted).`
+    : ' POV: omniscient; @EPISTEMIC=actor knowledge.' : '';
+  const protocol = input.perspective ? 'MemoGraph Wire v1 | FACT/CLAIM/BELIEF/PLAN; historical [from,until).'
+    : 'MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical.';
+  const header = `${protocol}${sentFloors.length ? ` Now: f${sentFloors.at(-1)}${input.timeline?.active && input.timeline.currentClock ? ` ${input.timeline.currentClock}${input.timeline.currentAnchor ? ` (${input.timeline.currentAnchor})` : ''}` : ''} (sent ${ranges.join(',')}).` : ''}${pov}\n`;
   const selected = new Map<string, RecordLine>();
   const allowed = new Set(input.truncatedFloorIds.filter(id => !input.sentFloorIds.includes(id)));
   const entities = new Map(input.entities.map(e => [e.id, e]));
@@ -60,6 +65,13 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     for (const id of new Set([...event.actorIds, ...event.targetIds])) if (entities.has(id)) lines.push(entityLine(entities.get(id)!));
     lines.push({ key: `event:${event.id}`, section: bridgeIds.has(event.id) ? '@BRIDGE' : '@RECALLED_CHAIN', channel: bridgeIds.has(event.id) ? 'bridge' : 'graph', id: event.id, type: 'event', sortFloor: event.floorId, text: `${event.id} f${event.floorId}/s${event.swipeId}${tLabel ? ` t=${safe(tLabel)}` : ''} ${event.modality} [${event.actorIds.join(',')}]->[${event.targetIds.join(',')}] ${safe(event.atom)}${event.causalNotes ? ` cause=${safe(event.causalNotes)}` : ''}${event.sceneTag ? ` scene=${safe(event.sceneTag)}` : ''}${event.mvuDiffNotes?.length ? ` MVU=${safe(event.mvuDiffNotes.join(';'))}` : ''}${event.mvuDiscrepancy ? ` MVU_CONFLICT=${safe(event.mvuDiscrepancy)}` : ''}` });
     if (event.openLoop) lines.push({ key: `loop:${event.id}`, section: '@OPEN_LOOPS', channel: 'graph', text: `${event.id} ${event.openLoop.status}${event.openLoop.resolvedAtFloor === undefined ? '' : `@f${event.openLoop.resolvedAtFloor}`} ${safe(event.openLoop.description)} trigger=${safe(event.openLoop.triggerCondition)}` });
+    if (input.perspective?.mode === 'omniscient') for (const highlight of input.epistemicHighlights ?? []) {
+      if (highlight.targetId !== event.id || !entities.has(highlight.actorId)) continue;
+      if (highlight.status !== 'CONFLICTED' && edges.some(edge => edge.fromId === highlight.actorId && edge.toId === highlight.targetId && epistemic.has(edge.kind) && edge.kind !== 'CONCEALS')) continue;
+      lines.push(entityLine(entities.get(highlight.actorId)!));
+      lines.push({ key: `knowledge:${highlight.actorId}:${highlight.targetId}`, section: '@EPISTEMIC', channel: 'graph',
+        text: `${highlight.actorId} perspective ${highlight.status} -> ${highlight.targetId}${highlight.label ? ` ${safe(highlight.label)}` : ''}` });
+    }
     return lines;
   };
   const edgeLines = (edge: GraphEdge, visited = new Set<string>()): RecordLine[] => {

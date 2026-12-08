@@ -57,6 +57,7 @@ export interface WireTokenUsage {
 }
 
 export interface RecallSnapshot {
+  excludedItems?: RecallExcludedItem[];
   id: string;
   timestamp: number;
   chatId: string;
@@ -141,6 +142,11 @@ export interface RecallIntent {
 }
 
 export interface NextRecallOptions {
+  perspective?: RecallPerspective;
+  asOfFloor?: number;
+  useTemporal?: boolean;
+  useEpistemic?: boolean;
+  useProspective?: boolean;
   bm25f?: NextBm25fOptions;
   useUniformWeights?: boolean;
   useEntityChannel?: boolean;
@@ -197,6 +203,8 @@ export interface RecallRequest {
 }
 
 export interface WireEncodeInput {
+  perspective?: RecallPerspective;
+  epistemicHighlights?: Array<{ actorId: string; targetId: string; status: string; label?: string }>;
   timeline?: ProjectedTimeline;
   chapters?: ChapterSummaryNode[];
   sentFloorIds: number[];
@@ -213,6 +221,9 @@ export interface WireEncodeInput {
     quoteRatio: number;
   };
 }
+
+export type RecallPerspective = { mode: 'omniscient' | 'character'; entityIds?: string[] };
+export type RecallExcludedItem = { id: string; nodeType: 'event' | 'edge' | 'span' | 'chapter'; reason: string };
 
 export interface WireEncodeOutput {
   includedChapterIds?: string[];

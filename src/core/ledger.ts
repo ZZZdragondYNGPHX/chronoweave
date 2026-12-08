@@ -36,6 +36,17 @@ export function captureLockedSnapshot<T extends LockNode>(kind: LockKind, node: 
 
 export interface ProjectionOptions { currentProseHashes?: ReadonlyMap<number, string>; currentPairedUserProseHashes?: ReadonlyMap<number, string>; entityOnlyFloors?: ReadonlySet<number> }
 
+// Runtime-only provenance permits exact historical replay without changing persisted nodes.
+const projectionSources = new WeakMap<ProjectedGraph, {
+  chatId: string; activeFloorSwipes: ProjectedGraph['activeFloorSwipes']; deltas: FloorDelta[];
+  manualOverrides: ManualGraphOverrides; options: ProjectionOptions;
+}>();
+export const getProjectionSource = (graph: ProjectedGraph) => projectionSources.get(graph);
+export function inheritProjectionSource(target: ProjectedGraph, source: ProjectedGraph): void {
+  const provenance = projectionSources.get(source);
+  if (provenance) projectionSources.set(target, provenance);
+}
+
 export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['activeFloorSwipes'], deltas: FloorDelta[], manualOverrides: ManualGraphOverrides = createEmptyManualOverrides(), options: ProjectionOptions = {}): ProjectedGraph {
   const embeddingKeys = new Map<string, string>(), embeddingVersions = new Map<string, number>(), invalidatedEmbeddingIds = new Set<string>();
   const graph: ProjectedGraph = { chatId, activeFloorSwipes: [...activeFloorSwipes].sort((a, b) => a.floorId - b.floorId), entities: new Map(), events: new Map(), edges: new Map(), spans: new Map(), floorDeltaStatus: new Map(), manualOverrides: structuredClone(manualOverrides), embeddingKeys, embeddingVersions, invalidatedEmbeddingIds };
@@ -214,5 +225,6 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     span.eventIds = span.eventIds.filter(id => graph.events.has(id));
   }
   graph.timeline = replayTimeline(graph.activeFloorSwipes, newest, blockedFloors, options.entityOnlyFloors, manualOverrides.floorTimeMarks);
+  projectionSources.set(graph, { chatId, activeFloorSwipes: graph.activeFloorSwipes, deltas, manualOverrides: graph.manualOverrides, options });
   return graph;
 }

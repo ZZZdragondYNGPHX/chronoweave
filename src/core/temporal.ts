@@ -1,0 +1,171 @@
+import { createEmptyManualOverrides } from '../types/graph';
+import type { EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
+import { getProjectionSource, inheritProjectionSource, projectGraph, type PathLocked, type ProjectionOptions } from './ledger';
+import { replayTimeline } from './timeline';
+
+function assertFloor(floor: number): void {
+  if (!Number.isInteger(floor) || floor < 0) throw new RangeError('asOfFloor must be a non-negative integer');
+}
+
+/**
+ * Untimestamped manual edits cannot establish when they became true. When replaying
+ * a past prefix, only complete, floor-scoped patches/snapshots are admissible;
+ * unscoped deletions and merges are deliberately omitted.
+ */
+function scopeOverrides(overrides: ManualGraphOverrides, floor: number, historical: boolean): ManualGraphOverrides {
+  const scoped = structuredClone(overrides);
+  scoped.floorTimeMarks = Object.fromEntries(Object.entries(scoped.floorTimeMarks ?? {}).filter(([key]) => Number(key.split(':')[0]) <= floor));
+  const entitySafe = (node: Partial<EntityNode>) => node.firstFloor !== undefined && node.lastFloor !== undefined && node.firstFloor <= floor && node.lastFloor <= floor;
+  const eventSafe = (node: Partial<EventNode>) => node.floorId !== undefined && node.floorId <= floor && (node.openLoop?.resolvedAtFloor ?? 0) <= floor;
+  const edgeSafe = (node: Partial<GraphEdge>) => node.sourceFloor !== undefined && node.validFromFloor !== undefined
+    && node.sourceFloor <= floor && node.validFromFloor <= floor && (node.invalidAtFloor ?? 0) <= floor;
+  const safePath = (node: object) => (node as PathLocked<object>).lockPath?.every(path => path.floorId <= floor) ?? true;
+  scoped.entityPatches = Object.fromEntries(Object.entries(scoped.entityPatches).filter(([, node]) => (historical ? entitySafe(node) : (node.firstFloor ?? 0) <= floor && (node.lastFloor ?? 0) <= floor) && safePath(node)));
+  scoped.eventPatches = Object.fromEntries(Object.entries(scoped.eventPatches).filter(([, node]) => (historical ? eventSafe(node) : (node.floorId ?? 0) <= floor && (node.openLoop?.resolvedAtFloor ?? 0) <= floor) && safePath(node)));
+  scoped.edgePatches = Object.fromEntries(Object.entries(scoped.edgePatches).filter(([, node]) => (historical ? edgeSafe(node) : (node.sourceFloor ?? 0) <= floor && (node.validFromFloor ?? 0) <= floor && (node.invalidAtFloor ?? 0) <= floor) && safePath(node)));
+  scoped.lockedSnapshots = {
+    entities: Object.fromEntries(Object.entries(scoped.lockedSnapshots?.entities ?? {}).filter(([, node]) => entitySafe(node) && safePath(node))),
+    events: Object.fromEntries(Object.entries(scoped.lockedSnapshots?.events ?? {}).filter(([, node]) => eventSafe(node) && safePath(node))),
+    edges: Object.fromEntries(Object.entries(scoped.lockedSnapshots?.edges ?? {}).filter(([, node]) => edgeSafe(node) && safePath(node))),
+  };
+  if (historical) { scoped.deletedEntityIds = []; scoped.deletedEventIds = []; scoped.deletedEdgeIds = []; scoped.mergedEntities = {}; }
+  return scoped;
+}
+
+export function projectGraphAsOfFloor(
+  chatId: string,
+  activeFloorSwipes: ProjectedGraph['activeFloorSwipes'],
+  deltas: FloorDelta[],
+  asOfFloor: number,
+  manualOverrides: ManualGraphOverrides = createEmptyManualOverrides(),
+  options: ProjectionOptions = {},
+): ProjectedGraph {
+  assertFloor(asOfFloor);
+  const historical = activeFloorSwipes.some(path => path.floorId > asOfFloor) || deltas.some(delta => delta.chatId === chatId && delta.floorId > asOfFloor);
+  const graph = projectGraph(chatId, activeFloorSwipes.filter(path => path.floorId <= asOfFloor), deltas.filter(delta => delta.floorId <= asOfFloor),
+    scopeOverrides(manualOverrides, asOfFloor, historical), options);
+  // Imported deltas may already carry later invalidation / resolution metadata.
+  return sliceNodes(graph, asOfFloor);
+}
+
+function sliceNodes(graph: ProjectedGraph, floor: number): ProjectedGraph {
+  const overrides = scopeOverrides(graph.manualOverrides, floor, graph.activeFloorSwipes.some(path => path.floorId > floor));
+  const omitted = (before: object, after: object) => Object.keys(before).filter(id => !Object.hasOwn(after, id));
+  const unsafeEntities = new Set([
+    ...omitted(graph.manualOverrides.entityPatches, overrides.entityPatches),
+    ...omitted(graph.manualOverrides.lockedSnapshots?.entities ?? {}, overrides.lockedSnapshots?.entities ?? {}),
+    ...Object.entries(graph.manualOverrides.mergedEntities).filter(([id]) => !Object.hasOwn(overrides.mergedEntities, id)).flat(),
+  ]);
+  const unsafeEvents = new Set([...omitted(graph.manualOverrides.eventPatches, overrides.eventPatches),
+    ...omitted(graph.manualOverrides.lockedSnapshots?.events ?? {}, overrides.lockedSnapshots?.events ?? {})]);
+  const unsafeEdges = new Set([...omitted(graph.manualOverrides.edgePatches, overrides.edgePatches),
+    ...omitted(graph.manualOverrides.lockedSnapshots?.edges ?? {}, overrides.lockedSnapshots?.edges ?? {})]);
+  const entities = new Map([...graph.entities].filter(([, entity]) => entity.firstFloor <= floor).map(([id, entity]) =>
+    [id, entity.lastFloor <= floor && !unsafeEntities.has(id) ? entity : { ...entity, name: id, aliases: [], summary: '', embedding: undefined, lastFloor: Math.min(entity.lastFloor, floor) }] as const));
+  const events = new Map([...graph.events].filter(([id, event]) => event.floorId <= floor && !unsafeEvents.has(id)).map(([id, event]) => {
+    if (event.openLoop?.resolvedAtFloor !== undefined && event.openLoop.resolvedAtFloor > floor) {
+      const { resolvedAtFloor: _, ...loop } = event.openLoop;
+      return [id, { ...event, openLoop: { ...loop, status: 'open' as const } }] as const;
+    }
+    return [id, event] as const;
+  }));
+  const exists = (id: string) => entities.has(id) || events.has(id);
+  const edges = new Map([...graph.edges].filter(([id, edge]) => !unsafeEdges.has(id) && edge.sourceFloor <= floor && edge.validFromFloor <= floor && exists(edge.fromId) && exists(edge.toId))
+    .map(([id, edge]) => {
+      if (edge.invalidAtFloor !== undefined && edge.invalidAtFloor > floor) {
+        const { invalidAtFloor: _, ...active } = edge; return [id, active] as const;
+      }
+      return [id, edge] as const;
+    }));
+  // Replaying marks, instead of just retaining clock labels, avoids retroactively
+  // activating clocks before the first (future) mark or retaining a future anchor.
+  const paths = graph.activeFloorSwipes.filter(path => path.floorId <= floor);
+  const clockDeltas = new Map<string, FloorDelta>();
+  for (const path of paths) {
+    const clock = graph.timeline?.floorClocks.get(path.floorId);
+    if (clock) clockDeltas.set(`${path.floorId}:${path.swipeId}`, { ...path, status: 'ok', timeMark: clock.mark } as FloorDelta);
+  }
+  const timeline = replayTimeline(paths, clockDeltas, new Set());
+  const sliced: ProjectedGraph = { ...graph, entities, events, edges,
+    activeFloorSwipes: paths,
+    spans: new Map([...graph.spans].filter(([, span]) => span.floorId <= floor).map(([id, span]) => [id, { ...span, eventIds: span.eventIds.filter(id => events.has(id)), entityIds: span.entityIds.filter(id => entities.has(id)) }])),
+    floorDeltaStatus: new Map([...graph.floorDeltaStatus].filter(([id]) => id <= floor)),
+    manualOverrides: overrides,
+    timeline,
+  };
+  inheritProjectionSource(sliced, graph);
+  return sliced;
+}
+
+/** Exact replay when runtime provenance exists; conservative redaction otherwise. */
+export function sliceProjectedGraphAsOfFloor(graph: ProjectedGraph, asOfFloor: number): ProjectedGraph {
+  assertFloor(asOfFloor);
+  const source = getProjectionSource(graph);
+  return source
+    ? projectGraphAsOfFloor(source.chatId, source.activeFloorSwipes, source.deltas, asOfFloor, source.manualOverrides, source.options)
+    : sliceNodes(graph, asOfFloor);
+}
+
+export interface StateSlot {
+  subjectId: string;
+  slotPredicate: 'holder' | 'location' | 'life' | 'faction' | 'health';
+  scope: string;
+  valueId: string;
+  edge: GraphEdge;
+  validFromFloor: number;
+  invalidAtFloor?: number;
+}
+
+function stateSlot(graph: ProjectedGraph, edge: GraphEdge): StateSlot | undefined {
+  if (edge.kind !== 'STATE') return;
+  const label = edge.label.normalize('NFKC').trim().toLowerCase();
+  let predicate: StateSlot['slotPredicate'] | undefined;
+  // Match relation predicates, never general identity, skill, or social labels.
+  if (/^(持有|持有者|拥有|拥有者|归属|属于|保管|保管者|持有人|holder|owner|owned by|holds)(?:$|[：:\s（(])/.test(label)) predicate = 'holder';
+  else if (/^(当前位置|当前所在|位于|所在|身处|location|located at)(?:$|[：:\s（(])/.test(label)) predicate = 'location';
+  else if (/^(生死|存活|生命状态|已死|死亡|活着|life|alive|dead)(?:$|[：:\s（(])/.test(label)) predicate = 'life';
+  else if (/^(当前阵营|阵营|立场|faction|allegiance)(?:$|[：:\s（(])/.test(label)) predicate = 'faction';
+  else if (/^(健康|伤势|健康状态|伤病|health|injury)(?:$|[：:\s（(])/.test(label)) predicate = 'health';
+  if (!predicate) return;
+  if (predicate === 'holder' && graph.entities.get(edge.fromId)?.kind !== 'item' && graph.entities.get(edge.toId)?.kind !== 'item') return;
+  // Possession may be written either person->item ("持有") or item->person ("归属").
+  const reverse = predicate === 'holder' && graph.entities.get(edge.toId)?.kind === 'item' && graph.entities.get(edge.fromId)?.kind !== 'item';
+  const scope = label.match(/(?:scope|范围)[=:：]\s*([^;；)）]+)/)?.[1]?.trim() ?? 'default';
+  return { subjectId: reverse ? edge.toId : edge.fromId, slotPredicate: predicate, scope, valueId: reverse ? edge.fromId : edge.toId,
+    edge, validFromFloor: edge.validFromFloor, ...(edge.invalidAtFloor !== undefined ? { invalidAtFloor: edge.invalidAtFloor } : {}) };
+}
+
+export function buildStateSlotIndex(graph: ProjectedGraph) {
+  const groups = new Map<string, StateSlot[]>();
+  for (const edge of graph.edges.values()) {
+    const state = stateSlot(graph, edge);
+    if (!state) continue;
+    const key = JSON.stringify([state.subjectId, state.slotPredicate, state.scope]);
+    const group = groups.get(key) ?? []; group.push(state); groups.set(key, group);
+  }
+  for (const group of groups.values()) {
+    group.sort((a, b) => a.validFromFloor - b.validFromFloor || a.edge.id.localeCompare(b.edge.id));
+    for (const state of group) {
+      const successor = group.find(next => next.validFromFloor > state.validFromFloor && next.valueId !== state.valueId);
+      if (successor) state.invalidAtFloor = Math.min(state.invalidAtFloor ?? Infinity, successor.validFromFloor);
+    }
+  }
+  const history = [...groups.values()].flat().sort((a, b) => a.validFromFloor - b.validFromFloor || a.edge.id.localeCompare(b.edge.id));
+  const getStateHistory = (subjectId: string, slot?: string) => history.filter(state => state.subjectId === subjectId && (!slot || state.slotPredicate === slot));
+  const getStatesAtFloor = (subjectId: string, floorId: number, slot?: string) => getStateHistory(subjectId, slot)
+    .filter(state => state.validFromFloor <= floorId && (state.invalidAtFloor === undefined || floorId < state.invalidAtFloor));
+  const currentFloor = Math.max(0, ...graph.activeFloorSwipes.map(path => path.floorId), ...history.map(state => state.validFromFloor));
+  return { getStateHistory, getStatesAtFloor, getCurrentStates: (subjectId: string, slot?: string) => getStatesAtFloor(subjectId, currentFloor, slot) };
+}
+
+export function describeEventTemporalMeta(event: EventNode, graph: ProjectedGraph, edges: Iterable<GraphEdge>, deltas: FloorDelta[] = []) {
+  const source = getProjectionSource(graph);
+  const writes = (deltas.length ? deltas : source?.deltas ?? []).filter(delta => delta.chatId === graph.chatId && delta.floorId === event.floorId && delta.swipeId === event.swipeId && delta.upsertEvents.some(node => node.id === event.id));
+  return {
+    storyTime: graph.timeline?.floorClocks.get(event.floorId),
+    recordedAtFloor: event.floorId,
+    knowledgeAcquisitions: [...edges].filter(edge => edge.kind === 'KNOWS' && edge.toId === event.id)
+      .map(edge => ({ actorId: edge.fromId, acquiredAtFloor: edge.validFromFloor, evidenceEdgeId: edge.id })),
+    ...(writes.length ? { extractedAt: Math.max(...writes.map(delta => delta.extractedAt)) } : {}),
+  };
+}

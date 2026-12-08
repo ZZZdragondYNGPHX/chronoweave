@@ -1,0 +1,455 @@
+import { describe, expect, it } from 'vitest';
+import { DevLogger } from '../src/core/devLogger';
+import { assessActorKnowledge, filterByPerspective } from '../src/core/epistemic';
+import { captureLockedSnapshot, projectGraph } from '../src/core/ledger';
+import { buildProspectiveIndex, scoreProspectiveTriggers } from '../src/core/prospective';
+import { prepareRecallCandidates, recall, selectRerankCandidates } from '../src/core/recall';
+import { buildStateSlotIndex, describeEventTemporalMeta, projectGraphAsOfFloor, sliceProjectedGraphAsOfFloor } from '../src/core/temporal';
+import { encodeWire, estimateTokens } from '../src/core/wireEncoder';
+import { createEmptyManualOverrides, type ChapterSummaryNode, type EntityNode, type EventNode, type FloorDelta, type GraphEdge, type ProjectedGraph } from '../src/types/graph';
+import type { RecallIntent, RecallRequest, WireEncodeInput } from '../src/types/recall';
+import { runMemoGraphBench } from './bench/runner';
+import { TASK_CATEGORIES, type BenchMetrics } from './bench/types';
+
+const logger = new DevLogger({ debugLogging: false, mirrorToConsole: false, maxLogEntries: 5 });
+const entity = (id: string, extra: Partial<EntityNode> = {}): EntityNode => ({
+  id, name: id, kind: 'character', firstFloor: 0, lastFloor: 0, aliases: [], summary: '', ...extra,
+});
+const event = (id: string, floorId: number, extra: Partial<EventNode> = {}): EventNode => ({
+  id, floorId, swipeId: 0, actorIds: [], targetIds: [], modality: 'FACT', atom: id, salience: 0.8, verbatimQuotes: [], ...extra,
+});
+const edge = (id: string, kind: GraphEdge['kind'], fromId: string, toId: string, extra: Partial<GraphEdge> = {}): GraphEdge => ({
+  id, kind, fromId, toId, label: kind, sourceFloor: 1, sourceSwipeId: 0, validFromFloor: 1, weight: 1, ...extra,
+});
+const delta = (floorId: number, extra: Partial<FloorDelta> = {}): FloorDelta => ({
+  chatId: 'wp6', key: `wp6::${floorId}::${extra.swipeId ?? 0}`, floorId, swipeId: 0, inputHash: 'hash', proseHash: 'prose',
+  mvuHash: '', extractedAt: 1000 + floorId, status: 'ok', upsertEntities: [], upsertEvents: [], upsertEdges: [],
+  invalidateEdgeIds: [], resolveLoopIds: [], evidenceSpans: [], ...extra,
+});
+const paths = (end: number) => Array.from({ length: end + 1 }, (_, floorId) => ({ floorId, swipeId: 0 }));
+function graph(events: EventNode[], edges: GraphEdge[] = [], entities = [entity('viewer'), entity('keeper')]): ProjectedGraph {
+  return { chatId: 'wp6', activeFloorSwipes: paths(Math.max(0, ...events.map(event => event.floorId), ...edges.map(edge => edge.sourceFloor))),
+    entities: new Map(entities.map(entity => [entity.id, entity])), events: new Map(events.map(event => [event.id, event])),
+    edges: new Map(edges.map(edge => [edge.id, edge])), spans: new Map(), manualOverrides: createEmptyManualOverrides(), floorDeltaStatus: new Map() };
+}
+const intent = (primary: RecallIntent['primary'], extra: Partial<RecallIntent> = {}): RecallIntent => ({
+  primary, kinds: [primary], activeEntityIds: [], explicitEntityIds: [], confidence: 1, ...extra,
+});
+function request(queryText: string, end: number, extra: Partial<RecallRequest> = {}): RecallRequest {
+  const floors = Array.from({ length: end }, (_, i) => i + 1);
+  return { engine: 'next', queryText, recentTexts: [], truncationPlan: { totalFloors: end + 2, sentFloorIds: [0, end + 1],
+    truncatedFloorIds: floors, farTruncatedFloorIds: floors, bridgeFloorIds: [], hiddenFloorIds: [], alwaysKeptFloor0: true },
+  budget: { totalTokens: 12000, bridgeRatio: 0.1, graphRatio: 0.7, quoteRatio: 0.2, bridgeMaxFloors: 0 }, ...extra };
+}
+function chapter(extra: Partial<ChapterSummaryNode> = {}): ChapterSummaryNode {
+  return { id: 'chapter', chatId: 'wp6', floorStart: 1, floorEnd: 4, swipeSignature: '', sourceDeltaHash: '', title: '往事',
+    summary: '秘密与公开事件', keyEntityIds: ['viewer'], milestoneEventIds: ['secret'], netStateChanges: [], status: 'ok', createdAt: 1, ...extra };
+}
+
+describe('WP6 temporal projection and exclusive state slots', () => {
+  function transfers() {
+    const people = ['A', 'B', 'C', 'D', 'E', 'F'].map(id => entity(id));
+    const deltas = [delta(0, { upsertEntities: [...people, entity('relic', { kind: 'item', name: '玉玺' })] })];
+    for (let floor = 1; floor <= 6; floor++) deltas.push(delta(floor, {
+      upsertEvents: [event(`handover${floor}`, floor, { atom: `玉玺转手给${people[floor - 1].id}`, actorIds: [people[floor - 1].id], targetIds: ['relic'] })],
+      upsertEdges: [edge(`owner${floor}`, 'STATE', 'relic', people[floor - 1].id, { label: '归属', sourceFloor: floor, validFromFloor: floor })],
+      invalidateEdgeIds: floor > 1 ? [{ edgeId: `owner${floor - 1}`, invalidAtFloor: floor }] : [],
+    }));
+    return { deltas, projected: projectGraph('wp6', paths(6), deltas) };
+  }
+  it('returns current ownership and the complete ordered [from,until) A→B→C→D→E→F chain', () => {
+    const { projected } = transfers();
+    const index = buildStateSlotIndex(projected);
+    expect(index.getCurrentStates('relic', 'holder').map(state => state.valueId)).toEqual(['F']);
+    expect(index.getStatesAtFloor('relic', 2).map(state => state.valueId)).toEqual(['B']);
+    expect(index.getStateHistory('relic').map(state => [state.valueId, state.validFromFloor, state.invalidAtFloor])).toEqual([
+      ['A', 1, 2], ['B', 2, 3], ['C', 3, 4], ['D', 4, 5], ['E', 5, 6], ['F', 6, undefined],
+    ]);
+    const past = sliceProjectedGraphAsOfFloor(projected, 2);
+    expect(buildStateSlotIndex(past).getCurrentStates('relic').map(state => state.valueId)).toEqual(['B']);
+    expect(past.edges.get('owner2')!.invalidAtFloor).toBeUndefined();
+    expect(past.events.has('handover3')).toBe(false);
+  });
+  it('infers exclusive evolution in the derived index without rewriting facts; protects multi-value relations and scopes', () => {
+    const g = graph([], [
+      edge('h1', 'STATE', 'A', 'relic', { label: '持有', validFromFloor: 1 }),
+      edge('h2', 'STATE', 'B', 'relic', { label: '持有', validFromFloor: 2 }),
+      edge('skill1', 'STATE', 'A', 'B', { label: '掌握技能' }),
+      edge('skill2', 'STATE', 'A', 'C', { label: '掌握技能' }),
+      edge('identity1', 'STATE', 'A', 'B', { label: '身份' }),
+      edge('identity2', 'STATE', 'A', 'C', { label: '身份' }),
+      edge('left', 'STATE', 'A', 'B', { label: '健康(scope: left)' }),
+      edge('right', 'STATE', 'A', 'C', { label: '健康(scope: right)' }),
+    ], ['A', 'B', 'C'].map(id => entity(id)).concat(entity('relic', { kind: 'item' })));
+    const index = buildStateSlotIndex(g);
+    expect(index.getStateHistory('relic').map(state => state.valueId)).toEqual(['A', 'B']);
+    expect(index.getStateHistory('relic')[0].invalidAtFloor).toBe(2);
+    expect(g.edges.get('h1')!.invalidAtFloor).toBeUndefined();
+    expect(index.getStateHistory('A').map(state => state.scope).sort()).toEqual(['left', 'right']);
+    expect(index.getCurrentStates('A', 'health')).toHaveLength(2);
+    expect(index.getStateHistory('A').some(state => state.edge.id.startsWith('skill'))).toBe(false);
+  });
+  it('keeps all historical STATE edges for next history, retaining the 3-edge cap for ordinary queries and the ablation', () => {
+    const { projected } = transfers();
+    const base = request('玉玺归属转手历史', 6, { activeEntityAnchors: [{ entityId: 'relic', weight: 1 }] });
+    for (const historical of [true, false]) {
+      const req = { ...base, nextOptions: { intent: intent(historical ? 'history' : 'state') } };
+      const prepared = prepareRecallCandidates(projected, req);
+      expect(prepared.edgesByNode.get('relic')!.filter(edge => edge.invalidAtFloor !== undefined)).toHaveLength(historical ? 5 : 3);
+      if (historical) expect(recall(projected, req, logger, prepared).activatedEdgeIds).toEqual(expect.arrayContaining(Array.from({ length: 6 }, (_, i) => `owner${i + 1}`)));
+    }
+    expect(prepareRecallCandidates(projected, { ...base, nextOptions: { intent: intent('history'), useTemporal: false } }).edgesByNode.get('relic')!.filter(edge => edge.invalidAtFloor !== undefined)).toHaveLength(3);
+    expect(prepareRecallCandidates(projected, { ...base, engine: 'legacy' }).edgesByNode.get('relic')!.filter(edge => edge.invalidAtFloor !== undefined)).toHaveLength(3);
+  });
+  it('does not carry future aliases, summaries, deletions, merges, patches, lock snapshots or timeline marks into a prefix', () => {
+    const early = delta(1, { upsertEntities: [entity('old', { name: '旧名', firstFloor: 1, lastFloor: 1, summary: '旧摘要' }), entity('other', { firstFloor: 1, lastFloor: 1 })],
+      upsertEvents: [event('past', 1), event('loop', 1, { openLoop: { id: 'loop-id', description: '约定', triggerCondition: '返回', status: 'open' } })],
+      upsertEdges: [edge('state', 'STATE', 'old', 'past')] });
+    const future = delta(5, { upsertEntities: [entity('old', { name: '新名', firstFloor: 1, lastFloor: 5, aliases: ['未来别名'], summary: '未来摘要' })],
+      timeMark: { anchor: '未来庆典', days: 20 }, invalidateEdgeIds: [{ edgeId: 'state', invalidAtFloor: 5 }],
+      resolveLoopIds: [{ eventId: 'loop', status: 'resolved', resolvedAtFloor: 5 }] });
+    const overrides = createEmptyManualOverrides();
+    overrides.deletedEventIds = ['past']; overrides.deletedEntityIds = ['other']; overrides.deletedEdgeIds = ['state'];
+    overrides.mergedEntities.other = 'old';
+    overrides.entityPatches.old = { aliases: ['人工未来别名'], summary: '人工未来摘要', lastFloor: 5 };
+    overrides.eventPatches.past = { atom: '未来补丁', floorId: 5 };
+    overrides.edgePatches.state = { sourceFloor: 5, label: '未来状态' };
+    overrides.floorTimeMarks = { '5:0': { anchor: '人工未来时间' } };
+    overrides.lockedSnapshots!.entities.old = { ...future.upsertEntities[0], locked: true };
+    const projected = projectGraphAsOfFloor('wp6', paths(5), [early, future], 2, overrides);
+    expect(projected.entities.get('old')).toMatchObject({ name: '旧名', aliases: [], summary: '旧摘要' });
+    expect(projected.entities.has('other')).toBe(true);
+    expect(projected.events.get('past')!.atom).toBe('past');
+    expect(projected.edges.get('state')!.invalidAtFloor).toBeUndefined();
+    expect(projected.events.get('loop')!.openLoop!.status).toBe('open');
+    expect(projected.timeline!.active).toBe(false);
+    expect(JSON.stringify([...projected.entities.values()])).not.toContain('未来');
+    const full = projectGraph('wp6', paths(5), [early, future], overrides);
+    expect(sliceProjectedGraphAsOfFloor(full, 2).events.has('past')).toBe(true);
+    expect(sliceProjectedGraphAsOfFloor(sliceProjectedGraphAsOfFloor(full, 4), 2).entities.get('old')!.name).toBe('旧名');
+  });
+  it('conservatively slices a detached projection, rolling back invalidations, loops and current timeline anchors', () => {
+    const deltas = [
+      delta(1, { upsertEntities: [entity('viewer', { lastFloor: 1 })], timeMark: { anchor: '旧时', slot: '晨' },
+        upsertEvents: [event('promise', 1, { openLoop: { id: 'p', description: '承诺', triggerCondition: '到场', status: 'open' } })],
+        upsertEdges: [edge('e', 'STATE', 'viewer', 'promise')] }),
+      delta(4, { upsertEntities: [entity('viewer', { lastFloor: 4, aliases: ['secret alias'], summary: 'future summary' })],
+        timeMark: { days: 2, anchor: '未来' }, upsertEvents: [event('future', 4)],
+        invalidateEdgeIds: [{ edgeId: 'e', invalidAtFloor: 4 }], resolveLoopIds: [{ eventId: 'promise', status: 'broken', resolvedAtFloor: 4 }] }),
+    ];
+    const detached = structuredClone(projectGraph('wp6', paths(4), deltas));
+    const past = sliceProjectedGraphAsOfFloor(detached, 2);
+    expect(past.entities.get('viewer')).toMatchObject({ aliases: [], summary: '', lastFloor: 2 });
+    expect(past.edges.get('e')!.invalidAtFloor).toBeUndefined();
+    expect(past.events.get('promise')!.openLoop).toMatchObject({ status: 'open' });
+    expect(past.timeline!.currentAnchor).toBe('D1=旧时');
+    expect(past.timeline!.currentClock).toBe('D1·晨');
+    expect(past.timeline!.milestones.map(clock => clock.floorId)).toEqual([1]);
+    expect(past.events.has('future')).toBe(false);
+    expect(() => sliceProjectedGraphAsOfFloor(detached, -1)).toThrow(RangeError);
+    const blocked = projectGraph('wp6', paths(3), [delta(1, { timeMark: { slot: '晨' } }), delta(2, { proseHash: '' }), delta(3)]);
+    expect(sliceProjectedGraphAsOfFloor(structuredClone(blocked), 2).timeline!.floorClocks.has(2)).toBe(false);
+  });
+  it('respects active swipes, stale text, entity-only floors and floor-scoped manual corrections', () => {
+    const old = delta(1, { upsertEntities: [entity('viewer', { lastFloor: 1 })], upsertEvents: [event('swipe0', 1)] });
+    const alternate = delta(1, { swipeId: 1, upsertEntities: [entity('viewer', { lastFloor: 1 })], upsertEvents: [event('swipe1', 1, { swipeId: 1 })] });
+    const overrides = createEmptyManualOverrides();
+    overrides.eventPatches.swipe1 = { floorId: 1, swipeId: 1, atom: '人工修正' };
+    const active = [{ floorId: 1, swipeId: 1 }, { floorId: 3, swipeId: 0 }];
+    const deltas = [old, alternate, delta(3)];
+    const g = projectGraphAsOfFloor('wp6', active, deltas, 2, overrides);
+    expect([...g.events.keys()]).toEqual(['swipe1']);
+    expect(g.events.get('swipe1')!.atom).toBe('人工修正');
+    overrides.lockedSnapshots!.events.swipe0 = captureLockedSnapshot('events', old.upsertEvents[0], [{ floorId: 1, swipeId: 0 }], deltas);
+    expect(projectGraphAsOfFloor('wp6', active, deltas, 2, overrides).events.has('swipe0')).toBe(false);
+    expect(projectGraphAsOfFloor('wp6', active, deltas, 2, overrides, { currentProseHashes: new Map([[1, 'changed']]) }).events.size).toBe(0);
+    expect(projectGraphAsOfFloor('wp6', active, deltas, 2, overrides, { entityOnlyFloors: new Set([1]) }).events.size).toBe(0);
+  });
+  it('redacts unscoped manual text when detached projections have no earlier version to restore', () => {
+    const overrides = createEmptyManualOverrides();
+    overrides.entityPatches.viewer = { aliases: ['未来别名'], summary: '未来摘要' };
+    overrides.eventPatches.earlier = { atom: '未来改写的事件' };
+    overrides.edgePatches.state = { label: '未来改写的状态' };
+    const projected = projectGraph('wp6', paths(5), [
+      delta(1, { upsertEntities: [entity('viewer'), entity('keeper')], upsertEvents: [event('earlier', 1)],
+        upsertEdges: [edge('state', 'STATE', 'viewer', 'keeper')] }), delta(5),
+    ], overrides);
+    const past = sliceProjectedGraphAsOfFloor(structuredClone(projected), 2);
+    expect(past.entities.get('viewer')).toMatchObject({ aliases: [], summary: '' });
+    expect(past.events.has('earlier')).toBe(false);
+    expect(past.edges.has('state')).toBe(false);
+    expect(sliceProjectedGraphAsOfFloor(projected, 2).events.get('earlier')!.atom).toBe('earlier');
+  });
+  it('separates flashback story time, narration floor, knowledge acquisition and technical extraction time', () => {
+    const deltas = [
+      delta(1, { timeMark: { anchor: '现在', days: 4 }, upsertEntities: [entity('viewer')] }),
+      delta(5, { timeMark: { jump: '十年前的倒叙', anchor: '往事', slot: '夜' }, upsertEvents: [event('flashback', 5)], extractedAt: 987654321 }),
+      delta(8, { upsertEdges: [edge('learn', 'KNOWS', 'viewer', 'flashback', { sourceFloor: 8, validFromFloor: 8 })] }),
+    ];
+    const projected = projectGraph('wp6', paths(8), deltas);
+    const meta = describeEventTemporalMeta(projected.events.get('flashback')!, projected, projected.edges.values(), deltas);
+    expect(meta.recordedAtFloor).toBe(5);
+    expect(meta.extractedAt).toBe(987654321);
+    expect(meta.storyTime).toMatchObject({ phase: 2, day: 1, slot: '夜', anchor: '往事' });
+    expect(meta.knowledgeAcquisitions).toEqual([{ actorId: 'viewer', acquiredAtFloor: 8, evidenceEdgeId: 'learn' }]);
+    expect(assessActorKnowledge(projected, 'viewer', 'flashback', { asOfFloor: 7 }).status).toBe('UNKNOWN');
+  });
+  it('applies explicit and intent cutoffs before retrieval and records time exclusions, while leaving legacy untouched', () => {
+    const deltas = [delta(1, { upsertEntities: [entity('viewer')], upsertEvents: [event('past', 1, { atom: '旧事' })] }),
+      delta(5, { upsertEvents: [event('future', 5, { atom: '未来密码', actorIds: ['viewer'] })] })];
+    const g = projectGraph('wp6', paths(5), deltas);
+    for (const options of [{ asOfFloor: 2 }, { intent: intent('history', { timeConstraint: { asOfFloor: 2, historical: true } }) }]) {
+      const req = request('未来密码与旧事', 5, { nextOptions: options, chapters: [chapter({ floorEnd: 5 })] });
+      const prepared = prepareRecallCandidates(g, req);
+      expect(prepared.events.has('future')).toBe(false);
+      expect(selectRerankCandidates(g, req, prepared).some(item => item.id === 'future')).toBe(false);
+      const snap = recall(g, req, logger, prepared);
+      expect(snap.wireText).not.toContain('未来密码');
+      expect(snap.excludedItems).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'future', nodeType: 'event' }), expect.objectContaining({ id: 'chapter', nodeType: 'chapter' })]));
+    }
+    expect(prepareRecallCandidates(g, request('未来密码', 5, { engine: 'legacy', nextOptions: { asOfFloor: 2 } })).events.has('future')).toBe(true);
+  });
+});
+
+describe('WP6 actor knowledge and perspective isolation', () => {
+  it.each([
+    ['KNOWN', ['KNOWS']], ['MISBELIEVED', ['MISBELIEVES']], ['UNAWARE', ['UNAWARE_OF']], ['UNKNOWN', []],
+    ['CONFLICTED', ['KNOWS', 'UNAWARE_OF']], ['CONFLICTED', ['KNOWS', 'MISBELIEVES']],
+  ] as const)('reads %s only from effective evidence', (status, kinds) => {
+    const g = graph([event('target', 1)], kinds.map((kind, i) => edge(`e${i}`, kind, 'viewer', 'target')));
+    const knowledge = assessActorKnowledge(g, 'viewer', 'target');
+    expect(knowledge.status).toBe(status);
+    expect(knowledge.evidenceEdgeIds).toHaveLength(kinds.length);
+    expect(knowledge.rationale.length).toBeGreaterThan(0);
+    if (kinds.length) expect(knowledge.evidenceEventIds).toEqual(['target']);
+  });
+  it('distinguishes personal BELIEF, direct FACT execution, targets, claims, co-location, missing evidence and CONCEALS', () => {
+    const events = [event('belief', 1, { modality: 'BELIEF', actorIds: ['viewer'] }),
+      event('fact', 1, { actorIds: ['viewer'] }), event('targeted', 1, { targetIds: ['viewer'] }),
+      event('claim', 1, { modality: 'CLAIM', actorIds: ['viewer'] }), event('room', 1, { actorIds: ['keeper'], sceneTag: '共享房间' }),
+      event('secret', 1, { actorIds: ['keeper'] })];
+    const g = graph(events, [edge('hide', 'CONCEALS', 'keeper', 'secret')]);
+    expect(assessActorKnowledge(g, 'viewer', 'belief').status).toBe('BELIEVED');
+    expect(assessActorKnowledge(g, 'viewer', 'fact')).toMatchObject({ status: 'KNOWN', acquiredAtFloor: 1 });
+    for (const id of ['targeted', 'claim', 'room', 'secret', 'absent']) expect(assessActorKnowledge(g, 'viewer', id).status).toBe('UNKNOWN');
+    expect(assessActorKnowledge(g, 'keeper', 'secret').status).toBe('UNKNOWN');
+    expect(filterByPerspective(g, { mode: 'character', entityIds: ['keeper'] }, { events: [events.at(-1)!] }).events).toHaveLength(1);
+    expect(filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { events: [events.at(-1)!] }).events).toHaveLength(0);
+  });
+  it('uses [from,until), source floors and explicit override evidence without propagating participation', () => {
+    const g = graph([event('target', 1, { actorIds: ['viewer'] })], [
+      edge('unaware', 'UNAWARE_OF', 'viewer', 'target', { invalidAtFloor: 3 }),
+      edge('learned', 'KNOWS', 'viewer', 'target', { sourceFloor: 3, validFromFloor: 3 }),
+      edge('future-source', 'MISBELIEVES', 'viewer', 'target', { sourceFloor: 6, validFromFloor: 1 }),
+    ]);
+    expect(assessActorKnowledge(g, 'viewer', 'target', { asOfFloor: 2 }).status).toBe('UNAWARE');
+    expect(assessActorKnowledge(g, 'viewer', 'target', { asOfFloor: 3 })).toMatchObject({ status: 'KNOWN', acquiredAtFloor: 3 });
+    expect(assessActorKnowledge(g, 'viewer', 'target', { asOfFloor: 6 }).status).toBe('CONFLICTED');
+    expect(assessActorKnowledge(g, 'keeper', 'target').status).toBe('UNKNOWN');
+  });
+  it('does not grant knowledge of targets or valid-from metadata outside the recorded slice', () => {
+    const g = graph([event('later', 5), event('earlier', 1)], [
+      edge('future-target', 'KNOWS', 'viewer', 'later'),
+      edge('future-validity', 'KNOWS', 'viewer', 'earlier', { validFromFloor: 8 }),
+    ]);
+    expect(assessActorKnowledge(g, 'viewer', 'later', { asOfFloor: 2 }).status).toBe('UNKNOWN');
+    expect(assessActorKnowledge(g, 'viewer', 'earlier').status).toBe('UNKNOWN');
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { events: [g.events.get('earlier')!] });
+    expect(view.events).toHaveLength(0);
+    expect(view.excludedItems[0].reason).toContain('UNKNOWN');
+  });
+  function secrets() {
+    const secret = event('secret', 2, { atom: '秘密密码是紫砂', actorIds: ['keeper'], verbatimQuotes: ['紫砂口令不可外传'] });
+    const publicEvent = event('public', 1, { atom: '公开的集市约定', actorIds: ['viewer'] });
+    const g = graph([publicEvent, secret], [edge('unaware', 'UNAWARE_OF', 'viewer', 'secret', { sourceFloor: 2 }),
+      edge('conceal', 'CONCEALS', 'keeper', 'secret', { sourceFloor: 2 }),
+      edge('causal', 'CAUSES', 'public', 'secret', { sourceFloor: 2 }),
+      edge('secret-state', 'STATE', 'keeper', 'viewer', { label: '紫砂口令', sourceFloor: 2 })],
+    [entity('viewer', { summary: '秘密密码是紫砂', aliases: ['紫砂同谋'] }), entity('keeper')]);
+    const span = { id: 'span', floorId: 2, swipeId: 0, role: 'assistant' as const, speaker: '旁白', text: secret.atom, eventIds: ['secret'], entityIds: ['keeper'] };
+    g.spans.set(span.id, span);
+    return { g, secret, publicEvent, span };
+  }
+  it('filters every injection surface and protected items, while omniscient retains truth and cognitive differences', () => {
+    const { g, secret, publicEvent, span } = secrets();
+    const input = { events: [publicEvent, secret], bridgeEvents: [secret], recalledEvents: [secret], edges: [...g.edges.values()],
+      protectedEvents: new Set(['secret']), protectedEdges: [...g.edges.values()], spans: [span, { ...span, id: 'raw', eventIds: [] }],
+      verbatimQuotes: [{ floorId: 2, text: secret.verbatimQuotes[0] }], chapters: [chapter()], entities: [...g.entities.values()] };
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, input);
+    expect(view.events!.map(event => event.id)).toEqual(['public']);
+    for (const key of ['bridgeEvents', 'recalledEvents', 'edges', 'spans', 'verbatimQuotes', 'chapters', 'protectedEdges'] as const) expect(view[key]).toHaveLength(0);
+    expect(view.protectedEvents!.size).toBe(0);
+    expect(view.entities![0]).toMatchObject({ summary: '', aliases: [] });
+    expect(new Set(view.excludedItems.map(item => item.nodeType))).toEqual(new Set(['event', 'edge', 'span', 'chapter']));
+    const omniscient = filterByPerspective(g, { mode: 'omniscient' }, input);
+    expect(omniscient.events).toEqual(input.events);
+    expect(omniscient.excludedItems).toEqual([]);
+    expect(omniscient.epistemicHighlights).toContainEqual({ actorId: 'viewer', targetId: 'secret', status: 'UNAWARE' });
+    expect(g.entities.get('viewer')!.summary).toBe('秘密密码是紫砂');
+  });
+  it('blocks concealed UNKNOWN, limits shared audiences and admits explicit KNOWS after an invalidated UNAWARE', () => {
+    const { g, secret } = secrets();
+    g.edges.delete('unaware');
+    expect(assessActorKnowledge(g, 'viewer', secret.id).status).toBe('UNKNOWN');
+    expect(filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { events: [secret] }).events).toHaveLength(0);
+    expect(filterByPerspective(g, { mode: 'character', entityIds: [] }, { events: [secret] }).events).toHaveLength(0);
+    g.edges.set('learn', edge('learn', 'KNOWS', 'viewer', 'secret', { sourceFloor: 3, validFromFloor: 3 }));
+    expect(filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { events: [secret] }).events).toHaveLength(1);
+    expect(filterByPerspective(g, { mode: 'character', entityIds: ['viewer', 'stranger'] }, { events: [secret] }).events).toHaveLength(0);
+    g.edges.set('unaware', edge('unaware', 'UNAWARE_OF', 'viewer', 'secret', { invalidAtFloor: 3 }));
+    expect(filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { events: [secret], asOfFloor: 2 }).events).toHaveLength(0);
+    expect(filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { events: [secret], asOfFloor: 3 }).events).toHaveLength(1);
+  });
+  it('retains an actor’s own false BELIEF as a belief while preventing objective secret truth', () => {
+    const belief = event('belief', 1, { modality: 'BELIEF', actorIds: ['viewer'], atom: '我以为钥匙还在家中' });
+    const secret = event('secret', 2, { atom: '钥匙实际藏在井中', actorIds: ['keeper'] });
+    const g = graph([belief, secret], [edge('wrong', 'MISBELIEVES', 'viewer', 'belief'), edge('hidden', 'UNAWARE_OF', 'viewer', 'secret')]);
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { events: [belief, secret] });
+    expect(view.events!.map(event => event.id)).toEqual(['belief']);
+    expect(view.events![0].modality).toBe('BELIEF');
+  });
+  it('prevents an accessible event, span, quote or chapter from laundering a copied secret', () => {
+    const { g, secret } = secrets();
+    const copy = event('copy', 3, { actorIds: ['viewer'], causalNotes: secret.atom });
+    g.events.set(copy.id, copy);
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, {
+      events: [copy], spans: [{ id: 'copy-span', floorId: 3, swipeId: 0, role: 'assistant', speaker: '', entityIds: [], eventIds: ['copy'], text: '间接记录' }],
+      verbatimQuotes: [{ floorId: 3, text: '间接记录' }], chapters: [chapter({ floorStart: 3, floorEnd: 3, milestoneEventIds: ['copy'] })],
+    });
+    expect(view.events).toHaveLength(0);
+    expect(view.spans).toHaveLength(0);
+    expect(view.verbatimQuotes).toHaveLength(0);
+    expect(view.chapters).toHaveLength(0);
+  });
+  it('enforces isolation before rerank and after Decision, graph closure, bridge, protected loop and quote selection', () => {
+    const { g, secret } = secrets();
+    secret.openLoop = { id: 'secret-loop', description: secret.atom, triggerCondition: '集市约定', status: 'open' };
+    const req = request('集市约定 秘密密码 紫砂', 4, { chapters: [chapter()], activeEntityAnchors: [{ entityId: 'keeper', weight: 1 }],
+      plannerLoopIds: ['secret'], nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } },
+      decisionResult: { selectedEventIds: ['public', 'secret'], selectedChapterIds: ['chapter'], triggeredLoopIds: ['secret'], skipFarRecall: false, rationale: '', latencyMs: 0 } });
+    const prepared = prepareRecallCandidates(g, req);
+    expect(selectRerankCandidates(g, req, prepared).some(item => item.id === 'secret')).toBe(false);
+    const snap = recall(g, req, logger, prepared);
+    expect(snap.activatedEventIds).toEqual(['public']);
+    expect(snap.activatedSpanIds).toEqual([]);
+    expect(snap.activatedChapterIds).toEqual([]);
+    expect(snap.wireText).not.toContain('紫砂');
+    expect(snap.wireText).not.toContain('secret');
+    expect(snap.humanReadableSummary).not.toContain('紫砂');
+    expect(snap.wireText).toContain('(restricted)');
+    expect(snap.excludedItems!.length).toBeLessThanOrEqual(30);
+    const bridgeReq = { ...req, truncationPlan: { ...req.truncationPlan, bridgeFloorIds: [2], farTruncatedFloorIds: [1, 3, 4] }, budget: { ...req.budget, bridgeMaxFloors: 1 } };
+    expect(recall(g, bridgeReq, logger).wireText).not.toContain('紫砂');
+  });
+});
+
+describe('WP6 prospective trigger recommendations and Wire compatibility', () => {
+  const loop = (id: string, floor: number, trigger: string, status: 'open' | 'resolved' | 'broken' = 'open') => event(id, floor, {
+    actorIds: ['viewer'], targetIds: ['relic'], atom: `承诺${id}`, openLoop: { id: `loop-${id}`, description: trigger, triggerCondition: trigger, status },
+  });
+  it('distinguishes two promises by the same actor, uses implicit cues and never reopens resolved/broken loops', () => {
+    const g = graph([loop('medicine', 1, '雨夜带来解药'), loop('book', 2, '图书馆归还古籍'), loop('done', 3, '雨夜带来解药', 'resolved'),
+      loop('broken', 4, '雨夜带来解药', 'broken')], [], [entity('viewer', { name: '旅人' }), entity('relic', { kind: 'item' })]);
+    g.events.get('medicine')!.retrievalCues = { version: 1, implicitCues: ['解除中毒'] };
+    const index = buildProspectiveIndex(g);
+    expect(index.entries.map(entry => entry.eventId)).toEqual(['medicine', 'book']);
+    const scores = scoreProspectiveTriggers(index, { queryText: '雨夜，旅人送来解药', activeEntityIds: ['viewer'] });
+    expect([...scores.keys()][0]).toBe('medicine');
+    expect(scores.get('medicine')!).toBeGreaterThan(scores.get('book') ?? 0);
+    expect(scoreProspectiveTriggers(index, { queryText: '解除中毒' }).has('medicine')).toBe(true);
+    expect([...scoreProspectiveTriggers(index, { queryText: '', loopIds: ['loop-book'] }).keys()]).toEqual(['book']);
+    expect(scoreProspectiveTriggers(index, { queryText: '', activeEntityIds: ['viewer'] }).size).toBe(0);
+    expect(g.events.get('medicine')!.openLoop!.status).toBe('open');
+    expect(g.events.get('done')!.openLoop!.status).toBe('resolved');
+  });
+  it('matches time conditions using day, slot and anchor signals, with scenes and salience as separate signals', () => {
+    const first = loop('appointment', 1, '明日夜在灯会见面');
+    first.sceneTag = '石桥'; first.salience = 1;
+    const deltas = [delta(1, { timeMark: { slot: '晨' }, upsertEntities: [entity('viewer'), entity('relic', { kind: 'item' })], upsertEvents: [first] }),
+      delta(2, { timeMark: { days: 1, slot: '夜', anchor: '灯会' } })];
+    const projected = projectGraph('wp6', paths(2), deltas);
+    expect(scoreProspectiveTriggers(buildProspectiveIndex(projected), { queryText: '', sceneTag: '石桥' }).get('appointment')).toBeGreaterThan(1);
+    expect(first.openLoop!.status).toBe('open');
+  });
+  it('augments the next open-loop channel in both RRF and compatibility fusion, with an independent off switch', () => {
+    const appointment = loop('appointment', 1, '明日夜在灯会见面');
+    const deltas = [delta(1, { timeMark: { slot: '晨' }, upsertEntities: [entity('viewer'), entity('relic', { kind: 'item' })], upsertEvents: [appointment] }),
+      delta(2, { timeMark: { days: 1, slot: '夜', anchor: '灯会' } })];
+    const projected = projectGraph('wp6', paths(2), deltas);
+    for (const fusionMode of ['intent_rrf', 'legacy_linear'] as const) {
+      for (const enabled of [true, false]) {
+        const prepared = prepareRecallCandidates(projected, request('', 2, { nextOptions: {
+          intent: intent('prospective'), fusionMode, useProspective: enabled, pprMode: 'none',
+        } }));
+        expect(prepared.seedScores.find(score => score.nodeId === appointment.id)!.lexicalScore > 0).toBe(enabled);
+      }
+    }
+    expect(appointment.openLoop!.status).toBe('open');
+  });
+  it('rolls sent-floor resolution/invalidation back and applies asOfFloor to loop statuses', () => {
+    const deltas = [delta(1, { upsertEntities: [entity('viewer'), entity('relic', { kind: 'item' })], upsertEvents: [loop('promise', 1, '返回集市')],
+      upsertEdges: [edge('ownership', 'STATE', 'viewer', 'relic', { label: '持有' })] }),
+    delta(4, { resolveLoopIds: [{ eventId: 'promise', status: 'resolved', resolvedAtFloor: 4 }], invalidateEdgeIds: [{ edgeId: 'ownership', invalidAtFloor: 4 }] })];
+    const g = projectGraph('wp6', paths(4), deltas);
+    expect(buildProspectiveIndex(g).entries).toHaveLength(0);
+    expect(buildProspectiveIndex(g, { asOfFloor: 2 }).entries.map(entry => entry.eventId)).toEqual(['promise']);
+    expect(buildProspectiveIndex(g, { sentFloorIds: [4] }).entries.map(entry => entry.eventId)).toEqual(['promise']);
+    const req = request('返回集市', 3, { nextOptions: { perspective: { mode: 'omniscient' } } });
+    const prepared = prepareRecallCandidates(g, req);
+    expect(prepared.events.get('promise')!.openLoop!.status).toBe('open');
+    expect(prepared.filtered.edges.get('ownership')!.invalidAtFloor).toBeUndefined();
+    expect(recall(g, req, logger, prepared).wireText).toContain('promise open');
+    expect(g.events.get('promise')!.openLoop!.status).toBe('resolved');
+    expect(g.edges.get('ownership')!.invalidAtFloor).toBe(4);
+  });
+  it('leaves Wire v1 byte-identical without perspective, even if unused highlights are supplied', () => {
+    const input: WireEncodeInput = { entities: [], bridgeEvents: [], recalledEvents: [event('e', 1)], edges: [],
+      sentFloorIds: [], truncatedFloorIds: [1], verbatimQuotes: [], budget: { totalTokens: 1024, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 } };
+    const expected = 'MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical.\n@RECALLED_CHAIN\ne f1/s0 FACT []->[] "e"\n';
+    expect(encodeWire(input).wireText).toBe(expected);
+    expect(encodeWire({ ...input, epistemicHighlights: [{ actorId: 'a', targetId: 'e', status: 'UNKNOWN' }] }).wireText).toBe(expected);
+    expect(encodeWire({ ...input, perspective: { mode: 'character', entityIds: ['viewer'] } }).wireText).toContain('POV: "viewer" (restricted)');
+  });
+  it('places omniscient cognitive differences in @EPISTEMIC with complete references and enforces the total budget', () => {
+    for (const totalTokens of [128, 512, 1024, 2048]) {
+      const output = encodeWire({ perspective: { mode: 'omniscient' }, epistemicHighlights: [{ actorId: 'viewer', targetId: 'e', status: 'UNAWARE' }],
+        entities: [entity('viewer')], recalledEvents: [event('e', 1)], bridgeEvents: [], edges: [], verbatimQuotes: [],
+        sentFloorIds: [], truncatedFloorIds: [1], budget: { totalTokens, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 } });
+      expect(output.tokenUsage.totalUsed).toBeLessThanOrEqual(totalTokens);
+      expect(estimateTokens(output.wireText)).toBeLessThanOrEqual(totalTokens);
+      if (output.wireText) {
+        expect(output.wireText).toContain('@EPISTEMIC\nviewer perspective UNAWARE -> e');
+        expect(output.includedEntityIds).toContain('viewer');
+        expect(output.includedRecalledEventIds).toContain('e');
+      }
+    }
+  });
+});
+
+const fullBench = (globalThis as { process?: { env?: Record<string, string> } }).process?.env?.WP6_BENCH === '1';
+describe.skipIf(!fullBench)('WP6 A8 full L1+L2 ablation (no vectors)', () => {
+  it('compares WP4 switches-off vs WP6 at 1024/2048 and proves epistemic Forbid=0 and no budget overflow', () => {
+    const reports = [false, true].map(enabled => runMemoGraphBench({
+      label: enabled ? 'WP6' : 'WP4', budgets: [1024, 2048], useVector: false, bootstrapIterations: 0,
+      recallFn: (g, req, context) => recall(g, { ...req, engine: 'next', nextOptions: {
+        perspective: context.probe.perspective, asOfFloor: context.probe.asOfFloor,
+        useTemporal: enabled, useEpistemic: enabled, useProspective: enabled, usePmi: false, usePrf: false,
+      } }, logger),
+    }));
+    const pct = (number: number | null) => number === null ? 'N/A' : `${(number * 100).toFixed(2)}%`;
+    const row = (budget: number, bucket: string, baseline: BenchMetrics, wp6: BenchMetrics) => `| ${budget} | ${bucket} | ${baseline.count} | ${pct(baseline.evidenceCoverage)}→${pct(wp6.evidenceCoverage)} | ${pct(baseline.groupHitRate)}→${pct(wp6.groupHitRate)} | ${pct(baseline.forbiddenRate)}→${pct(wp6.forbiddenRate)} | ${pct(baseline.budgetOverflowRate)}→${pct(wp6.budgetOverflowRate)} |`;
+    const lines = [`A8: ${reports[0].probeCount} probes, ${reports[0].storyCount} stories; WP4→WP6; no vectors`,
+      '| Budget | Bucket | N | EvidCov | GroupHit | Forbid | Ovfl |', '|---|---|---:|---|---|---|---|'];
+    for (const budget of [1024, 2048]) {
+      const [baseline, wp6] = reports.map(report => report.byBudget[budget]);
+      lines.push(row(budget, 'ALL', baseline.overall, wp6.overall));
+      for (const category of TASK_CATEGORIES) lines.push(row(budget, category, baseline.byCategory[category]!, wp6.byCategory[category]!));
+    }
+    console.log(lines.join('\n'));
+    for (const budget of [1024, 2048]) {
+      const wp6 = reports[1].byBudget[budget];
+      expect(wp6.byCategory.epistemic_belief!.forbiddenRate).toBe(0);
+      expect(wp6.overall.budgetOverflowRate).toBe(0);
+    }
+  }, 120000);
+});

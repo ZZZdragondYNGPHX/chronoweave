@@ -1,0 +1,159 @@
+import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, GraphEdge, ProjectedGraph } from '../types/graph';
+import type { RecallExcludedItem, RecallPerspective, WireEncodeInput } from '../types/recall';
+
+export type KnowledgeStatus = 'KNOWN' | 'BELIEVED' | 'MISBELIEVED' | 'UNAWARE' | 'UNKNOWN' | 'CONFLICTED';
+export interface ActorKnowledge {
+  status: KnowledgeStatus;
+  evidenceEdgeIds: string[];
+  evidenceEventIds: string[];
+  acquiredAtFloor?: number;
+  rationale: string;
+}
+const cognitiveKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES']);
+const currentFloor = (graph: ProjectedGraph) => Math.max(0, ...graph.activeFloorSwipes.map(path => path.floorId),
+  ...[...graph.events.values()].map(event => event.floorId), ...[...graph.edges.values()].map(edge => edge.sourceFloor));
+const active = (edge: GraphEdge, floor = Infinity) => edge.sourceFloor <= floor && edge.validFromFloor <= floor
+  && (edge.invalidAtFloor === undefined || floor < edge.invalidAtFloor);
+
+export function assessActorKnowledge(graph: ProjectedGraph, actorId: string, targetId: string, options: { asOfFloor?: number } = {}): ActorKnowledge {
+  const floor = options.asOfFloor ?? currentFloor(graph);
+  if ((graph.events.get(targetId)?.floorId ?? graph.entities.get(targetId)?.firstFloor ?? 0) > floor) {
+    return { status: 'UNKNOWN', evidenceEdgeIds: [], evidenceEventIds: [], rationale: '目标尚未出现在该叙事切面' };
+  }
+  const evidence = [...graph.edges.values()].filter(edge => edge.fromId === actorId && edge.toId === targetId && cognitiveKinds.has(edge.kind) && active(edge, floor));
+  const kinds = new Set(evidence.map(edge => edge.kind));
+  const event = graph.events.get(targetId);
+  const eligibleEvent = event && event.floorId <= floor ? event : undefined;
+  const secret = [...graph.edges.values()].some(edge => edge.kind === 'CONCEALS' && edge.toId === targetId && active(edge, floor));
+  const directFact = eligibleEvent?.modality === 'FACT' && eligibleEvent.actorIds.includes(actorId) && !secret;
+  let status: KnowledgeStatus = 'UNKNOWN';
+  // Explicit negative or mistaken evidence suppresses implicit participation.
+  if (kinds.size > 1) status = 'CONFLICTED';
+  else if (kinds.has('UNAWARE_OF')) status = 'UNAWARE';
+  else if (kinds.has('MISBELIEVES')) status = 'MISBELIEVED';
+  else if (kinds.has('KNOWS') || directFact) status = 'KNOWN';
+  else if (eligibleEvent?.modality === 'BELIEF' && eligibleEvent.actorIds.includes(actorId)) status = 'BELIEVED';
+  const acquired = evidence.filter(edge => edge.kind === 'KNOWS').map(edge => edge.validFromFloor);
+  if (!acquired.length && directFact && status === 'KNOWN') acquired.push(eligibleEvent!.floorId);
+  const explanations: Record<KnowledgeStatus, string> = {
+    KNOWN: '有效 KNOWS 证据或非秘密 FACT 的直接执行者',
+    BELIEVED: '角色自身的 BELIEF 记录，不等同客观事实',
+    MISBELIEVED: '存在有效 MISBELIEVES 证据',
+    UNAWARE: '存在有效 UNAWARE_OF 证据',
+    UNKNOWN: '缺少角色自身的有效认知证据；共现与他人隐瞒不证明知情或不知',
+    CONFLICTED: '存在相互冲突的有效认知证据',
+  };
+  return { status, evidenceEdgeIds: evidence.map(edge => edge.id).sort(),
+    evidenceEventIds: eligibleEvent && (evidence.length || status === 'KNOWN' || status === 'BELIEVED') ? [eligibleEvent.id] : [],
+    ...(acquired.length ? { acquiredAtFloor: Math.min(...acquired) } : {}), rationale: explanations[status] };
+}
+
+export interface PerspectiveInput {
+  events?: EventNode[];
+  bridgeEvents?: EventNode[];
+  recalledEvents?: EventNode[];
+  edges?: GraphEdge[];
+  spans?: EvidenceSpan[];
+  verbatimQuotes?: WireEncodeInput['verbatimQuotes'];
+  chapters?: ChapterSummaryNode[];
+  entities?: EntityNode[];
+  protectedEvents?: Set<string>;
+  protectedEdges?: GraphEdge[];
+  asOfFloor?: number;
+}
+
+/**
+ * Every listed actor must be authorized: a multi-actor restricted view represents
+ * shared knowledge, never the union of individually private facts.
+ */
+export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPerspective = { mode: 'omniscient' }, input: PerspectiveInput) {
+  const floor = input.asOfFloor ?? currentFloor(graph);
+  const actors = [...new Set(perspective.entityIds ?? [])];
+  const epistemicHighlights: NonNullable<WireEncodeInput['epistemicHighlights']> = [];
+  const targets = new Set([...graph.edges.values()].filter(edge => (cognitiveKinds.has(edge.kind) || edge.kind === 'CONCEALS') && active(edge, floor)).map(edge => edge.toId));
+  for (const targetId of targets) {
+    const audience = actors.length ? actors : [...graph.entities.values()].filter(entity => entity.kind === 'character').map(entity => entity.id);
+    for (const actorId of audience) {
+      const knowledge = assessActorKnowledge(graph, actorId, targetId, { asOfFloor: floor });
+      if (knowledge.status !== 'UNKNOWN') epistemicHighlights.push({ actorId, targetId, status: knowledge.status });
+    }
+  }
+  const excludedItems: RecallExcludedItem[] = [];
+  if (perspective.mode === 'omniscient') return { ...input, excludedItems, epistemicHighlights };
+  const hidden = new Map<string, string>();
+  const validEdges = [...graph.edges.values()].filter(edge => active(edge, floor));
+  const denied = (targetId: string, event?: EventNode): string | undefined => {
+    if (!actors.length) return 'character perspective has no audience';
+    for (const actor of actors) {
+      const knowledge = assessActorKnowledge(graph, actor, targetId, { asOfFloor: floor });
+      // A character may recall their own erroneous belief as BELIEF, never as FACT.
+      const ownBelief = event?.modality === 'BELIEF' && event.actorIds.includes(actor);
+      if (!ownBelief && ['UNAWARE', 'MISBELIEVED', 'CONFLICTED'].includes(knowledge.status)) return `${actor}: ${knowledge.status}`;
+      const concealed = validEdges.some(edge => edge.kind === 'CONCEALS' && edge.toId === targetId && edge.fromId !== actor);
+      const explicitKnows = validEdges.some(edge => edge.kind === 'KNOWS' && edge.fromId === actor && edge.toId === targetId);
+      const executor = event?.actorIds.includes(actor);
+      if (concealed && !explicitKnows && !executor) return `${actor}: concealed source without KNOWS`;
+      if (event && knowledge.status === 'UNKNOWN' && !executor) return `${actor}: UNKNOWN without personal evidence`;
+    }
+    return;
+  };
+  for (const event of graph.events.values()) {
+    const reason = denied(event.id, event);
+    if (reason) hidden.set(event.id, reason);
+  }
+  for (const target of targets) {
+    const reason = denied(target, graph.events.get(target));
+    if (reason) hidden.set(target, reason);
+  }
+  // A fact about a protected secret entity is itself protected.
+  for (const event of graph.events.values()) if ([...event.actorIds, ...event.targetIds].some(id => hidden.has(id))) hidden.set(event.id, 'references inaccessible secret');
+  const secretEvents = [...graph.events.values()].filter(event => hidden.has(event.id));
+  const secretFloors = new Set(secretEvents.map(event => event.floorId));
+  const secretTexts = secretEvents.flatMap(event => [event.atom, ...event.verbatimQuotes, event.openLoop?.description ?? '']).filter(text => text.trim().length > 0);
+  const containsSecret = (text: string) => secretTexts.some(secret => text.includes(secret));
+  for (const event of graph.events.values()) {
+    if (hidden.has(event.id)) continue;
+    if (containsSecret([event.atom, event.causalNotes ?? '', ...event.verbatimQuotes, event.openLoop?.description ?? ''].join(' '))) {
+      hidden.set(event.id, 'event repeats inaccessible secret');
+      secretFloors.add(event.floorId);
+      secretEvents.push(event);
+    }
+  }
+  const exclude = (id: string, nodeType: RecallExcludedItem['nodeType'], reason: string) => {
+    if (!excludedItems.some(item => item.id === id && item.nodeType === nodeType)) excludedItems.push({ id, nodeType, reason });
+    return false;
+  };
+  const eventAllowed = (event: EventNode) => !hidden.has(event.id) || exclude(event.id, 'event', hidden.get(event.id)!);
+  const edgeAllowed = (edge: GraphEdge) => {
+    const reason = hidden.get(edge.fromId) ?? hidden.get(edge.toId)
+      ?? (secretFloors.has(edge.sourceFloor) ? 'edge sourced from inaccessible secret floor' : undefined);
+    return !reason || exclude(edge.id, 'edge', reason);
+  };
+  const spanAllowed = (span: EvidenceSpan) => {
+    const reason = span.eventIds.some(id => hidden.has(id)) || span.entityIds.some(id => hidden.has(id))
+      || containsSecret(span.text) || (!span.eventIds.length && secretFloors.has(span.floorId));
+    return !reason || exclude(span.id, 'span', 'span covers inaccessible secret');
+  };
+  const chapterAllowed = (chapter: ChapterSummaryNode) => {
+    const reason = chapter.milestoneEventIds.some(id => hidden.has(id)) || chapter.keyEntityIds.some(id => hidden.has(id))
+      || secretEvents.some(event => event.floorId >= chapter.floorStart && event.floorId <= chapter.floorEnd)
+      || containsSecret(`${chapter.summary} ${chapter.netStateChanges.join(' ')}`);
+    return !reason || exclude(chapter.id, 'chapter', 'chapter covers inaccessible secret');
+  };
+  return { ...input,
+    events: input.events?.filter(eventAllowed),
+    bridgeEvents: input.bridgeEvents?.filter(eventAllowed),
+    recalledEvents: input.recalledEvents?.filter(eventAllowed),
+    edges: input.edges?.filter(edgeAllowed),
+    spans: input.spans?.filter(spanAllowed),
+    chapters: input.chapters?.filter(chapterAllowed),
+    verbatimQuotes: input.verbatimQuotes?.filter((quote, index) => !(secretFloors.has(quote.floorId) || containsSecret(quote.text))
+      || exclude(`quote:${quote.floorId}:${index}`, 'span', 'quote covers inaccessible secret')),
+    // Free-form entity summaries may themselves repeat secrets with no source link.
+    entities: input.entities?.filter(entity => !hidden.has(entity.id)).map(entity => ({ ...entity, summary: '', aliases: [] })),
+    protectedEvents: input.protectedEvents ? new Set([...input.protectedEvents].filter(id => !hidden.has(id) || exclude(id, 'event', hidden.get(id)!))) : undefined,
+    protectedEdges: input.protectedEdges?.filter(edgeAllowed),
+    excludedItems,
+    epistemicHighlights: epistemicHighlights.filter(item => !hidden.has(item.targetId)),
+  };
+}
