@@ -195,6 +195,19 @@ export function selectExtractionContext(
   });
   const extractionQuery = `${input.cleanedProse}\n${input.pairedUserMessage?.cleanedProse ?? ''}`;
   const eventScores = retrievalIndex.searchBm25f(extractionQuery);
+  const conceptScores = retrievalIndex.searchConcepts(extractionQuery);
+  const highPriorityEntityIds = new Set(
+    [...entityWeights.entries()].filter(([, weight]) => weight >= 10).map(([id]) => id),
+  );
+  const openLoopScores = retrievalIndex.searchOpenLoops(extractionQuery, highPriorityEntityIds);
+  const mergedLoopScores = new Map<string, number>(eventScores);
+  for (const [id, score] of openLoopScores) {
+    mergedLoopScores.set(id, (mergedLoopScores.get(id) ?? 0) + score);
+  }
+  const mergedDistantScores = new Map<string, number>(eventScores);
+  for (const [id, score] of conceptScores) {
+    mergedDistantScores.set(id, (mergedDistantScores.get(id) ?? 0) + score * 0.5);
+  }
 
   const selected = new Map<string, EventNode>();
   const maxEvents = limits.maxEvents ?? 60;
@@ -209,14 +222,14 @@ export function selectExtractionContext(
     }
   };
 
-  add(rankOpenLoops(graph, entityWeights, { maxFloorExclusive, lexicalScores: eventScores }).slice(0, 30));
+  add(rankOpenLoops(graph, entityWeights, { maxFloorExclusive, lexicalScores: mergedLoopScores }).slice(0, 30));
   add(events.filter(event => event.floorId >= input.floorId - 8).sort((a, b) => b.floorId - a.floorId));
 
   const distant = events.filter(event => event.floorId < input.floorId - 8 && !selected.has(event.id));
   add(
     distant
-      .filter(event => (eventScores.get(event.id) ?? 0) > 0)
-      .sort((a, b) => (eventScores.get(b.id) ?? 0) - (eventScores.get(a.id) ?? 0) || b.floorId - a.floorId)
+      .filter(event => (mergedDistantScores.get(event.id) ?? 0) > 0)
+      .sort((a, b) => (mergedDistantScores.get(b.id) ?? 0) - (mergedDistantScores.get(a.id) ?? 0) || b.floorId - a.floorId)
       .slice(0, 15),
     true,
   );

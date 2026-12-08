@@ -56,6 +56,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
       chapters,
       bm25f: nextOpts?.bm25f,
       useUniformWeights: nextOpts?.useUniformWeights,
+      cueMode: nextOpts?.cueMode,
     });
     const bm25Scores = retrievalIndex.searchBm25fMulti(queries, decaySecondary);
     const entityChannelScores = useEntityChannel

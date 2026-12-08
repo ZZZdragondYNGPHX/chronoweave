@@ -1,5 +1,5 @@
 import { parseFloorTimeMark } from './timeline';
-import type { EntityNode, EventNode, EvidenceSpan, FloorDelta, GraphEdge, ProjectedGraph } from '../types/graph';
+import type { EntityNode, EventNode, EvidenceSpan, FloorDelta, GraphEdge, ProjectedGraph, RetrievalCuesV1 } from '../types/graph';
 import type { EmbeddingApiPreset, LlmApiPreset } from '../types/settings';
 import { hashInput, hashJson, hashPairedUser, hashText } from './hash';
 import { EmbeddingClient, LlmClient, type LlmMessage } from './llmClient';
@@ -89,6 +89,7 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
 - 伏笔与关系边：跨楼待解的悬念/承诺/期限/危机在事件上写 openLoop（含具体 description 与可判定 triggerCondition），并严格按 thought ② 的核对结论填写 resolveLoopIds。状态/位置变迁连 STATE，因果连 CAUSES/ENABLES/FULFILLS/CONTRADICTS。UNAWARE_OF/MISBELIEVES/CONCEALS 连人物与事件，仅记楼尾仍成立的认知差（已向某方揭露的事实时，仅对仍蒙在鼓里的其他角色连 UNAWARE_OF；仍在继续隐瞒的秘密才连 CONCEALS）。KNOWS 仅在正文明确交代角色在场目击或获报并知晓完整事实时建立；异地/切视角段落（如 <平行世界>）仅对实际在场或获报角色建 KNOWS，其余按实际认知连 UNAWARE_OF 或留空。状态/位置变更或真相揭露/误解消除/隐瞒败露使 existingEdges 中旧边过期时，将对应旧边 id 填入 invalidateEdgeIds（格式 {"edgeId":"旧边id"}），以时间区间保留历史。
 
 结构：{"thought":"①时间... ②伏笔核对... ③实体... ④事件... ⑤边与失效...","entities":[{"id":"临时/已有ID","name":"专有规范名","kind":"character|item|location|faction|concept","aliases":[],"summary":"核心特征"}],"events":[{"id":"临时ID","modality":"FACT|CLAIM|BELIEF|PLAN","actorIds":[],"targetIds":[],"atom":"指代消解后结果事件","causalNotes":"动机/条件/结果","sceneTag":"场景","verbatimQuotes":[],"openLoop":{"id":"临时ID","description":"伏笔","triggerCondition":"回收条件","status":"open"},"salience":0.8,"mvuDiffNotes":[],"mvuDiscrepancy":"可选冲突"}],"edges":[{"id":"临时ID","kind":"STATE|CAUSES|ENABLES|FULFILLS|CONTRADICTS|KNOWS|UNAWARE_OF|MISBELIEVES|CONCEALS|SYNONYM","fromId":"节点ID","toId":"节点ID","label":"紧凑关系","detail":"可选细节","weight":1}],"invalidateEdgeIds":[{"edgeId":"边ID"}],"resolveLoopIds":[{"eventId":"事件ID","status":"resolved|broken"}]}
+可选事件字段：retrievalCues:{"version":1,"concepts":[],"searchAliases":[],"implicitCues":[],"contextHint":""}（仅作检索线索，非事实陈述；前三类各最多5条，contextHint简短提示，无需要时省略）。
 可选顶层字段：timeMark（推进时输出）、nextTurnHooks:{"activeEntityIds":["实体ID"],"cues":["下轮线索"]}（cues 最多 6 条）；不用字段省略。` }, { role: 'user', content: '' }];
   messages[1].content = JSON.stringify(payload);
   return messages;
@@ -171,6 +172,84 @@ function requiredText(value: unknown, label: string): string {
 function stringList(value: unknown, label: string): string[] {
   if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) throw new Error(`抽取 ${label} 必须是字符串数组`);
   return value;
+}
+
+const MAX_CUE_ITEMS = 5;
+const MAX_CUE_ITEM_CHARS = 32;
+const MAX_CONTEXT_HINT_CHARS = 80;
+const CUE_LIST_FIELDS = ['concepts', 'searchAliases', 'implicitCues'] as const;
+const ALLOWED_CUE_KEYS = new Set<string>(['version', 'concepts', 'searchAliases', 'implicitCues', 'contextHint']);
+
+export function sanitizeRetrievalCues(
+  raw: unknown,
+  logger: DevLogger = devLogger,
+  meta: { floorId?: number; eventId?: string } = {},
+): RetrievalCuesV1 | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    logger.log('warn', 'extract', '丢弃非法 retrievalCues 结构', {
+      ...meta,
+      actualType: raw === null ? 'null' : Array.isArray(raw) ? 'array' : typeof raw,
+    });
+    return undefined;
+  }
+  const record = raw as Record<string, unknown>;
+  if (record.version !== undefined && record.version !== 1) {
+    logger.log('warn', 'extract', '丢弃不支持版本的 retrievalCues', { ...meta, version: record.version });
+    return undefined;
+  }
+  const unknownKeys = Object.keys(record).filter(key => !ALLOWED_CUE_KEYS.has(key));
+  if (unknownKeys.length > 0) {
+    logger.log('warn', 'extract', '丢弃 retrievalCues 未知字段', { ...meta, unknownKeys });
+  }
+  const cleaned: RetrievalCuesV1 = { version: 1 };
+  let hasContent = false;
+  for (const field of CUE_LIST_FIELDS) {
+    const entry = record[field];
+    if (entry === undefined) continue;
+    if (!Array.isArray(entry)) {
+      logger.log('warn', 'extract', '丢弃非法的 retrievalCues 列表字段', { ...meta, field });
+      continue;
+    }
+    const items: string[] = [];
+    const seen = new Set<string>();
+    let invalidItems = 0;
+    for (const item of entry) {
+      if (typeof item !== 'string') {
+        invalidItems++;
+        continue;
+      }
+      const compact = item.trim().replace(/\s+/g, ' ');
+      if (!compact) continue;
+      const clipped = Array.from(compact).slice(0, MAX_CUE_ITEM_CHARS).join('').trim();
+      if (!clipped) continue;
+      const dedupeKey = clipped.normalize('NFKC').toLocaleLowerCase();
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      items.push(clipped);
+      if (items.length >= MAX_CUE_ITEMS) break;
+    }
+    if (invalidItems > 0) {
+      logger.log('warn', 'extract', '丢弃 retrievalCues 中的非字符串线索', { ...meta, field, invalidItems });
+    }
+    if (items.length > 0) {
+      cleaned[field] = items;
+      hasContent = true;
+    }
+  }
+  if (record.contextHint !== undefined) {
+    if (typeof record.contextHint !== 'string') {
+      logger.log('warn', 'extract', '丢弃非法的 retrievalCues.contextHint', { ...meta });
+    } else {
+      const compact = record.contextHint.trim().replace(/\s+/g, ' ');
+      const clipped = Array.from(compact).slice(0, MAX_CONTEXT_HINT_CHARS).join('').trim();
+      if (clipped) {
+        cleaned.contextHint = clipped;
+        hasContent = true;
+      }
+    }
+  }
+  return hasContent ? cleaned : undefined;
 }
 export function createFloorDelta(input: ExtractionInput, raw: string, previousDelta = input.previousDelta, logger: DevLogger = devLogger, sentOpenLoops?: Array<{ eventId: string; floorId: number; description: string; triggerCondition: string }>): FloorDelta {
   const { outerThought } = splitLeadingThinking(raw);
@@ -262,6 +341,10 @@ export function createFloorDelta(input: ExtractionInput, raw: string, previousDe
     if (value.openLoop) {
       const loop = object(value.openLoop, 'openLoop');
       event.openLoop = { id: matched.get(index)?.openLoop?.id ?? `LOOP_${event.id}`, description: requiredText(loop.description, '伏笔描述'), triggerCondition: requiredText(loop.triggerCondition, '伏笔触发条件'), status: 'open' };
+    }
+    if (value.retrievalCues !== undefined) {
+      const cues = sanitizeRetrievalCues(value.retrievalCues, logger, { floorId: input.floorId, eventId: event.id });
+      if (cues) event.retrievalCues = cues;
     }
     return event;
   });

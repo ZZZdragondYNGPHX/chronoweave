@@ -99,10 +99,43 @@ export interface NextBm25fOptions {
   entityTokenQueryWeight?: number;
 }
 
+export type RetrievalCueMode = 'none' | 'fallback' | 'all';
+
+export type RecallIntentKind =
+  | 'continue'
+  | 'fact'
+  | 'state'
+  | 'history'
+  | 'causal'
+  | 'epistemic'
+  | 'prospective'
+  | 'overview'
+  | 'low_info'
+  | 'unknown';
+
+export interface RecallIntentTimeConstraint {
+  fromFloor?: number;
+  toFloor?: number;
+  asOfFloor?: number;
+  historical?: boolean;
+}
+
+export interface RecallIntent {
+  kinds: RecallIntentKind[];
+  primary: RecallIntentKind;
+  activeEntityIds: string[];
+  explicitEntityIds: string[];
+  actorPerspectiveIds?: string[];
+  timeConstraint?: RecallIntentTimeConstraint;
+  confidence: number;
+}
+
 export interface NextRecallOptions {
   bm25f?: NextBm25fOptions;
   useUniformWeights?: boolean;
   useEntityChannel?: boolean;
+  cueMode?: RetrievalCueMode;
+  intent?: RecallIntent;
 }
 
 export interface RecallRequest {

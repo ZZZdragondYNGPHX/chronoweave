@@ -58,6 +58,15 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
           node.actorIds = [...node.actorIds]; node.targetIds = [...node.targetIds]; node.verbatimQuotes = [...node.verbatimQuotes];
           if (node.openLoop) node.openLoop = { ...node.openLoop };
           if (node.mvuDiffNotes) node.mvuDiffNotes = [...node.mvuDiffNotes];
+          if (node.retrievalCues) {
+            node.retrievalCues = {
+              version: node.retrievalCues.version,
+              ...(node.retrievalCues.concepts ? { concepts: [...node.retrievalCues.concepts] } : {}),
+              ...(node.retrievalCues.searchAliases ? { searchAliases: [...node.retrievalCues.searchAliases] } : {}),
+              ...(node.retrievalCues.implicitCues ? { implicitCues: [...node.retrievalCues.implicitCues] } : {}),
+              ...(node.retrievalCues.contextHint !== undefined ? { contextHint: node.retrievalCues.contextHint } : {}),
+            };
+          }
         }
         map.set(value.id, node);
       }

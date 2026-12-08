@@ -34,6 +34,14 @@ export interface OpenLoopInfo {
   resolvedAtFloor?: number;
 }
 
+export interface RetrievalCuesV1 {
+  version: 1;
+  concepts?: string[];
+  searchAliases?: string[];
+  implicitCues?: string[];
+  contextHint?: string;
+}
+
 export interface EventNode {
   id: string;
   floorId: number;
@@ -48,6 +56,7 @@ export interface EventNode {
   openLoop?: OpenLoopInfo;
   mvuDiffNotes?: string[];
   mvuDiscrepancy?: string;
+  retrievalCues?: RetrievalCuesV1;
   salience: number;
   locked?: boolean;
   embedding?: number[];
