@@ -102,7 +102,6 @@ function mkRequest(
 ): RecallRequest {
   const truncated = Array.from({ length: maxFloor }, (_, i) => i + 1);
   return {
-    engine: 'next',
     queryText,
     recentTexts: [],
     truncationPlan: {
@@ -608,9 +607,7 @@ describe('WP5 rankFusion & recall.ts independent switch integration', () => {
     expect(lowInfo.fusionResult!.activeChannels).not.toContain('pmi');
     expect(lowInfo.fusionResult!.activeChannels).not.toContain('prf');
 
-    // Legacy path remains completely unaffected, and A7 stop-loss keeps both experimental defaults off
-    const legacySnap = recall(g, mkRequest('老铁匠在做什么', 12, { engine: 'legacy' }), logger);
-    expect(legacySnap.activeChannels).toBeUndefined();
+    // A7 stop-loss keeps both experimental defaults off.
     expect(DEFAULT_USE_PMI).toBe(false);
     expect(DEFAULT_USE_PRF).toBe(false);
   });
@@ -653,7 +650,7 @@ describe.skipIf(benchPhase !== 'tune' && benchPhase !== 'final')('WP5 A7 indepen
         splits,
         useVector: false,
         bootstrapIterations: 20,
-        recallFn: (g, req) => recall(g, { ...req, engine: 'next', nextOptions }, logger),
+        recallFn: (g, req) => recall(g, { ...req, nextOptions }, logger),
       }).byBudget;
 
     const lines: string[] = [
@@ -775,7 +772,7 @@ describe.skipIf(benchPhase !== 'tune' && benchPhase !== 'final')('WP5 A7 indepen
         clearAssociativeIndexCache();
         const scale = runScaleBench(
           [1000],
-          (g, req) => recall(g, { ...req, engine: 'next', nextOptions: combo.opts }, logger),
+          (g, req) => recall(g, { ...req, nextOptions: combo.opts }, logger),
           2048,
           combo.name,
         );

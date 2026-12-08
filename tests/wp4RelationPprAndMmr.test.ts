@@ -31,7 +31,7 @@ function graph(events: EventNode[] = [], edges: GraphEdge[] = [], entityIds = ['
   };
 }
 const request = (extra: Partial<RecallRequest> = {}): RecallRequest => ({
-  engine: 'next', queryText: '沈砚青玉密钥藏在哪里', recentTexts: [],
+  queryText: '沈砚青玉密钥藏在哪里', recentTexts: [],
   truncationPlan: {
     totalFloors: 22, sentFloorIds: [0, 21], truncatedFloorIds: Array.from({ length: 20 }, (_, i) => i + 1),
     bridgeFloorIds: [], farTruncatedFloorIds: Array.from({ length: 20 }, (_, i) => i + 1),
@@ -321,7 +321,7 @@ describe.skipIf(benchPhase !== 'tune' && benchPhase !== 'final')('WP4 A5/A6 abla
       runMemoGraphBench({
         ...dataset, label, budgets, splits: benchPhase === 'tune' ? ['dev', 'val'] : ['l1', 'dev', 'val', 'blind-test'],
         useVector: false, bootstrapIterations: 20,
-        recallFn: (g, req) => recall(g, { ...req, engine: 'next', nextOptions }, logger),
+        recallFn: (g, req) => recall(g, { ...req, nextOptions }, logger),
       }).byBudget;
     const lines = [
       `WP4 ${benchPhase}; vector=false; fixed default damping=${DEFAULT_PPR_DAMPING}, lambda=${DEFAULT_MMR_LAMBDA}`,

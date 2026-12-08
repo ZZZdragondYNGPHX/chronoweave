@@ -176,22 +176,17 @@ afterEach(() => {
 });
 
 describe('WP8 runtime integration, caching, compatibility, and degradation', () => {
-  it('defaults to Next engine, normalizes legacy settings missing retrieval.engine, and preserves engine across memory modes', async () => {
-    const legacySaved = createDefaultSettings() as unknown as Record<string, unknown>;
-    const legacyRetrieval = { ...(legacySaved.retrieval as Record<string, unknown>) };
-    delete legacyRetrieval.engine;
-    legacySaved.retrieval = legacyRetrieval;
+  it.each([undefined, 'legacy', 'next'])('normalizes saved retrieval.engine=%s away and applies memory modes', async (savedEngine) => {
+    const saved = createDefaultSettings();
+    expect(saved.retrieval).not.toHaveProperty('engine');
+    if (savedEngine !== undefined) Object.assign(saved.retrieval, { engine: savedEngine });
 
-    const f = await createRuntimeHarness({ savedSettings: legacySaved as Partial<MemoGraphSettings> });
+    const f = await createRuntimeHarness({ savedSettings: saved });
     try {
-      expect(f.controller.getState().settings.retrieval.engine).toBe('next');
+      expect(f.controller.getState().settings.retrieval).not.toHaveProperty('engine');
       expect(MEMORY_MODE_DESCRIPTORS.find((d) => d.id === 'fast_local')?.summary).toContain('BM25F');
-
-      // Switch to legacy fallback and confirm applyMemoryMode preserves retrieval.engine
-      await f.controller.updateSettings((s) => ({ ...s, retrieval: { ...s.retrieval, engine: 'legacy' } }));
-      expect(f.controller.getState().settings.retrieval.engine).toBe('legacy');
       const applied = applyMemoryMode(f.controller.getState().settings, 'fast_local');
-      expect(applied.settings.retrieval.engine).toBe('legacy');
+      expect(applied.settings.retrieval).not.toHaveProperty('engine');
       expect(detectMemoryMode(applied.settings)).toBe('fast_local');
     } finally {
       await f.finish();
@@ -229,9 +224,8 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
 
     const f = await createRuntimeHarness({ chatId: 'wp8-cache', deltas: [d0, d1, d1Swipe1, d2, d3] });
     try {
-      // Cold recall (Next engine)
+      // Cold recall
       const cold = (await f.controller.runRecallPreview('林辞把青铜密函藏在哪里？'))!;
-      expect(cold.diagnostics?.engine).toBe('next');
       expect(cold.diagnostics?.indexCacheHit).toBe(false);
       expect(cold.diagnostics?.totalMs).toBeGreaterThanOrEqual(0);
       expect(cold.intent?.primary).toBe('state');
@@ -242,7 +236,6 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
 
       // Warm consecutive recall -> hits cached historical ProjectedGraph AND RetrievalIndex WeakMap
       const warm = (await f.controller.runRecallPreview('老码头赴约的约定是什么？'))!;
-      expect(warm.diagnostics?.engine).toBe('next');
       expect(warm.diagnostics?.indexCacheHit).toBe(true);
       expect(warm.activatedEventIds).toContain('ev_letter');
 
@@ -251,7 +244,6 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
       const sendCopy = structuredClone(f.context.chat!);
       await f.controller.generateInterceptor(sendCopy);
       const genSnap = f.controller.getState().lastRecall!;
-      expect(genSnap.diagnostics?.engine).toBe('next');
       expect(genSnap.diagnostics?.indexCacheHit).toBe(true);
       expect(genSnap.wireText).toContain('银钥匙');
       expect(f.context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', genSnap.wireText, 1, 1, false, 0);
@@ -299,7 +291,6 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
       vi.stubGlobal('fetch', fetchSpy);
 
       const snap = (await f.controller.runRecallPreview('林辞的银钥匙在哪？'))!;
-      expect(snap.diagnostics?.engine).toBe('next');
       expect(snap.wireText).toContain('银钥匙');
       expect(snap.usedEmbedding).toBe(false);
       expect(snap.usedQueryRewrite).toBe(false);
@@ -352,7 +343,6 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
       const bm25fSearchSpy = vi.spyOn(BM25FIndex.prototype, 'search');
 
       const snap = (await f.controller.runRecallPreview('林辞的银钥匙与青铜密函'))!;
-      expect(snap.diagnostics?.engine).toBe('next');
       expect(snap.usedRerank).toBe(true);
       expect(rerankSpy).toHaveBeenCalledOnce();
       expect(directedPprSpy).toHaveBeenCalledOnce();
@@ -361,7 +351,7 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
       const bm25CallsForSinglePrep = bm25fSearchSpy.mock.calls.length;
       expect(bm25CallsForSinglePrep).toBeGreaterThan(0);
 
-      // Embedding storage UnknownError degrades gracefully under default Next engine
+      // Embedding storage UnknownError degrades gracefully under the unified pipeline
       const embPreset = createDefaultEmbeddingPreset();
       await f.controller.updateSettings((s) => ({
         ...s,
@@ -379,7 +369,6 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
       expect(embedSpy).not.toHaveBeenCalled();
       expect(directedPprSpy).toHaveBeenCalledOnce();
       const degraded = f.controller.getState().lastRecall!;
-      expect(degraded.diagnostics?.engine).toBe('next');
       expect(degraded.usedEmbedding).toBe(false);
       expect(degraded.wireText).toContain('银钥匙');
     } finally {
@@ -408,7 +397,6 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
         activeRerankPresetId: rerank.id,
         retrieval: {
           ...s.retrieval,
-          engine: 'next',
           queryRewriteEnabled: true,
           decisionEnabled: true,
         },
@@ -420,7 +408,6 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
       vi.spyOn(RerankClient.prototype, 'rerank').mockRejectedValue(new Error('Rerank 502'));
 
       const snap = (await f.controller.runRecallPreview('林辞的银钥匙'))!;
-      expect(snap.diagnostics?.engine).toBe('next');
       expect(snap.usedQueryRewrite).toBe(false);
       expect(snap.usedEmbedding).toBe(false);
       expect(snap.usedRerank).toBe(false);
@@ -436,7 +423,7 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
     }
   });
 
-  it('protects lastRecall against stale concurrent recall requests and supports engine=legacy fallback switch', async () => {
+  it('protects lastRecall against stale concurrent recall requests', async () => {
     const chatId = 'default::chat::wp8-race';
     const d0 = makeDelta(chatId, 0, '开场设定：林辞在古董店保管银钥匙。', {
       upsertEntities: [makeEntity('e_lin', '林辞', 0)],
@@ -452,7 +439,7 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
         ...s,
         llmPresets: [llm],
         activeExtractPresetId: llm.id,
-        retrieval: { ...s.retrieval, engine: 'next', queryRewriteEnabled: true },
+        retrieval: { ...s.retrieval, queryRewriteEnabled: true },
       }));
 
       const firstGate = deferred<string>();
@@ -471,15 +458,6 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
       firstGate.resolve('{"queries":["银钥匙"],"entityIds":[],"loopIds":[]}');
       expect(await slowReq).toBeNull();
       expect(f.controller.getState().lastRecall?.id).toBe(fastResult.id);
-
-      // Legacy fallback switch works cleanly
-      await f.controller.updateSettings((s) => ({
-        ...s,
-        retrieval: { ...s.retrieval, engine: 'legacy', queryRewriteEnabled: false },
-      }));
-      const legacySnap = (await f.controller.runRecallPreview('林辞 银钥匙'))!;
-      expect(legacySnap.diagnostics?.engine).toBe('legacy');
-      expect(legacySnap.wireText).toContain('银钥匙');
     } finally {
       await f.finish();
     }
@@ -552,7 +530,6 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
       );
       for (let k = 0; k < 5; k++) {
         const snap = recall(bigGraph, {
-          engine: 'next',
           nextOptions: { asOfFloor: 10, usePmi: false, usePrf: false },
           queryText: `第10楼之前的银钥匙记录 ${k}`,
           recentTexts: [],
@@ -702,25 +679,27 @@ function simulateDeterministicDecision(
   };
 }
 
+const BASELINE_OPTIONS: NonNullable<RecallRequest['nextOptions']> = {
+  useUniformWeights: true, useEntityChannel: false, cueMode: 'none',
+  fusionMode: 'legacy_linear', pprMode: 'legacy', useMmr: false,
+  useTemporal: false, useEpistemic: false, useProspective: false,
+  useHierarchy: false, budgetMode: 'legacy', usePmi: false, usePrf: false,
+};
+
 function makeFullPipelineRunner(
-  engine: 'legacy' | 'next',
-  options: { useRerank: boolean; useDecision: boolean; usePerspective?: boolean },
+  options: { useRerank: boolean; useDecision: boolean; usePerspective?: boolean; nextOptions?: RecallRequest['nextOptions'] },
 ) {
   return (graph: Parameters<typeof recall>[0], request: RecallRequest, context: BenchRecallContext) => {
     const enriched: RecallRequest = {
       ...request,
-      engine,
-      ...(engine === 'next'
-        ? {
-            nextOptions: {
-              usePmi: false,
-              usePrf: false,
-              ...(options.usePerspective
-                ? { perspective: context.probe.perspective, asOfFloor: context.probe.asOfFloor }
-                : {}),
-            },
-          }
-        : {}),
+      nextOptions: {
+        usePmi: false,
+        usePrf: false,
+        ...options.nextOptions,
+        ...(options.usePerspective
+          ? { perspective: context.probe.perspective, asOfFloor: context.probe.asOfFloor }
+          : {}),
+      },
     };
     const prepared = prepareRecallCandidates(graph, enriched);
     let rerankScores: Map<string, number> | undefined;
@@ -826,14 +805,14 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
     const probes = [...l1.probes, ...l2.probes];
     const allBudgets = [512, 1024, 2048, 4096];
 
-    // 1. M0 baseline (legacy, no vector)
+    // 1. M0 stage-ablation baseline (no vector)
     const m0 = runMemoGraphBench({
-      label: 'M0 (Legacy No-Vector)',
+      label: 'M0 (Stage Ablation No-Vector)',
       stories,
       probes,
       budgets: allBudgets,
       useVector: false,
-      recallFn: (graph, request) => recall(graph, { ...request, engine: 'legacy' }, SILENT_LOGGER),
+      recallFn: (graph, request) => recall(graph, { ...request, nextOptions: BASELINE_OPTIONS }, SILENT_LOGGER),
     });
 
     // 2. A10: Full Next No-Vector (all retained WP1-WP7 components, PMI/PRF off, perspective + asOfFloor wired)
@@ -848,7 +827,6 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
           graph,
           {
             ...request,
-            engine: 'next',
             nextOptions: {
               usePmi: false,
               usePrf: false,
@@ -862,12 +840,12 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
 
     // 3. M0-E & A10-E (offline vector only)
     const m0E = runMemoGraphBench({
-      label: 'M0-E (Legacy + Vector)',
+      label: 'M0-E (Stage Ablation + Vector)',
       stories,
       probes,
       budgets: allBudgets,
       useVector: true,
-      recallFn: (graph, request) => recall(graph, { ...request, engine: 'legacy' }, SILENT_LOGGER),
+      recallFn: (graph, request) => recall(graph, { ...request, nextOptions: BASELINE_OPTIONS }, SILENT_LOGGER),
     });
 
     const a10E = runMemoGraphBench({
@@ -876,7 +854,7 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
       probes,
       budgets: allBudgets,
       useVector: true,
-      recallFn: makeFullPipelineRunner('next', { useRerank: false, useDecision: false, usePerspective: true }),
+      recallFn: makeFullPipelineRunner({ useRerank: false, useDecision: false, usePerspective: true }),
     });
 
     // 4. Component-wise marginal ablation on top of Next + Vector
@@ -886,7 +864,7 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
       probes,
       budgets: [2048],
       useVector: true,
-      recallFn: makeFullPipelineRunner('next', { useRerank: true, useDecision: false, usePerspective: true }),
+      recallFn: makeFullPipelineRunner({ useRerank: true, useDecision: false, usePerspective: true }),
     });
 
     const m0VecRerank = runMemoGraphBench({
@@ -895,17 +873,17 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
       probes,
       budgets: [2048],
       useVector: true,
-      recallFn: makeFullPipelineRunner('legacy', { useRerank: true, useDecision: false }),
+      recallFn: makeFullPipelineRunner({ nextOptions: BASELINE_OPTIONS, useRerank: true, useDecision: false }),
     });
 
     // 5. M0-Full vs A11 (Vector + Rerank + Decision, identical budgets & deterministic judges)
     const m0Full = runMemoGraphBench({
-      label: 'M0-Full (Legacy + Vec + Rerank + Decision)',
+      label: 'M0-Full (Stage Ablation + Vec + Rerank + Decision)',
       stories,
       probes,
       budgets: allBudgets,
       useVector: true,
-      recallFn: makeFullPipelineRunner('legacy', { useRerank: true, useDecision: true }),
+      recallFn: makeFullPipelineRunner({ nextOptions: BASELINE_OPTIONS, useRerank: true, useDecision: true }),
     });
 
     const a11 = runMemoGraphBench({
@@ -914,7 +892,7 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
       probes,
       budgets: allBudgets,
       useVector: true,
-      recallFn: makeFullPipelineRunner('next', { useRerank: true, useDecision: true, usePerspective: true }),
+      recallFn: makeFullPipelineRunner({ useRerank: true, useDecision: true, usePerspective: true }),
     });
 
     // 6. Full A1–A9 step-by-step ablation at Budget=2048 & 1024 on exact same HEAD
@@ -924,7 +902,6 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
         desc: 'WP1 Tokenizer + Uniform BM25F (legacy fusion/PPR/wire)',
         runner: (g, r) => recall(g, {
           ...r,
-          engine: 'next',
           nextOptions: {
             useUniformWeights: true, useEntityChannel: false, cueMode: 'none',
             fusionMode: 'legacy_linear', pprMode: 'legacy', useMmr: false,
@@ -938,7 +915,6 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
         desc: 'WP1 Weighted BM25F + Entity Channel',
         runner: (g, r) => recall(g, {
           ...r,
-          engine: 'next',
           nextOptions: {
             useUniformWeights: false, useEntityChannel: true, cueMode: 'none',
             fusionMode: 'legacy_linear', pprMode: 'legacy', useMmr: false,
@@ -952,7 +928,6 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
         desc: 'WP2 + Retrieval Cues & Local Intent',
         runner: (g, r) => recall(g, {
           ...r,
-          engine: 'next',
           nextOptions: {
             cueMode: 'all', fusionMode: 'legacy_linear', pprMode: 'legacy', useMmr: false,
             useTemporal: false, useEpistemic: false, useProspective: false,
@@ -965,7 +940,6 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
         desc: 'WP3 + Multi-Channel Union & Intent RRF',
         runner: (g, r) => recall(g, {
           ...r,
-          engine: 'next',
           nextOptions: {
             cueMode: 'all', fusionMode: 'intent_rrf', pprMode: 'legacy', useMmr: false,
             useTemporal: false, useEpistemic: false, useProspective: false,
@@ -978,7 +952,6 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
         desc: 'WP4 + Directed Relation-Aware PPR',
         runner: (g, r) => recall(g, {
           ...r,
-          engine: 'next',
           nextOptions: {
             cueMode: 'all', fusionMode: 'intent_rrf', pprMode: 'relation', useMmr: false,
             useTemporal: false, useEpistemic: false, useProspective: false,
@@ -991,7 +964,6 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
         desc: 'WP4 + Graph-Aware MMR',
         runner: (g, r) => recall(g, {
           ...r,
-          engine: 'next',
           nextOptions: {
             cueMode: 'all', fusionMode: 'intent_rrf', pprMode: 'relation', useMmr: true,
             useTemporal: false, useEpistemic: false, useProspective: false,
@@ -1004,7 +976,6 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
         desc: 'WP5 Exp: +PPMI (Default OFF)',
         runner: (g, r) => recall(g, {
           ...r,
-          engine: 'next',
           nextOptions: {
             cueMode: 'all', fusionMode: 'intent_rrf', pprMode: 'relation', useMmr: true,
             useTemporal: false, useEpistemic: false, useProspective: false,
@@ -1017,7 +988,6 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
         desc: 'WP5 Exp: +Bounded PRF (Default OFF)',
         runner: (g, r) => recall(g, {
           ...r,
-          engine: 'next',
           nextOptions: {
             cueMode: 'all', fusionMode: 'intent_rrf', pprMode: 'relation', useMmr: true,
             useTemporal: false, useEpistemic: false, useProspective: false,
@@ -1030,7 +1000,6 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
         desc: 'WP6 + Bi-Temporal, POV Epistemic, Prospective',
         runner: (g, r, c) => recall(g, {
           ...r,
-          engine: 'next',
           nextOptions: {
             cueMode: 'all', fusionMode: 'intent_rrf', pprMode: 'relation', useMmr: true,
             useTemporal: true, useEpistemic: true, useProspective: true,
@@ -1044,7 +1013,6 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
         desc: 'WP7 + Hierarchy Drill-Down & Marginal Budget',
         runner: (g, r, c) => recall(g, {
           ...r,
-          engine: 'next',
           nextOptions: {
             cueMode: 'all', fusionMode: 'intent_rrf', pprMode: 'relation', useMmr: true,
             useTemporal: true, useEpistemic: true, useProspective: true,
@@ -1083,11 +1051,11 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
       pushRow(cfg.id, cfg.desc, rep);
     }
     pushRow('A10', 'Full Next No-Vector (Default)', a10);
-    pushRow('M0-E', 'Legacy + Offline Vector', m0E);
+    pushRow('M0-E', 'Stage Ablation + Offline Vector', m0E);
     pushRow('A10-E', 'Next + Offline Vector', a10E);
-    pushRow('M0+V+R', 'Legacy + Vector + Sim-Rerank', m0VecRerank);
+    pushRow('M0+V+R', 'Stage Ablation + Vector + Sim-Rerank', m0VecRerank);
     pushRow('Next+V+R', 'Next + Vector + Sim-Rerank', nextVecRerank);
-    pushRow('M0-Full', 'Legacy + Vector + Sim-Rerank + Sim-Decision', m0Full);
+    pushRow('M0-Full', 'Stage Ablation + Vector + Sim-Rerank + Sim-Decision', m0Full);
     pushRow('A11', 'Next + Vector + Sim-Rerank + Sim-Decision', a11);
 
     // 7. Paired Bootstrap 95% CI for A10 vs M0 and A11 vs M0-Full
@@ -1100,14 +1068,14 @@ describe.skipIf(!RUN_WP8_BENCH)('WP8_BENCH: A10 / A11 Blind Evaluation, A1–A9 
     clearRetrievalIndexCache();
     const scaleM0 = runScaleBench(
       [100, 500, 1000, 3000],
-      (g, r) => recall(g, { ...r, engine: 'legacy' }, SILENT_LOGGER),
+      (g, r) => recall(g, { ...r, nextOptions: BASELINE_OPTIONS }, SILENT_LOGGER),
       2048,
-      'M0 (Legacy)',
+      'M0 (Stage Ablation)',
     );
     clearRetrievalIndexCache();
     const scaleNext = runScaleBench(
       [100, 500, 1000, 3000],
-      (g, r) => recall(g, { ...r, engine: 'next', nextOptions: { usePmi: false, usePrf: false } }, SILENT_LOGGER),
+      (g, r) => recall(g, { ...r, nextOptions: { usePmi: false, usePrf: false } }, SILENT_LOGGER),
       2048,
       'A10 (Next)',
     );

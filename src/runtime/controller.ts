@@ -1200,11 +1200,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const queryMessage = [...this.host.chat].reverse().find(message => message.is_user) ?? this.host.chat.at(-1);
     const queryText = queryOverride ?? (queryMessage ? this.cachedProse(queryMessage).cleanedProse : '');
     const settings = this.state.settings;
-    const engine: 'next' | 'legacy' = settings.retrieval.engine === 'legacy' ? 'legacy' : 'next';
     const recentTexts = plan.sentFloorIds.slice(-3).map(id => this.host.chat[id] ? this.cachedProse(this.host.chat[id]).cleanedProse : '');
     const latestAssistantId = [...plan.sentFloorIds].reverse().find(id => !this.host.chat[id]?.is_user);
     const local = buildLocalRecallContext({ latestUserText: queryText, recentTexts, latestAssistantText: latestAssistantId === undefined ? '' : this.cachedProse(this.host.chat[latestAssistantId]).cleanedProse, truncationPlan: plan, deltas: this.deltas, graph: projected });
-    const nextOptions = engine === 'next' ? {
+    const nextOptions = {
       intent: local.intent,
       authorityGraph,
       ...(local.intent.explicitPerspectiveIds?.length
@@ -1212,7 +1211,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         : {}),
       usePmi: false,
       usePrf: false,
-    } : undefined;
+    };
     let queries = local.queries, rewrittenQueries: string[] = [], plannerEntityIds: string[] = [], plannerLoopIds: string[] = [];
     let prepared: PreparedRecallCandidates | undefined;
     let decisionResult: RecallDecisionResult | undefined;
@@ -1268,7 +1267,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         }
         if (stale()) return null;
       }
-      const request = { engine, ...(nextOptions ? { nextOptions } : {}), chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, truncationPlan: plan, budget: settings.budget };
+      const request = { nextOptions, chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, truncationPlan: plan, budget: settings.budget };
       prepared = prepareRecallCandidates(graph, request);
       const rerankPreset = settings.rerankPresets.find(item => item.id === settings.activeRerankPresetId);
       if (plan.farTruncatedFloorIds.length > 0 && rerankPreset) {
@@ -1308,7 +1307,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const totalBudget = Math.max(0, Math.floor(budget.totalTokens));
     let encodingBudget = totalBudget;
     const encode = () => {
-      const result = recall(graph, { engine, ...(nextOptions ? { nextOptions } : {}), decisionResult, decisionAllowSkipRecall: settings.retrieval.decisionAllowSkipRecall, chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, rewrittenQueries, usedQueryRewrite: rewrittenQueries.length > 0, rerankScores, rerankThreshold, truncationPlan: plan, budget: { ...budget, totalTokens: encodingBudget } }, this.logger, prepared);
+      const result = recall(graph, { nextOptions, decisionResult, decisionAllowSkipRecall: settings.retrieval.decisionAllowSkipRecall, chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, rewrittenQueries, usedQueryRewrite: rewrittenQueries.length > 0, rerankScores, rerankThreshold, truncationPlan: plan, budget: { ...budget, totalTokens: encodingBudget } }, this.logger, prepared);
       if (result.wireText && this.state.settings.compatibility.fenceWireForGuards) {
         const wrapped = wrapWireForGuards(result.wireText);
         const overhead = estimateTokens(wrapped) - estimateTokens(result.wireText);
@@ -1580,8 +1579,7 @@ function normalizeCompaction(value?: Partial<MemoGraphSettings['compaction']>): 
 
 function normalizeRetrieval(value?: Partial<MemoGraphSettings['retrieval']>): MemoGraphSettings['retrieval'] {
   const settings = { ...createDefaultSettings().retrieval, ...value };
-  return { engine: settings.engine === 'legacy' ? 'legacy' : 'next',
-    queryRewriteEnabled: settings.queryRewriteEnabled === true, queryRewritePresetId: typeof settings.queryRewritePresetId === 'string' && settings.queryRewritePresetId ? settings.queryRewritePresetId : null, decisionEnabled: settings.decisionEnabled === true,
+  return { queryRewriteEnabled: settings.queryRewriteEnabled === true, queryRewritePresetId: typeof settings.queryRewritePresetId === 'string' && settings.queryRewritePresetId ? settings.queryRewritePresetId : null, decisionEnabled: settings.decisionEnabled === true,
     decisionPresetId: typeof settings.decisionPresetId === 'string' && settings.decisionPresetId ? settings.decisionPresetId : null,
     decisionMaxCandidates: Number.isFinite(settings.decisionMaxCandidates) ? Math.max(10, Math.min(48, Math.floor(settings.decisionMaxCandidates))) : 30,
     decisionAllowSkipRecall: settings.decisionAllowSkipRecall === true };

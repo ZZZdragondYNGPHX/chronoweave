@@ -139,8 +139,6 @@ export type TruncationMode = 'regex' | 'interceptor' | 'disabled';
 export type TriggerMode = 'manual_qr' | 'auto_async';
 export type ManuscriptTheme = 'warm_parchment' | 'night_study';
 
-export type RetrievalEngine = 'next' | 'legacy';
-
 export interface MemoGraphSettings {
   enabled: boolean;
   theme: ManuscriptTheme;
@@ -160,7 +158,6 @@ export interface MemoGraphSettings {
   };
 
   retrieval: {
-    engine?: RetrievalEngine;
     decisionEnabled: boolean;
     decisionPresetId: string | null;
     decisionMaxCandidates: number;
@@ -364,7 +361,7 @@ export function createDefaultSettings(): MemoGraphSettings {
     embeddingPresets: [],
     rerankPresets: [],
     compaction: { autoChapterEnabled: false, autoChapterInterval: 40, spanVectorKeepRecentFloors: 100 },
-    retrieval: { engine: 'next', queryRewriteEnabled: false, queryRewritePresetId: null, decisionEnabled: false, decisionPresetId: null, decisionMaxCandidates: 30, decisionAllowSkipRecall: false },
+    retrieval: { queryRewriteEnabled: false, queryRewritePresetId: null, decisionEnabled: false, decisionPresetId: null, decisionMaxCandidates: 30, decisionAllowSkipRecall: false },
     activeExtractPresetId: null,
     activeEmbeddingPresetId: null,
     activeRerankPresetId: null,

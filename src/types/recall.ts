@@ -57,7 +57,6 @@ export interface WireTokenUsage {
 }
 
 export interface RecallDiagnostics {
-  engine: 'next' | 'legacy';
   indexCacheHit?: boolean;
   prepareMs?: number;
   encodeMs?: number;
@@ -173,7 +172,7 @@ export interface NextRecallOptions {
   channelTopK?: number;
   eventPoolSize?: number;
   enableEmptyGating?: boolean;
-  /** Next defaults: relation PPR, damping 0.70, graph-aware MMR with lambda 0.75. */
+  /** Defaults: relation PPR, damping 0.70, graph-aware MMR with lambda 0.75. */
   pprMode?: 'none' | 'legacy' | 'relation';
   pprDamping?: number;
   useMmr?: boolean;
@@ -190,7 +189,6 @@ export interface NextRecallOptions {
 }
 
 export interface RecallRequest {
-  engine?: 'legacy' | 'next';
   nextOptions?: NextRecallOptions;
   decisionResult?: RecallDecisionResult;
   decisionAllowSkipRecall?: boolean;

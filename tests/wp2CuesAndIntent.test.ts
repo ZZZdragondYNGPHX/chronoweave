@@ -382,7 +382,6 @@ describe('WP2 ledger deep-copy, V10 backup compatibility & strict Wire/Edge isol
     const snap = recall(
       graph,
       {
-        engine: 'next',
         queryText: sentinelAlias,
         recentTexts: [],
         truncationPlan: plan,
@@ -845,7 +844,6 @@ describe('WP2 A3 Ablation: cueMode none vs fallback vs all on L1+L2', () => {
             graph,
             {
               ...request,
-              engine: 'next',
               nextOptions: {
                 ...request.nextOptions,
                 cueMode,

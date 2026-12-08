@@ -5,8 +5,10 @@ import { buildExtractionPrompt, createFloorDelta, type ExtractionInput } from '.
 import { captureLockedSnapshot, projectGraph } from '../src/core/ledger';
 import { planRecallQueries } from '../src/core/queryPlanner';
 import { prepareRecallCandidates, recall, selectRerankCandidates } from '../src/core/recall';
-import { BM25Index, cosineSimilarity } from '../src/core/bm25';
+import { cosineSimilarity } from '../src/core/bm25';
+import { BM25FIndex } from '../src/core/bm25f';
 import * as ppr from '../src/core/ppr';
+import * as retrievalIndex from '../src/core/retrievalIndex';
 import { MvuObserver } from '../src/st/mvuObserver';
 import { GraphStorage, parseExportBundle } from '../src/core/storage';
 import { estimateTokens } from '../src/core/wireEncoder';
@@ -548,16 +550,18 @@ describe('M2 storage and thousand-floor benchmarks', () => {
   it('scores BM25 and PPR once through Rerank and repeated controller budget contraction', async () => {
     const f = await runtimeFixture([], 1000);
     try {
-      const deltas = dataset(); f.context.chat![999].mes = '旅程'; deltas[999].proseHash = hashText('旅程');
+      const deltas = dataset(); f.context.chat![999].mes = '远期陨石线索'; deltas[999].proseHash = hashText('远期陨石线索');
       await f.storage.saveDeltas(deltas);
       const preset = createDefaultRerankPreset();
-      await f.controller.updateSettings(settings => ({ ...settings, retrieval: { ...settings.retrieval, engine: 'legacy', queryRewriteEnabled: false }, activeRerankPresetId: preset.id, rerankPresets: [preset], truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, totalTokens: 8000, bridgeMaxFloors: 1 } }));
+      await f.controller.updateSettings(settings => ({ ...settings, retrieval: { ...settings.retrieval, queryRewriteEnabled: false }, activeRerankPresetId: preset.id, rerankPresets: [preset], truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, totalTokens: 8000, bridgeMaxFloors: 1 } }));
       const rerank = vi.spyOn(RerankClient.prototype, 'rerank').mockImplementation(async (_preset, _query, documents) => documents.map((_, index) => ({ index, relevanceScore: 0.9 })));
       const count = vi.spyOn(f.host, 'countTokens').mockImplementation(async text => estimateTokens(text)).mockResolvedValueOnce(16000).mockResolvedValueOnce(16000);
-      const lexical = vi.spyOn(BM25Index.prototype, 'search'), rank = vi.spyOn(ppr, 'personalizedPageRank');
-      const start = performance.now(), result = await f.controller.runRecallPreview('旅程');
+      const lookup = vi.spyOn(retrievalIndex, 'getOrBuildRetrievalIndexWithStatus');
+      const lexical = vi.spyOn(BM25FIndex.prototype, 'search'), rank = vi.spyOn(ppr, 'directedPersonalizedPageRank');
+      const start = performance.now(), result = await f.controller.runRecallPreview('远期陨石线索');
       expect(result?.usedRerank).toBe(true); expect(rerank).toHaveBeenCalledOnce(); expect(rank).toHaveBeenCalledOnce();
-      expect(lexical).toHaveBeenCalledOnce();
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(lexical.mock.contexts.filter(index => index === lookup.mock.results[0].value.index.bm25f)).toHaveLength(1);
       expect(count.mock.calls.length).toBeGreaterThan(1);
       expect(result!.seedScores.some(score => score.rerankScore === 0.9)).toBe(true);
       expect(result!.tokenUsage.totalUsed).toBeLessThanOrEqual(8000);
@@ -568,16 +572,21 @@ describe('M2 storage and thousand-floor benchmarks', () => {
   it('reuses the BM25 index for the same graph and floor set and preserves prepared scores across encodings', () => {
     const graph = extractionInput().graph, plan = snapshot(graph).truncationPlan;
     const request = { queryText: '旅程', recentTexts: [], truncationPlan: plan, budget };
-    const lexical = vi.spyOn(BM25Index.prototype, 'search');
+    const lookup = vi.spyOn(retrievalIndex, 'getOrBuildRetrievalIndexWithStatus');
+    const lexical = vi.spyOn(BM25FIndex.prototype, 'search');
     const prepared = prepareRecallCandidates(graph, request), before = structuredClone(prepared.seedScores);
     selectRerankCandidates(graph, request, prepared);
     recall(graph, { ...request, rerankScores: new Map([['v1_0', 0.9]]) }, logger, prepared);
     recall(graph, { ...request, budget: { ...budget, totalTokens: 500 } }, logger, prepared);
-    expect(lexical).toHaveBeenCalledOnce(); expect(prepared.seedScores).toEqual(before);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(lexical.mock.contexts.filter(index => index === lookup.mock.results[0].value.index.bm25f)).toHaveLength(1);
+    expect(prepared.seedScores).toEqual(before);
     prepareRecallCandidates(graph, { ...request, queryText: '其他查询' });
-    expect(lexical.mock.contexts[0]).toBe(lexical.mock.contexts[1]);
+    expect(lookup.mock.results[1].value.index).toBe(lookup.mock.results[0].value.index);
+    expect(lookup.mock.results[1].value.cacheHit).toBe(true);
     prepareRecallCandidates(graph, { ...request, truncationPlan: { ...plan, truncatedFloorIds: [0, 1] } });
-    expect(lexical.mock.contexts[2]).not.toBe(lexical.mock.contexts[0]);
+    expect(lookup.mock.results[2].value.index).not.toBe(lookup.mock.results[0].value.index);
+    expect(lookup.mock.results[2].value.cacheHit).toBe(false);
   });
 
   it('uses the latest active entity vector, isolates swipes, and blocks fallback after manual event text changes', async () => {
@@ -801,13 +810,15 @@ describe('M2 storage and thousand-floor benchmarks', () => {
     try {
       f.context.chat![4].mes = '银钥匙';
       const embedding = createDefaultEmbeddingPreset();
-      await f.controller.updateSettings(settings => ({ ...settings, embeddingPresets: [embedding], activeEmbeddingPresetId: embedding.id, retrieval: { ...settings.retrieval, engine: 'legacy', queryRewriteEnabled: false }, truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, bridgeMaxFloors: 1 } }));
+      await f.controller.updateSettings(settings => ({ ...settings, embeddingPresets: [embedding], activeEmbeddingPresetId: embedding.id, retrieval: { ...settings.retrieval, queryRewriteEnabled: false }, truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 1 }, budget: { ...settings.budget, bridgeMaxFloors: 1 } }));
       const vectors = vi.spyOn(f.storage, 'getEmbeddingsForChat').mockRejectedValue(new DOMException('vectors unavailable', 'UnknownError'));
       const embed = vi.spyOn(f.controller['embeddings'], 'embed'), prompt = vi.spyOn(f.host, 'setMemoryPrompt');
-      const lexical = vi.spyOn(BM25Index.prototype, 'search'), rank = vi.spyOn(ppr, 'personalizedPageRank');
+      const lookup = vi.spyOn(retrievalIndex, 'getOrBuildRetrievalIndexWithStatus');
+      const lexical = vi.spyOn(BM25FIndex.prototype, 'search'), rank = vi.spyOn(ppr, 'directedPersonalizedPageRank');
       const copy = structuredClone(f.context.chat!);
       await expect(f.controller.generateInterceptor(copy)).resolves.toBeUndefined();
-      expect(vectors).toHaveBeenCalledOnce(); expect(embed).not.toHaveBeenCalled(); expect(lexical).toHaveBeenCalledOnce(); expect(rank).toHaveBeenCalledOnce();
+      expect(vectors).toHaveBeenCalledOnce(); expect(embed).not.toHaveBeenCalled(); expect(lookup).toHaveBeenCalledOnce();
+      expect(lexical.mock.contexts.filter(index => index === lookup.mock.results[0].value.index.bm25f)).toHaveLength(1); expect(rank).toHaveBeenCalledOnce();
       const result = f.controller.getState().lastRecall!;
       expect(result.usedEmbedding).toBe(false); expect(result.activatedEventIds).toContain('saved-key');
       expect(result.wireText).toContain('林保管银钥匙'); expect(prompt).toHaveBeenLastCalledWith(result.wireText, f.controller.getState().settings);

@@ -307,7 +307,7 @@ describe('WP1 RetrievalIndex cache, fingerprinting & V2 openLoop.triggerConditio
     expect(idxDeleted.searchBm25f('铜匣').has('ev0')).toBe(false);
   });
 
-  it('recalls events directly by openLoop.triggerCondition in engine="next", preserves verbatimQuotes, and prevents entity scale contamination', () => {
+  it('recalls events directly by openLoop.triggerCondition, preserves verbatimQuotes, and prevents entity scale contamination', () => {
     const chatId = 'wp1-v2-recall';
     const exactQuote = '“ＡＢＣ：见此铜牌如见本人！”';
     const deltas: FloorDelta[] = [
@@ -366,20 +366,16 @@ describe('WP1 RetrievalIndex cache, fingerprinting & V2 openLoop.triggerConditio
       budget: DEFAULT_BUDGET,
     };
 
-    // Legacy M0 misses openLoop.triggerCondition on direct lexical match
-    const legacyPrep = prepareRecallCandidates(graph, { ...baseReq, engine: 'legacy' });
-    const nextPrep = prepareRecallCandidates(graph, { ...baseReq, engine: 'next' });
+    const nextPrep = prepareRecallCandidates(graph, { ...baseReq });
 
-    const legacyLoopSeed = legacyPrep.seedScores.find(s => s.nodeId === 'ev_loop')!;
     const nextLoopSeed = nextPrep.seedScores.find(s => s.nodeId === 'ev_loop')!;
     const nextHeroSeed = nextPrep.seedScores.find(s => s.nodeId === 'e_hero')!;
 
-    expect(nextLoopSeed.lexicalScore).toBeGreaterThan(legacyLoopSeed.lexicalScore);
     // Per-node-type normalization: strong entity match (<=1) does NOT suppress top event lexicalScore (=1)
     expect(nextHeroSeed.lexicalScore).toBeLessThanOrEqual(1);
     expect(nextLoopSeed.lexicalScore).toBeCloseTo(1, 5);
 
-    const nextSnap = recall(graph, { ...baseReq, engine: 'next' }, SILENT_LOGGER, nextPrep);
+    const nextSnap = recall(graph, { ...baseReq }, SILENT_LOGGER, nextPrep);
     expect(nextSnap.activatedEventIds).toContain('ev_loop');
     // Verbatim quote must remain completely untouched (fullwidth "ＡＢＣ" preserved, never lowercased/NFKC-mutated)
     expect(graph.events.get('ev_loop')!.verbatimQuotes).toEqual([exactQuote]);

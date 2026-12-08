@@ -444,7 +444,6 @@ describe('WP3 strong direct hit survival (V5①), empty gating, Decision/Rerank 
     const snap = recall(
       graph,
       {
-        engine: 'next',
         chapters,
         queryText: '紫金星图残卷与古老机关密码在哪里？',
         recentTexts: [],
@@ -470,7 +469,6 @@ describe('WP3 strong direct hit survival (V5①), empty gating, Decision/Rerank 
     const lowInfoSnap = recall(
       graph,
       {
-        engine: 'next',
         chapters,
         queryText: '今天天气真不错',
         recentTexts: ['沈砚将青玉佩收好'],
@@ -489,7 +487,6 @@ describe('WP3 strong direct hit survival (V5①), empty gating, Decision/Rerank 
     // selectRerankCandidates also respects empty gating
     expect(
       selectRerankCandidates(graph, {
-        engine: 'next',
         chapters,
         queryText: '今天天气真不错',
         recentTexts: [],
@@ -503,7 +500,6 @@ describe('WP3 strong direct hit survival (V5①), empty gating, Decision/Rerank 
     const unknownSnap = recall(
       graph,
       {
-        engine: 'next',
         chapters,
         queryText: '火星殖民地的量子反应堆是谁启动的？',
         recentTexts: ['林墨端起热茶望向窗外'],
@@ -521,7 +517,6 @@ describe('WP3 strong direct hit survival (V5①), empty gating, Decision/Rerank 
     const continueSnap = recall(
       graph,
       {
-        engine: 'next',
         chapters,
         queryText: '继续',
         recentTexts: ['子夜铜铃三响，林墨准备赴旧码头之约'],
@@ -536,14 +531,13 @@ describe('WP3 strong direct hit survival (V5①), empty gating, Decision/Rerank 
     expect(continueSnap.activatedEventIds).toContain('ev_loop_bell');
   });
 
-  it('preserves Decision, Rerank, protected items, snapshot diagnostics, and legacy path isolation', () => {
+  it('preserves Decision, Rerank, protected items, snapshot diagnostics', () => {
     const { graph, chapters, plan } = buildScenarioGraph();
 
     // Decision explicit selection overrides local low_info suppression
     const decisionSnap = recall(
       graph,
       {
-        engine: 'next',
         chapters,
         queryText: '今天天气真不错',
         recentTexts: [],
@@ -567,7 +561,6 @@ describe('WP3 strong direct hit survival (V5①), empty gating, Decision/Rerank 
 
     // Rerank + protected open loop bypasses threshold
     const reqForRerank: RecallRequest = {
-      engine: 'next',
       chapters,
       queryText: '青玉佩藏在哪里？',
       recentTexts: [],
@@ -605,22 +598,7 @@ describe('WP3 strong direct hit survival (V5①), empty gating, Decision/Rerank 
     expect(rerankedSnap.skippedChannels).toContainEqual({ channel: 'vector', reason: 'no_vector_query' });
     expect(rerankedSnap.seedScores.length).toBeLessThanOrEqual(60);
 
-    // Legacy path remains strictly unchanged (no WP3 diagnostic fields)
-    const legacySnap = recall(
-      graph,
-      {
-        queryText: '青玉佩藏在哪里？',
-        recentTexts: [],
-        truncationPlan: plan,
-        activeEntityAnchors: [{ entityId: 'e_shen', weight: 1 }],
-        budget: DEFAULT_BUDGET,
-      },
-      SILENT_LOGGER,
-    );
-    expect(legacySnap.intent).toBeUndefined();
-    expect(legacySnap.activeChannels).toBeUndefined();
-    expect(legacySnap.skippedChannels).toBeUndefined();
-    expect(legacySnap.seedScores.every(s => s.fusionScore === undefined && s.channelRanks === undefined)).toBe(true);
+
   });
 });
 
@@ -658,7 +636,7 @@ describe('WP3 A4 Ablation: dev+val rrfK grid & final L1+L2 evaluation', () => {
         useVector: false,
         bootstrapIterations: 20,
         recallFn: (graph, request) =>
-          recall(graph, { ...request, engine: 'next', nextOptions: cfg.nextOptions }, SILENT_LOGGER),
+          recall(graph, { ...request, nextOptions: cfg.nextOptions }, SILENT_LOGGER),
       });
       const b = rep.byBudget[budget];
       expect(b.overall.budgetOverflowRate).toBe(0);
@@ -692,7 +670,6 @@ describe('WP3 A4 Ablation: dev+val rrfK grid & final L1+L2 evaluation', () => {
               graph,
               {
                 ...request,
-                engine: 'next',
                 nextOptions: {
                   fusionMode: m.fusionMode,
                   pprMode: 'legacy',

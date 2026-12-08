@@ -323,22 +323,6 @@ export function RecallXRayView({
                     {usage.totalUsed} / {usage.totalBudget} tokens (
                     {Math.round((usage.totalUsed / totalBudget) * 100)}%)
                   </span>
-                  {lastRecall.diagnostics && (
-                    <span
-                      class={`mg-badge ${
-                        lastRecall.diagnostics.engine === 'next'
-                          ? 'mg-badge--success'
-                          : 'mg-badge--loop'
-                      }`}
-                      title={`检索引擎：${
-                        lastRecall.diagnostics.engine === 'next'
-                          ? 'MemoGraph Next'
-                          : 'Legacy 经典回退'
-                      }`}
-                    >
-                      {lastRecall.diagnostics.engine === 'next' ? 'Next 引擎' : 'Legacy 回退'}
-                    </span>
-                  )}
                   {lastRecall.intent && (
                     <span
                       class="mg-badge mg-badge--tom"

@@ -62,7 +62,8 @@ export function coordinateHierarchy(input: {
       ids.push(chapter.id); eventChapterIds.set(event.id, ids);
     }
   }
-  const overview = input.intent.primary === 'overview';
+  const overview = input.intent.primary === 'overview'
+    || (relevantChapters.length > 0 && ['low_info', 'unknown'].includes(input.intent.primary));
   for (const event of input.events) scoreMultipliers.set(event.id,
     overview && eventChapterIds.has(event.id) && !exemptEventIds.has(event.id) ? 0.3 : 1);
   for (const chapter of relevantChapters) scoreMultipliers.set(chapter.id, overview ? 1.5 : 0.25);

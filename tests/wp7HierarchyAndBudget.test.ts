@@ -315,13 +315,13 @@ describe('WP7 marginal closure selection', () => {
 });
 
 describe('WP7 recall integration', () => {
-  it('defaults next to hierarchy/marginal, forwards diagnostics, and leaves the legacy engine switch isolated', () => {
+  it('defaults to hierarchy/marginal and forwards diagnostics', () => {
     const a = event('a', 1, { actorIds: ['p'], atom: '林归还信物' });
     const graph: ProjectedGraph = { chatId: 'wp7', entities: new Map([['p', entity('p', { name: '林' })]]),
       events: new Map([['a', a]]), edges: new Map(), spans: new Map(), floorDeltaStatus: new Map(),
       manualOverrides: createEmptyManualOverrides(),
       activeFloorSwipes: [0, 1, 2].map(floorId => ({ floorId, swipeId: 0 })) };
-    const request: RecallRequest = { engine: 'next', queryText: '林归还了什么信物？', recentTexts: [],
+    const request: RecallRequest = { queryText: '林归还了什么信物？', recentTexts: [],
       truncationPlan: { totalFloors: 3, sentFloorIds: [0, 2], truncatedFloorIds: [1],
         farTruncatedFloorIds: [1], bridgeFloorIds: [], hiddenFloorIds: [], alwaysKeptFloor0: true },
       budget: { totalTokens: 1024, bridgeRatio: 0.2, graphRatio: 0.6, quoteRatio: 0.2, bridgeMaxFloors: 0 } };
@@ -332,11 +332,6 @@ describe('WP7 recall integration', () => {
     expect(implicit.budgetDiagnostics).toBeDefined();
     expect(implicit.activatedEventIds).toContain('a');
     expect(recall(graph, { ...request, nextOptions: { budgetMode: 'legacy', useHierarchy: false } }, logger).budgetDiagnostics).toBeUndefined();
-    const legacy = recall(graph, { ...request, engine: 'legacy' }, logger);
-    const legacyWithNextOptions = recall(graph, { ...request, engine: 'legacy',
-      nextOptions: { useHierarchy: true, budgetMode: 'marginal' } }, logger);
-    expect(legacy.wireText).toBe(legacyWithNextOptions.wireText);
-    expect(legacy.budgetDiagnostics).toBeUndefined();
     const decided = recall(graph, { ...request, queryText: 'xyzunrelated',
       chapters: [chapter({ floorStart: 1, floorEnd: 1 })],
       decisionResult: { skipFarRecall: false, selectedChapterIds: ['chapter'], selectedEventIds: [],
@@ -353,7 +348,7 @@ describe.runIf(benchmarkEnabled)('WP7 A9 ablation and L3 performance', () => {
     const rows = [];
     for (const mode of ['WP6', 'WP7'] as const) {
       const report = runMemoGraphBench({ ...dataset, label: mode, useVector: false, bootstrapIterations: 1,
-        recallFn: (graph, request, context) => recall(graph, { ...request, engine: 'next',
+        recallFn: (graph, request, context) => recall(graph, { ...request,
           nextOptions: { perspective: context.probe.perspective, useHierarchy: mode === 'WP7',
             budgetMode: mode === 'WP7' ? 'marginal' : 'legacy' } }, logger) });
       for (const budget of report.budgets) {
@@ -381,7 +376,6 @@ describe.runIf(benchmarkEnabled)('WP7 A9 ablation and L3 performance', () => {
             const request: RecallRequest = { chapters: fixture.chapters, queryText: query.query,
               recentTexts: query.recentTexts, truncationPlan: fixture.truncationPlan,
               activeEntityAnchors: query.activeEntityAnchors,
-              engine: 'next' as const,
               nextOptions: { useHierarchy: mode === 'WP7', budgetMode: mode === 'WP7' ? 'marginal' as const : 'legacy' as const },
               budget: { ...createDefaultSettings().budget, totalTokens: 2048, bridgeMaxFloors: 8 } };
             const start = performance.now();

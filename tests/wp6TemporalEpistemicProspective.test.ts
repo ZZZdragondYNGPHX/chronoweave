@@ -37,7 +37,7 @@ const intent = (primary: RecallIntent['primary'], extra: Partial<RecallIntent> =
 });
 function request(queryText: string, end: number, extra: Partial<RecallRequest> = {}): RecallRequest {
   const floors = Array.from({ length: end }, (_, i) => i + 1);
-  return { engine: 'next', queryText, recentTexts: [], truncationPlan: { totalFloors: end + 2, sentFloorIds: [0, end + 1],
+  return { queryText, recentTexts: [], truncationPlan: { totalFloors: end + 2, sentFloorIds: [0, end + 1],
     truncatedFloorIds: floors, farTruncatedFloorIds: floors, bridgeFloorIds: [], hiddenFloorIds: [], alwaysKeptFloor0: true },
   budget: { totalTokens: 12000, bridgeRatio: 0.1, graphRatio: 0.7, quoteRatio: 0.2, bridgeMaxFloors: 0 }, ...extra };
 }
@@ -89,7 +89,7 @@ describe('WP6 temporal projection and exclusive state slots', () => {
     expect(index.getCurrentStates('A', 'health')).toHaveLength(2);
     expect(index.getStateHistory('A').some(state => state.edge.id.startsWith('skill'))).toBe(false);
   });
-  it('keeps all historical STATE edges for next history, retaining the 3-edge cap for ordinary queries and the ablation', () => {
+  it('keeps all historical STATE edges for history, retaining the 3-edge cap for ordinary queries and the ablation', () => {
     const { projected } = transfers();
     const base = request('玉玺归属转手历史', 6, { activeEntityAnchors: [{ entityId: 'relic', weight: 1 }] });
     for (const historical of [true, false]) {
@@ -99,7 +99,6 @@ describe('WP6 temporal projection and exclusive state slots', () => {
       if (historical) expect(recall(projected, req, logger, prepared).activatedEdgeIds).toEqual(expect.arrayContaining(Array.from({ length: 6 }, (_, i) => `owner${i + 1}`)));
     }
     expect(prepareRecallCandidates(projected, { ...base, nextOptions: { intent: intent('history'), useTemporal: false } }).edgesByNode.get('relic')!.filter(edge => edge.invalidAtFloor !== undefined)).toHaveLength(3);
-    expect(prepareRecallCandidates(projected, { ...base, engine: 'legacy' }).edgesByNode.get('relic')!.filter(edge => edge.invalidAtFloor !== undefined)).toHaveLength(3);
   });
   it('does not carry future aliases, summaries, deletions, merges, patches, lock snapshots or timeline marks into a prefix', () => {
     const early = delta(1, { upsertEntities: [entity('old', { name: '旧名', firstFloor: 1, lastFloor: 1, summary: '旧摘要' }), entity('other', { firstFloor: 1, lastFloor: 1 })],
@@ -194,7 +193,7 @@ describe('WP6 temporal projection and exclusive state slots', () => {
     expect(meta.knowledgeAcquisitions).toEqual([{ actorId: 'viewer', acquiredAtFloor: 8, evidenceEdgeId: 'learn' }]);
     expect(assessActorKnowledge(projected, 'viewer', 'flashback', { asOfFloor: 7 }).status).toBe('UNKNOWN');
   });
-  it('applies explicit and intent cutoffs before retrieval and records time exclusions, while leaving legacy untouched', () => {
+  it('applies explicit and intent cutoffs before retrieval and records time exclusions', () => {
     const deltas = [delta(1, { upsertEntities: [entity('viewer')], upsertEvents: [event('past', 1, { atom: '旧事' })] }),
       delta(5, { upsertEvents: [event('future', 5, { atom: '未来密码', actorIds: ['viewer'] })] })];
     const g = projectGraph('wp6', paths(5), deltas);
@@ -207,7 +206,6 @@ describe('WP6 temporal projection and exclusive state slots', () => {
       expect(snap.wireText).not.toContain('未来密码');
       expect(snap.excludedItems).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'future', nodeType: 'event' }), expect.objectContaining({ id: 'chapter', nodeType: 'chapter' })]));
     }
-    expect(prepareRecallCandidates(g, request('未来密码', 5, { engine: 'legacy', nextOptions: { asOfFloor: 2 } })).events.has('future')).toBe(true);
   });
 });
 
@@ -431,7 +429,7 @@ describe.skipIf(!fullBench)('WP6 A8 full L1+L2 ablation (no vectors)', () => {
   it('compares WP4 switches-off vs WP6 at 1024/2048 and proves epistemic Forbid=0 and no budget overflow', () => {
     const reports = [false, true].map(enabled => runMemoGraphBench({
       label: enabled ? 'WP6' : 'WP4', budgets: [1024, 2048], useVector: false, bootstrapIterations: 0,
-      recallFn: (g, req, context) => recall(g, { ...req, engine: 'next', nextOptions: {
+      recallFn: (g, req, context) => recall(g, { ...req, nextOptions: {
         ...(enabled ? { perspective: context.probe.perspective, asOfFloor: context.probe.asOfFloor } : {}),
         useTemporal: enabled, useEpistemic: enabled, useProspective: enabled, usePmi: false, usePrf: false,
       } }, logger),
