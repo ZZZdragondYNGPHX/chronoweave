@@ -81,7 +81,33 @@ export interface RecallSnapshot {
   tokenUsage: WireTokenUsage;
 }
 
+export type NextBm25fField = 'entityName' | 'openLoop' | 'atom' | 'causal' | 'cues' | 'verbatim';
+
+export interface NextBm25fFieldConfig {
+  weight: number;
+  b: number;
+}
+
+export interface NextBm25fOptions {
+  k1?: number;
+  fields?: Partial<Record<NextBm25fField, Partial<NextBm25fFieldConfig>>>;
+  bScale?: number;
+  highDfThreshold?: number;
+  highDfMinFactor?: number;
+  emitEntityTokens?: boolean;
+  unigramQueryWeight?: number;
+  entityTokenQueryWeight?: number;
+}
+
+export interface NextRecallOptions {
+  bm25f?: NextBm25fOptions;
+  useUniformWeights?: boolean;
+  useEntityChannel?: boolean;
+}
+
 export interface RecallRequest {
+  engine?: 'legacy' | 'next';
+  nextOptions?: NextRecallOptions;
   decisionResult?: RecallDecisionResult;
   decisionAllowSkipRecall?: boolean;
   chapters?: ChapterSummaryNode[];

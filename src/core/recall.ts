@@ -1,6 +1,7 @@
 import type { GraphEdge, ProjectedGraph } from '../types/graph';
 import type { RecallRequest, RecallSeedScore, RecallSnapshot } from '../types/recall';
 import { BM25Index, cosineSimilarity } from './bm25';
+import { getOrBuildRetrievalIndex } from './retrievalIndex';
 import { buildAdjacency, personalizedPageRank } from './ppr';
 import { encodeWire } from './wireEncoder';
 import { hashJson } from './hash';
@@ -35,29 +36,74 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   const entities = new Map([...graph.entities].filter(([id, entity]) => entityIds.has(id) && entity.firstFloor <= Math.max(-1, ...allowed)));
   const exists = (id: string) => entities.has(id) || events.has(id);
   const filtered: ProjectedGraph = { ...graph, entities, events, spans, edges: new Map(validEdges.filter(e => exists(e.fromId) && exists(e.toId)).map(e => [e.id, e])) };
+  const isNext = request.engine === 'next';
   const documents = [
-    ...chapters.map(chapter => ({ id: chapter.id, text: `${chapter.title} ${chapter.summary} ${chapter.netStateChanges.join(' ')}`, names: [] as string[], type: 'chapter' as const, embedding: request.nodeEmbeddings?.get(chapter.id) ?? chapter.embedding })),
-    ...[...entities.values()].map(e => ({ id: e.id, text: `${e.name} ${e.aliases.join(' ')} ${e.summary}`, names: [e.name, ...e.aliases], type: 'entity' as const, embedding: e.embedding ?? (graph.invalidatedEmbeddingIds?.has(e.id) ? undefined : request.nodeEmbeddings?.get(e.id)) })),
-    ...[...events.values()].map(e => ({ id: e.id, text: `${e.atom} ${e.causalNotes ?? ''} ${e.sceneTag ?? ''} ${e.verbatimQuotes.join(' ')}`, names: [] as string[], type: 'event' as const, embedding: e.embedding ?? (graph.invalidatedEmbeddingIds?.has(e.id) ? undefined : request.nodeEmbeddings?.get(e.id)) })),
-    ...[...spans.values()].map(s => ({ id: s.id, text: s.text, names: [] as string[], type: 'span' as const, embedding: s.embedding ?? request.nodeEmbeddings?.get(s.id) })),
+    ...chapters.map(chapter => ({ id: chapter.id, text: isNext ? '' : `${chapter.title} ${chapter.summary} ${chapter.netStateChanges.join(' ')}`, names: [] as string[], type: 'chapter' as const, embedding: request.nodeEmbeddings?.get(chapter.id) ?? chapter.embedding })),
+    ...[...entities.values()].map(e => ({ id: e.id, text: isNext ? '' : `${e.name} ${e.aliases.join(' ')} ${e.summary}`, names: isNext ? [] as string[] : [e.name, ...e.aliases], type: 'entity' as const, embedding: e.embedding ?? (graph.invalidatedEmbeddingIds?.has(e.id) ? undefined : request.nodeEmbeddings?.get(e.id)) })),
+    ...[...events.values()].map(e => ({ id: e.id, text: isNext ? '' : `${e.atom} ${e.causalNotes ?? ''} ${e.sceneTag ?? ''} ${e.verbatimQuotes.join(' ')}`, names: [] as string[], type: 'event' as const, embedding: e.embedding ?? (graph.invalidatedEmbeddingIds?.has(e.id) ? undefined : request.nodeEmbeddings?.get(e.id)) })),
+    ...[...spans.values()].map(s => ({ id: s.id, text: isNext ? '' : s.text, names: [] as string[], type: 'span' as const, embedding: s.embedding ?? request.nodeEmbeddings?.get(s.id) })),
   ];
-  const lexical = new Map<string, number>();
-  const key = hashJson([[...allowed].sort((a, b) => a - b), chapters.map(chapter => [chapter.id, chapter.title, chapter.summary, chapter.netStateChanges])]);
-  let cached = bm25Cache.get(graph);
-  if (!cached || cached.key !== key) {
-    cached = { key, index: new BM25Index(documents.map(({ id, text, names }) => ({ id, text, names }))) };
-    bm25Cache.set(graph, cached);
+  const lexicalNormalized = new Map<string, number>();
+  if (isNext) {
+    const nextOpts = request.nextOptions;
+    const useEntityChannel = nextOpts?.useEntityChannel ?? true;
+    const decaySecondary = !request.queries?.length;
+    const retrievalIndex = getOrBuildRetrievalIndex(graph, {
+      allowedFloors: allowed,
+      entities,
+      events,
+      spans,
+      chapters,
+      bm25f: nextOpts?.bm25f,
+      useUniformWeights: nextOpts?.useUniformWeights,
+    });
+    const bm25Scores = retrievalIndex.searchBm25fMulti(queries, decaySecondary);
+    const entityChannelScores = useEntityChannel
+      ? retrievalIndex.matchEntitiesMulti(queries, decaySecondary)
+      : new Map<string, number>();
+
+    // Normalize per node type to eliminate cross-type lexicalMax suppression (V1③ / V3①).
+    const typeMax: Record<'chapter' | 'entity' | 'event' | 'span', number> = {
+      chapter: 1,
+      entity: 1,
+      event: 1,
+      span: 1,
+    };
+    for (const document of documents) {
+      const raw = bm25Scores.get(document.id) ?? 0;
+      if (raw > typeMax[document.type]) typeMax[document.type] = raw;
+    }
+    for (const document of documents) {
+      const raw = bm25Scores.get(document.id) ?? 0;
+      const bm25Norm = raw > 0 ? raw / typeMax[document.type] : 0;
+      if (document.type === 'entity' && useEntityChannel) {
+        const entityScore = entityChannelScores.get(document.id) ?? 0;
+        const combined = 0.65 * entityScore + 0.35 * bm25Norm;
+        if (combined > 0) lexicalNormalized.set(document.id, Math.min(1, combined));
+      } else if (bm25Norm > 0) {
+        lexicalNormalized.set(document.id, bm25Norm);
+      }
+    }
+  } else {
+    const lexical = new Map<string, number>();
+    const key = hashJson([[...allowed].sort((a, b) => a - b), chapters.map(chapter => [chapter.id, chapter.title, chapter.summary, chapter.netStateChanges])]);
+    let cached = bm25Cache.get(graph);
+    if (!cached || cached.key !== key) {
+      cached = { key, index: new BM25Index(documents.map(({ id, text, names }) => ({ id, text, names }))) };
+      bm25Cache.set(graph, cached);
+    }
+    const index = cached.index;
+    for (const query of queries) for (const [id, score] of index.search(query)) lexical.set(id, Math.max(lexical.get(id) ?? 0, score));
+    const lexicalMax = Math.max(1, ...lexical.values());
+    for (const [id, score] of lexical) if (score > 0) lexicalNormalized.set(id, score / lexicalMax);
   }
-  const index = cached.index;
-  for (const query of queries) for (const [id, score] of index.search(query)) lexical.set(id, Math.max(lexical.get(id) ?? 0, score));
-  const lexicalMax = Math.max(1, ...lexical.values());
   const queryEmbeddings = request.queryEmbeddings?.length ? request.queryEmbeddings : request.queryEmbedding ? [request.queryEmbedding] : [];
   const anchors = new Map<string, number>();
   for (const { entityId, weight } of request.activeEntityAnchors ?? []) if (entities.has(entityId) && Number.isFinite(weight) && weight > 0) anchors.set(entityId, Math.max(anchors.get(entityId) ?? 0, weight));
   for (const id of request.plannerEntityIds ?? []) if (entities.has(id)) anchors.set(id, Math.max(anchors.get(id) ?? 0, 1));
   for (const id of request.plannerLoopIds ?? []) if (events.get(id)?.openLoop?.status === 'open') anchors.set(id, 1);
   const seedScores: RecallSeedScore[] = documents.map(document => {
-    const lexicalScore = (lexical.get(document.id) ?? 0) / lexicalMax;
+    const lexicalScore = lexicalNormalized.get(document.id) ?? 0;
     const vectors = queryEmbeddings.filter(vector => vector.length > 0 && vector.length === document.embedding?.length);
     const hasVector = vectors.length > 0;
     const vectorScore = hasVector ? Math.max(0, ...vectors.map(vector => cosineSimilarity(vector, document.embedding!))) : 0;
