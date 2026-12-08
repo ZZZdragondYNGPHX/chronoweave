@@ -35,22 +35,21 @@ it('matches distinct actions across reordered re-extraction independently of the
 });
 
 describe('structured extraction', () => {
-  it('limits all-scene extraction to lasting outcomes with restrained entities and quotes', () => {
+  it('uses positive instructions without prohibition wording across extraction rules', () => {
     const system = buildExtractionPrompt(input)[0].content;
     for (const constraint of [
-      '仅记跨回合有效的结果、关系/立场转折、持久状态净变化、关键决策、秘密/认知差、伏笔',
-      '全场景（日常、移动、战斗、对话、亲密/感官、情绪）连续互动合并为1条结果事件，禁逐段/逐拍记账',
-      '省略动作、招式/体位、感官反应、环境修辞、铺垫过渡、无后效瞬时数值',
-      '单楼通常1~3条，仅多个独立转折/承诺/认知变化才增',
-      '无新事实的描写/重复互动允许0~1条或仅更新STATE',
-      '实体限持续剧情对象，排除临时路人、杂物、身体部位、动作',
-      '实体name用专有规范名、aliases仅收唯一专有别称，均禁放多人共用的泛称/官职/头衔（如裸的皇帝/皇后/尚书）',
-      'verbatimQuotes仅支撑关键承诺/反转/披露，限0~1短句，普通描写留空',
-      'salience：0.8~1.0主线转折/持久状态/关键秘密伏笔，0.5~0.7常规推进，<0.4琐碎过程合并或省略',
+      '专注抽取 currentProse（含 pairedUserMessage）带来的新增结果、关系或立场转折、持久状态净变化、关键决策、秘密认知差与伏笔',
+      '将同一场景（日常/移动/战斗/对话/亲密/情绪）的连续互动收束为 1 条结果事件',
+      '单楼常规 1~3 条事件，多个独立转折/承诺/认知变化时相应增加',
+      '实体收录跨回合持续参与剧情的对象；已有对象复用 entityRegistry 的 id',
+      '实体 name 填唯一专有规范名，aliases 仅填唯一专有别称/字号',
+      'verbatimQuotes 逐字摘自 currentProse，仅支撑关键承诺/反转/披露（每条 0~1 句，普通留空 []）',
+      'salience：0.8~1.0 主线转折/持久状态/关键秘密伏笔，0.5~0.7 常规推进，0.4 以下并入结果事件',
     ]) expect(system).toContain(constraint);
+    expect(system).not.toMatch(/禁|严禁|勿|绝非|不要|不得/);
   });
 
-  it('requires resolved epistemic gaps to be invalidated and includes their floors and nonempty details', () => {
+  it('requires resolved epistemic gaps and active openLoops to be checked affirmatively', () => {
     const output = JSON.parse(modelJson);
     output.edges = [
       { id: 'unaware', kind: 'UNAWARE_OF', fromId: 'person', toId: 'event', label: '不知道钥匙位置', detail: '林尚未听到第二格的线索' },
@@ -61,33 +60,64 @@ describe('structured extraction', () => {
     const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [delta]);
     const prompt = buildExtractionPrompt({ ...input, floorId: 1, graph });
     for (const constraint of [
-      'UNAWARE_OF/MISBELIEVES/CONCEALS 连人物与事件，仅记本楼结束时仍存在的认知差',
-      '已向某方揭露的事实禁对该知情方新建 UNAWARE_OF，已败露/不再隐瞒的事实禁新建 CONCEALS',
-      '仅正文表明已获知完整事实时加 KNOWS',
-      '异地/切视角段落（如<平行世界>）中未在场且未获报的角色禁连 KNOWS',
-      '仅猜测或只知部分事实不连 KNOWS',
-      '状态/位置变更或真相揭露/误解消除/隐瞒戳破时须在 invalidateEdgeIds 标记旧边',
-      '须逐条核对 existingEvents 中 openLoop.status="open" 的伏笔',
-      '本楼已触发/兑现/作废须在 resolveLoopIds 填对应事件 id（eventId），标 resolved 或 broken',
+      'UNAWARE_OF/MISBELIEVES/CONCEALS 连人物与事件，仅记楼尾仍成立的认知差',
+      '已向某方揭露的事实时，仅对仍蒙在鼓里的其他角色连 UNAWARE_OF；仍在继续隐瞒的秘密才连 CONCEALS',
+      'KNOWS 仅在正文明确交代角色在场目击或获报并知晓完整事实时建立',
+      '异地/切视角段落（如 <平行世界>）仅对实际在场或获报角色建 KNOWS',
+      '将对应旧边 id 填入 invalidateEdgeIds（格式 {"edgeId":"旧边id"}），以时间区间保留历史',
+      '只要输入含 openLoops，须逐条对照 currentProse 核对',
+      '核心悬念、危机、对峙或承诺在本楼兑现、落幕，或进入新阶段并由本楼新建的 openLoop 接管时，立刻在 resolveLoopIds 填 {"eventId":"对应eventId","status":"resolved"}',
     ]) expect(prompt[0].content).toContain(constraint);
     expect(JSON.parse(prompt[1].content).existingEdges).toEqual(delta.upsertEdges.map(({ id, kind, fromId, toId, label, sourceFloor, detail }) => ({
       id, kind, fromId, toId, label, sourceFloor, ...(detail ? { detail } : {}),
     })));
   });
 
-  it('provides loop context without exposing loop IDs or empty loop keys', () => {
+  it('surfaces active openLoops at top level using eventId and omits closed or absent loops', () => {
     const output = JSON.parse(modelJson);
     output.events[0].openLoop = { description: '交还钥匙', triggerCondition: '再次见面' };
     output.events.push({ ...output.events[0], id: 'no-loop', atom: '林离开房间', openLoop: undefined });
     const prior = createFloorDelta(input, JSON.stringify(output));
     const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
     const context = JSON.parse(buildExtractionPrompt({ ...input, floorId: 1, graph })[1].content);
+    expect(context.openLoops).toEqual([{
+      eventId: prior.upsertEvents[0].id,
+      floorId: 0,
+      description: '交还钥匙',
+      triggerCondition: '再次见面',
+    }]);
     expect(context.existingEvents).toHaveLength(2);
-    expect(context.existingEvents.find((event: { id: string }) => event.id === prior.upsertEvents[0].id)).toEqual({
-      id: prior.upsertEvents[0].id, floorId: 0, atom: prior.upsertEvents[0].atom,
-      openLoop: { description: '交还钥匙', triggerCondition: '再次见面', status: 'open' },
+    expect(context.existingEvents.every((event: Record<string, unknown>) => !('openLoop' in event))).toBe(true);
+    const resolved = createFloorDelta({ ...input, floorId: 1, graph }, JSON.stringify({
+      entities: [], events: [], edges: [], resolveLoopIds: [{ eventId: prior.upsertEvents[0].id, status: 'resolved' }],
+    }));
+    const closedGraph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }, { floorId: 1, swipeId: 0 }], [prior, resolved]);
+    const nextContext = JSON.parse(buildExtractionPrompt({ ...input, floorId: 2, graph: closedGraph })[1].content);
+    expect(nextContext).not.toHaveProperty('openLoops');
+  });
+
+  it('preserves same-tier openLoops ahead of ordinary existingEvents under the 6500-token budget', () => {
+    const graph = projectGraph('chat', [], []);
+    const loopEventId = 'EV_0_0_loop';
+    const plainEventId = 'EV_1_0_plain';
+    graph.events.set(loopEventId, {
+      id: loopEventId, floorId: 0, swipeId: 0, modality: 'FACT', actorIds: [], targetIds: [],
+      atom: '甲'.repeat(260), verbatimQuotes: [], salience: 0.9,
+      openLoop: { id: `LOOP_${loopEventId}`, description: '伏笔'.repeat(280), triggerCondition: '条件'.repeat(60), status: 'open' },
     });
-    expect(context.existingEvents.find((event: { id: string }) => event.id === prior.upsertEvents[1].id)).not.toHaveProperty('openLoop');
+    graph.events.set(plainEventId, {
+      id: plainEventId, floorId: 1, swipeId: 0, modality: 'FACT', actorIds: [], targetIds: [],
+      atom: '乙'.repeat(260), verbatimQuotes: [], salience: 0.6,
+    });
+    const payload = JSON.parse(buildExtractionPrompt({
+      ...input,
+      floorId: 2,
+      cleanedProse: '丙'.repeat(1400),
+      previousProse: [],
+      graph,
+    })[1].content);
+    expect(payload.openLoops?.map((loop: { eventId: string }) => loop.eventId)).toEqual([loopEventId]);
+    expect(payload.existingEvents.length).toBeLessThan(2);
   });
 
   it.each(['event', 'loop'])('normalizes a resolved loop referenced by its %s ID', reference => {
@@ -337,14 +367,12 @@ describe('structured extraction', () => {
     expect(JSON.parse(prompt[1].content).storyClock).toEqual({ current: 'D1·晨', anchor: 'D1=1926年秋' });
     expect(JSON.parse(prompt[1].content).existingEvents[0]).not.toHaveProperty('storyTime');
     for (const constraint of [
-      '倒叙/回忆在atom写明背景',
-      '倒叙/回忆/计划/期限不推动时钟',
-      'days仅填相对storyClock新经过的跨日增量正整数（次日填1），绝非当前第几天',
-      '开场首日及同日仅变时段（D3·晨→D3·午）禁填days，同日变时段只写{"slot":"午"}',
-      'anchor仅首次确立或历法变更时写纯历法日期（如"崇祯七年七月初六"）',
-      '禁带"D3="等时钟前缀，未变更省略',
+      '回忆/倒叙在 atom 注明背景，时钟仅随本楼实际剧情向前走',
+      'days 仅填相对 storyClock 新跨过的正整数天（次日填 1）',
+      '开场首日及同日仅变时段（D3·晨→D3·午）只写 {"slot":"午"}，省略 days',
+      'anchor 仅首次确立或历法变更时填正文原样纯历法日期（如 "崇祯七年七月初六"）',
+      '原样保留纪年体系，省略时钟前缀',
     ]) expect(prompt[0].content).toContain(constraint);
-    expect(prompt[0].content).toContain('禁公历与年号自行换算');
   });
 
   it('strips zero-width output armor before parsing model JSON', () => {
