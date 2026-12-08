@@ -173,9 +173,22 @@ export function selectExtractionContext(
   limits: { maxEntities?: number; maxEdges?: number; maxEvents?: number } = {},
 ) {
   const maxFloorExclusive = input.floorId;
+  // Construct point-in-time historical events first so both the retrieval index and open-loop
+  // ranking see loops resolved/broken at `>= maxFloorExclusive` as still open.
+  const events = [...graph.events.values()]
+    .filter(event => event.floorId < maxFloorExclusive)
+    .map(event => {
+      if (event.openLoop?.resolvedAtFloor !== undefined && event.openLoop.resolvedAtFloor >= maxFloorExclusive) {
+        const { resolvedAtFloor: _, ...loop } = event.openLoop;
+        return { ...event, openLoop: { ...loop, status: 'open' as const } };
+      }
+      return event;
+    });
+  const historicalEventMap = new Map(events.map(event => [event.id, event]));
   // Build or hit the fingerprinted index once and reuse across entity selection and event/loop scoring.
   const retrievalIndex = getOrBuildRetrievalIndex(graph, {
     maxFloorExclusive,
+    events: historicalEventMap,
     includeSpans: false,
   });
   const primaryTexts = [input.cleanedProse, input.pairedUserMessage?.cleanedProse ?? ''];
@@ -203,17 +216,7 @@ export function selectExtractionContext(
   const historicalEntityIds = new Set(
     [...graph.entities.values()].filter(entity => entity.firstFloor < maxFloorExclusive).map(entity => entity.id),
   );
-  const events = [...graph.events.values()]
-    .filter(event => event.floorId < maxFloorExclusive)
-    .map(event => {
-      if (event.openLoop?.resolvedAtFloor !== undefined && event.openLoop.resolvedAtFloor >= maxFloorExclusive) {
-        const { resolvedAtFloor: _, ...loop } = event.openLoop;
-        return { ...event, openLoop: { ...loop, status: 'open' as const } };
-      }
-      return event;
-    });
-  const historicalEventIds = new Set(events.map(event => event.id));
-  const existsBeforeFloor = (id: string) => historicalEntityIds.has(id) || historicalEventIds.has(id);
+  const existsBeforeFloor = (id: string) => historicalEntityIds.has(id) || historicalEventMap.has(id);
 
   const edges = [...graph.edges.values()]
     .filter(

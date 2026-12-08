@@ -732,6 +732,8 @@ export interface FuseEventCandidatesInput {
   hasPlannerAnchor?: boolean;
   /** Whether a chapter passed direct significance gating (prevents suppressing valid overview/chapter queries). */
   hasSignificantChapter?: boolean;
+  /** Whether a standalone span passed direct significance gating (prevents suppressing exact span-only hits). */
+  hasSignificantSpan?: boolean;
   fusionMode?: Exclude<RecallFusionMode, 'legacy_linear'>;
   rrfK?: number;
   channelTopK?: number;
@@ -763,6 +765,7 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
     channelAvailability,
     hasPlannerAnchor = false,
     hasSignificantChapter = false,
+    hasSignificantSpan = false,
   } = input;
 
   const fusionMode = input.fusionMode ?? 'intent_rrf';
@@ -849,6 +852,7 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
       intent.primary !== 'continue'
       && !hasExplicitAnchor
       && !hasSignificantChapter
+      && !hasSignificantSpan
       && activeDirectChannels.length === 0
     ) {
       suppressFarRecall = true;
@@ -926,10 +930,10 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
   // Retain top `eventPoolSize`, guaranteeing all `isStrongDirectHit` events survive (fixes V5①)
   let pooled = allCandidates.slice(0, eventPoolSize);
   if (allCandidates.length > eventPoolSize) {
-    const pooledIds = new Set(pooled.map(c => c.eventId));
     const missingStrong = allCandidates.slice(eventPoolSize).filter(c => c.isStrongDirectHit);
     if (missingStrong.length > 0) {
-      const keptNonStrongLimit = Math.max(0, eventPoolSize - missingStrong.length);
+      const totalStrong = pooled.filter(c => c.isStrongDirectHit).length + missingStrong.length;
+      const keptNonStrongLimit = Math.max(0, eventPoolSize - totalStrong);
       const nextPool: typeof pooled = [];
       let nonStrongCount = 0;
       for (const c of pooled) {
@@ -941,7 +945,7 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
         }
       }
       for (const s of missingStrong) {
-        if (!pooledIds.has(s.eventId)) nextPool.push(s);
+        nextPool.push(s);
       }
       pooled = nextPool;
     }

@@ -45,7 +45,7 @@ export function buildRelationGraph(
   const epistemic = intent.kinds.includes('epistemic');
   const query = options.queryText ?? '';
   const asksReason = /为什么|为何|缘由|原因|怎么会|何以|\bwhy\b|\breason\b/iu.test(query);
-  const asksConsequence = !asksReason && /后果|结果|影响|带来|导致.*(?:什么|怎样)|会怎样|接下来|\bconsequence|\boutcome|\bresult/iu.test(query);
+  const asksConsequence = !asksReason && /(?:造成|引发|引起|导致|带来).{0,6}(?:什么|哪些|怎样|如何|后果|结果|影响|变化|后续)|后果|结果|影响|会怎样|接下来|\bconsequence|\boutcome|\bresult|\beffect|\bimpact/iu.test(query);
 
   const arc = (from: string, to: string, weight: number, conflict: boolean) => {
     if (!adjacency.has(from) || !adjacency.has(to) || !Number.isFinite(weight) || weight <= 0) return;
@@ -67,8 +67,9 @@ export function buildRelationGraph(
     let weight = edge.weight * EDGE_WEIGHTS[edge.kind];
     if (edge.invalidAtFloor !== undefined) weight *= edge.kind === 'STATE' ? (historical ? 1 : 0.08) : 0.7;
     if (edge.kind === 'CAUSES' || edge.kind === 'ENABLES' || edge.kind === 'FULFILLS') {
-      const reverseSearch = causal && !asksConsequence;
-      link(edge.fromId, edge.toId, weight * (reverseSearch ? 0.45 : causal ? 2.4 : 1.3), weight * (reverseSearch ? 2.4 : 0.55));
+      const forwardScale = asksConsequence ? 2.4 : asksReason ? 0.45 : causal ? 1.6 : 1.3;
+      const reverseScale = asksReason ? 2.4 : asksConsequence ? 0.55 : causal ? 1.6 : 0.55;
+      link(edge.fromId, edge.toId, weight * forwardScale, weight * reverseScale);
     } else if (edge.kind === 'KNOWS' || edge.kind === 'UNAWARE_OF' || edge.kind === 'MISBELIEVES' || edge.kind === 'CONCEALS') {
       link(edge.fromId, edge.toId, weight * (epistemic ? 1.6 : 1), weight * (epistemic ? 1.1 : 0.65));
     } else {

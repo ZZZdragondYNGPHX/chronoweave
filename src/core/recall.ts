@@ -285,6 +285,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
         },
         hasPlannerAnchor,
         hasSignificantChapter: direct.chapterDirectScores.size > 0,
+        hasSignificantSpan: direct.spanDirectScores.size > 0,
         fusionMode,
         rrfK: nextOpts?.rrfK,
         channelTopK: nextOpts?.channelTopK,
@@ -504,6 +505,16 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
     const mmrExcluded = new Set(useMmr ? sortedEvents.filter(event => !eventIds.has(event.id)).map(event => event.id) : []);
     const protectedIds = new Set(protectedEdges.map(edge => edge.id));
     const semanticKinds = new Set(['CAUSES', 'ENABLES', 'FULFILLS', 'CONTRADICTS', ...requiredKinds]);
+    const epistemicKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS']);
+    const selectedEventFloorsByEntity = new Map<string, Set<number>>();
+    const recordEventFloors = (event: { floorId: number; actorIds: string[]; targetIds: string[] }) => {
+      for (const eid of [...event.actorIds, ...event.targetIds]) {
+        let floors = selectedEventFloorsByEntity.get(eid);
+        if (!floors) { floors = new Set(); selectedEventFloorsByEntity.set(eid, floors); }
+        floors.add(event.floorId);
+      }
+    };
+    for (const ev of [...bridgeEvents, ...rankedEvents]) recordEventFloors(ev);
     const priority = (edge: GraphEdge) => protectedIds.has(edge.id) ? 0
       : initialEvents.has(edge.fromId) && initialEvents.has(edge.toId) ? 1
         : semanticKinds.has(edge.kind) && edge.kind !== 'STATE' ? 2
@@ -523,7 +534,12 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
         visited.add(id);
         for (const edge of edgesByNode.get(id) ?? []) {
           if (chosenEdgeIds.has(edge.id)) continue;
-          if (events.has(id) ? depth === 0 || semanticKinds.has(edge.kind) : edge.kind === 'STATE') candidates.set(edge.id, edge);
+          const isAlignedEntityEpistemic = !events.has(id)
+            && epistemicKinds.has(edge.kind)
+            && (selectedEventFloorsByEntity.get(id)?.has(edge.sourceFloor) ?? false);
+          if (events.has(id) ? depth === 0 || semanticKinds.has(edge.kind) : edge.kind === 'STATE' || isAlignedEntityEpistemic) {
+            candidates.set(edge.id, edge);
+          }
         }
       }
       const ordered = [...candidates.values()].sort((a, b) =>
@@ -542,6 +558,7 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
           const event = events.get(id);
           if (event && !eventIds.has(id)) {
             rankedEvents.push(event); eventIds.add(id);
+            recordEventFloors(event);
             for (const entityId of [...event.actorIds, ...event.targetIds]) {
               chosenEntityIds.add(entityId);
               if (!visited.has(entityId)) nextFrontier.add(entityId);
@@ -592,7 +609,9 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
       const directDiff = (spanDirectScores?.get(b.id) ?? 0) - (spanDirectScores?.get(a.id) ?? 0);
       if (Math.abs(directDiff) > 1e-6) return directDiff;
     }
-    return rank(b.id, b.floorId) - rank(a.id, a.floorId);
+    const rankDiff = rank(b.id, b.floorId) - rank(a.id, a.floorId);
+    if (Math.abs(rankDiff) > 1e-12) return rankDiff;
+    return (spanDirectScores?.get(b.id) ?? 0) - (spanDirectScores?.get(a.id) ?? 0);
   });
   const quotes = [...new Map([...rankedEvents, ...bridgeEvents].flatMap(e => e.verbatimQuotes.map(text => ({ floorId: e.floorId, text }))).concat(rankedSpans.map(s => ({ floorId: s.floorId, speaker: s.speaker, text: s.text }))).map(q => [`${q.floorId}:${q.text}`, q])).values()];
   const rankedChapters = skipFar

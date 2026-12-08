@@ -71,7 +71,8 @@ export function selectDiverseEventsMMR(
     guaranteed[a] = guaranteed[b] = true;
   };
   const states = new Map<string, Array<{ edge: GraphEdge; events: number[] }>>();
-  const cognition = items.map(() => new Map<string, Set<string>>());
+  // targetId -> actorId -> Set<epistemic EdgeKind> so only differing views on the same target are complementary.
+  const cognition = items.map(() => new Map<string, Map<string, Set<string>>>());
   const epistemicKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS']);
 
   for (const edge of graph.edges.values()) {
@@ -92,10 +93,22 @@ export function selectDiverseEventsMMR(
       states.set(subject, subjectStates);
     }
     if (epistemicKinds.has(edge.kind) && subject) {
+      const otherId = edge.fromId === subject ? edge.toId : edge.fromId;
+      const otherIsEvent = graph.events.has(otherId);
+      const targetKeys = otherIsEvent
+        ? [
+          `event:${otherId}`,
+          ...graph.events.get(otherId)!.targetIds.map(tid => `topic:${tid}`),
+        ]
+        : [`entity:${otherId}`];
       for (const i of evidenceEvents) {
-        const kinds = cognition[i].get(subject) ?? new Set<string>();
-        kinds.add(edge.kind);
-        cognition[i].set(subject, kinds);
+        for (const targetKey of targetKeys) {
+          let byActor = cognition[i].get(targetKey);
+          if (!byActor) { byActor = new Map(); cognition[i].set(targetKey, byActor); }
+          const kinds = byActor.get(subject) ?? new Set<string>();
+          kinds.add(edge.kind);
+          byActor.set(subject, kinds);
+        }
       }
     }
   }
@@ -116,9 +129,13 @@ export function selectDiverseEventsMMR(
       const entities = jaccard(participants[a], participants[b]);
       const evidence = jaccard(sources[a], sources[b]);
       const left = items[a].event, right = items[b].event;
-      for (const [actorA, kindsA] of cognition[a]) {
-        for (const [actorB, kindsB] of cognition[b]) {
-          if (actorA !== actorB && [...kindsA].some(ka => [...kindsB].some(kb => ka !== kb))) protectPair(a, b);
+      for (const [targetKey, actorsA] of cognition[a]) {
+        const actorsB = cognition[b].get(targetKey);
+        if (!actorsB) continue;
+        for (const [actorA, kindsA] of actorsA) {
+          for (const [actorB, kindsB] of actorsB) {
+            if (actorA !== actorB && [...kindsA].some(ka => [...kindsB].some(kb => ka !== kb))) protectPair(a, b);
+          }
         }
       }
       const loopA = left.openLoop, loopB = right.openLoop;
