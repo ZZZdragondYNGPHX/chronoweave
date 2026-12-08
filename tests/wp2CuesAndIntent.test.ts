@@ -849,6 +849,10 @@ describe('WP2 A3 Ablation: cueMode none vs fallback vs all on L1+L2', () => {
               nextOptions: {
                 ...request.nextOptions,
                 cueMode,
+                fusionMode: 'legacy_linear',
+                pprMode: 'legacy',
+                pprDamping: 0.85,
+                useMmr: false,
               },
             },
             SILENT_LOGGER,

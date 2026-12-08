@@ -690,7 +690,16 @@ describe('WP3 A4 Ablation: dev+val rrfK grid & final L1+L2 evaluation', () => {
           recallFn: (graph, request) =>
             recall(
               graph,
-              { ...request, engine: 'next', nextOptions: { fusionMode: m.fusionMode } },
+              {
+                ...request,
+                engine: 'next',
+                nextOptions: {
+                  fusionMode: m.fusionMode,
+                  pprMode: 'legacy',
+                  pprDamping: 0.85,
+                  useMmr: false,
+                },
+              },
               SILENT_LOGGER,
             ),
         }).byBudget[budget],

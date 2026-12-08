@@ -151,6 +151,13 @@ export interface NextRecallOptions {
   channelTopK?: number;
   eventPoolSize?: number;
   enableEmptyGating?: boolean;
+  /** Next defaults: relation PPR, damping 0.70, graph-aware MMR with lambda 0.75. */
+  pprMode?: 'none' | 'legacy' | 'relation';
+  pprDamping?: number;
+  useMmr?: boolean;
+  mmrLambda?: number;
+  /** Hard edge cap; default min(64, max(8, floor(totalTokens / 32))), with at most two expansion layers. */
+  maxClosureEdges?: number;
 }
 
 export interface RecallRequest {

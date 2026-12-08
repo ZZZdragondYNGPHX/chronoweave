@@ -11,7 +11,9 @@ import {
   type GatedSeedCandidate,
 } from './rankFusion';
 import { getOrBuildRetrievalIndex } from './retrievalIndex';
-import { buildAdjacency, personalizedPageRank } from './ppr';
+import { buildAdjacency, DEFAULT_PPR_DAMPING, directedPersonalizedPageRank, personalizedPageRank } from './ppr';
+import { buildRelationGraph } from './relationGraph';
+import { selectDiverseEventsMMR } from './mmr';
 import { encodeWire } from './wireEncoder';
 import { hashJson } from './hash';
 import { devLogger, type DevLogger } from './devLogger';
@@ -89,6 +91,17 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
       retrievalIndex,
     });
     intent = resolvedIntent;
+    const runNextPpr = (restart: Map<string, number>) => {
+      const mode = nextOpts?.pprMode ?? 'relation';
+      if (mode === 'none') return new Map<string, number>();
+      const damping = nextOpts?.pprDamping ?? DEFAULT_PPR_DAMPING;
+      if (!Number.isFinite(damping) || damping < 0 || damping > 1) throw new RangeError('pprDamping must be in [0, 1]');
+      return mode === 'legacy'
+        ? personalizedPageRank(buildAdjacency(filtered, chapters), restart, damping)
+        : directedPersonalizedPageRank(buildRelationGraph(filtered, resolvedIntent, chapters, {
+          queryText: request.queryText,
+        }), restart, { damping });
+    };
 
     if (fusionMode === 'legacy_linear') {
       const decaySecondary = !request.queries?.length;
@@ -139,7 +152,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
       }
       const anchorTotal = [...anchors.values()].reduce((sum, score) => sum + score, 0) || 1;
       for (const [id, weight] of anchors) seeds.set(id, (seeds.get(id) ?? 0) + weight / anchorTotal);
-      ppr = personalizedPageRank(buildAdjacency(filtered, chapters), seeds);
+      ppr = runNextPpr(seeds);
       for (const score of seedScores) score.pprScore = ppr.get(score.nodeId) ?? 0;
       seedScores.sort((a, b) => b.pprScore - a.pprScore || b.fusedSeedScore - a.fusedSeedScore);
     } else {
@@ -244,7 +257,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
         },
       });
       seeds = seedAlloc.seeds;
-      ppr = personalizedPageRank(buildAdjacency(filtered, chapters), seeds);
+      ppr = runNextPpr(seeds);
 
       const eventPprScores = new Map<string, number>();
       for (const score of seedScores) {
@@ -363,14 +376,17 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
       edges.push(edge); edgesByNode.set(id, edges);
     }
   }
-  return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent, fusionResult, spanDirectScores, chapterDirectScores };
+  const rankingScores = isNext && request.nextOptions?.pprMode === 'none' && !fusionResult
+    ? new Map(seedScores.map(score => [score.nodeId, score.fusedSeedScore]))
+    : ppr;
+  return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, rankingScores, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent, fusionResult, spanDirectScores, chapterDirectScores };
 }
 
 export type PreparedRecallCandidates = ReturnType<typeof prepareRecallCandidates>;
 
 /** Select remote rerank inputs before applying the final Wire budget. */
 export function selectRerankCandidates(graph: ProjectedGraph, request: RecallRequest, prepared?: PreparedRecallCandidates): Array<{ id: string; text: string }> {
-  const { events, spans, ppr, bridgeIds, protectedEvents, fusionResult, spanDirectScores } = prepared ?? prepareRecallCandidates(graph, request);
+  const { events, spans, rankingScores: ppr, bridgeIds, protectedEvents, fusionResult, spanDirectScores } = prepared ?? prepareRecallCandidates(graph, request);
   if (fusionResult?.suppressFarRecall) return [];
   const far = new Set(request.truncationPlan.farTruncatedFloorIds);
   if (fusionResult) {
@@ -420,7 +436,7 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
     truncationPlan: request.truncationPlan, totalCandidateCount: 0, seedScores: [], activatedChapterIds: [], activatedEntityIds: [], activatedEventIds: [], activatedEdgeIds: [], activatedSpanIds: [], bridgeEventIds: [], highlightedPaths: [], wireText: '', humanReadableSummary: '',
     tokenUsage: { totalBudget: request.budget.totalTokens, totalUsed: 0, bridgeUsed: 0, graphUsed: 0, quoteUsed: 0, headerUsed: 0 },
   };
-  const { chapters, events, spans, entities, edgesByNode, documents, queryEmbeddings, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores, intent, fusionResult, spanDirectScores, chapterDirectScores } = prepared ?? prepareRecallCandidates(graph, request);
+  const { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seeds, rankingScores: ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores, intent, fusionResult, spanDirectScores, chapterDirectScores } = prepared ?? prepareRecallCandidates(graph, request);
   const seedScores = baseSeedScores.map(score => ({ ...score, ...(request.rerankScores?.has(score.nodeId) ? { rerankScore: request.rerankScores.get(score.nodeId) } : {}) }));
   const farFloors = new Set(request.truncationPlan.farTruncatedFloorIds);
   const protectedEvents = new Set(baseProtectedEvents);
@@ -458,8 +474,18 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
     const score = request.rerankScores && farFloors.has(floorId) ? 0.7 * (request.rerankScores.get(id) ?? 0) + 0.3 * (ppr.get(id) ?? 0) / maxPpr : (ppr.get(id) ?? 0);
     return score * (event && farFloors.has(floorId) && event.salience < 0.35 && event.openLoop?.status !== 'open' && !protectedEvents.has(id) ? 0.7 : 1);
   };
-  const rankedEvents = [...events.values()].filter(e => !bridgeIds.has(e.id) && (skipFar ? false : hasSelection ? decisionEventSet.has(e.id) : ((fusionResult ? ((fusionResult.candidateMap.get(e.id)?.fusionScore ?? 0) > 0) : ((ppr.get(e.id) ?? 0) > 0)) || protectedEvents.has(e.id)) && passesRerank(e.id, e.floorId)))
-    .sort((a, b) => (decisionRanks.get(a.id) ?? Infinity) - (decisionRanks.get(b.id) ?? Infinity) || Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id)) || rank(b.id, b.floorId) - rank(a.id, a.floorId) || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0) || b.salience - a.salience).slice(0, hasSelection ? 48 : 32);
+  const sortedEvents = [...events.values()].filter(e => !bridgeIds.has(e.id) && (skipFar ? false : hasSelection ? decisionEventSet.has(e.id) : ((fusionResult ? ((fusionResult.candidateMap.get(e.id)?.fusionScore ?? 0) > 0) : ((ppr.get(e.id) ?? 0) > 0)) || protectedEvents.has(e.id)) && passesRerank(e.id, e.floorId)))
+    .sort((a, b) => (decisionRanks.get(a.id) ?? Infinity) - (decisionRanks.get(b.id) ?? Infinity) || Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id)) || rank(b.id, b.floorId) - rank(a.id, a.floorId) || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0) || b.salience - a.salience);
+  const useMmr = request.engine === 'next' && (request.nextOptions?.useMmr ?? true) && !hasSelection;
+  const rankedEvents = useMmr
+    ? selectDiverseEventsMMR(sortedEvents.map(event => ({ event, score: rank(event.id, event.floorId) })), {
+      graph: filtered,
+      lambda: request.nextOptions?.mmrLambda,
+      protectedEvents,
+      embeddings: request.nodeEmbeddings,
+      maxEvents: 32,
+    })
+    : sortedEvents.slice(0, hasSelection ? 48 : 32);
   const eventIds = new Set([...bridgeIds, ...rankedEvents.map(e => e.id)]);
   const chosenEntityIds = new Set([...(skipFar ? [] : activeEntities), ...[...bridgeEvents, ...rankedEvents].flatMap(e => [...e.actorIds, ...e.targetIds])]);
   const chosenEdges: GraphEdge[] = [];
@@ -470,8 +496,64 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
     if (hasSelection && [edge.fromId, edge.toId].some(isUnselectedFarEvent)) return;
     if (!chosenEdgeIds.has(edge.id)) { chosenEdges.push(edge); chosenEdgeIds.add(edge.id); }
   };
-  for (const id of eventIds) for (const edge of edgesByNode.get(id) ?? []) addEdge(edge);
   const requiredKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS', 'STATE']);
+  if (request.engine === 'next') {
+    const maxEdges = request.nextOptions?.maxClosureEdges ?? Math.min(64, Math.max(8, Math.floor(request.budget.totalTokens / 32)));
+    if (!Number.isInteger(maxEdges) || maxEdges < 0) throw new RangeError('maxClosureEdges must be a non-negative integer');
+    const initialEvents = new Set(eventIds);
+    const mmrExcluded = new Set(useMmr ? sortedEvents.filter(event => !eventIds.has(event.id)).map(event => event.id) : []);
+    const protectedIds = new Set(protectedEdges.map(edge => edge.id));
+    const semanticKinds = new Set(['CAUSES', 'ENABLES', 'FULFILLS', 'CONTRADICTS', ...requiredKinds]);
+    const priority = (edge: GraphEdge) => protectedIds.has(edge.id) ? 0
+      : initialEvents.has(edge.fromId) && initialEvents.has(edge.toId) ? 1
+        : semanticKinds.has(edge.kind) && edge.kind !== 'STATE' ? 2
+          : edge.kind === 'STATE' && edge.invalidAtFloor === undefined ? 3 : 4;
+    const edgeRank = (edge: GraphEdge) => Math.max(
+      rank(edge.fromId, events.get(edge.fromId)?.floorId ?? edge.sourceFloor),
+      rank(edge.toId, events.get(edge.toId)?.floorId ?? edge.sourceFloor),
+    );
+    let frontier = new Set([...eventIds, ...chosenEntityIds]);
+    const visited = new Set<string>();
+    // At most two expansion layers, with a hard cap shared by direct and context edges.
+    for (let depth = 0; depth < 2 && chosenEdges.length < maxEdges; depth++) {
+      const candidates = new Map<string, GraphEdge>();
+      if (depth === 0 && !skipFar) for (const edge of protectedEdges) candidates.set(edge.id, edge);
+      for (const id of frontier) {
+        if (visited.has(id)) continue;
+        visited.add(id);
+        for (const edge of edgesByNode.get(id) ?? []) {
+          if (chosenEdgeIds.has(edge.id)) continue;
+          if (events.has(id) ? depth === 0 || semanticKinds.has(edge.kind) : edge.kind === 'STATE') candidates.set(edge.id, edge);
+        }
+      }
+      const ordered = [...candidates.values()].sort((a, b) =>
+        priority(a) - priority(b) || edgeRank(b) - edgeRank(a)
+        || b.weight - a.weight || b.sourceFloor - a.sourceFloor || a.id.localeCompare(b.id),
+      );
+      const nextFrontier = new Set<string>();
+      for (const edge of ordered) {
+        if (chosenEdges.length >= maxEdges) break;
+        if (!protectedIds.has(edge.id) && (edge.kind === 'STATE' || !semanticKinds.has(edge.kind))
+          && (mmrExcluded.has(edge.fromId) || mmrExcluded.has(edge.toId))) continue;
+        addEdge(edge);
+        if (!chosenEdgeIds.has(edge.id)) continue;
+        for (const id of [edge.fromId, edge.toId]) {
+          if (entities.has(id)) chosenEntityIds.add(id);
+          const event = events.get(id);
+          if (event && !eventIds.has(id)) {
+            rankedEvents.push(event); eventIds.add(id);
+            for (const entityId of [...event.actorIds, ...event.targetIds]) {
+              chosenEntityIds.add(entityId);
+              if (!visited.has(entityId)) nextFrontier.add(entityId);
+            }
+          }
+          if (!visited.has(id)) nextFrontier.add(id);
+        }
+      }
+      frontier = nextFrontier;
+    }
+  } else {
+  for (const id of eventIds) for (const edge of edgesByNode.get(id) ?? []) addEdge(edge);
   const expanded = new Set<string>();
   const expand = (id: string) => {
     if (expanded.has(id)) return;
@@ -490,6 +572,7 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
       rankedEvents.push(event); eventIds.add(id); expand(id);
       for (const entityId of [...event.actorIds, ...event.targetIds]) { chosenEntityIds.add(entityId); expand(entityId); }
     }
+  }
   }
   const selectedEvents = [...decisionEventSet].map(id => events.get(id)!);
   const selectedFloors = new Set(selectedEvents.map(e => e.floorId));
