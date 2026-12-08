@@ -18,13 +18,19 @@ import { cosineSimilarity } from './bm25';
 import { isShortContinueMessage } from './queryPlanner';
 import type { RetrievalIndex } from './retrievalIndex';
 
-export const RECALL_CHANNEL_IDS: readonly RecallChannelId[] = [
+export const CORE_RECALL_CHANNEL_IDS: readonly RecallChannelId[] = [
   'bm25f',
   'entity',
   'concept',
   'openLoop',
   'vector',
   'ppr',
+];
+
+export const RECALL_CHANNEL_IDS: readonly RecallChannelId[] = [
+  ...CORE_RECALL_CHANNEL_IDS,
+  'pmi',
+  'prf',
 ];
 
 export const DIRECT_CHANNEL_IDS: readonly RecallChannelId[] = [
@@ -48,6 +54,8 @@ export const CHANNEL_MIN_SIGNIFICANCE: Record<RecallChannelId, number> = {
   openLoop: 1.15,
   vector: 0.38,
   ppr: 1e-6,
+  pmi: 0.45,
+  prf: 0.25,
 };
 
 /**
@@ -82,16 +90,16 @@ const STRONG_DIRECT_THRESHOLDS: Record<'bm25f' | 'openLoop' | 'vector', { maxRan
 };
 
 const INTENT_BASE_WEIGHTS: Record<RecallIntentKind, Record<RecallChannelId, number>> = {
-  fact:        { bm25f: 0.36, entity: 0.22, concept: 0.08, openLoop: 0.06, vector: 0.22, ppr: 0.16 },
-  state:       { bm25f: 0.28, entity: 0.28, concept: 0.06, openLoop: 0.08, vector: 0.18, ppr: 0.24 },
-  history:     { bm25f: 0.30, entity: 0.24, concept: 0.06, openLoop: 0.06, vector: 0.18, ppr: 0.24 },
-  causal:      { bm25f: 0.26, entity: 0.16, concept: 0.08, openLoop: 0.06, vector: 0.18, ppr: 0.34 },
-  epistemic:   { bm25f: 0.26, entity: 0.22, concept: 0.06, openLoop: 0.06, vector: 0.18, ppr: 0.32 },
-  prospective: { bm25f: 0.20, entity: 0.14, concept: 0.12, openLoop: 0.38, vector: 0.16, ppr: 0.16 },
-  overview:    { bm25f: 0.24, entity: 0.22, concept: 0.12, openLoop: 0.10, vector: 0.16, ppr: 0.26 },
-  continue:    { bm25f: 0.24, entity: 0.22, concept: 0.10, openLoop: 0.18, vector: 0.18, ppr: 0.26 },
-  low_info:    { bm25f: 0.30, entity: 0.25, concept: 0.10, openLoop: 0.10, vector: 0.15, ppr: 0.10 },
-  unknown:     { bm25f: 0.30, entity: 0.16, concept: 0.16, openLoop: 0.10, vector: 0.24, ppr: 0.16 },
+  fact:        { bm25f: 0.36, entity: 0.22, concept: 0.08, openLoop: 0.06, vector: 0.22, ppr: 0.16, pmi: 0.05, prf: 0.08 },
+  state:       { bm25f: 0.28, entity: 0.28, concept: 0.06, openLoop: 0.08, vector: 0.18, ppr: 0.24, pmi: 0.05, prf: 0.08 },
+  history:     { bm25f: 0.30, entity: 0.24, concept: 0.06, openLoop: 0.06, vector: 0.18, ppr: 0.24, pmi: 0.05, prf: 0.10 },
+  causal:      { bm25f: 0.26, entity: 0.16, concept: 0.08, openLoop: 0.06, vector: 0.18, ppr: 0.34, pmi: 0.05, prf: 0.11 },
+  epistemic:   { bm25f: 0.26, entity: 0.22, concept: 0.06, openLoop: 0.06, vector: 0.18, ppr: 0.32, pmi: 0.05, prf: 0.10 },
+  prospective: { bm25f: 0.20, entity: 0.14, concept: 0.12, openLoop: 0.38, vector: 0.16, ppr: 0.16, pmi: 0.05, prf: 0.08 },
+  overview:    { bm25f: 0.24, entity: 0.22, concept: 0.12, openLoop: 0.10, vector: 0.16, ppr: 0.26, pmi: 0.07, prf: 0.08 },
+  continue:    { bm25f: 0.24, entity: 0.22, concept: 0.10, openLoop: 0.18, vector: 0.18, ppr: 0.26, pmi: 0.07, prf: 0.08 },
+  low_info:    { bm25f: 0.30, entity: 0.25, concept: 0.10, openLoop: 0.10, vector: 0.15, ppr: 0.10, pmi: 0.03, prf: 0.03 },
+  unknown:     { bm25f: 0.30, entity: 0.16, concept: 0.16, openLoop: 0.10, vector: 0.24, ppr: 0.16, pmi: 0.07, prf: 0.08 },
 };
 
 const SECONDARY_BLEND_ELIGIBLE = new Set<RecallIntentKind>([
@@ -106,17 +114,17 @@ const SECONDARY_BLEND_ELIGIBLE = new Set<RecallIntentKind>([
 const DEICTIC_REF_RE = /(?:他们|她们|这个|那个|这些|那些|此事|那事|这次|那次|这件事|那件事|那天|那晚|当时|对方|前者|后者|上面|刚才|他|她|它)/u;
 
 function zeroChannelRecord(): Record<RecallChannelId, number> {
-  return { bm25f: 0, entity: 0, concept: 0, openLoop: 0, vector: 0, ppr: 0 };
+  return { bm25f: 0, entity: 0, concept: 0, openLoop: 0, vector: 0, ppr: 0, pmi: 0, prf: 0 };
 }
 
 /**
  * Compute intent-aware channel weights normalized strictly over `activeChannels`
- * (defaults to all 6 channels). Inactive channels always receive weight `0`,
- * ensuring missing optional channels (such as `vector`) never penalize active ones.
+ * (defaults to the 6 core channels). Inactive channels always receive weight `0`,
+ * ensuring missing optional or disabled experimental channels never penalize active ones.
  */
 export function getIntentChannelWeights(
   intent: RecallIntent,
-  activeChannels: readonly RecallChannelId[] = RECALL_CHANNEL_IDS,
+  activeChannels: readonly RecallChannelId[] = CORE_RECALL_CHANNEL_IDS,
 ): Record<RecallChannelId, number> {
   const result = zeroChannelRecord();
   if (activeChannels.length === 0) return result;
@@ -721,12 +729,16 @@ export interface FuseEventCandidatesInput {
     openLoop: ReadonlyMap<string, number>;
     vector: ReadonlyMap<string, number>;
     ppr: ReadonlyMap<string, number>;
+    pmi?: ReadonlyMap<string, number>;
+    prf?: ReadonlyMap<string, number>;
   };
   /** Optional channel availability metadata for accurate skip reasons. */
   channelAvailability?: {
     entityEnabled?: boolean;
     hasVectorQuery?: boolean;
     hasMatchingEventEmbeddings?: boolean;
+    pmiEnabled?: boolean;
+    prfEnabled?: boolean;
   };
   /** Explicit planner entity/loop anchors that override empty/low-info suppression. */
   hasPlannerAnchor?: boolean;
@@ -796,7 +808,22 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
       }
     }
 
+    if (ch === 'pmi') {
+      if (channelAvailability?.pmiEnabled === false || (channelAvailability?.pmiEnabled !== true && channels.pmi === undefined)) {
+        continue;
+      }
+    }
+    if (ch === 'prf') {
+      if (channelAvailability?.prfEnabled === false || (channelAvailability?.prfEnabled !== true && channels.prf === undefined)) {
+        continue;
+      }
+    }
+
     const rawMap = channels[ch];
+    if (!rawMap) {
+      skippedChannels.push({ channel: ch, reason: 'empty' });
+      continue;
+    }
     const minSig = input.minSignificanceOverrides?.[ch] ?? CHANNEL_MIN_SIGNIFICANCE[ch];
     const entries: Array<{ eventId: string; rawScore: number }> = [];
     let peak = 0;
@@ -823,7 +850,9 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
       ? minSig
       : ch === 'bm25f' || ch === 'concept' || ch === 'openLoop'
         ? Math.max(minSig * 0.45, peak * 0.2)
-        : Math.min(minSig * 0.6, peak * 0.35);
+        : ch === 'pmi' || ch === 'prf'
+          ? Math.max(minSig * 0.6, peak * 0.25)
+          : Math.min(minSig * 0.6, peak * 0.35);
     const filtered = entries.filter(item => item.rawScore >= itemFloor);
     filtered.sort((a, b) => {
       if (Math.abs(b.rawScore - a.rawScore) > 1e-9) return b.rawScore - a.rawScore;
@@ -838,9 +867,10 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
     rankedByChannel.set(ch, filtered.slice(0, channelTopK));
   }
 
-  // Empty / low-info gating (does NOT affect @BRIDGE or explicit short `continue`)
+  // Empty / low-info gating (does NOT affect @BRIDGE or explicit short `continue`).
+  // Secondary expansion channels (`ppr`, `pmi`, `prf`) never count as direct evidence.
   const hasExplicitAnchor = intent.explicitEntityIds.length > 0 || hasPlannerAnchor;
-  const activeDirectChannels = activeChannels.filter(ch => ch !== 'ppr');
+  const activeDirectChannels = activeChannels.filter(ch => ch !== 'ppr' && ch !== 'pmi' && ch !== 'prf');
   let suppressFarRecall = false;
   let suppressReason: string | null = null;
 

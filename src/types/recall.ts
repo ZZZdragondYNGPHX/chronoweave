@@ -19,7 +19,7 @@ export interface RecallDecisionResult {
   latencyMs: number;
 }
 
-export type RecallChannelId = 'bm25f' | 'entity' | 'concept' | 'openLoop' | 'vector' | 'ppr';
+export type RecallChannelId = 'bm25f' | 'entity' | 'concept' | 'openLoop' | 'vector' | 'ppr' | 'pmi' | 'prf';
 
 export type RecallFusionMode = 'legacy_linear' | 'uniform_rrf' | 'intent_rrf';
 
@@ -158,6 +158,13 @@ export interface NextRecallOptions {
   mmrLambda?: number;
   /** Hard edge cap; default min(64, max(8, floor(totalTokens / 32))), with at most two expansion layers. */
   maxClosureEdges?: number;
+  /** Experimental statistical PPMI co-occurrence expansion channel (WP5). */
+  usePmi?: boolean;
+  /** Experimental bounded 1-round PRF / fact-path reconstruction channel (WP5). */
+  usePrf?: boolean;
+  pmiMinSupport?: number;
+  pmiMaxNeighbors?: number;
+  prfMaxDepth?: number;
 }
 
 export interface RecallRequest {

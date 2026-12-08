@@ -10,13 +10,23 @@ import {
   type EventFusionResult,
   type GatedSeedCandidate,
 } from './rankFusion';
+import { getOrBuildAssociativeIndex } from './associativeIndex';
 import { getOrBuildRetrievalIndex } from './retrievalIndex';
 import { buildAdjacency, DEFAULT_PPR_DAMPING, directedPersonalizedPageRank, personalizedPageRank } from './ppr';
+import { reconstructBoundedEvidence, type ReconstructResult } from './reconstruct';
 import { buildRelationGraph } from './relationGraph';
 import { selectDiverseEventsMMR } from './mmr';
 import { encodeWire } from './wireEncoder';
 import { hashJson } from './hash';
 import { devLogger, type DevLogger } from './devLogger';
+
+/**
+ * WP5 experimental defaults kept off after A7 ablation:
+ * both PMI and PRF had 0 regression and small val-only lift, but +0.00pp net gain on blind-test
+ * and Budget=1024, so they remain opt-in experimental switches (`nextOptions.usePmi` / `usePrf`).
+ */
+export const DEFAULT_USE_PMI = false;
+export const DEFAULT_USE_PRF = false;
 
 const bm25Cache = new WeakMap<ProjectedGraph, { key: string; index: BM25Index }>();
 
@@ -63,6 +73,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   const lexicalNormalized = new Map<string, number>();
   let intent: RecallIntent | undefined;
   let fusionResult: EventFusionResult | undefined;
+  let prfResult: ReconstructResult | undefined;
   let spanDirectScores: Map<string, number> | undefined;
   let chapterDirectScores: Map<string, number> | undefined;
   let seedScores: RecallSeedScore[];
@@ -267,7 +278,51 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
         }
       }
 
-      fusionResult = fuseEventCandidates({
+      const usePmi = nextOpts?.usePmi ?? DEFAULT_USE_PMI;
+      const usePrf = nextOpts?.usePrf ?? DEFAULT_USE_PRF;
+
+      let pmiEvents: Map<string, number> | undefined;
+      if (usePmi) {
+        if (suppressAnchorsForLowInfo) {
+          pmiEvents = new Map();
+        } else {
+          const associativeIndex = getOrBuildAssociativeIndex(graph, {
+            allowedFloors: allowed,
+            entities,
+            events,
+            cueMode: nextOpts?.cueMode,
+            minSupport: nextOpts?.pmiMinSupport,
+            maxNeighbors: nextOpts?.pmiMaxNeighbors,
+          });
+          const seedEntityIds = new Set<string>([
+            ...resolvedIntent.explicitEntityIds,
+            ...(request.plannerEntityIds ?? []),
+          ]);
+          for (const [eid, conf] of direct.entityConfById) {
+            if (conf >= 0.5) seedEntityIds.add(eid);
+          }
+          const seedConcepts = new Set<string>(
+            associativeIndex.matchQueryConcepts(direct.effectiveQueries[0] ?? request.queryText),
+          );
+          const topBm25Seeds = [...direct.bm25fEvents.entries()]
+            .filter(([, score]) => score >= direct.dynamicThresholds.bm25f)
+            .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+            .slice(0, 2);
+          const topConceptSeeds = [...direct.conceptEvents.entries()]
+            .filter(([, score]) => score >= direct.dynamicThresholds.concept)
+            .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+            .slice(0, 2);
+          for (const [evId] of [...topBm25Seeds, ...topConceptSeeds]) {
+            const ev = events.get(evId);
+            if (!ev) continue;
+            if (ev.sceneTag) seedConcepts.add(ev.sceneTag);
+            for (const c of ev.retrievalCues?.concepts ?? []) seedConcepts.add(c);
+          }
+          pmiEvents = associativeIndex.expandEventsByPmi(seedEntityIds, seedConcepts, events);
+        }
+      }
+
+      const runFusion = (prfScores?: ReadonlyMap<string, number>) => fuseEventCandidates({
         intent: resolvedIntent,
         events,
         channels: {
@@ -277,11 +332,15 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
           openLoop: direct.openLoopEvents,
           vector: direct.vectorEvents,
           ppr: eventPprScores,
+          ...(usePmi ? { pmi: pmiEvents } : {}),
+          ...(prfScores ? { prf: prfScores } : {}),
         },
         channelAvailability: {
           entityEnabled: direct.entityChannelEnabled,
           hasVectorQuery: direct.hasVectorQuery,
           hasMatchingEventEmbeddings: direct.hasMatchingEventEmbeddings,
+          ...(usePmi ? { pmiEnabled: true } : {}),
+          ...(prfScores ? { prfEnabled: true } : {}),
         },
         hasPlannerAnchor,
         hasSignificantChapter: direct.chapterDirectScores.size > 0,
@@ -296,6 +355,24 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
           concept: direct.dynamicThresholds.concept,
         },
       });
+
+      fusionResult = runFusion();
+
+      if (usePrf) {
+        prfResult = reconstructBoundedEvidence({
+          graph: filtered,
+          intent: resolvedIntent,
+          retrievalIndex,
+          initialFusion: fusionResult,
+          directChannels: direct,
+          queryText: request.queryText,
+          suppressFarRecall: fusionResult.suppressFarRecall,
+          maxDepth: nextOpts?.prfMaxDepth,
+        });
+        if (prfResult.triggered && !prfResult.rolledBack && prfResult.scores.size > 0) {
+          fusionResult = runFusion(prfResult.scores);
+        }
+      }
 
       for (const score of seedScores) {
         if (score.nodeType !== 'event') continue;
@@ -380,7 +457,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   const rankingScores = isNext && request.nextOptions?.pprMode === 'none' && !fusionResult
     ? new Map(seedScores.map(score => [score.nodeId, score.fusedSeedScore]))
     : ppr;
-  return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, rankingScores, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent, fusionResult, spanDirectScores, chapterDirectScores };
+  return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, rankingScores, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent, fusionResult, prfResult, spanDirectScores, chapterDirectScores };
 }
 
 export type PreparedRecallCandidates = ReturnType<typeof prepareRecallCandidates>;
