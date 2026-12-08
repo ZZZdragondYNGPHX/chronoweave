@@ -189,15 +189,19 @@ function resolveScope(graph: ProjectedGraph, options: RetrievalIndexOptions = {}
     entities = options.entities;
   } else if (maxFloorExclusive !== undefined || allowedSet !== undefined) {
     const filtered = new Map<string, EntityNode>();
-    const maxAllowed = sortedAllowedFloors && sortedAllowedFloors.length > 0
-      ? sortedAllowedFloors[sortedAllowedFloors.length - 1]
-      : undefined;
-    for (const [id, entity] of graph.entities) {
-      if (maxFloorExclusive !== undefined && entity.firstFloor >= maxFloorExclusive) continue;
-      if (maxAllowed !== undefined && entity.firstFloor > maxAllowed) continue;
-      filtered.set(id, entity);
+    if (allowedSet !== undefined && sortedAllowedFloors!.length === 0) {
+      entities = filtered;
+    } else {
+      const maxAllowed = sortedAllowedFloors && sortedAllowedFloors.length > 0
+        ? sortedAllowedFloors[sortedAllowedFloors.length - 1]
+        : undefined;
+      for (const [id, entity] of graph.entities) {
+        if (maxFloorExclusive !== undefined && entity.firstFloor >= maxFloorExclusive) continue;
+        if (maxAllowed !== undefined && entity.firstFloor > maxAllowed) continue;
+        filtered.set(id, entity);
+      }
+      entities = filtered;
     }
-    entities = filtered;
   } else {
     entities = graph.entities;
   }
@@ -320,6 +324,7 @@ function hashResolvedScope(graph: ProjectedGraph, scope: ResolvedScope): string 
     h.strList(event.actorIds);
     h.strList(event.targetIds);
     h.strList(event.verbatimQuotes);
+    h.num(event.salience >= 0.4 ? 1 : 0);
     if (event.openLoop) {
       h.str(event.openLoop.id);
       h.str(event.openLoop.status);

@@ -1,13 +1,15 @@
 import type { EntityNode, EventNode, GraphEdge, ProjectedGraph } from '../types/graph';
 import type { ExtractionInput } from './extractor';
-import { getOrBuildRetrievalIndex } from './retrievalIndex';
+import { getOrBuildRetrievalIndex, type RetrievalIndex } from './retrievalIndex';
 
 export interface SelectEntityContextOptions {
   recentFloors?: number;
   maxEntities?: number;
   primaryTexts?: string[];
-  /** Strictly exclusive upper floor bound (`floor < maxFloorExclusive`) to prevent future-floor leakage. */
+  /** Strictly exclusive upper floor bound (`floor < maxFloorExclusive`) to prevent future-floor leakage. Callers extracting floor N should still pass a graph projected up to floor N-1 for alias/summary provenance. */
   maxFloorExclusive?: number;
+  /** Optional pre-fetched RetrievalIndex for the same scope to avoid duplicate scope fingerprinting. */
+  retrievalIndex?: RetrievalIndex;
 }
 
 export function selectEntityContext(
@@ -65,7 +67,7 @@ export function selectEntityContext(
     }
   };
 
-  const retrievalIndex = getOrBuildRetrievalIndex(graph, {
+  const retrievalIndex = options.retrievalIndex ?? getOrBuildRetrievalIndex(graph, {
     ...(maxFloorExclusive !== undefined ? { maxFloorExclusive } : {}),
     includeSpans: false,
   });
@@ -133,21 +135,49 @@ export function rankOpenLoops(
   return [...graph.events.values()]
     .reverse()
     .filter(
-      event =>
-        event.openLoop?.status === 'open' &&
-        (maxFloorExclusive === undefined || event.floorId < maxFloorExclusive),
+      event => {
+        if (maxFloorExclusive !== undefined && event.floorId >= maxFloorExclusive) return false;
+        if (!event.openLoop) return false;
+        if (event.openLoop.status === 'open') return true;
+        // If resolved/broken at or after `maxFloorExclusive`, the loop was still open prior to that floor.
+        return maxFloorExclusive !== undefined
+          && event.openLoop.resolvedAtFloor !== undefined
+          && event.openLoop.resolvedAtFloor >= maxFloorExclusive;
+      },
     )
+    .map(event => {
+      if (
+        maxFloorExclusive !== undefined
+        && event.openLoop?.resolvedAtFloor !== undefined
+        && event.openLoop.resolvedAtFloor >= maxFloorExclusive
+      ) {
+        const { resolvedAtFloor: _, ...loop } = event.openLoop;
+        return { ...event, openLoop: { ...loop, status: 'open' as const } };
+      }
+      return event;
+    })
     .sort((a, b) => relevance(b) - relevance(a) || b.floorId - a.floorId);
 }
 
 type ContextTier = 1 | 2 | 3;
 
+/**
+ * Select historical extraction context strictly before `input.floorId`.
+ * Contract: callers should pass a `ProjectedGraph` projected up to `< input.floorId` (such as
+ * controller's `graphBefore`) so entity aliases and summaries reflect that floor boundary; this
+ * selector additionally guards edges and open loops resolved/invalidated at `>= input.floorId`.
+ */
 export function selectExtractionContext(
   graph: ProjectedGraph,
   input: Pick<ExtractionInput, 'floorId' | 'cleanedProse' | 'previousProse' | 'pairedUserMessage'>,
   limits: { maxEntities?: number; maxEdges?: number; maxEvents?: number } = {},
 ) {
   const maxFloorExclusive = input.floorId;
+  // Build or hit the fingerprinted index once and reuse across entity selection and event/loop scoring.
+  const retrievalIndex = getOrBuildRetrievalIndex(graph, {
+    maxFloorExclusive,
+    includeSpans: false,
+  });
   const primaryTexts = [input.cleanedProse, input.pairedUserMessage?.cleanedProse ?? ''];
   const { entities, entityWeights } = selectEntityContext(
     graph,
@@ -156,6 +186,7 @@ export function selectExtractionContext(
       maxEntities: limits.maxEntities ?? 100,
       primaryTexts,
       maxFloorExclusive,
+      retrievalIndex,
     },
   );
   const entityTiers = new Map<string, ContextTier>(
@@ -172,27 +203,37 @@ export function selectExtractionContext(
   const historicalEntityIds = new Set(
     [...graph.entities.values()].filter(entity => entity.firstFloor < maxFloorExclusive).map(entity => entity.id),
   );
-  const events = [...graph.events.values()].filter(event => event.floorId < maxFloorExclusive);
+  const events = [...graph.events.values()]
+    .filter(event => event.floorId < maxFloorExclusive)
+    .map(event => {
+      if (event.openLoop?.resolvedAtFloor !== undefined && event.openLoop.resolvedAtFloor >= maxFloorExclusive) {
+        const { resolvedAtFloor: _, ...loop } = event.openLoop;
+        return { ...event, openLoop: { ...loop, status: 'open' as const } };
+      }
+      return event;
+    });
   const historicalEventIds = new Set(events.map(event => event.id));
   const existsBeforeFloor = (id: string) => historicalEntityIds.has(id) || historicalEventIds.has(id);
 
   const edges = [...graph.edges.values()]
     .filter(
       edge =>
-        edge.invalidAtFloor === undefined &&
+        (edge.invalidAtFloor === undefined || edge.invalidAtFloor >= maxFloorExclusive) &&
         edge.sourceFloor < maxFloorExclusive &&
         existsBeforeFloor(edge.fromId) &&
         existsBeforeFloor(edge.toId),
     )
+    .map((edge): GraphEdge => {
+      if (edge.invalidAtFloor !== undefined && edge.invalidAtFloor >= maxFloorExclusive) {
+        const { invalidAtFloor: _, ...activeAtFloor } = edge;
+        return activeAtFloor;
+      }
+      return edge;
+    })
     .sort((a, b) => edgeTier(a) - edgeTier(b) || b.sourceFloor - a.sourceFloor)
     .slice(0, limits.maxEdges ?? 120);
   const edgeTiers = new Map(edges.map(edge => [edge.id, edgeTier(edge)]));
 
-  // Reuse fingerprinted retrieval index strictly scoped to `< input.floorId` (fixes V2 & V7).
-  const retrievalIndex = getOrBuildRetrievalIndex(graph, {
-    maxFloorExclusive,
-    includeSpans: false,
-  });
   const extractionQuery = `${input.cleanedProse}\n${input.pairedUserMessage?.cleanedProse ?? ''}`;
   const eventScores = retrievalIndex.searchBm25f(extractionQuery);
   const conceptScores = retrievalIndex.searchConcepts(extractionQuery);

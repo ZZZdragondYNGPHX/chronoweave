@@ -81,7 +81,7 @@ const POV_SUFFIX_RE = /^(?:的?视角|角度|立场)/;
 const EYES_PREFIX_RE = /(?:在)$/;
 const EYES_SUFFIX_RE = /^(?:的?(?:眼里|看来|心中|眼中))/;
 const EPISTEMIC_SUBJECT_SUFFIX_RE = /^(?:还|究竟|到底|现在|目前|至今|是否|是不是)?(?:知不知道|是否知道|知道吗|是否知晓|知晓|知情|知道|不知道|不知情|以为|误以为|误会|相信|怀疑|隐瞒|瞒着|蒙在鼓里)/;
-const DEICTIC_REF_RE = /(?:^|[^\p{Script=Han}])(他|她|它|他们|她们|这个|那个|这些|那些|此事|那事|对方|前者|后者|上面|刚才)|[他她它]/u;
+const DEICTIC_REF_RE = /(?:他们|她们|这个|那个|这些|那些|此事|那事|这次|那次|这件事|那件事|对方|前者|后者|上面|刚才|他|她|它)/u;
 
 function resolveCanonicalEntityId(id: string, graph?: ProjectedGraph): string {
   if (!graph) return id;
@@ -318,7 +318,7 @@ export function buildLocalRecallContext(input: LocalRecallContextInput): {
   });
 
   let queries: string[];
-  if (shortContinue) {
+  if (shortContinue || intent.primary === 'continue') {
     queries = uniqueTexts([
       ...deltas.slice(-3).flatMap(delta => delta.upsertEvents.map(event => event.atom)).slice(-3),
       ...(latest?.nextTurnHooks?.cues ?? []),

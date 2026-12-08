@@ -129,7 +129,8 @@ export function resolveBm25fOptions(
   return {
     k1: partial?.k1 !== undefined && Number.isFinite(partial.k1) ? Math.max(0.01, partial.k1) : DEFAULT_BM25F_OPTIONS.k1,
     fields,
-    bScale,
+    // `fields[f].b` already has `bScale` applied; normalize to 1 so re-resolving is idempotent.
+    bScale: 1,
     highDfThreshold: partial?.highDfThreshold !== undefined && Number.isFinite(partial.highDfThreshold)
       ? clamp01(partial.highDfThreshold)
       : DEFAULT_BM25F_OPTIONS.highDfThreshold,
