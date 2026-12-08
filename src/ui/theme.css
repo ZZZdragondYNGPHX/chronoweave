@@ -3750,7 +3750,6 @@
   overflow-wrap: anywhere;
   max-height: 260px;
   overflow-y: auto;
-  overscroll-behavior: contain;
 }
 
 #memograph-root .mg-log-detail-pre {
@@ -5190,8 +5189,10 @@
   #memograph-root .mg-log-thought-body {
     font-size: 12.5px;
     line-height: 1.6;
-    max-height: 300px;
-    -webkit-overflow-scrolling: touch;
+    max-height: none;
+    overflow-y: visible;
+    overscroll-behavior: auto;
+    touch-action: pan-y;
   }
 
   #memograph-root .mg-log-detail-pre {

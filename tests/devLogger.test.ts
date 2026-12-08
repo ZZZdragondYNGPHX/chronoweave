@@ -8,6 +8,108 @@ import { createDefaultLlmPreset, createDefaultEmbeddingPreset } from '../src/typ
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it('redacts a JSON credential with a newline before the colon inside thinking', () => {
+  const raw = '<think>{"apiKey"\n: "TEST_PRIVATE", "status":"ok"}</think>';
+  const logger = new DevLogger({ mirrorToConsole: false });
+  logger.log('info', 'llm', raw);
+  for (const output of [logger.exportText(), logger.exportJson()]) {
+    expect(output).not.toContain('TEST_PRIVATE');
+    expect(output).toContain('status');
+    expect(output).toContain('ok');
+    expect(output).toContain('[REDACTED]');
+  }
+});
+
+it('redacts an unquoted credential after a newline', () => {
+  const logger = new DevLogger({ mirrorToConsole: false });
+  logger.log('info', 'runtime', 'apiKey=\n TEST_PRIVATE');
+  for (const output of [logger.exportText(), logger.exportJson()]) {
+    expect(output).not.toContain('TEST_PRIVATE');
+    expect(output).toContain('[REDACTED]');
+  }
+});
+
+it('redacts a quoted JSON credential after a newline inside thinking', () => {
+  const raw = '<think>{"apiKey":\n  "TEST_PRIVATE", "status":"ok"}</think>';
+  const logger = new DevLogger({ mirrorToConsole: false });
+  logger.log('info', 'llm', raw);
+  for (const output of [redactText(raw), logger.exportText(), JSON.parse(logger.exportJson())[0].message]) {
+    expect(output).not.toContain('TEST_PRIVATE');
+    expect(output).toContain('"status":"ok"');
+    expect(output).toContain('[REDACTED]');
+  }
+  expect(logger.exportJson()).not.toContain('TEST_PRIVATE');
+});
+
+it('redacts a credential with a newline inside its quoted value', () => {
+  const logger = new DevLogger({ mirrorToConsole: false });
+  logger.log('info', 'runtime', 'apiKey="\n  TEST_PRIVATE"\nstatus=ok');
+  for (const output of [logger.exportText(), logger.exportJson()]) {
+    expect(output).not.toContain('TEST_PRIVATE');
+    expect(output).toContain('status=ok');
+    expect(output).toContain('[REDACTED]');
+  }
+  expect(logger.getEntries()[0].message).toBe('apiKey=[REDACTED]\nstatus=ok');
+});
+
+it('redacts unclosed quoted credentials without leaking credentials on the next line', () => {
+  const raw = 'apiKey="broken\nauthorization="SECOND_PRIVATE"';
+  const logger = new DevLogger({ mirrorToConsole: false });
+  logger.log('info', 'runtime', raw);
+  for (const output of [redactText(raw), logger.exportText(), logger.exportJson()]) {
+    expect(output).not.toContain('broken');
+    expect(output).not.toContain('SECOND_PRIVATE');
+  }
+});
+
+it('redacts an unclosed quoted credential starting on the next line while preserving the following field', () => {
+  const logger = new DevLogger({ mirrorToConsole: false });
+  logger.log('info', 'runtime', 'apiKey="\n  TEST_PRIVATE\nstatus=ok');
+  for (const output of [logger.exportText(), logger.exportJson()]) {
+    expect(output).not.toContain('TEST_PRIVATE');
+    expect(output).toContain('status=ok');
+    expect(output).toContain('[REDACTED]');
+  }
+});
+
+it('redacts a multiline quoted credential followed by another sensitive field inside the value', () => {
+  const logger = new DevLogger({ mirrorToConsole: false });
+  logger.log('info', 'runtime', 'apiKey="\n  TEST_PRIVATE authorization=value"\nstatus=ok');
+  for (const output of [logger.exportText(), logger.exportJson()]) {
+    expect(output).not.toContain('TEST_PRIVATE');
+    expect(output).not.toContain('value');
+    expect(output).toContain('status=ok');
+    expect(output).toContain('[REDACTED]');
+  }
+});
+
+it('redacts an entire closed multiline credential containing a sensitive assignment and comma', () => {
+  const logger = new DevLogger({ mirrorToConsole: false });
+  logger.log('info', 'runtime', 'apiKey="\n  TEST_PRIVATE authorization=value,TAIL_PRIVATE"\nstatus=ok');
+  for (const output of [logger.exportText(), logger.exportJson()]) {
+    expect(output).not.toContain('TEST_PRIVATE');
+    expect(output).not.toContain('value');
+    expect(output).not.toContain('TAIL_PRIVATE');
+    expect(output).toContain('status=ok');
+  }
+  expect(logger.getEntries()[0].message).toBe('apiKey=[REDACTED]\nstatus=ok');
+});
+
+it('redacts an unclosed credential followed by a quoted sensitive key on the next line', () => {
+  const logger = new DevLogger({ mirrorToConsole: false });
+  logger.log('info', 'runtime', 'apiKey="broken\n"authorization": "SECOND_PRIVATE"');
+  for (const output of [logger.exportText(), logger.exportJson()]) {
+    expect(output).not.toContain('broken');
+    expect(output).not.toContain('SECOND_PRIVATE');
+  }
+});
+
+it('preserves the next line after an empty unquoted credential', () => {
+  expect(redactText('apiKey=\nstatus=ok')).toBe('apiKey=\nstatus=ok');
+  expect(redactText('apiKey=\n"authorization": "SECOND_PRIVATE"')).not.toContain('SECOND_PRIVATE');
+  expect(redactText('apiKey=, ok=1; authorization=secret')).toBe('apiKey=, ok=1; authorization=[REDACTED]');
+});
+
 describe('structured developer logger', () => {
   it('recursively redacts sensitive keys, embedded JSON, headers, Bearer and query strings before every output', async () => {
     const logger = new DevLogger({ mirrorToConsole: true }); const mirrored = vi.spyOn(console, 'error').mockImplementation(() => undefined); const received = vi.fn(); logger.subscribe(received);
@@ -178,4 +280,20 @@ it('redacts URLSearchParams-encoded and JSON slash-escaped registered secrets', 
   const formEncoded = new URLSearchParams({ k: secret }).toString().slice(2);
   const slashEscaped = secret.replace(/\//g, '\\/');
   expect(redactText(`err: ${formEncoded} and ${slashEscaped}`)).toBe('err: [REDACTED] and [REDACTED]');
+});
+
+it.each([1, 2, 3])('redacts quoted and trailing-backslash secrets serialized %i times inside thinking', depth => {
+  for (const secret of ['foo"suffix', 'bar\\']) {
+    let serialized = JSON.stringify({ apiKey: secret, unrelated: 'keep-visible' });
+    for (let layer = 1; layer < depth; layer++) serialized = JSON.stringify(serialized);
+    const raw = `<think>${serialized}</think>`;
+    const logger = new DevLogger({ mirrorToConsole: false });
+    logger.log('info', 'llm', raw, { raw });
+    for (const output of [redactText(raw), logger.exportText(), logger.exportJson()]) {
+      expect(output).not.toMatch(/foo|suffix|bar/);
+      expect(output).toContain('[REDACTED]');
+      expect(output).toContain('unrelated');
+      expect(output).toContain('keep-visible');
+    }
+  }
 });

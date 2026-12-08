@@ -17,12 +17,79 @@ export function registerSecrets(values: string[]): void {
   }
   registeredSecrets = [...secrets].sort((a, b) => b.length - a.length);
 }
+function redactSensitiveKeyValues(text: string): string {
+  const prefix = /((?:\\*["'])?(?:api[-_]?key|authorization|x-api-key|x-goog-api-key)(?:\\*["'])?\s*[:=][ \t]*)/gi;
+  const parts: string[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = prefix.exec(text))) {
+    let pos = prefix.lastIndex;
+    if (text[pos] === '\r' || text[pos] === '\n') {
+      let next = pos;
+      while (next < text.length && /\s/.test(text[next])) next++;
+      pos = next;
+    }
+    const crossedNewline = pos !== prefix.lastIndex;
+    let end = pos;
+    while (text[end] === '\\') end++;
+    const n = end - pos;
+    const quote = text[end];
+    if (quote === '"' || quote === "'") {
+      const valueStart = end;
+      end++;
+      let firstNewline = -1;
+      let closed = false;
+      let slashes = 0;
+      while (end < text.length) {
+        const char = text[end];
+        if (firstNewline < 0 && (char === '\r' || char === '\n')) firstNewline = end;
+        end++;
+        if (char === quote && slashes >= n && (slashes - n) % (2 * (n + 1)) === 0) { closed = true; break; }
+        slashes = char === '\\' ? slashes + 1 : 0;
+      }
+      if (!closed) {
+        end = valueStart;
+        while (end < text.length) {
+          if (text[end] === '\r' || text[end] === '\n') {
+            const nextLine = end + (text[end] === '\r' && text[end + 1] === '\n' ? 2 : 1);
+            if (/^[ \t]*(?:(?:\\*["'])?[A-Za-z_][A-Za-z0-9_.-]*(?:\\*["'])?[ \t]*[:=][ \t]*[^\s=]|(?:\\*["'])(?:api[-_]?key|authorization|x-api-key|x-goog-api-key)(?:\\*["'])\s*[:=])/i.test(text.slice(nextLine))) break;
+            end = nextLine;
+          } else end++;
+        }
+      }
+      if (closed && firstNewline >= 0) {
+        const closingStart = end - n - 1;
+        const trailingKey = /(?:\\*["'])?(?:api[-_]?key|authorization|x-api-key|x-goog-api-key)(?:\\*["'])?\s*[:=]\s*$/i.exec(text.slice(firstNewline, closingStart));
+        if (trailingKey) {
+          end = firstNewline + trailingKey.index;
+          const lineBreak = /(?:\r\n|\r|\n)[ \t]*$/.exec(text.slice(valueStart, end));
+          if (lineBreak) end -= lineBreak[0].length;
+        } else if (/^\\*["'](?:api[-_]?key|authorization|x-api-key|x-goog-api-key)\\*["']\s*[:=]/i.test(text.slice(closingStart))) {
+          end = closingStart;
+          const lineBreak = /(?:\r\n|\r|\n)[ \t]*$/.exec(text.slice(valueStart, end));
+          if (lineBreak) end -= lineBreak[0].length;
+        }
+      }
+      if (crossedNewline && /^\s*[:=]/.test(text.slice(end))) continue;
+    } else {
+      end = pos;
+      while (end < text.length && !/[\r\n,;}&\]]/.test(text[end])) end++;
+      if (end === pos) continue;
+      if (crossedNewline && /^[A-Za-z_][A-Za-z0-9_.-]*[ \t]*[:=][ \t]*[^\s=]/.test(text.slice(pos, end))) continue;
+    }
+    parts.push(text.slice(cursor, pos), '[REDACTED]');
+    cursor = end;
+    prefix.lastIndex = end;
+  }
+  parts.push(text.slice(cursor));
+  return parts.join('');
+}
 export function redactText(text: string): string {
   for (const secret of registeredSecrets) text = text.split(secret).join('[REDACTED]');
-  return text
+  text = text
     .replace(/\bBearer\s+(?:\[REDACTED\]|[^\s"'<>;,}\]]+)/gi, 'Bearer [REDACTED]')
-    .replace(/([?&]key=)[^&#\s"'<>]*/gi, '$1[REDACTED]')
-    .replace(/((?:\\*["'])?(?:api[-_]?key|authorization|x-api-key|x-goog-api-key)(?:\\*["'])?\s*[:=]\s*)(?:(\\+")(?:(?!\2)[\s\S])*?\2|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;}&\]]+)/gi, '$1[REDACTED]')
+    .replace(/([?&]key=)[^&#\s"'<>]*/gi, '$1[REDACTED]');
+  return redactSensitiveKeyValues(text)
     .replace(/(Incorrect API key provided:\s*)[^\s"',.}]+/gi, '$1[REDACTED]')
     .replace(/\b(?:sk-[A-Za-z0-9_-]{6,}|AIza[A-Za-z0-9_-]{10,}|key-[A-Za-z0-9_-]{6,})/g, '[REDACTED]');
 }

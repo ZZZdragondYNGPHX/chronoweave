@@ -5,7 +5,6 @@ import { hashInput, hashJson, hashPairedUser, hashText } from './hash';
 import { EmbeddingClient, LlmClient, type LlmMessage } from './llmClient';
 import { tokenize } from './bm25';
 import { selectExtractionContext } from './contextSelector';
-import { estimateTokens } from './wireEncoder';
 import { devLogger, redactText, type DevLogger } from './devLogger';
 
 const normalizeAtom = (value: string) => value.normalize('NFKC').toLocaleLowerCase().replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '').replace(/\s+/g, ' ').trim();
@@ -53,6 +52,7 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
   const context = selectExtractionContext(input.graph, input);
   const openLoops = context.events
     .filter(event => event.openLoop?.status === 'open')
+    .slice(0, 30)
     .map(({ id, floorId, openLoop }) => ({
       eventId: id,
       floorId,
@@ -90,34 +90,14 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
 
 结构：{"thought":"①时间... ②伏笔核对... ③实体... ④事件... ⑤边与失效...","entities":[{"id":"临时/已有ID","name":"专有规范名","kind":"character|item|location|faction|concept","aliases":[],"summary":"核心特征"}],"events":[{"id":"临时ID","modality":"FACT|CLAIM|BELIEF|PLAN","actorIds":[],"targetIds":[],"atom":"指代消解后结果事件","causalNotes":"动机/条件/结果","sceneTag":"场景","verbatimQuotes":[],"openLoop":{"id":"临时ID","description":"伏笔","triggerCondition":"回收条件","status":"open"},"salience":0.8,"mvuDiffNotes":[],"mvuDiscrepancy":"可选冲突"}],"edges":[{"id":"临时ID","kind":"STATE|CAUSES|ENABLES|FULFILLS|CONTRADICTS|KNOWS|UNAWARE_OF|MISBELIEVES|CONCEALS|SYNONYM","fromId":"节点ID","toId":"节点ID","label":"紧凑关系","detail":"可选细节","weight":1}],"invalidateEdgeIds":[{"edgeId":"边ID"}],"resolveLoopIds":[{"eventId":"事件ID","status":"resolved|broken"}]}
 可选顶层字段：timeMark（推进时输出）、nextTurnHooks:{"activeEntityIds":["实体ID"],"cues":["下轮线索"]}（cues 最多 6 条）；不用字段省略。` }, { role: 'user', content: '' }];
-  // Drop lower-priority records first; prose and MVU remain intact even if they alone exceed the budget.
-  const sections: Array<{ values: unknown[]; rows: Array<{ tier: 1 | 2 | 3; cost: number }>; preserve?: boolean }> = [
-    { values: payload.entityRegistry, tiers: context.entityTiers, idOf: (value: { id: string }) => value.id, preserve: true },
-    { values: payload.existingEvents, tiers: context.eventTiers, idOf: (value: { id: string }) => value.id, preserve: false },
-    ...(payload.openLoops ? [{ values: payload.openLoops, tiers: context.eventTiers, idOf: (value: { eventId: string }) => value.eventId, preserve: true }] : []),
-    { values: payload.existingEdges, tiers: context.edgeTiers, idOf: (value: { id: string }) => value.id, preserve: false },
-  ].map(({ values, tiers, idOf, preserve }) => ({ values, preserve, rows: values.map(value => ({ tier: tiers.get(idOf(value as never))!, cost: estimateTokens(JSON.stringify(value)) + 1 })) }));
-  let tokens = estimateTokens(messages[0].content) + estimateTokens(JSON.stringify({ ...payload, ...(payload.openLoops ? { openLoops: [] } : {}), entityRegistry: [], existingEvents: [], existingEdges: [] })) + sections.reduce((sum, section) => sum + section.rows.reduce((total, row) => total + row.cost, 0), 0);
-  for (const tier of [3, 2, 1] as const) {
-    while (tokens > 6500) {
-      const candidates = sections.map(section => ({ section, tokens: section.rows.reduce((sum, row) => sum + (row.tier === tier ? row.cost : 0), 0), index: section.rows.map(row => row.tier).lastIndexOf(tier) }))
-        .filter(candidate => candidate.index >= 0).sort((a, b) => Number(Boolean(a.section.preserve)) - Number(Boolean(b.section.preserve)) || b.tokens - a.tokens);
-      if (!candidates.length) break;
-      const { section, index } = candidates[0];
-      tokens -= section.rows[index].cost;
-      section.rows.splice(index, 1);
-      section.values.splice(index, 1);
-    }
-  }
-  if (payload.openLoops && !payload.openLoops.length) delete payload.openLoops;
   messages[1].content = JSON.stringify(payload);
   return messages;
 }
 function splitLeadingThinking(raw: string): { outerThought: string; rest: string } {
   let rest = raw.replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
   let unwrappedFence = false;
-  if (/^```(?:json)?\s*[\u200B-\u200D\uFEFF]*(?:\{[\s\u200B-\u200D\uFEFF]*)?<(?:think|thought|analysis)\b/i.test(rest)) {
-    rest = rest.replace(/^```(?:json)?\s*/i, '');
+  if (/^```(?:json)?[\s\u200B-\u200D\uFEFF]*(?:\{[\s\u200B-\u200D\uFEFF]*)?<(?:think|thought|analysis)\b/i.test(rest)) {
+    rest = rest.replace(/^```(?:json)?[\s\u200B-\u200D\uFEFF]*/i, '');
     unwrappedFence = true;
   }
   rest = rest.replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
@@ -127,16 +107,35 @@ function splitLeadingThinking(raw: string): { outerThought: string; rest: string
     rest = rest.slice(1).replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
   }
   const blocks: string[] = [];
-  const pattern = /^<(think|thought|analysis)\b[^>]*>([\s\S]*?)<\/\1>[\s\u200B-\u200D\uFEFF]*/i;
   while (true) {
-    const match = rest.match(pattern);
-    if (!match) break;
-    const content = match[2].trim();
+    const opening = rest.match(/^<(think|thought|analysis)\b[^>]*>/i);
+    if (!opening) break;
+    if (/\/\s*>$/.test(opening[0])) {
+      rest = rest.slice(opening[0].length).replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
+      continue;
+    }
+    const pattern = new RegExp(`<(/)?${opening[1]}\\b[^>]*>`, 'gi');
+    pattern.lastIndex = opening[0].length;
+    let depth = 1;
+    let closing: RegExpExecArray | null = null;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(rest))) {
+      if (match[1]) depth--;
+      else if (!/\/\s*>$/.test(match[0])) depth++;
+      if (depth === 0) { closing = match; break; }
+    }
+    if (!closing) break;
+    const content = rest.slice(opening[0].length, closing.index).trim();
     if (content) blocks.push(content);
-    rest = rest.slice(match[0].length).replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
+    rest = rest.slice(pattern.lastIndex).replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
   }
   if (unwrappedFence) rest = rest.replace(/\s*```[\s\u200B-\u200D\uFEFF]*$/, '');
-  if (hadLeadingBrace && !/^(?:```(?:json)?\s*)?[\u200B-\u200D\uFEFF]*\{/i.test(rest)) rest = `{${rest}`;
+  if (hadLeadingBrace) {
+    if (/^```(?:json)?[\s\u200B-\u200D\uFEFF]*/i.test(rest)) {
+      rest = rest.replace(/^```(?:json)?[\s\u200B-\u200D\uFEFF]*/i, '').replace(/\s*```[\s\u200B-\u200D\uFEFF]*$/, '');
+    }
+    if (!/^[\s\u200B-\u200D\uFEFF]*\{/.test(rest)) rest = `{${rest}`;
+  }
   return { outerThought: blocks.join('\n\n'), rest };
 }
 /** Tolerate fences or leading prose only at the external model boundary. */

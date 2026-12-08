@@ -5,6 +5,7 @@ import { createEmptyManualOverrides } from '../src/types/graph';
 import { projectGraph } from '../src/core/ledger';
 import { EmbeddingClient, LlmClient } from '../src/core/llmClient';
 import { DevLogger } from '../src/core/devLogger';
+import { estimateTokens } from '../src/core/wireEncoder';
 import { GraphStorage } from '../src/core/storage';
 import { MemoGraphRuntimeController } from '../src/runtime/controller';
 import { HostBridge, type StContext } from '../src/st/hostBridge';
@@ -107,6 +108,8 @@ describe('structured extraction', () => {
   it.each([
     ['zero-width prefix', `\u200B<think>{"slot":"午"}</think>\n${modelJson}`],
     ['fenced thinking', `\`\`\`json\n<think>{"slot":"午"}</think>\n${modelJson}\n\`\`\``],
+    ['same-name nested thinking', `<think><think>x</think>{"draft":1}</think>\n${modelJson}`],
+    ['interleaved whitespace and zero-width inside fence', `\`\`\`json\n\u200B \n<think>{"draft":1}</think>\n${modelJson}\n\`\`\``],
     ['nested analysis tag', `<think><analysis>x</analysis>{"draft":1}</think>\n${modelJson}`],
     ['prefill brace before full JSON', `{<think>x</think>\n${modelJson}`],
     ['prefill brace continued after think', `{<think>x</think>${modelJson.slice(1)}`],
@@ -122,7 +125,10 @@ describe('structured extraction', () => {
     const boundarySecret = 'TEST_BOUNDARY_SECRET_9876543210';
     registerSecrets([boundarySecret]);
     const tripleEscaped = JSON.stringify(JSON.stringify(JSON.stringify({ apiKey: 'DUMMY_PRIVATE_VALUE' })));
-    const raw = `<think>${tripleEscaped}</think>${'x'.repeat(5950)}${boundarySecret}invalid`;
+    const prefix = `<think>${tripleEscaped}</think>`;
+    const raw = `${prefix}${'x'.repeat(6000 - prefix.length - 10)}${boundarySecret}invalid`;
+    expect(raw.indexOf(boundarySecret)).toBeLessThan(6000);
+    expect(raw.indexOf(boundarySecret) + boundarySecret.length).toBeGreaterThan(6000);
     const llm = new LlmClient(new HostBridge(), vi.fn(async () => Response.json({ choices: [{ message: { content: raw } }] })));
     const logger = new DevLogger({ mirrorToConsole: false });
     await expect(new Extractor(llm, new EmbeddingClient(), logger).extract(input, { ...createDefaultLlmPreset(), stream: false })).rejects.toThrow();
@@ -157,28 +163,41 @@ describe('structured extraction', () => {
     expect(nextContext).not.toHaveProperty('openLoops');
   });
 
-  it('preserves same-tier openLoops ahead of ordinary existingEvents under the 6500-token budget', () => {
-    const graph = projectGraph('chat', [], []);
-    const loopEventId = 'EV_0_0_loop';
-    const plainEventId = 'EV_1_0_plain';
-    graph.events.set(loopEventId, {
-      id: loopEventId, floorId: 0, swipeId: 0, modality: 'FACT', actorIds: [], targetIds: [],
-      atom: '甲'.repeat(260), verbatimQuotes: [], salience: 0.9,
-      openLoop: { id: `LOOP_${loopEventId}`, description: '伏笔'.repeat(280), triggerCondition: '条件'.repeat(60), status: 'open' },
-    });
-    graph.events.set(plainEventId, {
-      id: plainEventId, floorId: 1, swipeId: 0, modality: 'FACT', actorIds: [], targetIds: [],
-      atom: '乙'.repeat(260), verbatimQuotes: [], salience: 0.6,
-    });
-    const payload = JSON.parse(buildExtractionPrompt({
-      ...input,
-      floorId: 2,
-      cleanedProse: '丙'.repeat(1200),
-      previousProse: [],
-      graph,
-    })[1].content);
-    expect(payload.openLoops?.map((loop: { eventId: string }) => loop.eventId)).toEqual([loopEventId]);
-    expect(payload.existingEvents.length).toBeLessThan(2);
+  it('caps openLoops at 30 when one recent floor contains 40 open loops', () => {
+    const output = JSON.parse(modelJson);
+    output.events = Array.from({ length: 40 }, (_, index) => ({
+      ...output.events[0],
+      id: `event-${index}`,
+      atom: `林承诺完成第 ${index} 项任务`,
+      openLoop: { description: `任务 ${index}`, triggerCondition: `完成任务 ${index}` },
+    }));
+    const prior = createFloorDelta(input, JSON.stringify(output));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    expect([...graph.events.values()].filter(event => event.openLoop?.status === 'open')).toHaveLength(40);
+    const payload = JSON.parse(buildExtractionPrompt({ ...input, floorId: 1, graph })[1].content);
+    expect(payload.openLoops).toHaveLength(30);
+  });
+
+  it('preserves all selected history when Chinese prose alone exceeds 6500 tokens', () => {
+    const output = JSON.parse(modelJson);
+    output.events[0].openLoop = { description: '交还钥匙', triggerCondition: '再次见面' };
+    output.edges = [{ id: 'knows-key', kind: 'KNOWS', fromId: 'person', toId: 'event', label: '知道钥匙位置', detail: '亲手藏入抽屉' }];
+    const prior = createFloorDelta(input, JSON.stringify(output));
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }], [prior]);
+    const longInput = { ...input, floorId: 1, graph, cleanedProse: '林继续寻找钥匙。'.repeat(400), previousProse: ['他仍然守着抽屉。'.repeat(400)] };
+    const baseMessages = buildExtractionPrompt({ ...longInput, graph: projectGraph('chat', [], []) });
+    expect(baseMessages.reduce((sum, message) => sum + estimateTokens(message.content), 0)).toBeGreaterThan(6500);
+    const payload = JSON.parse(buildExtractionPrompt(longInput)[1].content);
+    expect(payload.currentProse).toBe(longInput.cleanedProse);
+    expect(payload.previousProse).toEqual(longInput.previousProse);
+    expect(payload.entityRegistry).toEqual(prior.upsertEntities.map(({ id, name, aliases, kind }) => ({ id, name, aliases, kind })));
+    expect(payload.openLoops).toEqual([{
+      eventId: prior.upsertEvents[0].id, floorId: 0, description: '交还钥匙', triggerCondition: '再次见面',
+    }]);
+    expect(payload.existingEvents).toEqual(prior.upsertEvents.map(({ id, floorId, atom }) => ({ id, floorId, atom })));
+    expect(payload.existingEdges).toEqual(prior.upsertEdges.map(({ id, kind, fromId, toId, label, sourceFloor, detail }) => ({
+      id, kind, fromId, toId, label, sourceFloor, ...(detail ? { detail } : {}),
+    })));
   });
 
   it.each(['event', 'loop'])('normalizes a resolved loop referenced by its %s ID', reference => {
@@ -438,6 +457,12 @@ describe('structured extraction', () => {
 
   it('strips zero-width output armor before parsing model JSON', () => {
     expect(parseModelJson('\u200B```json\n{\u200C"entities":\u200D[],"events":[],"edges":[]\uFEFF}\n```\u200B')).toEqual({ entities: [], events: [], edges: [] });
+  });
+  it('strips a thinking block after a self-closing thinking tag', () => {
+    expect(parseModelJson(`<think/><analysis>{"draft":1}</analysis>${modelJson}`)).toEqual(JSON.parse(modelJson));
+  });
+  it('restores a leading brace after thinking and fenced JSON continuation', () => {
+    expect(parseModelJson(`{<think>x</think>\n\`\`\`json\n${modelJson.slice(1)}\n\`\`\``)).toEqual(JSON.parse(modelJson));
   });
   it('preserves joined emoji inside JSON strings while stripping zero-width characters outside strings', () => {
     const quote = '她是👩‍🚀。';

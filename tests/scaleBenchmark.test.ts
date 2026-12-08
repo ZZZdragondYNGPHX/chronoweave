@@ -81,7 +81,7 @@ describe('M1 thousand-floor benchmark', () => {
     expect(selectEntitiesForContext(graph, [], { recentFloors: 0, maxEntities: 1 })[0].id).toBe('p0');
   });
 
-  it('bounds extraction history and prompt tokens while preserving priority context and full-graph validation', () => {
+  it('bounds extraction history counts while preserving priority context and full-graph validation', () => {
     const input = extractionInput();
     expect([input.graph.entities.size, input.graph.events.size, input.graph.edges.size, input.graph.spans.size]).toEqual([250, 3000, 5000, 4000]);
     const started = performance.now();
@@ -98,7 +98,10 @@ describe('M1 thousand-floor benchmark', () => {
     const prompt = buildExtractionPrompt(input);
     const tokens = estimateTokens(prompt.map(message => message.content).join(''));
     const payload = JSON.parse(prompt[1].content);
-    expect(tokens).toBeLessThanOrEqual(6500);
+    expect(payload.entityRegistry.length).toBeLessThanOrEqual(100);
+    expect(payload.openLoops.length).toBeLessThanOrEqual(30);
+    expect(payload.existingEvents.length).toBeLessThanOrEqual(60);
+    expect(payload.existingEdges.length).toBeLessThanOrEqual(120);
     expect(payload.entityRegistry.map((entity: EntityNode) => entity.id)).toEqual(expect.arrayContaining(['p1', 'p2']));
     expect(payload.storyClock).toEqual({ current: 'P2·D3·晨', anchor: 'P2·D1=承平元年' });
     expect(context.entityTiers.get('p3')).toBe(2);
@@ -265,7 +268,7 @@ describe('M1 thousand-floor benchmark', () => {
     } finally { llm.dispose(); }
   });
 
-  it('trims unrelated entities before a long current-character loop under the 6500-token extraction budget', () => {
+  it('preserves all selected entities and a long current-character loop without token trimming', () => {
     const input = { ...extractionInput([]), cleanedProse: 'Alice returns', previousProse: [], pairedUserMessage: undefined };
     input.graph.entities.set('p0', { ...entity(0), name: 'Alice', aliases: [] });
     for (let i = 1; i <= 20; i++) input.graph.entities.set(`p${i}`, { ...entity(i), name: `配角${i}${'无'.repeat(75)}`, aliases: [] });
@@ -276,11 +279,13 @@ describe('M1 thousand-floor benchmark', () => {
     expect(context.entityTiers.get('p1')).toBe(3);
     expect(context.eventTiers.get(event.id)).toBe(1);
     const prompt = buildExtractionPrompt(input), payload = JSON.parse(prompt[1].content);
-    expect(estimateTokens(prompt.map(message => message.content).join(''))).toBeLessThanOrEqual(6500);
-    expect(payload.entityRegistry.length).toBeLessThan(21);
+    expect(estimateTokens(prompt.map(message => message.content).join(''))).toBeGreaterThan(6500);
+    expect(payload.entityRegistry).toHaveLength(21);
+    expect(payload.entityRegistry).toEqual(context.entities.map(({ id, name, aliases, kind }) => ({ id, name, aliases, kind })));
     expect(payload.entityRegistry.map((entity: { id: string }) => entity.id)).toContain('p0');
     expect(payload.existingEvents).toHaveLength(1);
-    expect(payload.existingEvents[0]).toMatchObject({ id: event.id, atom: event.atom });
+    expect(payload.existingEvents[0]).toEqual({ id: event.id, floorId: event.floorId, atom: event.atom });
+    expect(payload.openLoops).toEqual([{ eventId: event.id, floorId: event.floorId, description: event.openLoop!.description, triggerCondition: event.openLoop!.triggerCondition }]);
   });
 
   it('retains only three snapshots per chat with at most 60 scores and records the full candidate count', async () => {
