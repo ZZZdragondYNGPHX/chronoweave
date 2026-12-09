@@ -3689,53 +3689,8 @@ export function SettingsView({
                     }
                   >
                     <option value="manual_qr">脚本按钮手动异步抽取（默认零干扰）</option>
-                    <option value="auto_async">AI 回复后自动异步抽取 + MVU 变更检测</option>
+                    <option value="auto_async">AI 回复后自动异步抽取</option>
                   </select>
-                </div>
-
-                <div class="mg-field">
-                  <label class="mg-label">MVU 重试/补变量后的动作</label>
-                  <select
-                    class="mg-select"
-                    value={settings.trigger.mvuChangeAction}
-                    onChange={(e) =>
-                      controller.updateSettings((prev) => ({
-                        ...prev,
-                        trigger: {
-                          ...prev.trigger,
-                          mvuChangeAction: (e.target as HTMLSelectElement).value as
-                            | 'mark_stale'
-                            | 'debounce_auto',
-                        },
-                      }))
-                    }
-                  >
-                    <option value="mark_stale">仅标黄提示待同步（推荐，省 Token）</option>
-                    <option value="debounce_auto">防抖等待后自动重抽</option>
-                  </select>
-                </div>
-
-                <div class="mg-field">
-                  <label class="mg-label">MVU 防抖秒数（s）</label>
-                  <input
-                    type="number"
-                    min={2}
-                    max={60}
-                    class="mg-input mg-mono"
-                    value={settings.trigger.mvuDebounceSec}
-                    onInput={(e) =>
-                      controller.updateSettings((prev) => ({
-                        ...prev,
-                        trigger: {
-                          ...prev.trigger,
-                          mvuDebounceSec: Math.max(
-                            2,
-                            Number((e.target as HTMLInputElement).value) || 8,
-                          ),
-                        },
-                      }))
-                    }
-                  />
                 </div>
 
                 <div class="mg-row-between">

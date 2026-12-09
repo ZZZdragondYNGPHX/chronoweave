@@ -38,8 +38,6 @@ const TEXT_DECODER = new TextDecoder();
 export interface StoredEmbedding { vector: Float32Array; extractedAt: number }
 export interface DeltaStatusUpdate {
   key: string; expectedExtractedAt?: number; status: FloorDelta['status']; invalidateProseHash?: boolean; errorMessage?: string;
-  proseHash?: string; pairedUserProseHash?: string; inputHash?: string;
-  expectedProseHash?: string; expectedStatus?: FloorDelta['status'];
 }
 
 export interface GraphStorageOptions {
@@ -854,13 +852,8 @@ export class GraphStorage {
           const existing = map?.get(update.key);
           if (!existing) continue;
           if (update.expectedExtractedAt !== undefined && update.expectedExtractedAt !== existing.extractedAt) continue;
-          if (update.expectedProseHash !== undefined && existing.proseHash !== update.expectedProseHash) continue;
-          if (update.expectedStatus !== undefined && existing.status !== update.expectedStatus) continue;
           existing.status = update.status;
           if (update.invalidateProseHash) existing.proseHash = '';
-          else if (update.proseHash !== undefined) existing.proseHash = update.proseHash;
-          if (update.pairedUserProseHash !== undefined) existing.pairedUserProseHash = update.pairedUserProseHash;
-          if (update.inputHash !== undefined) existing.inputHash = update.inputHash;
           if (update.errorMessage !== undefined) existing.errorMessage = update.errorMessage;
           dirtyBuckets.add(bucket);
           localUpdated.push(update.key);
@@ -882,101 +875,6 @@ export class GraphStorage {
       updated.push(...chatUpdated);
     }
     return updated;
-  }
-
-  async applyKeepAsIsTransaction(chatId: string, updates: DeltaStatusUpdate[], options: {
-    allOrNothing: boolean;
-    isCurrent: () => boolean;
-    validateSnapshot?: (persistedDeltas: FloorDelta[]) => boolean;
-    rebaseChapters: (persistedDeltas: FloorDelta[], chapters: ChapterSummaryNode[], accepted: DeltaStatusUpdate[]) => ChapterSummaryNode[];
-  }): Promise<string[]> {
-    if (!updates.length) return [];
-    return withChatLock(this.transport, chatId, async () => {
-      if (!options.isCurrent()) return [];
-      const manifest = await this.ensureManifestUnlocked(chatId);
-      if (!manifest || !options.isCurrent()) return [];
-
-      // Cold/hot invariant: never reads vectorChunks!
-      const [persistedDeltas, meta] = await Promise.all([
-        this.readAllDeltasUnlocked(chatId, manifest),
-        this.readMetaUnlocked(chatId, manifest),
-      ]);
-      if (!options.isCurrent()) return [];
-      if (options.validateSnapshot && !options.validateSnapshot(structuredClone(persistedDeltas))) return [];
-
-      const byKey = new Map(persistedDeltas.map(delta => [delta.key, delta]));
-      const accepted = updates.filter(update => {
-        const existing = byKey.get(update.key);
-        return Boolean(existing)
-          && existing!.proseHash !== ''
-          && existing!.inputHash !== ''
-          && existing!.status !== 'error'
-          && existing!.status !== 'pending'
-          && (update.expectedExtractedAt === undefined || update.expectedExtractedAt === existing!.extractedAt)
-          && (update.expectedProseHash === undefined || update.expectedProseHash === existing!.proseHash)
-          && (update.expectedStatus === undefined || update.expectedStatus === existing!.status);
-      });
-      if (!accepted.length || (options.allOrNothing && accepted.length !== updates.length)) return [];
-
-      const rebased = options.rebaseChapters(
-        structuredClone(persistedDeltas),
-        meta.chapters.map(chapter => structuredClone(chapter)),
-        accepted,
-      );
-      if (!options.isCurrent()) return [];
-
-      const deltasByBucket = new Map<string, Map<string, FloorDelta>>();
-      for (const delta of persistedDeltas) {
-        const bucket = deltaBucket(delta.floorId);
-        let map = deltasByBucket.get(bucket);
-        if (!map) {
-          map = new Map();
-          deltasByBucket.set(bucket, map);
-        }
-        map.set(delta.key, delta);
-      }
-
-      const dirtyBucketKeys = new Set<string>();
-      const updated: string[] = [];
-      for (const update of accepted) {
-        const existing = byKey.get(update.key)!;
-        const bucket = deltaBucket(existing.floorId);
-        deltasByBucket.get(bucket)!.set(update.key, {
-          ...existing,
-          status: update.status,
-          ...(update.proseHash !== undefined ? { proseHash: update.proseHash } : {}),
-          ...(update.pairedUserProseHash !== undefined ? { pairedUserProseHash: update.pairedUserProseHash } : {}),
-          ...(update.inputHash !== undefined ? { inputHash: update.inputHash } : {}),
-        });
-        dirtyBucketKeys.add(bucket);
-        updated.push(update.key);
-      }
-
-      const dirtyDeltaBuckets = new Map<string, FloorDelta[] | null>();
-      for (const bucket of dirtyBucketKeys) {
-        dirtyDeltaBuckets.set(bucket, [...deltasByBucket.get(bucket)!.values()].sort(compareDeltas));
-      }
-
-      let nextMeta: ChatMetaPayload | undefined;
-      if (rebased.length > 0) {
-        const chapterMap = new Map(meta.chapters.map(chapter => [chapter.id, chapter]));
-        // Only chapter metadata changes; its separately stored vector remains untouched.
-        for (const chapter of rebased) chapterMap.set(chapter.id, splitChapter(chapter).meta);
-        nextMeta = {
-          ...meta,
-          chapters: [...chapterMap.values()].sort(compareChapters),
-        };
-      }
-
-      const committed = await this.commitChatChangesUnlocked({
-        chatId,
-        baseManifest: manifest,
-        nextMeta,
-        dirtyDeltaBuckets,
-        shouldProceed: options.isCurrent,
-      });
-      return committed ? updated : [];
-    });
   }
 
   async saveDeltaIfAbsent(delta: FloorDelta): Promise<boolean> {

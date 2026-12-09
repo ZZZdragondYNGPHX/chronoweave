@@ -82,12 +82,13 @@ describe('chapter source and summary contract', () => {
     expect(() => createChapterSummary('chat', 0, 1, paths(2), [delta(0)], projectGraph('chat', paths(2), [delta(0)]), JSON.stringify(raw))).toThrow();
   });
 
-  it.each(['edit', 'swipe', 'reextract', 'delete'] as const)('marks only the affected chapter stale after %s without altering source events or locks', change => {
+  it.each(['shift', 'swipe', 'reextract', 'delete'] as const)('marks only the affected chapter stale after %s without altering source events or locks', change => {
     const deltas = Array.from({ length: 10 }, (_, i) => delta(i)), active = paths(10);
     const overrides = createEmptyManualOverrides(); overrides.lockedSnapshots!.events.ev8 = { ...event(8), locked: true };
     const graph = projectGraph('chat', active, deltas, overrides);
     const chapters = [createChapterSummary('chat', 0, 4, active, deltas, graph, rawSummary()), createChapterSummary('chat', 5, 9, active, deltas, graph, rawSummary())];
-    if (change === 'edit') deltas[1].status = 'stale_edit';
+    expect(refreshChapterStatuses(chapters, active, deltas, overrides, { currentProseHashes: new Map([[1, 'edited-prose']]) }).map(c => c.status)).toEqual(['ok', 'ok']);
+    if (change === 'shift') { deltas[1].status = 'stale_edit'; deltas[1].proseHash = ''; }
     if (change === 'swipe') active[1].swipeId = 1;
     if (change === 'reextract') deltas[1].upsertEvents[0].atom = '重抽后的事件';
     if (change === 'delete') active.splice(1, 1);
@@ -394,15 +395,14 @@ describe('runtime compaction orchestration', () => {
     } finally { gate.resolve(1); await f.finish(); }
   });
 
-  it.each(['unextracted', 'stale_edit', 'error', 'pending', 'prose_mismatch', 'paired_mismatch'] as const)('rejects %s chapter sources without calling the summary model', async source => {
+  it.each(['unextracted', 'shifted', 'error', 'pending'] as const)('rejects %s chapter sources without calling the summary model', async source => {
     const f = setup();
     try {
       await f.controller.ready;
       if (source !== 'unextracted') {
         await f.controller.extractFloor(1);
         const [saved] = await f.storage.getDeltas(f.host.chatId!);
-        if (source === 'prose_mismatch') saved.proseHash = 'old';
-        else if (source === 'paired_mismatch') saved.pairedUserProseHash = 'old';
+        if (source === 'shifted') { saved.proseHash = ''; saved.status = 'stale_edit'; }
         else saved.status = source;
         await f.storage.saveDelta(saved);
       }
@@ -410,6 +410,25 @@ describe('runtime compaction orchestration', () => {
       expect(f.llm.complete).not.toHaveBeenCalled();
       expect(await f.storage.getChapters(f.host.chatId!)).toEqual([]);
       expect(f.controller.getState().compactingChapter).toBe(false);
+    } finally { await f.finish(); }
+  });
+
+  it.each(['prose_edit', 'legacy_stale_mvu', 'legacy_stale_edit'] as const)('accepts %s chapter sources as valid ok records', async source => {
+    const f = setup();
+    try {
+      await f.controller.ready;
+      await f.controller.extractFloor(1);
+      if (source === 'prose_edit') {
+        f.context.chat![1].mes = '已编辑后的新正文';
+      } else {
+        const [saved] = await f.storage.getDeltas(f.host.chatId!);
+        saved.status = source === 'legacy_stale_mvu' ? 'stale_mvu' : 'stale_edit';
+        await f.storage.saveDelta(saved);
+      }
+      const chapter = await f.controller.generateChapterSummary(1, 4);
+      expect(chapter).not.toBeNull();
+      expect(chapter!.status).toBe('ok');
+      expect(f.llm.complete).toHaveBeenCalledOnce();
     } finally { await f.finish(); }
   });
 
@@ -584,14 +603,14 @@ describe('runtime compaction orchestration', () => {
     } finally { gate.resolve(rawSummary()); await f.finish(); }
   });
 
-  it('detects changed source data before saving even if no host edit event arrives', async () => {
+  it('detects changed source data before saving even if no host swipe/delete event arrives', async () => {
     const f = setup(6), gate = deferred<string>();
     try {
       await f.controller.ready; await f.controller.extractFloor(0);
       vi.mocked(f.llm.complete).mockReturnValueOnce(gate.promise);
       const pending = f.controller.generateChapterSummary(0, 1);
       await vi.waitFor(() => expect(f.controller.getState().compactingChapter).toBe(true));
-      f.context.chat![0].mes = '正文改变'; gate.resolve(rawSummary());
+      f.context.chat![0].swipe_id = 1; gate.resolve(rawSummary());
       expect(await pending).toBeNull(); expect(await f.storage.getChapters(f.host.chatId!)).toEqual([]);
     } finally { gate.resolve(rawSummary()); await f.finish(); }
   });

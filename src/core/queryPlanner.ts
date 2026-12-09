@@ -7,7 +7,7 @@ import { LlmClient } from './llmClient';
 import { devLogger, type DevLogger } from './devLogger';
 import { getOrBuildRetrievalIndex, type RetrievalIndex } from './retrievalIndex';
 import { normalizeForIndex } from './tokenizer';
-import { collectDeletedEventFloors } from './ledger';
+import { collectDeletedEventFloors, isFloorDeltaValid } from './ledger';
 
 const uniqueTexts = (texts: string[]) => [...new Set(texts.map(text => text.trim()).filter(Boolean))];
 
@@ -311,7 +311,7 @@ export function buildLocalRecallContext(input: LocalRecallContextInput): {
   const latestFloor = Math.max(-1, ...sent);
   const deltas = input.deltas.filter(delta => sent.has(delta.floorId)
     && activeSwipes.get(delta.floorId) === delta.swipeId
-    && (delta.status === 'ok' || delta.status === 'stale_mvu')
+    && isFloorDeltaValid(delta)
     && !(delta.floorId === 0 && plan.alwaysKeptFloor0 && latestFloor > 1 && !sent.has(1)))
     .sort((a, b) => a.floorId - b.floorId)
     .map(delta => ({ ...delta,

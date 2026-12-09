@@ -16,7 +16,7 @@ MemoGraph 是 SillyTavern 页面内的第三方扩展，由 `manifest.json` 加�
 | `src/runtime/controller.ts` | 设置、宿主事件监听、抽取队列与取消、指纹校验、投影刷新、召回编排、章节压缩、人工修正、备份与旧缓存清理 |
 | `src/st/hostBridge.ts` | 宿主上下文、账号身份解析、聊天标识、事件、扩展 Prompt、Token 计数、请求头与连接档案 |
 | `src/st/truncator.ts` | 生成类型感知的发送/截断计划、受管正则维护与聊天副本裁剪 |
-| `src/st/mvuObserver.ts` | MVU 变量读取、差异对比、事件归属、延迟复扫、更新等待与防抖通知 |
+| `src/st/mvuObserver.ts` | MVU 变量读取、差异对比、事件归属、延迟复扫与自动抽取更新等待 |
 | `src/st/commands.ts` | 注册 `/mg-*` 斜杠命令 |
 | `src/core/tagCleaner.ts` | 按序执行标签与正则清洗规则，输出清洗正文、分流通道、移除片段及警告 |
 | `src/core/hash.ts` | 正文、变量、联读用户输入、聊天标识及结构化数据的稳定哈希指纹 |
@@ -79,16 +79,16 @@ MemoGraph 是 SillyTavern 页面内的第三方扩展，由 `manifest.json` 加�
 3. 默认不单独抽取用户楼时，将 AI 楼紧邻的有效用户消息作为 `pairedUserMessage` 参与联读与指纹计算。
 4. 通过 `contextSelector` 裁剪相关历史实体、事件、边与未决伏笔，结合邻近正文与 MVU 差异构造抽取输入。
 5. 通过 `llmClient`（叠加 `llmGuard` 防护策略）请求副模型并解析结构化 JSON，校验引用、归一实体与时间标桩，生成 `FloorDelta` 与 `nextTurnHooks`。
-6. 若激活 Embedding，为实体、事件与原文片段生成向量；写盘前复核取消信号、聊天、Swipe 与输入指纹。
-7. 原子提交至本地文件存储，标记受影响的下游楼层及章节弧过期，更新 `chat_metadata.memograph` 轻锚点并刷新投影。
+6. 若激活 Embedding，为实体、事件与原文片段生成向量；写盘前复核取消信号、聊天、消息引用与 Swipe 一致性。
+7. 原子提交至本地文件存储，更新 `chat_metadata.memograph` 轻锚点并刷新投影（不连锁标脏下游楼层）。
 
-抽取状态包含 `pending`、`ok`、`stale_mvu`、`stale_edit`、`error`（界面另显示无记录状态 `unextracted`）。输入未变且已有成功记录时默认跳过重复抽取。
+有效抽取状态为 `unextracted`、`pending`、`ok`、`stale_edit`（仅删楼移位时置 `proseHash = ''` 失效）与 `error`。旧存档遗留的 `stale_mvu` 或非删楼 `stale_edit`（`proseHash !== ''`）一律按有效 `ok` 投影与使用；非强制抽取遇到已入图有效楼层时直接跳过，修改正文或变量后按需手动重抽。
 
 ## 生命周期、投影与人工修正
 
-控制器监听聊天切换/删除、消息编辑/删除/Swipe、消息收发与生成事件，及时清理旧注入、取消受影响任务并重新投影当前路径。
+控制器监听聊天切换/删除、消息编辑/删除/Swipe、消息收发与生成事件，及时清理旧注入、取消关联任务并重新投影当前路径。仅 `MESSAGE_DELETED` 会调用 `invalidateDeltasFromFloor` 失效被删楼及后续移位楼层；`MESSAGE_EDITED` 与 `MESSAGE_SWIPED` 不自动标脏本楼或下游楼层，Swipe 按 `floorId::swipeId` 天然隔离。
 
-`projectGraph` 只读取当前活跃楼层/Swipe 且指纹有效的 Delta；`stale_mvu` 保留已有记忆并提示更新。正文小改不需重抽时，可通过 `keepFloorAsIs` / `keepStaleFloorsAsIs` 更新指纹并联动恢复受波及下游。
+`isFloorDeltaValid` / `effectiveFloorDeltaStatus` 为全链路唯一有效性判定：`projectGraph`、`chapterCompactor`、`timeline`、`queryPlanner` 与 `controller` 统一仅将 `proseHash === ''`（删楼移位）或 `error`/`pending` 视为无效，不因 MVU 滑动清理或正文编辑自动标脏或屏蔽已入图楼层。
 
 人工编辑、实体合并、删除、锁定快照与楼层时间标桩覆盖均叠加在投影之上。时间标桩按活跃路径重放为相对天数、时段与跳转阶段；锁定快照受来源楼层与 Swipe 路径约束，不会绕过删楼或切换分支。
 
@@ -96,7 +96,7 @@ MemoGraph 是 SillyTavern 页面内的第三方扩展，由 `manifest.json` 加�
 
 快照优先读取 `Mvu.getMvuData({ type: 'message', message_id })`，为空时回退楼层 `variables`（数组按当前 Swipe 选取）；存在 `stat_data` 时取其中对象。空对象、非法结构或异常均标为无效并告警。
 
-观察器监听变量更新/初始化事件，结合有界延迟复扫与聊天/消息/Swipe/代数隔离，避免将迟到事件误归属至错误楼层。变量变更可配置为仅标记过期或防抖重抽。
+观察器监听变量更新/初始化事件，结合有界延迟复扫与聊天/消息/Swipe/代数隔离，为自动模式下新楼抽取提供 MVU 写入等待（`autoWaitMvu`），不对已入图历史楼层因变量变化标脏或触发自动重抽。
 
 ## 截断与生成拦截
 

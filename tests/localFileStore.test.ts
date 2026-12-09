@@ -424,11 +424,6 @@ describe('Sharding, cold/hot isolation, atomic rollback and abort cleanup', () =
     await storage.getOverrides(chatId);
     await storage.getLatestRecall(chatId);
     await storage.updateDeltaStatuses([{ key: `${chatId}::225::0`, status: 'stale_mvu' }]);
-    await storage.applyKeepAsIsTransaction(chatId, [{ key: `${chatId}::225::0`, status: 'ok' }], {
-      allOrNothing: true,
-      isCurrent: () => true,
-      rebaseChapters: () => [],
-    });
     await storage.invalidateDeltasFromFloor(chatId, 225);
     expect(readSpy.mock.calls.every(([path]) => !path.endsWith('.bin'))).toBe(true);
 

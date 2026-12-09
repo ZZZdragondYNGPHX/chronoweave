@@ -36,7 +36,6 @@ export interface FloorChronicleItem {
   isHidden: boolean;
   zone: FloorZone;
   status: FloorDeltaStatus;
-  canKeepAsIs?: boolean;
   errorMessage?: string;
   entityCount: number;
   eventCount: number;
@@ -169,8 +168,6 @@ export interface MemoGraphController {
   extractFloor(floorId: number, options?: { force?: boolean }): Promise<void>;
   extractPendingFloors(options?: { floorStart?: number; floorEnd?: number }): Promise<{ processed: number; failed: number; skipped?: number; cancelled?: boolean }>;
   reextractFloor(floorId: number): Promise<void>;
-  keepFloorAsIs(floorId: number): Promise<{ kept: number; restoredDownstream: number }>;
-  keepStaleFloorsAsIs(options?: { floorStart?: number; floorEnd?: number }): Promise<{ kept: number }>;
   cancelActiveJobs(): void;
 
   syncTruncationRegexNow(): Promise<void>;

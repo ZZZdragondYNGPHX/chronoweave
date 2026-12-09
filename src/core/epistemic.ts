@@ -1,6 +1,6 @@
 import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorClockInfo, GraphEdge, ProjectedGraph, ProjectedTimeline } from '../types/graph';
 import type { RecallExcludedItem, RecallPerspective, WireEncodeInput } from '../types/recall';
-import { buildEventRedaction, collectDeletedEventFloors, getProjectionSource, normalizeEventAtom, resolveSourceEvent } from './ledger';
+import { buildEventRedaction, collectDeletedEventFloors, getProjectionSource, isFloorDeltaValid, normalizeEventAtom, resolveSourceEvent } from './ledger';
 
 export type KnowledgeStatus = 'KNOWN' | 'BELIEVED' | 'MISBELIEVED' | 'UNAWARE' | 'UNKNOWN' | 'CONFLICTED';
 export interface ActorKnowledge {
@@ -193,8 +193,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   };
   const deletedIds = new Set(graph.manualOverrides.deletedEventIds);
   if (deletedIds.size) {
-    const eligibleDeltas = [...latest.values()].filter(delta =>
-      delta.proseHash === '' || !effectiveProseHashes?.has(delta.floorId) || effectiveProseHashes.get(delta.floorId) === delta.proseHash);
+    const eligibleDeltas = [...latest.values()];
     for (const id of deletedIds) {
       const resolved = resolveSourceEvent(id, eligibleDeltas, graph.manualOverrides, activePaths);
       if (resolved && resolved.event.floorId <= floor && activePaths.get(resolved.event.floorId) === resolved.event.swipeId) {
@@ -220,10 +219,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       if (redaction.triggerCondition?.trim()) triggerSecrets.push({ text: normalizeSecret(redaction.triggerCondition), floorId: redactionFloor });
     }
   }
-  const verifiedActiveDeltas = activeSwipeDeltas.filter(delta => delta.status !== 'error' && delta.proseHash
-      && (!source!.options.currentProseHashes?.has(delta.floorId) || source!.options.currentProseHashes.get(delta.floorId) === delta.proseHash)
-      && (delta.pairedUserProseHash === undefined || !source!.options.currentPairedUserProseHashes?.has(delta.floorId)
-        || source!.options.currentPairedUserProseHashes.get(delta.floorId) === delta.pairedUserProseHash));
+  const verifiedActiveDeltas = activeSwipeDeltas.filter(isFloorDeltaValid);
   for (const entity of graph.entities.values()) {
     if (hidden.has(entity.id)) addSecretTexts([entity.name, ...entity.aliases]);
   }

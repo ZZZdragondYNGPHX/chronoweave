@@ -2,8 +2,6 @@ import {
   AlertCircle,
   AlertTriangle,
   BookOpen,
-  Check,
-  CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -63,8 +61,6 @@ export function ChronicleView({
   const [onlyNeedsAction, setOnlyNeedsAction] = useState(false);
   const [syncingRegex, setSyncingRegex] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
-  const [batchKeeping, setBatchKeeping] = useState(false);
-  const [keepingFloorId, setKeepingFloorId] = useState<number | null>(null);
   const [batchFloorStart, setBatchFloorStart] = useState('');
   const [batchFloorEnd, setBatchFloorEnd] = useState('');
   const [batchFeedback, setBatchFeedback] = useState<{
@@ -113,7 +109,7 @@ export function ChronicleView({
     );
     if (
       !current ||
-      (current.status !== 'ok' && current.status !== 'stale_mvu') ||
+      current.status !== 'ok' ||
       current.role !== editingTimeTarget.role ||
       current.speaker !== editingTimeTarget.speaker ||
       current.rawText !== editingTimeTarget.rawText
@@ -197,9 +193,7 @@ export function ChronicleView({
     let bridge = 0;
     let far = 0;
     let extracted = 0;
-    let staleMvu = 0;
     let pendingNeedsWork = 0;
-    let keepableStaleEdit = 0;
 
     for (const item of chronicle) {
       if (item.zone === 'active') active += 1;
@@ -207,8 +201,6 @@ export function ChronicleView({
       else if (item.zone === 'far') far += 1;
 
       if (item.status === 'ok') extracted += 1;
-      if (item.status === 'stale_mvu' || item.mvuChangedSinceExtract) staleMvu += 1;
-      if (item.status === 'stale_edit' && item.canKeepAsIs) keepableStaleEdit += 1;
 
       const eligibleForBatch =
         (item.floorId !== 0 || includeFloor0InGraph) &&
@@ -218,7 +210,6 @@ export function ChronicleView({
         !isAutoSkipped(item) &&
         eligibleForBatch &&
         (item.status === 'unextracted' ||
-          item.status === 'stale_mvu' ||
           item.status === 'stale_edit' ||
           item.status === 'error')
       ) {
@@ -232,9 +223,7 @@ export function ChronicleView({
       bridge: truncationPlan ? truncationPlan.bridgeFloorIds.length : bridge,
       far: truncationPlan ? truncationPlan.farTruncatedFloorIds.length : far,
       extracted,
-      staleMvu,
       pendingNeedsWork,
-      keepableStaleEdit,
     };
   }, [chronicle, truncationPlan, extractUserFloors, includeFloor0InGraph]);
 
@@ -244,10 +233,7 @@ export function ChronicleView({
         if (zoneFilter !== 'all' && item.zone !== zoneFilter) return false;
         if (onlyNeedsAction) {
           if (isAutoSkipped(item)) return false;
-          return (
-            item.status !== 'ok' ||
-            item.mvuChangedSinceExtract
-          );
+          return item.status !== 'ok';
         }
         return true;
       })
@@ -423,69 +409,6 @@ export function ChronicleView({
       });
     } finally {
       setBatchRunning(false);
-    }
-  };
-
-  const handleKeepFloorAsIs = async (floorId: number) => {
-    setKeepingFloorId(floorId);
-    setBatchFeedback(null);
-    try {
-      const res = await controller.keepFloorAsIs(floorId);
-      if (res.kept > 0) {
-        const downstreamText =
-          res.restoredDownstream > 0
-            ? `，并联动恢复 ${res.restoredDownstream} 个下游楼层`
-            : '';
-        setBatchFeedback({
-          level: 'success',
-          text: `已保留 #${floorId} 楼原有记忆${downstreamText}`,
-        });
-      } else {
-        setBatchFeedback({
-          level: 'info',
-          text: `#${floorId} 楼当前无可保留的待同步记录`,
-        });
-      }
-    } catch (err) {
-      setBatchFeedback({
-        level: 'error',
-        text: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setKeepingFloorId(null);
-    }
-  };
-
-  const handleBatchKeepAsIs = async () => {
-    const parsed = parseBatchRange();
-    if (!parsed.ok) return;
-    const { range } = parsed;
-
-    setBatchKeeping(true);
-    setBatchFeedback(null);
-    try {
-      const res = await controller.keepStaleFloorsAsIs(range);
-      const rangeTag = range
-        ? `（f${range.floorStart ?? 0} ~ ${range.floorEnd !== undefined ? `f${range.floorEnd}` : '末楼'}）`
-        : '';
-      if (res.kept > 0) {
-        setBatchFeedback({
-          level: 'success',
-          text: `已批量保持不变${rangeTag}：共保留 ${res.kept} 个楼层原有记忆`,
-        });
-      } else {
-        setBatchFeedback({
-          level: 'info',
-          text: `区间内无可保留的待同步楼层${rangeTag}`,
-        });
-      }
-    } catch (err) {
-      setBatchFeedback({
-        level: 'error',
-        text: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setBatchKeeping(false);
     }
   };
 
@@ -748,19 +671,11 @@ export function ChronicleView({
         </span>
       );
     }
-    if (item.status === 'stale_mvu' || item.mvuChangedSinceExtract) {
-      return (
-        <span class="mg-badge mg-badge--warning">
-          <AlertTriangle size={11} />
-          MVU 已变更·待重抽
-        </span>
-      );
-    }
     if (item.status === 'stale_edit') {
       return (
         <span class="mg-badge mg-badge--warning">
           <AlertTriangle size={11} />
-          正文已改·待同步
+          {DELTA_STATUS_LABELS.stale_edit}
         </span>
       );
     }
@@ -856,14 +771,6 @@ export function ChronicleView({
             {metrics.extracted}
           </span>
         </div>
-        <div class="mg-metric-card">
-          <span class="mg-metric-label" style={{ color: 'var(--mg-warning)' }}>
-            MVU 变更待刷新
-          </span>
-          <span class="mg-metric-value" style={{ color: 'var(--mg-warning)' }}>
-            {metrics.staleMvu}
-          </span>
-        </div>
       </div>
 
       {/* Batch Actions & Zone Filters */}
@@ -882,7 +789,7 @@ export function ChronicleView({
                 aria-label="补抽起始楼层"
                 class="mg-input mg-mono mg-batch-range-input"
                 value={batchFloorStart}
-                disabled={batchRunning || batchKeeping}
+                disabled={batchRunning}
                 onInput={(e) => setBatchFloorStart((e.target as HTMLInputElement).value)}
               />
             </label>
@@ -898,7 +805,7 @@ export function ChronicleView({
                 aria-label="补抽结束楼层"
                 class="mg-input mg-mono mg-batch-range-input"
                 value={batchFloorEnd}
-                disabled={batchRunning || batchKeeping}
+                disabled={batchRunning}
                 onInput={(e) => setBatchFloorEnd((e.target as HTMLInputElement).value)}
               />
             </label>
@@ -909,7 +816,6 @@ export function ChronicleView({
             class="mg-btn mg-btn--accent"
             disabled={
               batchRunning ||
-              batchKeeping ||
               chronicle.length === 0 ||
               (metrics.pendingNeedsWork === 0 && !hasBatchRangeInput)
             }
@@ -922,23 +828,6 @@ export function ChronicleView({
                 ? '按区间补抽'
                 : `批量补抽 (${metrics.pendingNeedsWork})`}
           </button>
-
-          {metrics.keepableStaleEdit > 0 && (
-            <button
-              type="button"
-              class="mg-btn"
-              disabled={batchRunning || batchKeeping || activeJobs.length > 0 || keepingFloorId !== null}
-              title="忽略正文小改，批量保留待同步楼层的原有记忆"
-              onClick={handleBatchKeepAsIs}
-            >
-              {batchKeeping ? <Loader2 size={14} class="mg-spin" /> : <CheckCheck size={14} />}
-              {batchKeeping
-                ? '保持不变中…'
-                : hasBatchRangeInput
-                  ? '按区间保持不变'
-                  : `全部保持不变 (${metrics.keepableStaleEdit})`}
-            </button>
-          )}
 
           {(batchRunning || activeJobs.length > 0) && (
             <button
@@ -1294,7 +1183,7 @@ export function ChronicleView({
               const userAutoMerged = isUserAutoMerged(item);
               const floor0Excluded = isFloor0Excluded(item);
               const isHighlighted = highlightedFloorId === item.floorId;
-              const canEditTimeMark = item.status === 'ok' || item.status === 'stale_mvu';
+              const canEditTimeMark = item.status === 'ok';
               const isEditingTimeMark = canEditTimeMark && matchesEditingTarget(item);
               const hasJumpInput = timeJumpInput.trim() !== '';
               return (
@@ -1482,26 +1371,10 @@ export function ChronicleView({
                         标桩
                       </button>
                     )}
-                    {item.status === 'stale_edit' && item.canKeepAsIs && (
-                      <button
-                        type="button"
-                        class="mg-btn mg-btn--sm"
-                        disabled={isBusy || batchRunning || batchKeeping || keepingFloorId !== null}
-                        title="忽略本次正文小改，保留原有记忆并联动恢复受波及的下游楼层"
-                        onClick={() => handleKeepFloorAsIs(item.floorId)}
-                      >
-                        {keepingFloorId === item.floorId ? (
-                          <Loader2 size={13} class="mg-spin" />
-                        ) : (
-                          <Check size={13} />
-                        )}
-                        {keepingFloorId === item.floorId ? '处理中…' : '保持不变'}
-                      </button>
-                    )}
                     <button
                       type="button"
                       class={userAutoMerged ? 'mg-btn mg-btn--sm mg-btn--ghost' : 'mg-btn mg-btn--sm'}
-                      disabled={isBusy || floor0Excluded || batchKeeping || keepingFloorId === item.floorId}
+                      disabled={isBusy || floor0Excluded}
                       title={
                         floor0Excluded
                           ? '已在设置中关闭第 0 楼入图'

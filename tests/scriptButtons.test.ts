@@ -246,8 +246,6 @@ function createStubController(options?: { enabled?: boolean; chronicleLength?: n
     },
     extractPendingFloors,
     reextractFloor,
-    keepFloorAsIs: vi.fn(async () => ({ kept: 0, restoredDownstream: 0 })),
-    keepStaleFloorsAsIs: vi.fn(async () => ({ kept: 0 })),
     openWorkbench,
     runRecallPreview,
     reportError,

@@ -536,14 +536,15 @@ describe('runtime controller', () => {
     expect(controller.getState().projectedGraph!.entities.size).toBe(1);
     controller.dispose(); await storage.close();
   });
-  it('marks edited data stale, excludes old facts and inactive swipes', async () => {
+  it('keeps edited memory valid until manual re-extraction and isolates inactive swipes', async () => {
     const { controller, context, storage, callbacks } = fixture();
     await controller.ready; await controller.extractFloor(0);
     context.chat![0].mes = '修改后的新正文';
     callbacks.get('MESSAGE_EDITED')!(0);
     await controller.runRecallPreview();
-    expect(controller.getState().chronicle[0].status).toBe('stale_edit');
-    expect(controller.getState().projectedGraph!.events.size).toBe(0);
+    expect(controller.getState().chronicle[0].status).toBe('ok');
+    expect(controller.getState().chronicle[0].previewText).toBe('修改后的新正文');
+    expect(controller.getState().projectedGraph!.events.size).toBe(1);
     context.chat![0].mes = input.cleanedProse; context.chat![0].swipe_id = 1;
     callbacks.get('MESSAGE_SWIPED')!(0);
     await controller.runRecallPreview();

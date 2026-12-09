@@ -126,7 +126,7 @@ function sliceNodes(
   const clockDeltas = new Map<string, FloorDelta>();
   for (const path of paths) {
     const clock = graph.timeline?.floorClocks.get(path.floorId);
-    if (clock) clockDeltas.set(`${path.floorId}:${path.swipeId}`, { ...path, status: 'ok', timeMark: clock.mark } as FloorDelta);
+    if (clock) clockDeltas.set(`${path.floorId}:${path.swipeId}`, { ...path, proseHash: 'clock', status: 'ok', timeMark: clock.mark } as FloorDelta);
   }
   const timeline = replayTimeline(paths, clockDeltas, new Set(), new Set(), overrides.floorTimeMarks);
   const sliced: ProjectedGraph = { ...graph, entities, events, edges,

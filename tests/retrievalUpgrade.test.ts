@@ -537,7 +537,7 @@ describe('high-priority retrieval regressions', () => {
     expect(() => parseExportBundle(JSON.stringify({ ...bundle, deltas: [{ ...delta, pairedUserProseHash: 123 }] }))).toThrow('pairedUserProseHash');
   });
 
-  it.each(['edit', 'speaker', 'hidden', 'role', 'separate-extraction'] as const)('marks the AI delta stale and misses the extraction cache after an offline paired-user %s change', async change => {
+  it.each(['edit', 'speaker', 'hidden', 'role', 'separate-extraction'] as const)('keeps the AI delta ok after a paired-user %s change and refreshes hashes only on explicit re-extraction', async change => {
     const f = await runtimeFixture();
     try {
       f.context.chat!.push({ mes: '铜钥匙已经交到手里', name: '林' });
@@ -557,15 +557,14 @@ describe('high-priority retrieval regressions', () => {
       if (change === 'role') f.context.chat![3].is_user = false;
       if (change === 'separate-extraction') await f.controller.updateSettings(s => ({ ...s, trigger: { ...s.trigger, extractUserFloors: true } }));
       const after = await f.controller.runRecallPreview();
-      expect(f.controller.getState().chronicle[4].status).toBe('stale_edit');
-      expect(f.controller.getState().projectedGraph!.floorDeltaStatus.get(4)).toBe('stale_edit');
-      expect(f.controller.getState().projectedGraph!.events.has(eventId)).toBe(false);
-      expect(after!.activatedEventIds).not.toContain(eventId);
-      expect(after!.wireText).not.toContain(eventId);
-      await f.controller.extractFloor(5);
-      expect(f.extract.mock.calls.at(-1)![0].graph.events.has(eventId)).toBe(false);
+      expect(f.controller.getState().chronicle[4].status).toBe('ok');
+      expect(f.controller.getState().projectedGraph!.floorDeltaStatus.get(4)).toBe('ok');
+      expect(f.controller.getState().projectedGraph!.events.has(eventId)).toBe(true);
+      expect(after!.activatedEventIds).toContain(eventId);
       await f.controller.extractFloor(4);
-      expect(f.extract).toHaveBeenCalledTimes(calls + 2);
+      expect(f.extract).toHaveBeenCalledTimes(calls);
+      await f.controller.reextractFloor(4);
+      expect(f.extract).toHaveBeenCalledTimes(calls + 1);
       const current = (await f.storage.getDeltas(f.host.chatId!)).find(d => d.floorId === 4)!;
       expect(current.inputHash).not.toBe(original.inputHash);
       expect(current.pairedUserProseHash).toBe(change === 'edit' || change === 'speaker' ? hashPairedUser(f.context.chat![3].name ?? '', f.context.chat![3].mes) : '');
@@ -573,34 +572,7 @@ describe('high-priority retrieval regressions', () => {
     } finally { await f.finish(); }
   });
 
-  it('excludes an AI delta extracted without a paired user once that user becomes visible', async () => {
-    const f = await runtimeFixture();
-    try {
-      f.context.chat![3].is_system = true;
-      f.context.chat!.push({ mes: '铜钥匙已经交到手里', name: '林' });
-      await f.controller.extractFloor(4);
-      const delta = (await f.storage.getDeltas(f.host.chatId!)).find(d => d.floorId === 4)!;
-      expect(delta.pairedUserProseHash).toBe('');
-      const eventId = delta.upsertEvents[0].id;
-      f.context.chat!.push({ mes: '之后的旁白', name: '林' }, { mes: '继续', name: '玩家', is_user: true });
-      expect((await f.controller.runRecallPreview())!.activatedEventIds).toContain(eventId);
-      f.context.chat![3].is_system = false;
-      const after = await f.controller.runRecallPreview();
-      expect(f.controller.getState().chronicle[4].status).toBe('stale_edit');
-      expect(f.controller.getState().projectedGraph!.floorDeltaStatus.get(4)).toBe('stale_edit');
-      expect(f.controller.getState().projectedGraph!.events.has(eventId)).toBe(false);
-      expect(after!.activatedEventIds).not.toContain(eventId);
-      expect(after!.wireText).not.toContain(eventId);
-      delete delta.pairedUserProseHash;
-      await f.storage.saveDelta(delta);
-      const legacy = await f.controller.runRecallPreview();
-      expect(f.controller.getState().chronicle[4].status).toBe('ok');
-      expect(f.controller.getState().projectedGraph!.events.has(eventId)).toBe(true);
-      expect(legacy!.activatedEventIds).toContain(eventId);
-    } finally { await f.finish(); }
-  });
-
-  it('rejects an extraction result when the paired user is edited while extraction is pending', async () => {
+  it('keeps an extraction result valid when the paired user is edited while extraction is pending', async () => {
     const f = await runtimeFixture();
     let entered!: () => void, release!: () => void;
     const started = new Promise<void>(resolve => { entered = resolve; });
@@ -608,14 +580,13 @@ describe('high-priority retrieval regressions', () => {
     try {
       f.context.chat!.push({ mes: '铜钥匙已经交到手里', name: '林' });
       f.extract.mockImplementationOnce(async input => { const delta = createFloorDelta(input, extractionJson(), undefined, logger); entered(); await gate; return delta; });
-      const save = vi.spyOn(f.storage, 'saveDelta');
-      const request = expect(f.controller.extractFloor(4)).rejects.toThrow('正文在抽取期间改变');
+      const request = f.controller.extractFloor(4);
       await started;
       f.context.chat![3].mes = '我改变主意了'; release();
       await request;
-      expect(save.mock.calls.some(([delta]) => delta.floorId === 4 && delta.status === 'ok')).toBe(false);
       const delta = (await f.storage.getDeltas(f.host.chatId!)).find(d => d.floorId === 4)!;
-      expect(delta).toMatchObject({ status: 'error', upsertEvents: [] });
+      expect(delta.status).toBe('ok');
+      expect(delta.upsertEvents).toHaveLength(1);
     } finally { release(); await f.finish(); }
   });
 

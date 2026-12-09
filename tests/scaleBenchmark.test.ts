@@ -140,117 +140,6 @@ describe('M1 thousand-floor benchmark', () => {
     } finally { llm.dispose(); }
   });
 
-  it('bounds entity propagation, stops at a newer definition and preserves distant strong references in one write', async () => {
-    const settings = createDefaultSettings(); settings.developer.mirrorToConsole = false;
-    const context: StContext = { currentUser: { handle: 'alice' }, chatId: 'scale', chat: paths.map(() => ({ mes: '正文' })), extensionSettings: { memograph: settings }, chatMetadata: {} };
-    vi.stubGlobal('SillyTavern', { getContext: () => context });
-    const storage = new GraphStorage();
-    const controller = new MemoGraphRuntimeController(new HostBridge(), storage);
-    try {
-      await controller.ready;
-      const deltas = dataset();
-      deltas[10].upsertEntities = [{ ...entity(0), lastFloor: 10 }];
-      await storage.saveDeltas(deltas);
-      controller['deltas'] = deltas;
-      expect([...controller['affectedFloors'](10)]).toEqual([10, 11, 12, 500]);
-      const previous = structuredClone(deltas[10]);
-      for (const patch of [{ name: '改名' }, { kind: 'faction' as const }, { aliases: ['新别名'] }, { summary: '修订摘要' }]) {
-        const updated = { ...previous, upsertEntities: [{ ...previous.upsertEntities[0], ...patch }] };
-        const affected = controller['affectedFloors'](10, [previous, updated]);
-        expect(affected.has(30)).toBe(true); expect(affected.has(31)).toBe(false);
-      }
-      const introduced = { ...previous, upsertEntities: [{ ...entity(250), firstFloor: 10, lastFloor: 10 }] };
-      deltas[15].upsertEvents[0].targetIds = ['p250'];
-      expect(controller['affectedFloors'](10, [introduced]).has(15)).toBe(true);
-      deltas[15].upsertEvents[0].targetIds = [];
-      deltas[10].upsertEntities[0].summary = '新摘要';
-      const changed = controller['affectedFloors'](10, [previous, deltas[10]]);
-      expect(changed.has(30)).toBe(true); expect(changed.has(31)).toBe(false); expect(changed.has(500)).toBe(true);
-      deltas[15].upsertEntities = [{ ...previous.upsertEntities[0], lastFloor: 15 }];
-      expect(controller['affectedFloors'](10, [previous, deltas[10]]).has(30)).toBe(true);
-      deltas[18].upsertEntities = [{ ...entity(0), summary: '更晚定义', lastFloor: 18 }];
-      const bounded = controller['affectedFloors'](10, [previous, deltas[10]]);
-      expect(bounded.has(18)).toBe(true); expect(bounded.has(19)).toBe(false); expect(bounded.has(500)).toBe(true);
-      const single = vi.spyOn(storage, 'saveDelta'), batch = vi.spyOn(storage, 'updateDeltaStatuses');
-      const started = performance.now();
-      await controller['markDownstreamStale'](10, [previous, deltas[10]]);
-      expect(batch).toHaveBeenCalledTimes(1); expect(single).not.toHaveBeenCalled();
-      const stale = (await storage.getDeltas(chatId)).filter(delta => delta.status === 'stale_edit').map(delta => delta.floorId);
-      expect(stale).toEqual([...Array.from({ length: 8 }, (_, i) => i + 11), 500]);
-      console.info(`M1 stale propagation: ${stale.length} downstream floors, ${(performance.now() - started).toFixed(1)}ms (1 transaction)`);
-    } finally { controller.dispose(); await storage.close(); }
-  });
-
-  it('marks only referenced downstream swipes and isolates the default source to the active chat and swipe', async () => {
-    const source = deltaAt(10); source.upsertEvents = [openLoop('v', 10, [])];
-    const unselectedSource = deltaAt(10, 1); unselectedSource.upsertEvents = [openLoop('inactive-v', 10, [])];
-    const foreignSource = { ...deltaAt(10), key: 'other::10::0', chatId: 'other', upsertEvents: [openLoop('foreign-v', 10, [])] };
-    const reference = (floorId: number, swipeId: number, eventId: string) => ({ ...deltaAt(floorId, swipeId), resolveLoopIds: [{ eventId, status: 'resolved' as const, resolvedAtFloor: floorId }] });
-    const deltas = [source, unselectedSource, foreignSource, deltaAt(11), deltaAt(11, 1), deltaAt(12), deltaAt(40), reference(40, 1, 'v'), reference(50, 0, 'v'), deltaAt(50, 1), reference(51, 0, 'inactive-v'), reference(52, 0, 'foreign-v')];
-    const { controller, storage } = await runtimeFixture(deltas);
-    try {
-      await controller['markDownstreamStale'](10);
-      const staleKeys = deltas.filter(delta => delta.status === 'stale_edit').map(delta => delta.key);
-      expect(staleKeys).toEqual([[11, 0], [11, 1], [12, 0], [40, 1], [50, 0]].map(([floor, swipe]) => `${chatId}::${floor}::${swipe}`));
-      expect(deltas.find(delta => delta.floorId === 50 && delta.swipeId === 1)!.status).toBe('ok');
-      expect((await storage.getDeltas(chatId)).filter(delta => delta.status === 'stale_edit').map(delta => delta.key).sort()).toEqual([...staleKeys].sort());
-    } finally { controller.dispose(); await storage.close(); }
-  });
-
-  it('keeps merged aliases and invalid definitions from cutting propagation short, with field and swipe-specific cutoffs', async () => {
-    const { controller, storage } = await runtimeFixture([]);
-    try {
-      const original = { ...entity(0), aliases: [], summary: '旧摘要' };
-      for (const scenario of ['aliases', 'stale_edit', 'prose_hash', 'paired_hash', 'inactive', 'valid', 'stale_mvu', 'partial'] as const) {
-        const earlier = deltaAt(1); earlier.upsertEntities = [original];
-        const source = deltaAt(10); source.upsertEntities = [{ ...original, ...(scenario === 'aliases' ? { aliases: ['新别名'] } : { summary: '新摘要' }), lastFloor: 10 }];
-        const previous = { ...source, upsertEntities: [{ ...original, lastFloor: 10 }] };
-        const override = deltaAt(15, scenario === 'inactive' ? 1 : 0);
-        override.upsertEntities = [{ ...original, summary: scenario === 'aliases' || scenario === 'partial' ? '旧摘要' : '独立摘要', ...(scenario === 'partial' ? { name: '改名' } : {}), lastFloor: 15 }];
-        if (scenario === 'stale_edit' || scenario === 'stale_mvu') override.status = scenario;
-        if (scenario === 'prose_hash') override.proseHash = hashText('编辑前正文');
-        if (scenario === 'paired_hash') override.pairedUserProseHash = '编辑前联读哈希';
-        const sameFloor = deltaAt(15, scenario === 'inactive' ? 0 : 1); sameFloor.upsertEvents = [openLoop('same-floor', 15, ['p0'])];
-        const next = deltaAt(16); next.upsertEvents = [openLoop('next', 16, ['p0'])];
-        const outside = deltaAt(31); outside.upsertEvents = [openLoop('outside', 31, ['p0'])];
-        controller['deltas'] = [earlier, source, override, sameFloor, next, outside];
-        await storage.saveDeltas(controller['deltas']);
-        const affected = controller['affectedDownstreamDeltas'](10, [previous, source]).map(delta => delta.key);
-        expect(affected, scenario).toContain(sameFloor.key);
-        expect(affected.includes(next.key), scenario).toBe(scenario !== 'valid' && scenario !== 'stale_mvu');
-        expect(affected, scenario).not.toContain(outside.key);
-        if (scenario === 'aliases' || scenario === 'prose_hash' || scenario === 'stale_edit') {
-          await controller['markDownstreamStale'](10, [previous, source]);
-          expect(next.status, scenario).toBe('stale_edit');
-        }
-      }
-      const introduced = deltaAt(10); introduced.upsertEntities = [{ ...entity(250), firstFloor: 10, lastFloor: 10 }];
-      const next = deltaAt(16); next.upsertEvents = [openLoop('introduced-reference', 16, ['p250'])];
-      controller['deltas'] = [introduced, next];
-      expect(controller['affectedFloors'](10, [introduced, structuredClone(introduced)]).has(16)).toBe(false);
-    } finally { controller.dispose(); await storage.close(); }
-  });
-
-  it('retries every stale write after a failed batch without mutating memory before persistence succeeds', async () => {
-    const source = deltaAt(10); source.upsertEvents = [openLoop('v', 10, [])];
-    const distant = deltaAt(40, 1); distant.resolveLoopIds = [{ eventId: 'v', status: 'resolved', resolvedAtFloor: 40 }];
-    const deltas = [source, deltaAt(11), deltaAt(12), distant, deltaAt(50)];
-    const { controller, storage } = await runtimeFixture(deltas);
-    try {
-      const save = vi.spyOn(storage, 'updateDeltaStatuses').mockRejectedValueOnce(new Error('batch write failed'));
-      await expect(controller['markDownstreamStale'](10)).rejects.toThrow('batch write failed');
-      expect(deltas.every(delta => delta.status === 'ok')).toBe(true);
-      expect((await storage.getDeltas(chatId)).every(delta => delta.status === 'ok')).toBe(true);
-      expect(save.mock.calls[0][0]).toHaveLength(3);
-      expect(save.mock.calls[0][0][0]).not.toBe(deltas[1]);
-      await controller['markDownstreamStale'](10);
-      expect(save).toHaveBeenCalledTimes(2);
-      expect(save.mock.calls[1][0]).toEqual(save.mock.calls[0][0]);
-      expect((await storage.getDeltas(chatId)).filter(delta => delta.status === 'stale_edit').map(delta => delta.key).sort()).toEqual([deltas[1].key, deltas[2].key, distant.key].sort());
-      expect(deltas.map(delta => delta.status)).toEqual(['ok', 'stale_edit', 'stale_edit', 'stale_edit', 'ok']);
-    } finally { controller.dispose(); await storage.close(); }
-  });
-
   it("keeps Alice's only loop ahead of thirty loops shared by two resident supporting characters in extraction and planning", async () => {
     const input = { ...extractionInput([]), cleanedProse: 'Alice returns', previousProse: [], pairedUserMessage: undefined };
     for (const [index, name] of ['Alice', 'Bob', 'Carol'].entries()) input.graph.entities.set(`p${index}`, { ...entity(index), name, aliases: [] });
@@ -360,33 +249,7 @@ describe('M1 thousand-floor benchmark', () => {
     } finally { llm.dispose(); }
   });
 
-  it('handles edited target swipe, restored downstream prose, lazy thousand-floor edits, and legacy oversized recalls', async () => {
-    const alice = { ...entity(0), name: 'Alice', aliases: [] };
-    const s0 = deltaAt(10, 0); s0.upsertEntities = [alice]; s0.upsertEvents = [openLoop('ev10', 10, ['p0'])];
-    const s1 = deltaAt(10, 1); s1.upsertEntities = [alice]; s1.proseHash = hashText('old swipe 1');
-    const ref25 = deltaAt(25, 0); ref25.upsertEvents = [openLoop('ev25', 25, ['p0'])];
-    const ref30 = deltaAt(30, 0); ref30.resolveLoopIds = [{ eventId: 'ev10', status: 'resolved', resolvedAtFloor: 30 }];
-    const { controller, storage, context } = await runtimeFixture([s0, s1, ref25, ref30]);
-    const chat = context.chat!;
-    try {
-      await storage.saveDeltas([s0, s1, ref25, ref30]);
-      await controller['refresh']();
-      // Switching into an edited swipe 1 whose cached proseHash no longer matches marks floor 25 stale.
-      chat[10].swipe_id = 1; chat[10].mes = 'Alice gone';
-      expect(controller['affectedDownstreamDeltas'](10, [s0, s1]).map(delta => delta.floorId)).toContain(25);
-      // Temporarily editing floor 30 does not prevent upstream invalidation from persisting stale_edit to DB.
-      chat[30].mes = 'temporary edit';
-      await controller['refresh']();
-      expect(controller['deltas'].find(delta => delta.key === ref30.key)!.status).toBe('stale_edit');
-      await controller['markDownstreamStale'](10, [s0]);
-      chat[30].mes = 'floor 30';
-      await controller['refresh']();
-      expect((await storage.getDeltas(chatId)).find(delta => delta.key === ref30.key)!.status).toBe('stale_edit');
-      // Lazy edit check at floor 997 on a 1000-floor chat avoids cleaning all 1000 floors.
-      const cleanSpy = vi.spyOn(controller, 'previewTagCleaning');
-      expect(controller['affectedDownstreamDeltas'](997)).toEqual([]);
-      expect(cleanSpy).not.toHaveBeenCalled();
-    } finally { controller.dispose(); await storage.close(); }
+  it('trims legacy oversized recall snapshots on next save', async () => {
     // Legacy oversized recall snapshots are trimmed during migration and on next save.
     const transport = new MemoryFileTransport(), legacyStorage = new GraphStorage({ transport });
     try {
@@ -692,12 +555,12 @@ describe('M2 storage and thousand-floor benchmarks', () => {
       const deltas = paths.map(({ floorId }) => deltaAt(floorId));
       deltas[20].swipeId = 1; deltas[20].key = `${chatId}::20::1`; f.context.chat![20].swipe_id = 1;
       await f.storage.saveDeltas(deltas); await f.controller['refresh']();
-      const marked = vi.spyOn(f.controller as unknown as { markDownstreamStale: (floorId: number) => Promise<void> }, 'markDownstreamStale');
+      const invalidated = vi.spyOn(f.storage, 'invalidateDeltasFromFloor');
       f.context.chat!.splice(20, 1); f.events.get('MESSAGE_DELETED')!(f.context.chat!.length);
       await vi.waitFor(() => expect(f.controller.getState().chronicle).toHaveLength(999));
-      expect(marked.mock.calls[0][0]).toBe(20);
+      expect(invalidated.mock.calls[0][1]).toBe(20);
       const rows = await f.storage.getDeltas(chatId, { includeEmbeddings: false });
-      expect(rows.filter(delta => delta.floorId >= 20).every(delta => delta.status === 'stale_edit')).toBe(true);
+      expect(rows.filter(delta => delta.floorId >= 20).every(delta => delta.status === 'stale_edit' && delta.proseHash === '')).toBe(true);
       expect(rows.filter(delta => delta.floorId < 20).every(delta => delta.status === 'ok')).toBe(true);
       expect(f.controller.getState().chronicle.filter(row => row.floorId > 20).every(row => row.status === 'stale_edit')).toBe(true);
     } finally { f.controller.dispose(); await f.storage.close(); }
@@ -741,8 +604,6 @@ describe('M2 storage and thousand-floor benchmarks', () => {
       const current = { ...original, extractedAt: 100, proseHash: hashText('新版正文'), upsertEntities: [{ ...entity(0), summary: '新版摘要', embedding: [0, 1] }], upsertEvents: [{ ...openLoop('new-event', 1, ['p0'], '新版正文'), embedding: [0, 1] }] };
       await f.storage.saveDelta(current);
       const reads = vi.spyOn(f.transport, 'readBytes'), writes = vi.spyOn(f.transport, 'writeBytes');
-      await f.controller['markDownstreamStale'](0, undefined, [original], true);
-      expect(original.status).toBe('ok');
       expect(await f.storage.updateDeltaStatuses([{ key: deltaAt(2).key, status: 'error' }, { key: original.key, expectedExtractedAt: original.extractedAt, status: 'stale_mvu' }])).toEqual([]);
       expect(reads.mock.calls.every(([path]) => !path.endsWith('.bin'))).toBe(true);
       expect(writes).not.toHaveBeenCalled();
@@ -846,9 +707,9 @@ describe('M2 storage and thousand-floor benchmarks', () => {
       await f.storage.saveDeltas(downstream); await f.controller['refresh']();
       const previous = f.controller['deltas'].find(delta => delta.floorId === 10)!;
       expect(previous.upsertEntities[0].embedding).toBeUndefined(); expect(previous.upsertEvents[0].embedding).toBeUndefined();
-      const mark = vi.spyOn(f.controller as unknown as { markDownstreamStale: (floorId: number) => Promise<void> }, 'markDownstreamStale');
+      const statusWrite = vi.spyOn(f.storage, 'updateDeltaStatuses');
       await f.controller.reextractFloor(10);
-      expect(extract).toHaveBeenCalledTimes(2); expect(mark).not.toHaveBeenCalled();
+      expect(extract).toHaveBeenCalledTimes(2); expect(statusWrite).not.toHaveBeenCalled();
       expect((await f.storage.getDeltas(chatId)).filter(delta => delta.floorId > 10).every(delta => delta.status === 'ok')).toBe(true);
     } finally { f.controller.dispose(); await f.storage.close(); }
   });

@@ -52,7 +52,7 @@ export class MvuObserver {
   private scanning: Promise<void> = Promise.resolve();
   private readonly rescanStates = new Map<string, Set<MvuRescan>>();
   private readonly rescanTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  constructor(private readonly host: HostBridge, private readonly debounceMs: () => number, private readonly onChange: (floorId: number, snapshot: MvuSnapshot) => Promise<void> | void, private readonly onError: (error: unknown) => void, private readonly logger: DevLogger = devLogger) {}
+  constructor(private readonly host: HostBridge, private readonly debounceMs: () => number, private readonly onChange?: (floorId: number, snapshot: MvuSnapshot) => Promise<void> | void, private readonly onError: (error: unknown) => void = () => {}, private readonly logger: DevLogger = devLogger) {}
   private key(chatId: string, floorId: number, swipeId: number): string { return JSON.stringify([chatId, floorId, swipeId]); }
   private floorKey(chatId: string, floorId: number): string { return JSON.stringify([chatId, floorId]); }
   private clearRescans(floorKey: string): void {
@@ -152,13 +152,13 @@ export class MvuObserver {
     this.lastChange = { chatId, floorId, at: context.eventState.startedAt };
     confirm();
     this.clearRescans(this.floorKey(chatId, floorId));
-    if (previousValidHash !== undefined || hadInvalidEntry) {
+    if ((previousValidHash !== undefined || hadInvalidEntry) && this.onChange) {
       this.logger.log('info', 'mvu', 'MVU 变更归属', { chatId, floorId, swipeId, previousHash: previousValidHash, hash: snapshot.hash });
       clearTimeout(this.pending.get(key)?.timer);
       this.pending.set(key, { message, timer: setTimeout(() => {
         this.pending.delete(key);
         if (!isCurrent()) return;
-        void Promise.resolve(this.onChange(floorId, snapshot)).catch(this.onError);
+        void Promise.resolve(this.onChange!(floorId, snapshot)).catch(this.onError);
       }, Math.max(0, this.debounceMs())) });
     }
     return true;

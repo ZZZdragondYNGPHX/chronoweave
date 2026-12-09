@@ -123,19 +123,27 @@ it('applies latest deltas, manual patches, then independent locked snapshots and
   expect(overrides.entityPatches.E1).toEqual({ summary: '只改摘要' });
 });
 
-it('excludes every contribution of a prose-mismatched delta, retaining stale status and unchanged downstream deltas', () => {
-  const old = first(), later = delta(1, 0, { status: 'stale_edit', upsertEntities: [entity('E3')] });
+it('blocks shifted empty-hash deltas while keeping prose-edited and legacy stale deltas valid as ok', () => {
+  const shifted = delta(0, 0, { proseHash: '', status: 'stale_edit', upsertEntities: [entity('E1'), entity('E2')], upsertEvents: [event], upsertEdges: [edge] });
+  const legacyEdit = delta(1, 0, { status: 'stale_edit', proseHash: 'old', upsertEntities: [entity('E3')] });
+  const legacyMvu = delta(2, 0, { status: 'stale_mvu', proseHash: 'old2', upsertEntities: [entity('E4')] });
   const overrides = createEmptyManualOverrides(); overrides.lockedSnapshots!.events.EV0 = { ...event, locked: true };
-  const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }, { floorId: 1, swipeId: 0 }], [old, later], overrides, { currentProseHashes: new Map([[0, 'changed'], [1, 'x']]) });
-  expect(graph.floorDeltaStatus.get(0)).toBe('stale_edit'); expect([...graph.entities.keys()]).toEqual(['E3']); expect(graph.events.size).toBe(0); expect(graph.edges.size).toBe(0); expect(graph.spans.size).toBe(0);
+  const graph = projectGraph('chat', [{ floorId: 0, swipeId: 0 }, { floorId: 1, swipeId: 0 }, { floorId: 2, swipeId: 0 }], [shifted, legacyEdit, legacyMvu], overrides, { currentProseHashes: new Map([[0, 'shifted'], [1, 'edited'], [2, 'edited2']]) });
+  expect(graph.floorDeltaStatus.get(0)).toBe('stale_edit');
+  expect(graph.floorDeltaStatus.get(1)).toBe('ok');
+  expect(graph.floorDeltaStatus.get(2)).toBe('ok');
+  expect([...graph.entities.keys()]).toEqual(['E3', 'E4']);
+  expect(graph.events.size).toBe(0); expect(graph.edges.size).toBe(0); expect(graph.spans.size).toBe(0);
 });
 
-it('does not restore locked entity summaries, resolved loops or edge invalidations from an edited update floor', () => {
-  const later = delta(1, 0, { upsertEntities: [{ ...entity('E1'), summary: 'edited old summary', lastFloor: 1 }], resolveLoopIds: [{ eventId: event.id, status: 'resolved', resolvedAtFloor: 1 }], invalidateEdgeIds: [{ edgeId: edge.id, invalidAtFloor: 1 }] });
+it('blocks locked snapshots from a shifted empty-hash update floor while preserving them across prose edits', () => {
+  const later = delta(1, 0, { upsertEntities: [{ ...entity('E1'), summary: 'floor 1 summary', lastFloor: 1 }], resolveLoopIds: [{ eventId: event.id, status: 'resolved', resolvedAtFloor: 1 }], invalidateEdgeIds: [{ edgeId: edge.id, invalidAtFloor: 1 }] });
   const path = [{ floorId: 0, swipeId: 0 }, { floorId: 1, swipeId: 0 }], overrides = createEmptyManualOverrides(); const latest = projectGraph('chat', path, [first(), later]);
   overrides.lockedSnapshots!.entities.E1 = { ...latest.entities.get('E1')!, locked: true }; overrides.lockedSnapshots!.events.EV0 = { ...latest.events.get('EV0')!, locked: true }; overrides.lockedSnapshots!.edges.R = { ...latest.edges.get('R')!, locked: true };
-  const graph = projectGraph('chat', path, [first(), later], overrides, { currentProseHashes: new Map([[0, 'x'], [1, 'edited']]) });
-  expect(graph.entities.get('E1')!.summary).toBe('E1'); expect(graph.events.get(event.id)!.openLoop!.status).toBe('open'); expect(graph.edges.get(edge.id)!.invalidAtFloor).toBeUndefined();
+  const edited = projectGraph('chat', path, [first(), later], overrides, { currentProseHashes: new Map([[0, 'x'], [1, 'edited']]) });
+  expect(edited.entities.get('E1')!.summary).toBe('floor 1 summary'); expect(edited.events.get(event.id)!.openLoop!.status).toBe('resolved'); expect(edited.edges.get(edge.id)!.invalidAtFloor).toBe(1);
+  const shifted = projectGraph('chat', path, [first(), { ...later, proseHash: '', status: 'stale_edit' }], overrides, { currentProseHashes: new Map([[0, 'x'], [1, 'shifted']]) });
+  expect(shifted.entities.get('E1')!.summary).toBe('E1'); expect(shifted.events.get(event.id)!.openLoop!.status).toBe('open'); expect(shifted.edges.get(edge.id)!.invalidAtFloor).toBeUndefined();
 });
 
 it('validates every entity update swipe between firstFloor and lastFloor, including an unextracted middle swipe', () => {

@@ -1,7 +1,7 @@
 import { formatFloorRangeTimeSpan } from './timeline';
 import type { ChapterSummaryNode, FloorDelta, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
 import { createEmptyManualOverrides } from '../types/graph';
-import { projectGraph, type ProjectionOptions } from './ledger';
+import { isFloorDeltaValid, projectGraph, type ProjectionOptions } from './ledger';
 import type { EmbeddingApiPreset, LlmApiPreset } from '../types/settings';
 import { hashJson } from './hash';
 import { EmbeddingClient, LlmClient } from './llmClient';
@@ -19,10 +19,7 @@ export function projectChapterGraph(chatId: string, activeFloorSwipes: ActivePat
   }
   const sources = paths.flatMap(path => {
     const delta = newest.get(`${path.floorId}:${path.swipeId}`);
-    if (!delta || (delta.status !== 'ok' && delta.status !== 'stale_mvu') || !delta.proseHash) return [];
-    if (options.currentProseHashes && delta.proseHash !== options.currentProseHashes.get(path.floorId)) return [];
-    if (delta.pairedUserProseHash !== undefined && options.currentPairedUserProseHashes && delta.pairedUserProseHash !== options.currentPairedUserProseHashes.get(path.floorId)) return [];
-    return [delta];
+    return isFloorDeltaValid(delta) ? [delta] : [];
   });
   return projectGraph(chatId, paths, sources, overrides, options);
 }
@@ -37,10 +34,10 @@ export function computeChapterFingerprints(activeFloorSwipes: ActivePaths, delta
   }
   const sources = paths.map(path => {
     const delta = newest.get(`${path.floorId}:${path.swipeId}`);
-    if (!delta || !['ok', 'stale_mvu'].includes(delta.status) || !['ok', 'stale_mvu'].includes(graph.floorDeltaStatus.get(path.floorId) ?? '')) return null;
-    const { chatId: _chat, key: _key, extractedAt: _, errorMessage: _error, ...source } = delta;
+    if (!isFloorDeltaValid(delta) || graph.floorDeltaStatus.get(path.floorId) !== 'ok') return null;
+    const { chatId: _chat, key: _key, extractedAt: _, errorMessage: _error, status: _status, ...source } = delta;
     const strip = <T extends { embedding?: number[] }>(nodes: T[]) => nodes.map(({ embedding: _vector, ...node }) => node);
-    return { ...source, upsertEntities: strip(delta.upsertEntities), upsertEvents: strip(delta.upsertEvents), evidenceSpans: strip(delta.evidenceSpans) };
+    return { ...source, status: 'ok' as const, upsertEntities: strip(delta.upsertEntities), upsertEvents: strip(delta.upsertEvents), evidenceSpans: strip(delta.evidenceSpans) };
   });
   return { swipeSignature: hashJson(paths), sourceDeltaHash: hashJson([sources, chapterPayload(graph, floorStart, floorEnd)]) };
 }

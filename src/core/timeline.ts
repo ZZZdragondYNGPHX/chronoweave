@@ -1,4 +1,5 @@
 import type { FloorClockInfo, FloorDelta, FloorTimeMark, ProjectedGraph, ProjectedTimeline, TimeSlot } from '../types/graph';
+import { isFloorDeltaValid } from './ledger';
 
 export const TIME_SLOTS: readonly TimeSlot[] = ['晨', '午', '暮', '夜'];
 
@@ -52,7 +53,7 @@ export function replayTimeline(
   let phase = 1, day = 1, slot: TimeSlot | undefined;
   for (const { floorId, swipeId } of [...activeFloorSwipes].sort((a, b) => a.floorId - b.floorId)) {
     const key = `${floorId}:${swipeId}`, delta = deltaByPath.get(key);
-    if (!delta || blockedFloors.has(floorId) || entityOnlyFloors.has(floorId) || !['ok', 'stale_mvu'].includes(delta.status)) continue;
+    if (!isFloorDeltaValid(delta) || blockedFloors.has(floorId) || entityOnlyFloors.has(floorId)) continue;
     const overridden = Object.hasOwn(floorTimeMarks, key);
     const rawMark = overridden ? floorTimeMarks[key] : delta.timeMark;
     const movement = normalizeFloorTimeMark(rawMark);

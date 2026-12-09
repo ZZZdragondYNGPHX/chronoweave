@@ -46,17 +46,17 @@ function chapter(extra: Partial<ChapterSummaryNode> = {}): ChapterSummaryNode {
 }
 
 describe('round 8 deletion scope and perspective regressions', () => {
-  it('uses current hashes for shifted messages without deltas and ignores invalid or superseded deleted delta provenance', () => {
+  it('uses current hashes for shifted messages without deltas, ignores empty-hash invalid deltas, and preserves deletion on edited active floors', () => {
     const overrides = createEmptyManualOverrides();
     overrides.deletedEventIds = ['legacy'];
     overrides.lockedSnapshots!.events.legacy = { ...event('legacy', 1), locked: true };
     const invalid = delta(1, { proseHash: '', upsertEvents: [event('legacy', 1)] });
-    const stale = delta(2, { proseHash: 'old', upsertEvents: [event('legacy', 2)] });
+    const edited = delta(2, { proseHash: 'old', upsertEvents: [event('legacy', 2)] });
     const currentProseHashes = new Map([[0, 'shifted'], [1, 'new'], [2, 'new']]);
-    const g = projectGraph('wp6', paths(2), [invalid, stale], overrides, { currentProseHashes });
-    expect([...collectDeletedEventFloors(g, [invalid, stale])]).toEqual([]);
+    const g = projectGraph('wp6', paths(2), [invalid, edited], overrides, { currentProseHashes });
+    expect([...collectDeletedEventFloors(g, [invalid, edited])]).toEqual([2]);
     g.manualOverrides.deletedEventRedactions = [{ proseHash: 'shifted', atom: '秘密' }];
-    expect([...collectDeletedEventFloors(g, [invalid, stale])]).toEqual([0]);
+    expect([...collectDeletedEventFloors(g, [invalid, edited])]).toEqual([2, 0]);
   });
 
   it.each([
@@ -655,7 +655,8 @@ describe('WP6 temporal projection and exclusive state slots', () => {
     expect(g.events.get('swipe1')!.atom).toBe('人工修正');
     overrides.lockedSnapshots!.events.swipe0 = captureLockedSnapshot('events', old.upsertEvents[0], [{ floorId: 1, swipeId: 0 }], deltas);
     expect(projectGraphAsOfFloor('wp6', active, deltas, 2, overrides).events.has('swipe0')).toBe(false);
-    expect(projectGraphAsOfFloor('wp6', active, deltas, 2, overrides, { currentProseHashes: new Map([[1, 'changed']]) }).events.size).toBe(0);
+    expect(projectGraphAsOfFloor('wp6', active, deltas, 2, overrides, { currentProseHashes: new Map([[1, 'changed']]) }).events.size).toBe(1);
+    expect(projectGraphAsOfFloor('wp6', active, [old, { ...alternate, proseHash: '', status: 'stale_edit' }, delta(3)], 2, overrides).events.size).toBe(0);
     expect(projectGraphAsOfFloor('wp6', active, deltas, 2, overrides, { entityOnlyFloors: new Set([1]) }).events.size).toBe(0);
   });
   it('redacts unscoped manual text when detached projections have no earlier version to restore', () => {
@@ -915,12 +916,12 @@ describe('WP6 actor knowledge and perspective isolation', () => {
     expect(recall(g, req, logger, prepared).wireText).not.toContain('乌木黑匣');
     expect(g.entities.get('box')!.name).toBe('乌木黑匣');
   });
-  it.each(['empty hash', 'prose mismatch', 'paired mismatch'])('restores the latest safe active historical name, excluding future, blocked (%s), error and inactive writes', blocked => {
+  it.each(['empty hash', 'pending'])('restores the latest safe active historical name, excluding future, blocked (%s), error and inactive writes', blocked => {
     const deltas = [
       delta(0, { upsertEntities: [entity('viewer'), entity('keeper'), entity('box', { name: '旧木匣', kind: 'item' })] }),
       delta(1, { upsertEntities: [entity('box', { name: '木匣', kind: 'item', lastFloor: 1 })] }),
       delta(1, { swipeId: 1, extractedAt: 9999, upsertEntities: [entity('box', { name: '旧分支' })] }),
-      delta(2, { proseHash: blocked === 'empty hash' ? '' : 'prose', pairedUserProseHash: blocked === 'paired mismatch' ? 'old' : undefined,
+      delta(2, { proseHash: blocked === 'empty hash' ? '' : 'prose', status: blocked === 'pending' ? 'pending' : 'ok',
         upsertEntities: [entity('box', { name: '失效正文名称' })] }),
       delta(3, { status: 'error', upsertEntities: [entity('box', { name: '错误名称' })] }),
       delta(4, { upsertEntities: [entity('box', { name: '秘密代号', kind: 'item', lastFloor: 1 })],
@@ -928,8 +929,7 @@ describe('WP6 actor knowledge and perspective isolation', () => {
       delta(5, { upsertEntities: [entity('box', { name: '未来安全名称', kind: 'item', lastFloor: 5 })] }),
     ];
     const g = projectGraph('wp6', paths(5), deltas, createEmptyManualOverrides(), {
-      ...(blocked === 'prose mismatch' ? { currentProseHashes: new Map([[2, 'changed']]) } : {}),
-      ...(blocked === 'paired mismatch' ? { currentPairedUserProseHashes: new Map([[2, 'new']]) } : {}),
+      currentProseHashes: new Map([[1, 'edited-prose']]),
     });
     const box = { ...g.entities.get('box')!, name: '秘密代号', lastFloor: 1 };
     const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { entities: [box], asOfFloor: 4 });

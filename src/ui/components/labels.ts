@@ -62,8 +62,8 @@ export const DELTA_STATUS_LABELS: Record<FloorDeltaStatus, string> = {
   unextracted: '未抽取',
   pending: '抽取中',
   ok: '已入图',
-  stale_mvu: 'MVU 已变·待同步',
-  stale_edit: '正文已改·待同步',
+  stale_mvu: '已入图',
+  stale_edit: '楼层移位·待重抽',
   error: '抽取失败',
 };
 

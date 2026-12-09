@@ -252,13 +252,13 @@ describe('governance controller contracts', () => {
     expect(f.controller.getState().chronicle.filter(item => item.status === 'unextracted').map(item => item.floorId)).toEqual([0, 4]);
   });
 
-  it('resumes a previously ok downstream floor if backfilling an earlier floor invalidated its context', async () => {
+  it('keeps an already ok downstream floor valid when backfilling an earlier floor', async () => {
     const f = setup(); await f.controller.ready; await f.controller.extractFloor(2);
-    await expect(f.controller.extractPendingFloors({ floorStart: 1, floorEnd: 3 })).resolves.toMatchObject({ processed: 2, skipped: 1 });
-    expect(f.controller.getState().chronicle[2].status).toBe('stale_edit');
+    await expect(f.controller.extractPendingFloors({ floorStart: 1, floorEnd: 3 })).resolves.toEqual({ processed: 2, failed: 0, skipped: 1, cancelled: false });
+    expect(f.controller.getState().chronicle[2].status).toBe('ok');
     vi.mocked(f.extractor.extract).mockClear();
-    await expect(f.controller.extractPendingFloors({ floorStart: 1, floorEnd: 3 })).resolves.toEqual({ processed: 1, failed: 0, skipped: 2, cancelled: false });
-    expect(vi.mocked(f.extractor.extract).mock.calls.map(([input]) => input.floorId)).toEqual([2]);
+    await expect(f.controller.extractPendingFloors({ floorStart: 1, floorEnd: 3 })).resolves.toEqual({ processed: 0, failed: 0, skipped: 3, cancelled: false });
+    expect(f.extractor.extract).not.toHaveBeenCalled();
   });
 
   it('preserves no-argument extraction and accepts either optional range boundary', async () => {
@@ -311,16 +311,16 @@ describe('governance controller contracts', () => {
     expect(f.extractor.extract).not.toHaveBeenCalled();
   });
 
-  it('counts an MVU update during extraction as failed rather than processed', async () => {
+  it('completes extraction as ok even if MVU changes during the LLM call', async () => {
     const f = setup(1); await f.controller.ready;
     f.context.chat![0].variables = { x: 1 };
     const started = deferred<void>(), release = deferred<void>(), extract = vi.mocked(f.extractor.extract).getMockImplementation()!;
     vi.mocked(f.extractor.extract).mockImplementationOnce(async (...args) => { started.resolve(); await release.promise; return extract(...args); });
     const pending = f.controller.extractPendingFloors();
     await started.promise; f.context.chat![0].variables = { x: 2 }; release.resolve();
-    await expect(pending).resolves.toEqual({ processed: 0, failed: 1, skipped: 0, cancelled: false });
-    expect(f.controller.getState().chronicle[0].status).toBe('stale_mvu');
-    expect((await f.storage.getDeltas(f.host.chatId!))[0].status).toBe('stale_mvu');
+    await expect(pending).resolves.toEqual({ processed: 1, failed: 0, skipped: 0, cancelled: false });
+    expect(f.controller.getState().chronicle[0].status).toBe('ok');
+    expect((await f.storage.getDeltas(f.host.chatId!))[0].status).toBe('ok');
   });
 
   it('counts skipped floors only when they are extractable under current settings', async () => {

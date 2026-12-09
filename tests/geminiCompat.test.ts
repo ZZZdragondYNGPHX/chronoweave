@@ -297,7 +297,7 @@ describe('invisible character normalization and automatic settling', () => {
     } finally { await f.finish(); }
   });
 
-  it('does not mark an already extracted floor stale when placeholders are later removed', async () => {
+  it('keeps an already extracted floor ok when placeholders are removed or invisible-char settings change', async () => {
     const f = runtimeFixture(runtimeSettings());
     try {
       await f.controller.ready; await f.controller.extractFloor(0);
@@ -306,7 +306,7 @@ describe('invisible character normalization and automatic settling', () => {
       await f.controller.updateSettings(settings => ({ ...settings, compatibility: { ...settings.compatibility, stripInvisibleChars: false } }));
       expect(f.controller.previewTagCleaning('林\u2800\u200B说话').cleanedProse).toBe('林\u2800\u200B说话');
       f.context.chat![0].mes += '\u2800'; await f.controller.runRecallPreview();
-      expect(f.controller.getState().chronicle[0].status).toBe('stale_edit');
+      expect(f.controller.getState().chronicle[0].status).toBe('ok');
     } finally { await f.finish(); }
   });
 

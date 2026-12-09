@@ -1,6 +1,17 @@
 import { replayTimeline } from './timeline';
 import { createEmptyManualOverrides } from '../types/graph';
-import type { DeletedEventRedaction, EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
+import type { DeletedEventRedaction, EntityNode, EventNode, FloorDelta, FloorDeltaStatus, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
+
+export function isFloorDeltaValid<T extends Pick<FloorDelta, 'proseHash' | 'status'>>(delta: T | null | undefined): delta is T {
+  return !!delta && delta.proseHash !== '' && delta.status !== 'error' && delta.status !== 'pending';
+}
+
+export function effectiveFloorDeltaStatus(delta: Pick<FloorDelta, 'proseHash' | 'status'> | null | undefined): FloorDeltaStatus {
+  if (!delta) return 'unextracted';
+  if (delta.status === 'error' || delta.status === 'pending') return delta.status;
+  if (delta.proseHash === '') return 'stale_edit';
+  return 'ok';
+}
 
 type LockKind = 'entities' | 'events' | 'edges';
 type LockNode = EntityNode | EventNode | GraphEdge;
@@ -153,8 +164,7 @@ export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonl
     if (delta.proseHash && (!latestNonempty.has(delta.floorId) || latestNonempty.get(delta.floorId)!.extractedAt <= delta.extractedAt)) latestNonempty.set(delta.floorId, delta);
   }
   for (const delta of latest.values()) {
-    if (delta.proseHash && (!effectiveProseHashes?.has(delta.floorId) || effectiveProseHashes.get(delta.floorId) === delta.proseHash)
-      && delta.upsertEvents.some(event => deletedIds.has(event.id))) floors.add(delta.floorId);
+    if (delta.proseHash !== '' && delta.upsertEvents.some(event => deletedIds.has(event.id))) floors.add(delta.floorId);
   }
   for (const id of deletedIds) {
     const event = graph.events.get(id);
@@ -283,11 +293,9 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   const blockedFloors = new Set<number>(), deletedEventFloors = collectDeletedEventFloors(graph, [...newest.values()], options.currentProseHashes);
   for (const path of graph.activeFloorSwipes) {
     const delta = newest.get(`${path.floorId}:${path.swipeId}`);
-    graph.floorDeltaStatus.set(path.floorId, delta?.status ?? 'unextracted');
+    graph.floorDeltaStatus.set(path.floorId, effectiveFloorDeltaStatus(delta));
     if (!delta) continue;
-    if (delta.proseHash === '') { graph.floorDeltaStatus.set(path.floorId, 'stale_edit'); blockedFloors.add(path.floorId); continue; }
-    if (options.currentProseHashes?.has(path.floorId) && delta.proseHash !== options.currentProseHashes.get(path.floorId)) { graph.floorDeltaStatus.set(path.floorId, 'stale_edit'); blockedFloors.add(path.floorId); continue; }
-    if (delta.pairedUserProseHash !== undefined && options.currentPairedUserProseHashes?.has(path.floorId) && delta.pairedUserProseHash !== options.currentPairedUserProseHashes.get(path.floorId)) { graph.floorDeltaStatus.set(path.floorId, 'stale_edit'); blockedFloors.add(path.floorId); continue; }
+    if (delta.proseHash === '') { blockedFloors.add(path.floorId); continue; }
     upsert(graph.entities, delta.upsertEntities);
     for (const entity of delta.upsertEntities) { embeddingKeys.set(entity.id, `${path.floorId}::${path.swipeId}::entity::${entity.id}`); embeddingVersions.set(entity.id, delta.extractedAt); }
     if (options.entityOnlyFloors?.has(path.floorId)) continue;
