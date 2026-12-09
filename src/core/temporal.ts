@@ -10,9 +10,10 @@ function assertFloor(floor: number): void {
 /**
  * Untimestamped manual edits cannot establish when they became true. When replaying
  * a past prefix, only complete, floor-scoped patches/snapshots are admissible;
- * unscoped deletions and merges are deliberately omitted.
+ * unscoped deletions and merges are omitted by default. Recall can preserve current
+ * deletions so a historical query still respects manual redactions.
  */
-function scopeOverrides(overrides: ManualGraphOverrides, floor: number, historical: boolean): ManualGraphOverrides {
+function scopeOverrides(overrides: ManualGraphOverrides, floor: number, historical: boolean, preserveDeletions = false): ManualGraphOverrides {
   const scoped = structuredClone(overrides);
   scoped.floorTimeMarks = Object.fromEntries(Object.entries(scoped.floorTimeMarks ?? {}).filter(([key]) => Number(key.split(':')[0]) <= floor));
   const entitySafe = (node: Partial<EntityNode>) => node.firstFloor !== undefined && node.lastFloor !== undefined && node.firstFloor <= floor && node.lastFloor <= floor;
@@ -28,7 +29,10 @@ function scopeOverrides(overrides: ManualGraphOverrides, floor: number, historic
     events: Object.fromEntries(Object.entries(scoped.lockedSnapshots?.events ?? {}).filter(([, node]) => eventSafe(node) && safePath(node))),
     edges: Object.fromEntries(Object.entries(scoped.lockedSnapshots?.edges ?? {}).filter(([, node]) => edgeSafe(node) && safePath(node))),
   };
-  if (historical) { scoped.deletedEntityIds = []; scoped.deletedEventIds = []; scoped.deletedEdgeIds = []; scoped.mergedEntities = {}; }
+  if (historical) {
+    if (!preserveDeletions) { scoped.deletedEntityIds = []; scoped.deletedEventIds = []; scoped.deletedEdgeIds = []; }
+    scoped.mergedEntities = {};
+  }
   return scoped;
 }
 
@@ -38,30 +42,43 @@ export function projectGraphAsOfFloor(
   deltas: FloorDelta[],
   asOfFloor: number,
   manualOverrides: ManualGraphOverrides = createEmptyManualOverrides(),
-  options: ProjectionOptions & { historical?: boolean } = {},
+  options: ProjectionOptions & { historical?: boolean; preserveDeletions?: boolean } = {},
 ): ProjectedGraph {
   assertFloor(asOfFloor);
-  const { historical: requestedHistorical, ...projectionOptions } = options;
+  const { historical: requestedHistorical, preserveDeletions, ...projectionOptions } = options;
   const historical = requestedHistorical ?? (activeFloorSwipes.some(path => path.floorId > asOfFloor) || deltas.some(delta => delta.chatId === chatId && delta.floorId > asOfFloor));
   const graph = projectGraph(chatId, activeFloorSwipes.filter(path => path.floorId <= asOfFloor), deltas.filter(delta => delta.floorId <= asOfFloor),
-    scopeOverrides(manualOverrides, asOfFloor, historical), projectionOptions);
+    scopeOverrides(manualOverrides, asOfFloor, historical, preserveDeletions), projectionOptions);
   // Imported deltas may already carry later invalidation / resolution metadata.
-  return sliceNodes(graph, asOfFloor, { historical });
+  return sliceNodes(graph, asOfFloor, { historical, preserveDeletions });
 }
 
-function sliceNodes(graph: ProjectedGraph, floor: number, options: { historical?: boolean } = {}): ProjectedGraph {
-  const overrides = scopeOverrides(graph.manualOverrides, floor, options.historical ?? graph.activeFloorSwipes.some(path => path.floorId > floor));
+function sliceNodes(graph: ProjectedGraph, floor: number, options: { historical?: boolean; preserveDeletions?: boolean } = {}): ProjectedGraph {
+  const overrides = scopeOverrides(graph.manualOverrides, floor, options.historical ?? graph.activeFloorSwipes.some(path => path.floorId > floor), options.preserveDeletions);
   const omitted = (before: object, after: object) => Object.keys(before).filter(id => !Object.hasOwn(after, id));
   const unsafeEntities = new Set([
     ...omitted(graph.manualOverrides.entityPatches, overrides.entityPatches),
     ...omitted(graph.manualOverrides.lockedSnapshots?.entities ?? {}, overrides.lockedSnapshots?.entities ?? {}),
     ...Object.entries(graph.manualOverrides.mergedEntities).filter(([id]) => !Object.hasOwn(overrides.mergedEntities, id)).flat(),
   ]);
-  const unsafeEvents = new Set([...omitted(graph.manualOverrides.eventPatches, overrides.eventPatches),
+  const unsafeEvents = new Set([...(options.preserveDeletions ? overrides.deletedEventIds : []),
+    ...omitted(graph.manualOverrides.eventPatches, overrides.eventPatches),
     ...omitted(graph.manualOverrides.lockedSnapshots?.events ?? {}, overrides.lockedSnapshots?.events ?? {})]);
-  const unsafeEdges = new Set([...omitted(graph.manualOverrides.edgePatches, overrides.edgePatches),
+  const unsafeEdges = new Set([...(options.preserveDeletions ? overrides.deletedEdgeIds : []),
+    ...omitted(graph.manualOverrides.edgePatches, overrides.edgePatches),
     ...omitted(graph.manualOverrides.lockedSnapshots?.edges ?? {}, overrides.lockedSnapshots?.edges ?? {})]);
-  const entities = new Map([...graph.entities].filter(([, entity]) => entity.firstFloor <= floor).map(([id, entity]) =>
+  const deletedEventFloors = new Set<number>();
+  if (options.preserveDeletions) {
+    const paths = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
+    for (const id of overrides.deletedEventIds) {
+      const event = graph.events.get(id);
+      if (event) deletedEventFloors.add(event.floorId);
+      const path = id.match(/^EV_(\d+)_(\d+)_/);
+      if (path && paths.get(Number(path[1])) === Number(path[2])) deletedEventFloors.add(Number(path[1]));
+    }
+  }
+  const entities = new Map([...graph.entities].filter(([id, entity]) => entity.firstFloor <= floor
+    && !(options.preserveDeletions && overrides.deletedEntityIds.includes(id))).map(([id, entity]) =>
     [id, entity.lastFloor <= floor && !unsafeEntities.has(id) ? entity : { ...entity, name: id, aliases: [], summary: '', embedding: undefined, lastFloor: Math.min(entity.lastFloor, floor) }] as const));
   const events = new Map([...graph.events].filter(([id, event]) => event.floorId <= floor && !unsafeEvents.has(id)).map(([id, event]) => {
     if (event.openLoop?.resolvedAtFloor !== undefined && event.openLoop.resolvedAtFloor > floor) {
@@ -89,7 +106,7 @@ function sliceNodes(graph: ProjectedGraph, floor: number, options: { historical?
   const timeline = replayTimeline(paths, clockDeltas, new Set(), new Set(), overrides.floorTimeMarks);
   const sliced: ProjectedGraph = { ...graph, entities, events, edges,
     activeFloorSwipes: paths,
-    spans: new Map([...graph.spans].filter(([, span]) => span.floorId <= floor && span.eventIds.every(id => events.has(id)))
+    spans: new Map([...graph.spans].filter(([, span]) => span.floorId <= floor && !deletedEventFloors.has(span.floorId) && span.eventIds.every(id => events.has(id)))
       .map(([id, span]) => [id, { ...span, eventIds: span.eventIds.filter(id => events.has(id)), entityIds: span.entityIds.filter(id => entities.has(id)) }])),
     floorDeltaStatus: new Map([...graph.floorDeltaStatus].filter(([id]) => id <= floor)),
     manualOverrides: overrides,
@@ -100,7 +117,7 @@ function sliceNodes(graph: ProjectedGraph, floor: number, options: { historical?
 }
 
 /** Exact replay when runtime provenance exists; conservative redaction otherwise. */
-export function sliceProjectedGraphAsOfFloor(graph: ProjectedGraph, asOfFloor: number, options: { historical?: boolean } = {}): ProjectedGraph {
+export function sliceProjectedGraphAsOfFloor(graph: ProjectedGraph, asOfFloor: number, options: { historical?: boolean; preserveDeletions?: boolean } = {}): ProjectedGraph {
   assertFloor(asOfFloor);
   const source = getProjectionSource(graph);
   return source

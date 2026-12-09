@@ -113,6 +113,10 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     }
   }
   const activePaths = new Map(activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
+  for (const id of manualOverrides.deletedEventIds) {
+    const path = id.match(/^EV_(\d+)_(\d+)_/);
+    if (path && activePaths.get(Number(path[1])) === Number(path[2])) deletedEventFloors.add(Number(path[1]));
+  }
   const pathValid = (path: LockPath[number], kind: LockKind) => activePaths.get(path.floorId) === path.swipeId
     && newest.has(`${path.floorId}:${path.swipeId}`) && !blockedFloors.has(path.floorId)
     && (kind === 'entities' || !options.entityOnlyFloors?.has(path.floorId));

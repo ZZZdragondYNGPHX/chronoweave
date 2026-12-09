@@ -77,8 +77,8 @@ const INTENT_RULES: readonly IntentRule[] = [
 ];
 
 const POV_PREFIX_RE = /(?:从|以|站在|\bfrom)\s*$/i;
-const GROUP_MODIFIERS = "(?:(?:(?:两|二|三|四|五|几|多|众|等)个?[人位]|俩人?|双方|彼此|他们|她们|的?各自|的?共同|一起|的?联合|'s?|both\\b|together\\b)\\s*){0,2}";
-const POV_SUFFIX_RE = new RegExp(`^\\s*${GROUP_MODIFIERS}(?:的?\\s*(?:视角|角度|立场)|(?:'s?\\s*)?(?:perspective|pov)\\b)`, 'i');
+const GROUP_MODIFIERS = "(?:(?:(?:两|二|三|四|五|几|多|众|等)个?[人位]|俩人?|双方|彼此|他们|她们|的?各自|的?共同|一起|的?联合|['’‘＇]s?|both\\b|together\\b)\\s*){0,2}";
+const POV_SUFFIX_RE = new RegExp(`^\\s*${GROUP_MODIFIERS}(?:的?\\s*(?:视角|角度|立场)|(?:['’‘＇]s?\\s*)?(?:perspective|pov)\\b)`, 'i');
 const EYES_PREFIX_RE = /(?:在)\s*$/;
 const EYES_SUFFIX_RE = new RegExp(`^\\s*${GROUP_MODIFIERS}(?:的?\\s*(?:眼里|看来|心中|眼中))`, 'i');
 const EPISTEMIC_SUBJECT_SUFFIX_RE = new RegExp(`^\\s*${GROUP_MODIFIERS}(?:还|究竟|到底|现在|目前|至今|是否|是不是)?\\s*(?:知不知道|是否知道|知道吗|是否知晓|知晓|知情|知道|不知道|不知情|以为|误以为|误会|相信|怀疑|隐瞒|瞒着|蒙在鼓里)`, 'i');
@@ -310,7 +310,13 @@ export function buildLocalRecallContext(input: LocalRecallContextInput): {
     && activeSwipes.get(delta.floorId) === delta.swipeId
     && (delta.status === 'ok' || delta.status === 'stale_mvu')
     && !(delta.floorId === 0 && plan.alwaysKeptFloor0 && latestFloor > 1 && !sent.has(1)))
-    .sort((a, b) => a.floorId - b.floorId);
+    .sort((a, b) => a.floorId - b.floorId)
+    .map(delta => ({ ...delta,
+      upsertEvents: delta.upsertEvents.filter(event => graph.events.has(event.id) && !graph.manualOverrides.deletedEventIds.includes(event.id))
+        .map(event => graph.events.get(event.id)!),
+      upsertEdges: delta.upsertEdges.filter(edge => graph.edges.has(edge.id)).map(edge => graph.edges.get(edge.id)!),
+      evidenceSpans: delta.evidenceSpans.filter(span => graph.spans.has(span.id)).map(span => graph.spans.get(span.id)!),
+    }));
   const latest = deltas.at(-1);
   const anchors = new Map<string, number>();
   const addAnchor = (id: string, weight: number) => {

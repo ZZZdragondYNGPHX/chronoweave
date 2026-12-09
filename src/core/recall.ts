@@ -48,8 +48,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
     const originalAuthority = authorityGraph;
     const historical = originalAuthority.activeFloorSwipes.some(path => path.floorId > asOfFloor)
       || (getProjectionSource(originalAuthority)?.deltas ?? []).some(delta => delta.chatId === originalAuthority.chatId && delta.floorId > asOfFloor);
-    authorityGraph = sliceProjectedGraphAsOfFloor(originalAuthority, asOfFloor, { historical });
-    graph = original === originalAuthority ? authorityGraph : sliceProjectedGraphAsOfFloor(original, asOfFloor, { historical });
+    authorityGraph = sliceProjectedGraphAsOfFloor(originalAuthority, asOfFloor, { historical, preserveDeletions: true });
+    graph = original === originalAuthority ? authorityGraph : sliceProjectedGraphAsOfFloor(original, asOfFloor, { historical, preserveDeletions: true });
     graph.timeline = authorityGraph.timeline;
     for (const [nodeType, before, after] of [
       ['event', original.events, graph.events], ['edge', original.edges, graph.edges], ['span', original.spans, graph.spans],

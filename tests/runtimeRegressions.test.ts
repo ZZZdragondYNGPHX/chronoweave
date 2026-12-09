@@ -540,6 +540,27 @@ describe('runtime audit regressions', () => {
     } finally { releaseFirst.resolve(); releaseSecond.resolve(); await f.finish(); }
   });
 
+  it.each(['generation', 'preview'] as const)('propagates a newer refresh failure even after its pending reference is cleared before the older %s refresh settles', async mode => {
+    const f = setup(), entered = deferred<void>(), release = deferred<void>();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const old = (await f.storage.getDeltas(f.host.chatId!))[0];
+      f.context.chatId = 'new';
+      const current = { ...old, chatId: f.host.chatId!, key: `${f.host.chatId}::0::0` };
+      const error = new Error('latest refresh failed before older settlement');
+      vi.spyOn(f.storage, 'getDeltas')
+        .mockImplementationOnce(async () => { entered.resolve(); await release.promise; return [current]; })
+        .mockRejectedValueOnce(error);
+      const pending = mode === 'generation' ? f.controller.generateInterceptor(structuredClone(f.host.chat)) : f.controller.runRecallPreview();
+      const rejected = expect(pending).rejects.toBe(error);
+      await entered.promise;
+      await expect(f.controller['refresh']()).rejects.toBe(error);
+      expect(f.controller['latestRefresh']).toBeUndefined();
+      release.resolve(); await rejected;
+      expect(f.controller.getState().lastRecall).toBeNull();
+    } finally { release.resolve(); await f.finish(); }
+  });
+
   it('silently ignores a refresh rejection from a superseded preview', async () => {
     const f = setup();
     const entered = deferred<void>(), release = deferred<void>();
@@ -2370,6 +2391,87 @@ describe('keep memory atomicity regressions', () => {
 });
 
 describe('restricted recall request and generation recovery regressions', () => {
+  it.each([
+    { reextract: true, historical: false }, { reextract: false, historical: true }, { reextract: true, historical: true },
+  ])('keeps deleted floor prose out of Rerank and Wire after real extraction (reextract=$reextract, historical=$historical)', async ({ reextract, historical }) => {
+    const f = setup(3);
+    try {
+      f.context.chat![0].mes = '林辞公开送信。第二辆马车北上。';
+      f.context.chat![2].mes = `${historical ? '截至第1楼' : ''}回忆林辞公开送信`; f.context.chat![2].is_user = true;
+      await f.controller.ready;
+      f.extractor.extract = Extractor.prototype.extract;
+      const output = {
+        entities: [{ id: 'viewer', name: '林辞', kind: 'character', aliases: [], summary: '' }],
+        events: [
+          { id: 'public', modality: 'FACT', atom: '林辞公开送信', actorIds: ['viewer'], targetIds: [], verbatimQuotes: [], salience: 1 },
+          { id: 'unbound', modality: 'FACT', atom: '另队沿北线离城', actorIds: [], targetIds: [], verbatimQuotes: [], salience: 1 },
+        ], edges: [],
+      };
+      const complete = vi.spyOn(LlmClient.prototype, 'complete').mockResolvedValue(JSON.stringify(output));
+      await f.controller.extractFloor(0);
+      const initial = f.controller.getState().projectedGraph!;
+      const deleted = [...initial.events.values()].find(event => event.atom === '另队沿北线离城')!;
+      expect(deleted.id).toMatch(/^EV_0_0_/);
+      expect(initial.spans.get('SP_0_0_0')!.text).toContain('第二辆马车北上');
+      await f.controller.applyManualOverride({ type: 'delete_event', eventId: deleted.id });
+      if (reextract) {
+        complete.mockResolvedValue(JSON.stringify({ ...output, events: output.events.slice(0, 1) }));
+        await f.controller.reextractFloor(0);
+        const stored = (await f.storage.getDeltas(f.host.chatId!))[0];
+        expect(stored.upsertEvents.some(event => event.id === deleted.id)).toBe(false);
+        expect(stored.evidenceSpans[0].text).toContain('第二辆马车北上');
+      }
+      complete.mockRestore();
+      const preset = { ...createDefaultRerankPreset(), topN: 20, scoreThreshold: 0 };
+      await f.controller.updateSettings(s => ({ ...s, rerankPresets: [preset], activeRerankPresetId: preset.id,
+        retrieval: { ...s.retrieval, queryRewriteEnabled: false },
+        budget: { ...s.budget, bridgeMaxFloors: 0, totalTokens: 12000 } }));
+      expect(f.controller.getState().projectedGraph!.spans.size).toBe(0);
+      const rerank = vi.spyOn(f.controller['rerank'], 'rerank').mockImplementation(async (_preset, _query, documents) =>
+        documents.map((_, index) => ({ index, relevanceScore: 1 })));
+      const snapshot = await f.controller.runRecallPreview();
+      expect(rerank).toHaveBeenCalledOnce();
+      expect(JSON.stringify(rerank.mock.calls)).not.toContain('第二辆马车北上');
+      expect(snapshot!.wireText).toContain('林辞公开送信');
+      expect(snapshot!.wireText).not.toContain('第二辆马车北上');
+      expect(snapshot!.activatedSpanIds).toEqual([]);
+      expect(snapshot!.activatedEventIds).not.toContain(deleted.id);
+    } finally { await f.finish(); }
+  });
+
+  it('excludes deleted recent event atoms from continuation Rerank queries with Rewrite disabled', async () => {
+    const f = setup(4);
+    try {
+      f.context.chat![0].mes = '林辞公开送信';
+      f.context.chat![2].mes = '林辞公开送信。第二辆马车北上。';
+      f.context.chat![3].mes = '继续'; f.context.chat![3].is_user = true;
+      await f.controller.ready;
+      vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, JSON.stringify({
+        entities: [{ id: 'viewer', name: '林辞', kind: 'character', aliases: [], summary: '' }],
+        events: [
+          { id: 'public', modality: 'FACT', atom: '林辞公开送信', actorIds: ['viewer'], targetIds: [], verbatimQuotes: [], salience: 1 },
+          ...(input.floorId === 2 ? [{ id: 'deleted', modality: 'FACT', atom: '第二辆马车北上', actorIds: [], targetIds: [], verbatimQuotes: [], salience: 1 }] : []),
+        ], edges: [],
+      })));
+      await f.controller.extractFloor(0); await f.controller.extractFloor(2);
+      const deleted = [...f.controller.getState().projectedGraph!.events.values()].find(event => event.atom === '第二辆马车北上')!;
+      await f.controller.applyManualOverride({ type: 'delete_event', eventId: deleted.id });
+      const preset = { ...createDefaultRerankPreset(), topN: 20, scoreThreshold: 0 };
+      await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, keepRecentFloors: 2 },
+        retrieval: { ...s.retrieval, queryRewriteEnabled: false }, rerankPresets: [preset], activeRerankPresetId: preset.id,
+        budget: { ...s.budget, bridgeMaxFloors: 0, totalTokens: 12000 } }));
+      const complete = vi.spyOn(LlmClient.prototype, 'complete');
+      const rerank = vi.spyOn(f.controller['rerank'], 'rerank').mockImplementation(async (_preset, _query, documents) =>
+        documents.map((_, index) => ({ index, relevanceScore: 1 })));
+      const snapshot = await f.controller.runRecallPreview();
+      expect(complete).not.toHaveBeenCalled();
+      expect(rerank).toHaveBeenCalledOnce();
+      expect(rerank.mock.calls[0][1]).toContain('林辞公开送信');
+      expect(JSON.stringify(rerank.mock.calls)).not.toContain('第二辆马车北上');
+      expect(snapshot!.wireText).not.toContain('第二辆马车北上');
+    } finally { await f.finish(); }
+  });
+
   it('drops real extraction spans with an unbound entity-free event before and after delete_event', async () => {
     const f = setup(3);
     try {
@@ -2453,6 +2555,63 @@ describe('restricted recall request and generation recovery regressions', () => 
     });
     return { ...f, complete };
   }
+
+  it('enforces shared knowledge for Alice and Bob’s perspective before Rewrite, Rerank, Decision and Wire', async () => {
+    const f = await restrictedFixture('From Alice and Bob’s perspective recall 踏青');
+    try {
+      const deltas = await f.storage.getDeltas(f.host.chatId!);
+      deltas[0].upsertEntities.find(entity => entity.id === 'viewer')!.name = 'Alice';
+      deltas[0].upsertEntities.push({ id: 'bob', name: 'Bob', kind: 'character', firstFloor: 0, lastFloor: 0, aliases: [], summary: '' });
+      deltas[0].upsertEvents[0].atom = 'Alice私人旧事';
+      deltas[2].upsertEdges.push({ id: 'bob-knows', kind: 'KNOWS', fromId: 'bob', toId: 'event-2', label: '共同知情',
+        sourceFloor: 2, sourceSwipeId: 0, validFromFloor: 2, weight: 1 });
+      for (const d of [deltas[0], deltas[2]]) await f.storage.saveDelta(d);
+      const preset = { ...createDefaultRerankPreset(), topN: 20, scoreThreshold: 0 };
+      await f.controller.updateSettings(s => ({ ...s, rerankPresets: [preset], activeRerankPresetId: preset.id }));
+      const rerank = vi.spyOn(f.controller['rerank'], 'rerank').mockImplementation(async (_preset, _query, documents) =>
+        documents.map((_, index) => ({ index, relevanceScore: 1 })));
+      const snapshot = await f.controller.runRecallPreview();
+      expect(snapshot!.wireText).toContain('POV: "viewer,bob" (restricted)');
+      expect(snapshot!.activatedEventIds).toContain('event-2');
+      expect(f.complete).toHaveBeenCalledTimes(2);
+      expect(rerank).toHaveBeenCalledOnce();
+      for (const payload of [f.complete.mock.calls, rerank.mock.calls, snapshot!.wireText]) {
+        expect(JSON.stringify(payload)).not.toContain('Alice私人旧事');
+        expect(JSON.stringify(payload)).not.toContain('暗号松柏');
+      }
+    } finally { await f.finish(); }
+  });
+
+  it('retains hidden aliases from the active Swipe after forced re-extraction fails', async () => {
+    const f = await restrictedFixture('从林辞的视角回忆踏青');
+    try {
+      const deltas = await f.storage.getDeltas(f.host.chatId!);
+      deltas[0].upsertEntities.push({ id: 'hidden-item', name: '密印', kind: 'item', firstFloor: 0, lastFloor: 0,
+        aliases: ['Nightingale'], summary: '' });
+      deltas[1].upsertEdges.push({ id: 'hide-item', kind: 'CONCEALS', fromId: 'keeper', toId: 'hidden-item', label: '隐瞒',
+        sourceFloor: 1, sourceSwipeId: 0, validFromFloor: 1, weight: 1 });
+      deltas[2].upsertEvents[0].atom = '公开笔记提到NIGHTINGALE';
+      for (const d of deltas) await f.storage.saveDelta(d);
+      await f.controller['refresh']();
+      await f.controller.applyManualOverride({ type: 'patch_entity', entityId: 'hidden-item', patch: { aliases: [] } });
+      expect(f.controller.getState().projectedGraph!.entities.get('hidden-item')!.aliases).toEqual([]);
+      const error = new Error('forced extraction failed');
+      vi.mocked(f.extractor.extract).mockRejectedValueOnce(error);
+      await expect(f.controller.reextractFloor(0)).rejects.toThrow(error);
+      const failed = (await f.storage.getDeltas(f.host.chatId!)).find(delta => delta.floorId === 0)!;
+      expect(failed.status).toBe('error');
+      expect(failed.upsertEntities.find(entity => entity.id === 'hidden-item')!.aliases).toEqual(['Nightingale']);
+      const preset = { ...createDefaultRerankPreset(), topN: 20, scoreThreshold: 0 };
+      await f.controller.updateSettings(s => ({ ...s, rerankPresets: [preset], activeRerankPresetId: preset.id }));
+      const rerank = vi.spyOn(f.controller['rerank'], 'rerank').mockImplementation(async (_preset, _query, documents) =>
+        documents.map((_, index) => ({ index, relevanceScore: 1 })));
+      const snapshot = await f.controller.runRecallPreview();
+      expect(snapshot!.activatedEventIds).not.toContain('event-2');
+      for (const payload of [f.complete.mock.calls, rerank.mock.calls, snapshot!.wireText]) {
+        expect(JSON.stringify(payload).toLowerCase()).not.toContain('nightingale');
+      }
+    } finally { await f.finish(); }
+  });
 
   it.each(['从林辞的视角截至第2楼回忆踏青', '第2楼到第2楼回忆踏青'])('crops the first rewrite and Decision recentTexts to the floor bounds: %s', async queryText => {
     const f = await restrictedFixture(queryText);
@@ -2709,6 +2868,158 @@ describe('restricted recall request and generation recovery regressions', () => 
       const [rewrite, decision] = f.complete.mock.calls.map(([, messages]) => JSON.parse(messages[1].content));
       for (const payload of [rewrite, decision]) expect(payload.recentTexts).toEqual([queryText]);
       expect(rewrite.entityRegistry.map((entity: { id: string }) => entity.id).sort()).toEqual(['box', 'edge-left', 'edge-right', 'span-only', 'viewer']);
+    } finally { await f.finish(); }
+  });
+
+  async function chapterGenerationFixture(mode: 'interceptor' | 'regex') {
+    const f = setup(3);
+    f.context.chat![2].mes = '帮我总结钥匙章节'; f.context.chat![2].is_user = true;
+    await f.controller.ready; await f.controller.extractFloor(0);
+    await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, mode },
+      retrieval: { ...s.retrieval, queryRewriteEnabled: false, decisionEnabled: false },
+      budget: { ...s.budget, bridgeMaxFloors: 0, totalTokens: 12000 } }));
+    const graph = f.controller.getState().projectedGraph!, deltas = await f.storage.getDeltas(f.host.chatId!);
+    const chapter = createChapterSummary(f.host.chatId!, 0, 0, graph.activeFloorSwipes, deltas, graph,
+      JSON.stringify({ title: '钥匙章节', summary: '删后不可发送的章节正文：林保管铜钥匙', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }));
+    expect(chapter.id).toBe('CH_0_0');
+    await f.storage.saveChapter(chapter); await f.controller['refresh']();
+    const copy = f.host.chat.map((message, index) => ({ ...message, index,
+      mes: mode === 'regex' && index < 2 ? '' : message.mes }));
+    return { ...f, chapter, copy };
+  }
+
+  it.each([false, true])('waits for a refresh started at truncation-plan publication before computeRecall sends remote requests (Rewrite: %s)', async rewrite => {
+    const f = await chapterGenerationFixture('interceptor'), entered = deferred<void>(), release = deferred<void>();
+    let refreshing: Promise<void> | undefined, off: (() => void) | undefined;
+    try {
+      await f.controller.updateSettings(s => ({ ...s, retrieval: { ...s.retrieval, queryRewriteEnabled: rewrite, decisionEnabled: true } }));
+      const complete = vi.spyOn(LlmClient.prototype, 'complete').mockImplementation(async (_preset, messages) =>
+        JSON.parse(messages[1].content).candidates ? '{"selectedEventIds":[]}' : '{"queries":["钥匙章节"],"entityIds":[],"loopIds":[]}');
+      let previous = f.controller.getState(), started = false;
+      off = f.controller.subscribe(state => {
+        const planPublished = state.projectedGraph === previous.projectedGraph && state.truncationPlan !== previous.truncationPlan;
+        previous = state;
+        if (!planPublished || started) return;
+        started = true;
+        const deleting = f.storage.deleteChapter(f.host.chatId!, f.chapter.id);
+        const getChapters = f.storage.getChapters.bind(f.storage);
+        vi.spyOn(f.storage, 'getChapters').mockImplementationOnce(async (...args) => {
+          await deleting;
+          const chapters = await getChapters(...args);
+          entered.resolve(); await release.promise; return chapters;
+        });
+        refreshing = f.controller['refresh']();
+      });
+      const saved = vi.spyOn(f.storage, 'saveRecall');
+      const pending = f.controller.generateInterceptor(f.copy);
+      await entered.promise;
+      expect(f.controller['refreshRevision']).not.toBe(f.controller['publishedRefreshRevision']);
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      expect(complete).not.toHaveBeenCalled();
+      expect(saved).not.toHaveBeenCalled();
+      release.resolve(); await refreshing; await pending;
+      const decisions = complete.mock.calls.map(([, messages]) => JSON.parse(messages[1].content)).filter(input => input.candidates);
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0].candidates.chapters).toEqual([]);
+      expect(JSON.stringify(complete.mock.calls)).not.toContain('删后不可发送的章节正文');
+      expect(f.controller.getState().lastRecall!.activatedChapterIds).not.toContain(f.chapter.id);
+      expect(f.controller['publishedRefreshRevision']).toBe(f.controller['refreshRevision']);
+      expect(f.controller['latestRefresh']).toBeUndefined();
+    } finally { off?.(); release.resolve(); await refreshing; await f.finish(); }
+  });
+
+  it.each(['countTokens', 'saveRecall'] as const)('waits for an unpublished deletion refresh started during %s before publishing or injecting', async stage => {
+    const f = await chapterGenerationFixture('regex');
+    const entered = deferred<void>(), release = deferred<void>(), refreshEntered = deferred<void>(), releaseRefresh = deferred<void>();
+    let refreshing: Promise<void> | undefined;
+    try {
+      const save = f.storage.saveRecall.bind(f.storage);
+      const saved = vi.spyOn(f.storage, 'saveRecall'), rollback = vi.spyOn(f.storage, 'rollbackRecall');
+      const count = vi.spyOn(f.host, 'countTokens').mockResolvedValue(1);
+      if (stage === 'countTokens') count.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return 1; });
+      else saved.mockImplementationOnce(async (...args) => {
+        const evicted = await save(...args);
+        entered.resolve(); await release.promise; return evicted;
+      });
+      const memory = vi.spyOn(f.host, 'setMemoryPrompt');
+      let settled = false;
+      const pending = f.controller.generateInterceptor(f.copy).finally(() => { settled = true; });
+      await entered.promise;
+      expect(count.mock.calls[0][0]).toContain(f.chapter.id);
+      await f.storage.deleteChapter(f.host.chatId!, f.chapter.id);
+      const getChapters = f.storage.getChapters.bind(f.storage);
+      vi.spyOn(f.storage, 'getChapters').mockImplementationOnce(async (...args) => {
+        const chapters = await getChapters(...args);
+        refreshEntered.resolve(); await releaseRefresh.promise; return chapters;
+      });
+      refreshing = f.controller['refresh']();
+      await refreshEntered.promise;
+      release.resolve();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      expect(settled).toBe(false);
+      expect(saved).toHaveBeenCalledTimes(stage === 'countTokens' ? 0 : 1);
+      expect(f.controller.getState().lastRecall).toBeNull();
+      expect(memory.mock.calls.every(([wire]) => wire === '')).toBe(true);
+      releaseRefresh.resolve(); await refreshing; await pending;
+      expect(saved).toHaveBeenCalledTimes(stage === 'countTokens' ? 1 : 2);
+      if (stage === 'saveRecall') expect(rollback).toHaveBeenCalledWith(saved.mock.calls[0][0].id, []);
+      else expect(rollback).not.toHaveBeenCalled();
+      const persisted = await f.storage.getLatestRecall(f.host.chatId!);
+      expect(persisted!.activatedChapterIds).not.toContain(f.chapter.id);
+      expect(f.controller.getState().lastRecall!.activatedChapterIds).not.toContain(f.chapter.id);
+      expect(memory.mock.calls.filter(([wire]) => wire).every(([wire]) => !wire.includes('删后不可发送的章节正文'))).toBe(true);
+      expect(f.copy[0].mes).toBe('');
+    } finally { release.resolve(); releaseRefresh.resolve(); await refreshing; await f.finish(); }
+  });
+
+  it('restores Regex prose when a subscriber deletes the chapter after lastRecall publication and before injection', async () => {
+    const f = await chapterGenerationFixture('regex');
+    let deleting: Promise<void> | undefined, off: (() => void) | undefined;
+    try {
+      f.host.chat[0].extra = { display_text: 'Regex临时正文', other: 'keep' };
+      f.copy[0].extra = f.host.chat[0].extra;
+      const original = structuredClone(f.host.chat);
+      vi.spyOn(f.host, 'countTokens').mockResolvedValue(1);
+      const memory = vi.spyOn(f.host, 'setMemoryPrompt');
+      let published = false;
+      off = f.controller.subscribe(state => {
+        if (!state.lastRecall?.activatedChapterIds?.includes(f.chapter.id) || published) return;
+        published = true;
+        deleting = f.controller.deleteChapterSummary(f.chapter.id);
+      });
+      await f.controller.generateInterceptor(f.copy); await deleting;
+      expect(published).toBe(true);
+      expect(f.copy.map(message => message.mes)).toEqual(original.map(message => message.mes));
+      expect(f.copy[0].extra).toEqual({ other: 'keep' });
+      expect(f.host.chat).toEqual(original);
+      expect(f.controller.getState().chapters).toEqual([]);
+      expect(f.controller.getState().lastRecall).toBeNull();
+      expect(memory.mock.calls.every(([wire]) => wire === '')).toBe(true);
+    } finally { off?.(); await deleting; await f.finish(); }
+  });
+
+  it.each(['regex', 'disabled'] as const)('restores the original Regex truncation plan after keepRecentFloors changes from 1 to 3 (new mode: %s)', async mode => {
+    const f = setup(3);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(1);
+      await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, mode: 'regex' } }));
+      f.host.chat[0].extra = { display_text: 'Regex临时正文', other: 'keep' };
+      const original = structuredClone(f.host.chat);
+      const copy = f.host.chat.map((message, index) => ({ ...message, index, mes: index < 2 ? '' : message.mes }));
+      const memory = vi.spyOn(f.host, 'setMemoryPrompt'), saved = vi.spyOn(f.storage, 'saveRecall');
+      vi.spyOn(f.host, 'countTokens').mockImplementationOnce(async () => {
+        expect(f.controller.getState().truncationPlan!.truncatedFloorIds).toEqual([0, 1]);
+        await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, keepRecentFloors: 3, mode } }));
+        expect(f.controller.getState().truncationPlan!.truncatedFloorIds).toEqual([]);
+        return 1;
+      });
+      await f.controller.generateInterceptor(copy);
+      expect(copy.map(message => message.mes)).toEqual(original.map(message => message.mes));
+      expect(copy[0].extra).toEqual({ other: 'keep' });
+      expect(f.host.chat).toEqual(original);
+      expect(saved).not.toHaveBeenCalled();
+      expect(memory.mock.calls.every(([wire]) => wire === '')).toBe(true);
+      expect(f.controller.getState().lastRecall).toBeNull();
     } finally { await f.finish(); }
   });
 

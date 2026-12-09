@@ -668,7 +668,9 @@ describe('WP2 local multi-intent classification & recentTexts decay gating', () 
   });
 
   it.each(["From Alice and Bob's perspective what happened?", 'From Alice and Bob perspective what happened?',
-    "From Alice and Bob's together perspective what happened?"])('preserves English word boundaries in coordinated POV: %s', latestUserText => {
+    "From Alice and Bob's together perspective what happened?", 'From Alice and Bob’s perspective what happened?',
+    'From Alice and Bob‘s perspective what happened?', 'From Alice and Bob＇s perspective what happened?',
+    'From Alice and Bob’s together perspective what happened?'])('preserves English word boundaries in coordinated POV: %s', latestUserText => {
     const povGraph = projectGraph('pov', [{ floorId: 0, swipeId: 0 }], [makeDelta('pov', 0, 0, {
       upsertEntities: [makeEntity('alice', 'Alice'), makeEntity('bob', 'Bob')],
     })]);
@@ -680,6 +682,30 @@ describe('WP2 local multi-intent classification & recentTexts decay gating', () 
       expect(ordinary.explicitPerspectiveIds).toBeUndefined();
       expect(ordinary.actorPerspectiveIds).toBeUndefined();
     }
+  });
+
+  it('builds continuation queries and anchors from live events, edges and spans after manual edits and deletions', () => {
+    const people = ['viewer', 'removed-actor', 'old-actor', 'new-actor', 'edge-only', 'span-only'].map(id => makeEntity(id, id));
+    const d = makeDelta('local', 0, 0, {
+      upsertEntities: [],
+      upsertEvents: [makeEvent('deleted', 0, '第二辆马车北上', { actorIds: ['removed-actor'] }),
+        makeEvent('edited', 0, '过时原文', { actorIds: ['old-actor'] })],
+      upsertEdges: [{ id: 'deleted-edge', kind: 'STATE', fromId: 'edge-only', toId: 'viewer', label: '同伴',
+        sourceFloor: 0, sourceSwipeId: 0, validFromFloor: 0, weight: 1 }],
+      evidenceSpans: [{ id: 'deleted-span', floorId: 0, swipeId: 0, role: 'assistant', speaker: '',
+        text: '旧切片', eventIds: [], entityIds: ['span-only'] }],
+    });
+    const overrides = createEmptyManualOverrides();
+    overrides.deletedEventIds = ['deleted']; overrides.deletedEdgeIds = ['deleted-edge'];
+    overrides.eventPatches.edited = { atom: '林辞公开送信', actorIds: ['new-actor'] };
+    const g = projectGraph('local', [0, 1].map(floorId => ({ floorId, swipeId: 0 })),
+      [d, makeDelta('local', 1, 0, { upsertEntities: people })], overrides);
+    const result = buildLocalRecallContext({ graph: g, deltas: [d], latestUserText: '继续', recentTexts: [],
+      truncationPlan: { totalFloors: 1, sentFloorIds: [0], truncatedFloorIds: [], bridgeFloorIds: [],
+        farTruncatedFloorIds: [], hiddenFloorIds: [], alwaysKeptFloor0: false } });
+    expect(result.queries).toEqual(['林辞公开送信']);
+    expect(result.activeEntityAnchors).toEqual([{ entityId: 'new-actor', weight: 1 }]);
+    expect(d.upsertEvents[1].atom).toBe('过时原文');
   });
 
   it('strictly isolates explicitEntityIds from activeEntityIds and extracts floor timeConstraint & actorPerspectiveIds', () => {

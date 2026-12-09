@@ -46,6 +46,20 @@ describe('manual event text projection', () => {
   });
 });
 describe('event-sourced projection', () => {
+  it.each([0, 1])('scopes deleted event floor tombstones to the active Swipe after a replacement delta omits the event (Swipe %s)', swipeId => {
+    const overrides = createEmptyManualOverrides();
+    overrides.deletedEventIds = ['EV_0_0_removed'];
+    const current = delta(0, swipeId, { upsertEvents: [{ ...event, id: 'public', swipeId }],
+      evidenceSpans: [0, 1].map(index => ({ id: `SP_0_${swipeId}_${index}`, floorId: 0, swipeId,
+        role: 'assistant', speaker: '', text: '公开送信及原始旁支正文', entityIds: [], eventIds: index === 0 ? ['public'] : [] })) });
+    const later = delta(1, 0, { evidenceSpans: [{ id: 'SP_1_0_0', floorId: 1, swipeId: 0, role: 'assistant',
+      speaker: '', text: '另一楼原文', entityIds: [], eventIds: [] }] });
+    const graph = projectGraph('chat', [{ floorId: 0, swipeId }, { floorId: 1, swipeId: 0 }], [current, later], overrides);
+    expect(graph.events.has('public')).toBe(true);
+    expect([...graph.spans.keys()]).toEqual(swipeId === 0 ? ['SP_1_0_0'] : ['SP_0_1_0', 'SP_0_1_1', 'SP_1_0_0']);
+    expect(current.evidenceSpans).toHaveLength(2);
+  });
+
   it('orders floors, retains invalid edges and rolls back on swipe/deletion', () => {
     const later = delta(1, 0, { invalidateEdgeIds: [{ edgeId: 'R', invalidAtFloor: 1 }], resolveLoopIds: [{ eventId: 'EV0', status: 'resolved', resolvedAtFloor: 1 }] });
     const deltas = [later, first(), delta(1, 1)];

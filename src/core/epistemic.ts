@@ -120,7 +120,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     ...(event.mvuDiffNotes ?? []),
     event.mvuDiscrepancy ?? '',
   ].join(' ');
-  const normalizeSecret = (text: string) => text.normalize('NFKC').toLocaleLowerCase();
+  const normalizeSecret = (text: string) => text.normalize('NFKC').toUpperCase().toLowerCase();
   const secretTexts = new Set<string>();
   const triggerSecrets: Array<{ text: string; floorId: number }> = [];
   const addSecretTexts = (texts: string[]) => {
@@ -133,7 +133,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   };
   secretEvents.forEach(addSecrets);
   const source = getProjectionSource(graph);
-  const activeDeltas = (() => {
+  const activeSwipeDeltas = (() => {
     if (!source) return [];
     const activePaths = new Map(source.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
     const latest = new Map<number, typeof source.deltas[number]>();
@@ -141,16 +141,16 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       if (delta.chatId !== source.chatId || activePaths.get(delta.floorId) !== delta.swipeId) continue;
       if (!latest.has(delta.floorId) || latest.get(delta.floorId)!.extractedAt <= delta.extractedAt) latest.set(delta.floorId, delta);
     }
-    return [...latest.values()].filter(delta => delta.floorId <= floor && delta.status !== 'error' && delta.proseHash
-      && (!source.options.currentProseHashes?.has(delta.floorId) || source.options.currentProseHashes.get(delta.floorId) === delta.proseHash)
-      && (delta.pairedUserProseHash === undefined || !source.options.currentPairedUserProseHashes?.has(delta.floorId)
-        || source.options.currentPairedUserProseHashes.get(delta.floorId) === delta.pairedUserProseHash))
-      .sort((a, b) => a.floorId - b.floorId);
+    return [...latest.values()].filter(delta => delta.floorId <= floor).sort((a, b) => a.floorId - b.floorId);
   })();
+  const verifiedActiveDeltas = activeSwipeDeltas.filter(delta => delta.status !== 'error' && delta.proseHash
+      && (!source!.options.currentProseHashes?.has(delta.floorId) || source!.options.currentProseHashes.get(delta.floorId) === delta.proseHash)
+      && (delta.pairedUserProseHash === undefined || !source!.options.currentPairedUserProseHashes?.has(delta.floorId)
+        || source!.options.currentPairedUserProseHashes.get(delta.floorId) === delta.pairedUserProseHash));
   for (const entity of graph.entities.values()) {
     if (hidden.has(entity.id)) addSecretTexts([entity.name, ...entity.aliases]);
   }
-  if (source) for (const delta of activeDeltas) {
+  if (source) for (const delta of activeSwipeDeltas) {
     for (const entity of delta.upsertEntities) {
       let id = entity.id;
       const visited = new Set<string>();
@@ -240,7 +240,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   }
   const safeNames = new Map<string, string>();
   if (source && input.entities?.some(entity => containsSecret(entity.name) || secretFloors.has(entity.lastFloor))) {
-    for (const delta of activeDeltas) {
+    for (const delta of verifiedActiveDeltas) {
       if (secretFloors.has(delta.floorId)) continue;
       for (const entity of delta.upsertEntities) {
         if (!entity.name.trim() || containsSecret(entity.name)) continue;
@@ -251,10 +251,13 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       }
     }
   }
+  const redactEventQuotes = (event: EventNode): EventNode => ({ ...event,
+    verbatimQuotes: secretFloors.has(event.floorId) ? [] : event.verbatimQuotes.filter(quote => !containsSecret(quote)),
+  });
   return { ...input, timeline,
-    events: input.events?.filter(eventAllowed),
-    bridgeEvents: input.bridgeEvents?.filter(eventAllowed),
-    recalledEvents: input.recalledEvents?.filter(eventAllowed),
+    events: input.events?.filter(eventAllowed).map(redactEventQuotes),
+    bridgeEvents: input.bridgeEvents?.filter(eventAllowed).map(redactEventQuotes),
+    recalledEvents: input.recalledEvents?.filter(eventAllowed).map(redactEventQuotes),
     edges: input.edges?.filter(edgeAllowed),
     spans: input.spans?.filter(spanAllowed),
     chapters: input.chapters?.filter(chapterAllowed),
