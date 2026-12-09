@@ -10,10 +10,42 @@ import { recall } from '../src/core/recall';
 import { DevLogger } from '../src/core/devLogger';
 import { createEmptyManualOverrides, type ChapterSummaryNode, type EntityNode, type EventNode, type GraphEdge, type ProjectedGraph, type ProjectedTimeline } from '../src/types/graph';
 import type { RecallIntent, RecallRequest, WireEncodeInput } from '../src/types/recall';
-import { loadDefaultBenchDataset, runMemoGraphBench } from './bench/runner';
-import { checkWireDependencyIntegrity, percentile } from './bench/metrics';
-import { generateScaleFixture } from './bench/fixtures/l3ScaleGenerator';
-import { createDefaultSettings } from '../src/types/settings';
+
+function checkWireDependencyIntegrity(wireText: string): { ok: boolean; danglingRefs: string[] } {
+  if (!wireText.trim()) return { ok: true, danglingRefs: [] };
+  const definedEntities = new Set<string>(), definedEvents = new Set<string>();
+  const requiredEntities: string[] = [], requiredNodes: string[] = [], requiredEvents: string[] = [];
+  let section = '';
+  for (const rawLine of wireText.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('MemoGraph Wire')) continue;
+    if (line.startsWith('@')) { section = line; continue; }
+    if (section === '@ENT') {
+      const match = /^([^\s=]+)=/.exec(line);
+      if (match) definedEntities.add(match[1]);
+    } else if (section === '@BRIDGE' || section === '@RECALLED_CHAIN') {
+      const evMatch = /^(\S+)\s+f\d+\/s\d+\s+.*?\s+\[([^\]]*)\]->\[([^\]]*)\]/.exec(line);
+      if (evMatch) {
+        definedEvents.add(evMatch[1]);
+        for (const group of [evMatch[2], evMatch[3]]) for (const id of group.split(',').map(s => s.trim()).filter(Boolean)) requiredEntities.push(id);
+        continue;
+      }
+      const edgeMatch = /^\S+\s+(\S+?)-(?:STATE|CAUSES|ENABLES|FULFILLS|CONTRADICTS|KNOWS|UNAWARE_OF|MISBELIEVES|CONCEALS|SYNONYM)->(\S+)/.exec(line);
+      if (edgeMatch) requiredNodes.push(edgeMatch[1], edgeMatch[2]);
+    } else if (section === '@STATE_EVO' || section === '@EPISTEMIC') {
+      const edgeMatch = /^\S+\s+(\S+?)-(?:STATE|CAUSES|ENABLES|FULFILLS|CONTRADICTS|KNOWS|UNAWARE_OF|MISBELIEVES|CONCEALS|SYNONYM)->(\S+)/.exec(line);
+      if (edgeMatch) requiredNodes.push(edgeMatch[1], edgeMatch[2]);
+    } else if (section === '@OPEN_LOOPS') {
+      const loopMatch = /^(\S+)\s+(?:open|resolved|broken)/.exec(line);
+      if (loopMatch) requiredEvents.push(loopMatch[1]);
+    }
+  }
+  const dangling = new Set<string>();
+  for (const id of requiredEntities) if (!definedEntities.has(id)) dangling.add(`entity:${id}`);
+  for (const id of requiredNodes) if (!definedEntities.has(id) && !definedEvents.has(id)) dangling.add(`node:${id}`);
+  for (const id of requiredEvents) if (!definedEvents.has(id)) dangling.add(`event:${id}`);
+  return { ok: dangling.size === 0, danglingRefs: [...dangling] };
+}
 
 const logger = new DevLogger({ debugLogging: false, mirrorToConsole: false, maxLogEntries: 5 });
 
@@ -340,58 +372,3 @@ describe('WP7 recall integration', () => {
   });
 });
 
-const benchmarkEnabled = (globalThis as { process?: { env?: Record<string, string> } }).process?.env?.WP7_BENCH === '1';
-describe.runIf(benchmarkEnabled)('WP7 A9 ablation and L3 performance', () => {
-  it('compares four budgets on all 176 L1+L2 probes, without vectors and with each probe perspective', () => {
-    const dataset = loadDefaultBenchDataset();
-    expect(dataset.probes).toHaveLength(176);
-    const rows = [];
-    for (const mode of ['WP6', 'WP7'] as const) {
-      const report = runMemoGraphBench({ ...dataset, label: mode, useVector: false, bootstrapIterations: 1,
-        recallFn: (graph, request, context) => recall(graph, { ...request,
-          nextOptions: { perspective: context.probe.perspective, useHierarchy: mode === 'WP7',
-            budgetMode: mode === 'WP7' ? 'marginal' : 'legacy' } }, logger) });
-      for (const budget of report.budgets) {
-        const metrics = report.byBudget[budget].overall;
-        expect(metrics.dependencyIntegrityRate).toBe(1);
-        expect(metrics.budgetOverflowRate).toBe(0);
-        rows.push({ mode, budget, EvidCov: metrics.evidenceCoverage, GroupHit: metrics.groupHitRate,
-          RedundantRatio: metrics.redundantRatio, Forbid: metrics.forbiddenRate,
-          DepOK: metrics.dependencyIntegrityRate, Ovfl: metrics.budgetOverflowRate,
-          P50: metrics.latencyP50Ms, P95: metrics.latencyP95Ms });
-      }
-    }
-    console.info('WP7_A9', JSON.stringify(rows));
-  }, 120000);
-  it('measures repeated cold and warm P50/P95 for WP6 and WP7 at 100/500/1000/3000 floors', () => {
-    const rows = [];
-    for (const floors of [100, 500, 1000, 3000] as const) {
-      const fixture = generateScaleFixture(floors);
-      for (const mode of ['WP6', 'WP7'] as const) {
-        const cold: number[] = [], warm: number[] = [];
-        for (let round = 0; round < 3; round++) {
-          const graph = fixture.project();
-          for (let index = 0; index < fixture.queries.length; index++) {
-            const query = fixture.queries[index];
-            const request: RecallRequest = { chapters: fixture.chapters, queryText: query.query,
-              recentTexts: query.recentTexts, truncationPlan: fixture.truncationPlan,
-              activeEntityAnchors: query.activeEntityAnchors,
-              nextOptions: { useHierarchy: mode === 'WP7', budgetMode: mode === 'WP7' ? 'marginal' as const : 'legacy' as const },
-              budget: { ...createDefaultSettings().budget, totalTokens: 2048, bridgeMaxFloors: 8 } };
-            const start = performance.now();
-            const output = recall(graph, request, logger);
-            const elapsed = performance.now() - start;
-            (index === 0 ? cold : warm).push(elapsed);
-            expect(output.tokenUsage.totalUsed).toBeLessThanOrEqual(2048);
-            expect(checkWireDependencyIntegrity(output.wireText).ok).toBe(true);
-          }
-        }
-        const row = { mode, floors, coldN: cold.length, warmN: warm.length, coldP50: percentile(cold, 50),
-          coldP95: percentile(cold, 95), warmP50: percentile(warm, 50), warmP95: percentile(warm, 95) };
-        rows.push(row);
-        console.info('WP7_L3_POINT', JSON.stringify(row));
-      }
-    }
-    console.info('WP7_L3', JSON.stringify(rows));
-  }, 300000);
-});

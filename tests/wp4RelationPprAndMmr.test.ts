@@ -5,9 +5,7 @@ import { buildAdjacency, DEFAULT_PPR_DAMPING, directedPersonalizedPageRank, pers
 import { prepareRecallCandidates, recall } from '../src/core/recall';
 import { buildRelationGraph, type DirectedTransitionGraph } from '../src/core/relationGraph';
 import { createEmptyManualOverrides, type ChapterSummaryNode, type EntityNode, type EventNode, type GraphEdge, type ProjectedGraph } from '../src/types/graph';
-import type { NextRecallOptions, RecallIntent, RecallRequest } from '../src/types/recall';
-import { loadDefaultBenchDataset, runMemoGraphBench } from './bench/runner';
-import type { BenchBudgetReport, BenchMetrics } from './bench/types';
+import type { RecallIntent, RecallRequest } from '../src/types/recall';
 
 const logger = new DevLogger({ debugLogging: false, mirrorToConsole: false, maxLogEntries: 10 });
 const event = (id: string, extra: Partial<EventNode> = {}): EventNode => ({
@@ -305,58 +303,3 @@ describe('WP4 next recall integration and bounded closure', () => {
   });
 });
 
-// Explicit phases keep the blind split out of ordinary regression and tuning runs.
-// WP4_BENCH=tune|final npx vitest run tests/wp4RelationPprAndMmr.test.ts -t 'WP4 A5/A6'
-const benchPhase = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.WP4_BENCH;
-describe.skipIf(benchPhase !== 'tune' && benchPhase !== 'final')('WP4 A5/A6 ablation', () => {
-  it('evaluates the requested phase with explicit split isolation', () => {
-    const dataset = loadDefaultBenchDataset();
-    const fmt = (value: number | null) => value === null ? 'N/A' : (100 * value).toFixed(2);
-    const row = (label: string, budget: number, m: BenchMetrics) => [
-      label, budget, fmt(m.recallAt10), (m.ndcgAt10 ?? 0).toFixed(4), fmt(m.evidenceCoverage),
-      fmt(m.groupHitRate), fmt(m.redundantRatio), fmt(m.forbiddenRate), fmt(m.budgetOverflowRate),
-      fmt(m.dependencyIntegrityRate), m.latencyP95Ms.toFixed(2),
-    ].join(' | ');
-    const run = (label: string, nextOptions: NextRecallOptions, budgets: number[]): Record<number, BenchBudgetReport> =>
-      runMemoGraphBench({
-        ...dataset, label, budgets, splits: benchPhase === 'tune' ? ['dev', 'val'] : ['l1', 'dev', 'val', 'blind-test'],
-        useVector: false, bootstrapIterations: 20,
-        recallFn: (g, req) => recall(g, { ...req, nextOptions }, logger),
-      }).byBudget;
-    const lines = [
-      `WP4 ${benchPhase}; vector=false; fixed default damping=${DEFAULT_PPR_DAMPING}, lambda=${DEFAULT_MMR_LAMBDA}`,
-      `Splits/probes: ${(['l1', 'dev', 'val', 'blind-test'] as const)
-        .filter(split => benchPhase === 'final' || split === 'dev' || split === 'val')
-        .map(split => `${split}=${dataset.probes.filter(probe => probe.split === split).length}`).join(', ')}`,
-      'Mode | Budget | R@10% | nDCG@10 | EvidCov% | GroupHit% | RedundantRatio% | Forbid% | Overflow% | DepOK% | P95ms',
-    ];
-    const record = (label: string, result: Record<number, BenchBudgetReport>) => {
-      for (const [budget, report] of Object.entries(result)) {
-        expect(report.overall.budgetOverflowRate).toBe(0);
-        expect(report.overall.dependencyIntegrityRate).toBe(1);
-        lines.push(row(label, Number(budget), report.overall));
-        if (benchPhase === 'final') {
-          for (const [split, metrics] of Object.entries(report.bySplit)) lines.push(row(`${label}/${split}`, Number(budget), metrics));
-          if (Number(budget) === 2048) {
-            for (const [category, metrics] of Object.entries(report.byCategory)) lines.push(row(`${label}/${category}`, Number(budget), metrics));
-          }
-        }
-      }
-    };
-    if (benchPhase === 'tune') {
-      for (const damping of [0.7, 0.8, 0.85, 0.9]) {
-        record(`A5 damping=${damping}`, run(`A5-${damping}`, { pprMode: 'relation', pprDamping: damping, useMmr: false }, [2048]));
-      }
-      for (const lambda of [0.6, 0.75, 0.9]) {
-        record(`A6 lambda=${lambda}`, run(`A6-${lambda}`, { pprMode: 'relation', mmrLambda: lambda }, [512, 1024, 2048]));
-      }
-    } else {
-      // Shared relation/no-MMR 2048 result is evaluated once for both A5 and A6.
-      for (const pprMode of ['none', 'legacy', 'relation'] as const) {
-        record(`A5 ${pprMode}; A6 off`, run(`A5-${pprMode}`, { pprMode, useMmr: false }, pprMode === 'relation' ? [512, 1024, 2048] : [2048]));
-      }
-      record('A6 on', run('A6-on', { pprMode: 'relation', useMmr: true }, [512, 1024, 2048]));
-    }
-    console.log(lines.join('\n'));
-  }, 120000);
-});

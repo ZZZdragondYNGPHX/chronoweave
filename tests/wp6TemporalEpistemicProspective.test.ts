@@ -9,8 +9,6 @@ import { buildStateSlotIndex, describeEventTemporalMeta, projectGraphAsOfFloor, 
 import { encodeWire, estimateTokens } from '../src/core/wireEncoder';
 import { createEmptyManualOverrides, type ChapterSummaryNode, type EntityNode, type EventNode, type FloorDelta, type GraphEdge, type ProjectedGraph } from '../src/types/graph';
 import type { RecallIntent, RecallRequest, WireEncodeInput } from '../src/types/recall';
-import { runMemoGraphBench } from './bench/runner';
-import { TASK_CATEGORIES, type BenchMetrics } from './bench/types';
 
 const logger = new DevLogger({ debugLogging: false, mirrorToConsole: false, maxLogEntries: 5 });
 const entity = (id: string, extra: Partial<EntityNode> = {}): EntityNode => ({
@@ -1296,30 +1294,3 @@ describe('WP6 prospective trigger recommendations and Wire compatibility', () =>
   });
 });
 
-const fullBench = (globalThis as { process?: { env?: Record<string, string> } }).process?.env?.WP6_BENCH === '1';
-describe.skipIf(!fullBench)('WP6 A8 full L1+L2 ablation (no vectors)', () => {
-  it('compares WP4 switches-off vs WP6 at 1024/2048 and proves epistemic Forbid=0 and no budget overflow', () => {
-    const reports = [false, true].map(enabled => runMemoGraphBench({
-      label: enabled ? 'WP6' : 'WP4', budgets: [1024, 2048], useVector: false, bootstrapIterations: 0,
-      recallFn: (g, req, context) => recall(g, { ...req, nextOptions: {
-        ...(enabled ? { perspective: context.probe.perspective, asOfFloor: context.probe.asOfFloor } : {}),
-        useTemporal: enabled, useEpistemic: enabled, useProspective: enabled, usePmi: false, usePrf: false,
-      } }, logger),
-    }));
-    const pct = (number: number | null) => number === null ? 'N/A' : `${(number * 100).toFixed(2)}%`;
-    const row = (budget: number, bucket: string, baseline: BenchMetrics, wp6: BenchMetrics) => `| ${budget} | ${bucket} | ${baseline.count} | ${pct(baseline.evidenceCoverage)}→${pct(wp6.evidenceCoverage)} | ${pct(baseline.groupHitRate)}→${pct(wp6.groupHitRate)} | ${pct(baseline.forbiddenRate)}→${pct(wp6.forbiddenRate)} | ${pct(baseline.budgetOverflowRate)}→${pct(wp6.budgetOverflowRate)} |`;
-    const lines = [`A8: ${reports[0].probeCount} probes, ${reports[0].storyCount} stories; WP4→WP6; no vectors`,
-      '| Budget | Bucket | N | EvidCov | GroupHit | Forbid | Ovfl |', '|---|---|---:|---|---|---|---|'];
-    for (const budget of [1024, 2048]) {
-      const [baseline, wp6] = reports.map(report => report.byBudget[budget]);
-      lines.push(row(budget, 'ALL', baseline.overall, wp6.overall));
-      for (const category of TASK_CATEGORIES) lines.push(row(budget, category, baseline.byCategory[category]!, wp6.byCategory[category]!));
-    }
-    console.log(lines.join('\n'));
-    for (const budget of [1024, 2048]) {
-      const wp6 = reports[1].byBudget[budget];
-      expect(wp6.byCategory.epistemic_belief!.forbiddenRate).toBe(0);
-      expect(wp6.overall.budgetOverflowRate).toBe(0);
-    }
-  }, 120000);
-});
