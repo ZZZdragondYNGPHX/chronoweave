@@ -1,8 +1,8 @@
-import type { ChapterSummaryNode, FloorDelta, GraphExportBundle, ManualGraphOverrides } from '../types/graph';
+import type { ChapterSummaryNode, DeletedEventRedaction, FloorDelta, GraphExportBundle, ManualGraphOverrides } from '../types/graph';
 import { createEmptyManualOverrides } from '../types/graph';
 import type { RecallSnapshot } from '../types/recall';
 import { redactText } from './devLogger';
-import { buildEventRedaction } from './ledger';
+import { buildEventRedaction, normalizeEventAtom, resolveSourceEvent } from './ledger';
 
 const requestResult = <T>(request: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) => {
   request.onsuccess = () => resolve(request.result);
@@ -398,7 +398,7 @@ export class GraphStorage {
     await done;
     return inserted;
   }
-  async invalidateDeltasFromFloor(chatId: string, floorId: number): Promise<string[]> {
+  async invalidateDeltasFromFloor(chatId: string, floorId: number, fallbackProseHashes?: ReadonlyMap<string, string>): Promise<string[]> {
     const tx = (await this.open()).transaction(['deltas', 'overrides'], 'readwrite');
     const done = transactionDone(tx), store = tx.objectStore('deltas'), updated: string[] = [];
     const overridesStore = tx.objectStore('overrides'), overridesRequest = overridesStore.get(chatId);
@@ -407,7 +407,16 @@ export class GraphStorage {
       const overrides = row?.value;
       const deletedIds = new Set(overrides?.deletedEventIds), shiftedIds = new Set<string>();
       const originalHashes = new Map<string, string>();
-      const coveredEventIds = new Set(overrides?.deletedEventRedactions?.map(redaction => redaction.eventId));
+      if (fallbackProseHashes) {
+        for (const [key, hash] of fallbackProseHashes) {
+          if (hash && Number(key.split(':')[0]) >= floorId) originalHashes.set(key, hash);
+        }
+      }
+      const coveredEventIds = new Set<string>();
+      for (const redaction of overrides?.deletedEventRedactions ?? []) {
+        if (redaction.eventId && redaction.floorId !== undefined && redaction.floorId >= floorId) coveredEventIds.add(redaction.eventId);
+      }
+      const preInvalidationDeltas: FloorDelta[] = [];
       const req = store.index('chatId').openCursor(chatId);
       req.onsuccess = () => {
         const cursor = req.result;
@@ -417,22 +426,34 @@ export class GraphStorage {
             if (Number(key.split(':')[0]) >= floorId) delete overrides.floorTimeMarks![key];
           }
           if (overrides.deletedEventPaths) overrides.deletedEventPaths = overrides.deletedEventPaths.filter(key => Number(key.split(':')[0]) < floorId);
+          for (const delta of preInvalidationDeltas) {
+            if (delta.floorId < floorId) continue;
+            for (const event of delta.upsertEvents) if (deletedIds.has(event.id)) shiftedIds.add(event.id);
+          }
           for (const snapshot of Object.values(overrides.lockedSnapshots?.events ?? {})) {
-            if (snapshot.floorId < floorId || !deletedIds.has(snapshot.id)) continue;
-            shiftedIds.add(snapshot.id);
-            const proseHash = originalHashes.get(`${snapshot.floorId}:${snapshot.swipeId}`);
-            if (proseHash && !coveredEventIds.has(snapshot.id)) {
-              const { floorId: _floor, swipeId: _swipe, ...redaction } = buildEventRedaction(snapshot, proseHash);
-              (overrides.deletedEventRedactions ??= []).push(redaction);
-              coveredEventIds.add(snapshot.id);
+            if (snapshot.floorId >= floorId && deletedIds.has(snapshot.id)) shiftedIds.add(snapshot.id);
+          }
+          for (const [id, patch] of Object.entries(overrides.eventPatches)) {
+            if (patch.floorId !== undefined && patch.floorId >= floorId && deletedIds.has(id)) shiftedIds.add(id);
+          }
+          for (const id of deletedIds) {
+            const resolved = resolveSourceEvent(id, preInvalidationDeltas, overrides);
+            if (!resolved || resolved.event.floorId < floorId) continue;
+            shiftedIds.add(id);
+            if (coveredEventIds.has(id)) continue;
+            const proseHash = originalHashes.get(`${resolved.event.floorId}:${resolved.event.swipeId}`) || resolved.proseHash;
+            if (proseHash) {
+              const { floorId: _floor, swipeId: _swipe, eventId: _eventId, ...unanchored } = buildEventRedaction(resolved.event, proseHash);
+              (overrides.deletedEventRedactions ??= []).push(unanchored);
+              coveredEventIds.add(id);
             }
           }
           if (overrides.deletedEventRedactions) overrides.deletedEventRedactions = overrides.deletedEventRedactions.flatMap(redaction => {
             if (redaction.floorId === undefined || redaction.floorId < floorId) return [redaction];
             if (redaction.eventId) shiftedIds.add(redaction.eventId);
-            const proseHash = redaction.proseHash || originalHashes.get(`${redaction.floorId}:${redaction.swipeId ?? 0}`);
+            const proseHash = originalHashes.get(`${redaction.floorId}:${redaction.swipeId ?? 0}`) || redaction.proseHash;
             if (!proseHash) return [];
-            const { floorId: _floor, swipeId: _swipe, ...unanchored } = redaction;
+            const { floorId: _floor, swipeId: _swipe, eventId: _eventId, ...unanchored } = redaction;
             return [{ ...unanchored, proseHash }];
           });
           const removedDeletedIds = new Set<string>();
@@ -450,16 +471,10 @@ export class GraphStorage {
           return;
         }
         const existing = cursor.value as FloorDelta;
+        preInvalidationDeltas.push({ ...existing });
         if (existing.floorId >= floorId) {
-          if (existing.proseHash) originalHashes.set(`${existing.floorId}:${existing.swipeId}`, existing.proseHash);
-          for (const event of existing.upsertEvents) if (deletedIds.has(event.id)) {
-            shiftedIds.add(event.id);
-            if (overrides && existing.proseHash && !coveredEventIds.has(event.id)) {
-              const { floorId: _floor, swipeId: _swipe, ...redaction } = buildEventRedaction({ ...event, ...overrides.eventPatches[event.id] }, existing.proseHash);
-              (overrides.deletedEventRedactions ??= []).push(redaction);
-              coveredEventIds.add(event.id);
-            }
-          }
+          const key = `${existing.floorId}:${existing.swipeId}`;
+          if (existing.proseHash && !originalHashes.has(key)) originalHashes.set(key, existing.proseHash);
           existing.status = 'stale_edit';
           existing.proseHash = '';
           cursor.update(existing);
@@ -600,23 +615,71 @@ export class GraphStorage {
   async importJson(json: string, targetChatId?: string): Promise<void> {
     const bundle = parseExportBundle(json);
     const overrides = bundle.manualOverrides;
-    const deletedIds = new Set(overrides.deletedEventIds);
-    const coveredEventIds = new Set(overrides.deletedEventRedactions?.map(redaction => redaction.eventId));
+    const stalePaths = new Set<string>();
+    const staleEventIds = new Set<string>();
+    const nonStaleDeltas: FloorDelta[] = [];
     for (const delta of bundle.deltas) {
-      if (!delta.proseHash) continue;
-      for (const event of delta.upsertEvents) if (deletedIds.has(event.id) && !coveredEventIds.has(event.id)) {
-        overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${delta.floorId}:${delta.swipeId}`])];
-        (overrides.deletedEventRedactions ??= []).push(buildEventRedaction({ ...event, ...overrides.eventPatches[event.id] }, delta.proseHash));
-        coveredEventIds.add(event.id);
+      if (delta.proseHash === '') {
+        stalePaths.add(`${delta.floorId}:${delta.swipeId}`);
+        for (const event of delta.upsertEvents) staleEventIds.add(event.id);
+      } else {
+        nonStaleDeltas.push(delta);
       }
     }
-    for (const snapshot of Object.values(overrides.lockedSnapshots?.events ?? {})) {
-      if (!deletedIds.has(snapshot.id) || coveredEventIds.has(snapshot.id)) continue;
-      const delta = bundle.deltas.find(delta => delta.floorId === snapshot.floorId && delta.swipeId === snapshot.swipeId);
-      if (delta?.proseHash === '') continue;
-      overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${snapshot.floorId}:${snapshot.swipeId}`])];
-      (overrides.deletedEventRedactions ??= []).push(buildEventRedaction(snapshot, delta?.proseHash));
-      coveredEventIds.add(snapshot.id);
+    if (stalePaths.size) {
+      const removedIds = new Set<string>();
+      overrides.deletedEventIds = overrides.deletedEventIds.filter(id => {
+        const match = id.match(/^EV_(\d+)_(\d+)_/);
+        const snapshot = overrides.lockedSnapshots?.events?.[id];
+        const patch = overrides.eventPatches[id];
+        const stale = staleEventIds.has(id)
+          || !!(match && stalePaths.has(`${match[1]}:${match[2]}`))
+          || !!(snapshot && stalePaths.has(`${snapshot.floorId}:${snapshot.swipeId}`))
+          || !!(patch?.floorId !== undefined && patch.swipeId !== undefined && stalePaths.has(`${patch.floorId}:${patch.swipeId}`));
+        if (stale) removedIds.add(id);
+        return !stale;
+      });
+      for (const id of removedIds) {
+        if (overrides.lockedSnapshots?.events) delete overrides.lockedSnapshots.events[id];
+        delete overrides.eventPatches[id];
+      }
+      if (overrides.deletedEventPaths) {
+        overrides.deletedEventPaths = overrides.deletedEventPaths.filter(path => !stalePaths.has(path));
+        if (!overrides.deletedEventPaths.length) delete overrides.deletedEventPaths;
+      }
+    }
+    const coveredEventIds = new Set(overrides.deletedEventRedactions?.map(redaction => redaction.eventId).filter((id): id is string => !!id));
+    for (const id of overrides.deletedEventIds) {
+      if (coveredEventIds.has(id)) continue;
+      const resolved = resolveSourceEvent(id, nonStaleDeltas, overrides);
+      if (!resolved) continue;
+      const rich = buildEventRedaction(resolved.event, resolved.proseHash);
+      overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${resolved.event.floorId}:${resolved.event.swipeId}`])];
+      overrides.deletedEventRedactions ??= [];
+      const richAtom = normalizeEventAtom(rich.atom ?? '');
+      const matchesCoarse = (redaction: DeletedEventRedaction) =>
+        !redaction.eventId && redaction.floorId === undefined && !!richAtom
+        && normalizeEventAtom(redaction.atom ?? '') === richAtom
+        && (!redaction.proseHash || redaction.proseHash === rich.proseHash);
+      const existingIndex = overrides.deletedEventRedactions.findIndex(matchesCoarse);
+      if (existingIndex >= 0) {
+        overrides.deletedEventRedactions[existingIndex] = rich;
+        overrides.deletedEventRedactions = overrides.deletedEventRedactions.filter((redaction, index) => index === existingIndex || !matchesCoarse(redaction));
+      } else {
+        overrides.deletedEventRedactions.push(rich);
+      }
+      coveredEventIds.add(id);
+    }
+    if (overrides.deletedEventRedactions) {
+      overrides.deletedEventRedactions = overrides.deletedEventRedactions.flatMap(redaction => {
+        if (redaction.proseHash !== '') return [redaction];
+        if (redaction.floorId !== undefined) {
+          const { proseHash: _empty, ...cleaned } = redaction;
+          return [cleaned];
+        }
+        return [];
+      });
+      if (!overrides.deletedEventRedactions.length) delete overrides.deletedEventRedactions;
     }
     const chatId = targetChatId ?? bundle.chatId;
     const db = await this.open();

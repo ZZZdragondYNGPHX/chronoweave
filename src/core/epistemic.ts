@@ -1,6 +1,6 @@
 import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorClockInfo, GraphEdge, ProjectedGraph, ProjectedTimeline } from '../types/graph';
 import type { RecallExcludedItem, RecallPerspective, WireEncodeInput } from '../types/recall';
-import { buildEventRedaction, collectDeletedEventFloors, getProjectionSource } from './ledger';
+import { buildEventRedaction, collectDeletedEventFloors, getProjectionSource, normalizeEventAtom, resolveSourceEvent } from './ledger';
 
 export type KnowledgeStatus = 'KNOWN' | 'BELIEVED' | 'MISBELIEVED' | 'UNAWARE' | 'UNKNOWN' | 'CONFLICTED';
 export interface ActorKnowledge {
@@ -167,38 +167,57 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     }
   }
   const activeSwipeDeltas = [...latest.values()].filter(delta => delta.proseHash !== '').sort((a, b) => a.floorId - b.floorId);
-  const currentProseHashes = source?.options.currentProseHashes;
-  const deletedFloors = new Set([...collectDeletedEventFloors(graph, [...latest.values()], currentProseHashes)].filter(floorId => floorId <= floor));
+  const effectiveProseHashes = source?.options.currentProseHashes ?? graph.floorProseHashes;
+  const deletedFloors = new Set([...collectDeletedEventFloors(graph, [...latest.values()], effectiveProseHashes)].filter(floorId => floorId <= floor));
   for (const floorId of deletedFloors) secretFloors.add(floorId);
+  const deletedAtomSecrets: Array<{ text: string; rawAtom: string; floorId: number; actorIds?: string[]; targetIds?: string[] }> = [];
+  const addDeletedAtomSecret = (atom: string | undefined, floorId: number, actorIds?: string[], targetIds?: string[]) => {
+    if (atom?.trim()) deletedAtomSecrets.push({ text: normalizeSecret(atom), rawAtom: atom, floorId, actorIds, targetIds });
+  };
   const addDeletedSecrets = (event: EventNode) => {
     const redaction = buildEventRedaction(event);
     addSecretTexts(redaction.secretTexts!);
+    addDeletedAtomSecret(redaction.atom, event.floorId, redaction.actorIds, redaction.targetIds);
+    if (redaction.triggerCondition?.trim()) triggerSecrets.push({ text: normalizeSecret(redaction.triggerCondition), floorId: event.floorId });
+  };
+  const addPropagatedSecrets = (event: EventNode) => {
+    const redaction = buildEventRedaction(event);
+    const isAlreadyDeletedAtom = (text: string) => {
+      const normalizedAtom = normalizeEventAtom(text);
+      return !!normalizedAtom && deletedAtomSecrets.some(secret => normalizeEventAtom(secret.rawAtom) === normalizedAtom);
+    };
+    addSecretTexts(redaction.secretTexts!.filter(text => !isAlreadyDeletedAtom(text)));
     for (const text of [redaction.atom, redaction.triggerCondition]) {
-      if (text?.trim()) triggerSecrets.push({ text: normalizeSecret(text), floorId: event.floorId });
+      if (text?.trim() && !isAlreadyDeletedAtom(text)) triggerSecrets.push({ text: normalizeSecret(text), floorId: event.floorId });
     }
   };
   const deletedIds = new Set(graph.manualOverrides.deletedEventIds);
-  for (const delta of activeSwipeDeltas) {
-    if (currentProseHashes?.has(delta.floorId) && currentProseHashes.get(delta.floorId) !== delta.proseHash) continue;
-    for (const event of delta.upsertEvents) if (deletedIds.has(event.id)) addDeletedSecrets({ ...event, ...graph.manualOverrides.eventPatches[event.id] });
-  }
-  for (const snapshot of Object.values(graph.manualOverrides.lockedSnapshots?.events ?? {})) {
-    if (deletedIds.has(snapshot.id) && snapshot.floorId <= floor && activePaths.get(snapshot.floorId) === snapshot.swipeId
-      && latest.get(snapshot.floorId)?.proseHash !== '') addDeletedSecrets(snapshot);
+  if (deletedIds.size) {
+    const eligibleDeltas = [...latest.values()].filter(delta =>
+      delta.proseHash === '' || !effectiveProseHashes?.has(delta.floorId) || effectiveProseHashes.get(delta.floorId) === delta.proseHash);
+    for (const id of deletedIds) {
+      const resolved = resolveSourceEvent(id, eligibleDeltas, graph.manualOverrides, activePaths);
+      if (resolved && resolved.event.floorId <= floor && activePaths.get(resolved.event.floorId) === resolved.event.swipeId) {
+        addDeletedSecrets(resolved.event);
+      }
+    }
   }
   for (const redaction of graph.manualOverrides.deletedEventRedactions ?? []) {
     const redactionFloors = redaction.floorId !== undefined
       ? redaction.floorId <= floor && activePaths.has(redaction.floorId)
         && (redaction.swipeId === undefined || activePaths.get(redaction.floorId) === redaction.swipeId) ? [redaction.floorId] : []
-      : redaction.proseHash
-        ? source
-          ? [...activePaths.keys()].filter(floorId => (currentProseHashes?.get(floorId) ?? latest.get(floorId)?.proseHash) === redaction.proseHash)
-          : [...deletedFloors]
+      : redaction.proseHash !== undefined
+        ? redaction.proseHash === ''
+          ? []
+          : effectiveProseHashes !== undefined || latest.size > 0
+            ? [...activePaths.keys()].filter(floorId => (effectiveProseHashes?.get(floorId) ?? latest.get(floorId)?.proseHash) === redaction.proseHash)
+            : [...deletedFloors]
         : [...deletedFloors];
     if (!redactionFloors.length) continue;
     addSecretTexts(redaction.secretTexts ?? []);
-    for (const redactionFloor of redactionFloors) for (const text of [redaction.atom, redaction.triggerCondition]) {
-      if (text?.trim()) triggerSecrets.push({ text: normalizeSecret(text), floorId: redactionFloor });
+    for (const redactionFloor of redactionFloors) {
+      addDeletedAtomSecret(redaction.atom, redactionFloor, redaction.actorIds, redaction.targetIds);
+      if (redaction.triggerCondition?.trim()) triggerSecrets.push({ text: normalizeSecret(redaction.triggerCondition), floorId: redactionFloor });
     }
   }
   const verifiedActiveDeltas = activeSwipeDeltas.filter(delta => delta.status !== 'error' && delta.proseHash
@@ -228,12 +247,41 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     }
   };
   secretFloors.forEach(addClockSecrets);
+  const mergedEntities = source?.manualOverrides.mergedEntities ?? graph.manualOverrides.mergedEntities;
+  const resolveMerged = (id: string): string => {
+    const visited: string[] = [];
+    while (mergedEntities[id] && !visited.includes(id)) { visited.push(id); id = mergedEntities[id]; }
+    return visited.includes(id) ? [...visited.slice(visited.indexOf(id))].sort()[0] : id;
+  };
+  const deletedEntities = new Set(graph.manualOverrides.deletedEntityIds.flatMap(id => [id, resolveMerged(id)]));
+  for (const sourceId of Object.keys(mergedEntities)) {
+    if (deletedEntities.has(resolveMerged(sourceId))) deletedEntities.add(sourceId);
+  }
+  const entitySet = (ids: string[]) => JSON.stringify([...new Set(ids.map(resolveMerged).filter(id => !deletedEntities.has(id)))].sort());
   const containsSecret = (text: string, atomFloor?: number) => {
     const normalized = normalizeSecret(text);
     for (const secret of secretTexts) if (normalized.includes(secret)) return true;
-    return triggerSecrets.some(secret => (atomFloor === undefined || atomFloor >= secret.floorId) && normalized.includes(secret.text));
+    if (triggerSecrets.some(secret => (atomFloor === undefined || atomFloor >= secret.floorId) && normalized.includes(secret.text))) return true;
+    return deletedAtomSecrets.some(secret => (atomFloor === undefined || atomFloor >= secret.floorId) && normalized.includes(secret.text));
   };
-  const eventContainsSecret = (event: EventNode) => containsSecret(event.atom, event.floorId) || containsSecret(eventOtherText(event));
+  const atomContainsSecret = (event: EventNode) => {
+    const normalized = normalizeSecret(event.atom);
+    for (const secret of secretTexts) if (normalized.includes(secret)) return true;
+    if (triggerSecrets.some(secret => event.floorId >= secret.floorId && normalized.includes(secret.text))) return true;
+    const isAudienceExecutor = actors.length > 0 && actors.every(actor => event.actorIds.includes(actor));
+    let eventActors: string | undefined;
+    let normalizedEventAtom: string | undefined;
+    return deletedAtomSecrets.some(secret => {
+      if (event.floorId < secret.floorId || !normalized.includes(secret.text)) return false;
+      if (isAudienceExecutor && secret.actorIds?.length) {
+        eventActors ??= entitySet(event.actorIds);
+        normalizedEventAtom ??= normalizeEventAtom(event.atom);
+        if (entitySet(secret.actorIds) !== eventActors && normalizedEventAtom === normalizeEventAtom(secret.rawAtom)) return false;
+      }
+      return true;
+    });
+  };
+  const eventContainsSecret = (event: EventNode) => atomContainsSecret(event) || containsSecret(eventOtherText(event));
   let propagated = true;
   while (propagated) {
     propagated = false;
@@ -245,7 +293,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
         secretFloors.add(event.floorId);
         addClockSecrets(event.floorId);
         secretEvents.push(event);
-        addDeletedSecrets(event);
+        addPropagatedSecrets(event);
         propagated = true;
       }
     }

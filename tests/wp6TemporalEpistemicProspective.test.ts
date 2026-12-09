@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DevLogger } from '../src/core/devLogger';
 import { assessActorKnowledge, filterByPerspective } from '../src/core/epistemic';
-import { buildEventRedaction, captureLockedSnapshot, collectDeletedEventFloors, projectGraph } from '../src/core/ledger';
+import { buildEventRedaction, captureLockedSnapshot, collectDeletedEventFloors, collectRedactedEventIds, projectGraph } from '../src/core/ledger';
 import { buildProspectiveIndex, scoreProspectiveTriggers } from '../src/core/prospective';
 import { prepareRecallCandidates, recall, selectRerankCandidates } from '../src/core/recall';
 import { selectDecisionCandidates } from '../src/core/recallDecider';
@@ -84,12 +84,18 @@ describe('round 8 deletion scope and perspective regressions', () => {
     expect([...collectDeletedEventFloors(sliced, ds)]).toEqual([1]);
   });
 
-  it('retains hashed redactions in detached historical slices when only the deleted floor path survives', () => {
-    const ds = [delta(1, { upsertEvents: [event('new-id', 1, { atom: '秘密。' })] })];
-    const g = structuredClone(projectGraph('wp6', paths(2), ds));
-    g.manualOverrides.deletedEventPaths = ['1:0'];
-    g.manualOverrides.deletedEventRedactions = [{ proseHash: 'old-hash', atom: '秘密' }];
-    expect(sliceProjectedGraphAsOfFloor(g, 1, { preserveDeletions: true }).events.has('new-id')).toBe(false);
+  it('matches floorProseHashes strictly on cloned projected graphs and falls back to deletedEventPaths only when hashless', () => {
+    const ds = [delta(1, { proseHash: 'prose', upsertEvents: [event('new-id', 1, { atom: '秘密。' })] })];
+    const cloned = structuredClone(projectGraph('wp6', paths(2), ds));
+    cloned.manualOverrides.deletedEventPaths = ['1:0'];
+    cloned.manualOverrides.deletedEventRedactions = [{ proseHash: 'old-hash', atom: '秘密' }];
+    expect(sliceProjectedGraphAsOfFloor(cloned, 1, { preserveDeletions: true }).events.has('new-id')).toBe(true);
+    cloned.manualOverrides.deletedEventRedactions = [{ proseHash: 'prose', atom: '秘密' }];
+    expect(sliceProjectedGraphAsOfFloor(cloned, 1, { preserveDeletions: true }).events.has('new-id')).toBe(false);
+    const manual = structuredClone(cloned);
+    delete manual.floorProseHashes;
+    manual.manualOverrides.deletedEventRedactions = [{ proseHash: 'old-hash', atom: '秘密' }];
+    expect(sliceProjectedGraphAsOfFloor(manual, 1, { preserveDeletions: true }).events.has('new-id')).toBe(false);
   });
 
   it.each(['delta', 'snapshot', 'anchored', 'unanchored', 'detached'] as const)('filters every deleted secret field and later copies while keeping earlier independent atoms (%s)', mode => {
@@ -99,7 +105,7 @@ describe('round 8 deletion scope and perspective regressions', () => {
     const fields = ['秘密因果', '密室场景', '秘密原话', '秘密约定', '秘密变量', '秘密差异', '秘密触发', '密约摘要'];
     const earlier = [event('earlier-atom', 0, { atom: '密约摘要', actorIds: ['viewer'] }),
       event('earlier-trigger', 0, { atom: '秘密触发', actorIds: ['viewer'] })];
-    const copies = fields.map((atom, index) => event(`copy-${index}`, 2, { atom, actorIds: ['viewer'] }));
+    const copies = fields.map((atom, index) => event(`copy-${index}`, 2, { atom: `复述${atom}`, actorIds: ['viewer'] }));
     const details = fields.map((detail, index) => edge(`detail-${index}`, 'STATE', 'viewer', 'box', { sourceFloor: 0, validFromFloor: 0, detail }));
     const ds = [delta(0, { upsertEntities: [entity('viewer'), entity('keeper'), entity('box', { kind: 'item' })], upsertEvents: earlier }),
       delta(1, { proseHash: 'secret-prose', upsertEvents: mode === 'delta' ? [{ ...deleted, causalNotes: '未修正因果' }] : [] }),
@@ -144,6 +150,155 @@ describe('round 8 deletion scope and perspective regressions', () => {
     expect(highlights).toContainEqual({ actorId: firstActor, targetId: firstTarget, status: 'KNOWN' });
     expect(highlights.some(item => item.actorId === secondActor && item.targetId === secondTarget)).toBe(false);
     expect(filterByPerspective(g, { mode: 'character', entityIds: [secondActor] }, { events: [...g.events.values()] }).events).toEqual([]);
+  });
+});
+
+describe('round 9 redaction provenance, floorProseHashes and actor-scoped perspective regressions', () => {
+  it('B5: preserves floorProseHashes across structuredClone to block shifted STATE.detail and isolate future redactions', () => {
+    const overrides = createEmptyManualOverrides();
+    overrides.deletedEventRedactions = [{ proseHash: 'shifted-hash', atom: '移位密约', secretTexts: ['移位密文'] }];
+    const stale = delta(0, { proseHash: '', status: 'stale_edit' });
+    const later = delta(2, {
+      proseHash: 'later-hash',
+      upsertEntities: [entity('viewer'), entity('box', { kind: 'item' })],
+      upsertEvents: [event('pub', 2, { actorIds: ['viewer'], atom: '公开送信' })],
+      upsertEdges: [edge('leaked-state', 'STATE', 'viewer', 'box', { sourceFloor: 2, validFromFloor: 2, detail: '移位密文' })],
+    });
+    const projected = projectGraph('wp6', paths(2), [stale, later], overrides, { currentProseHashes: new Map([[0, 'shifted-hash'], [2, 'later-hash']]) });
+    const cloned = structuredClone(projected);
+    expect(cloned.floorProseHashes?.get(0)).toBe('shifted-hash');
+    expect([...collectDeletedEventFloors(cloned, [])]).toEqual([0]);
+    const view = filterByPerspective(cloned, { mode: 'character', entityIds: ['viewer'] }, {
+      events: [...cloned.events.values()], edges: [...cloned.edges.values()],
+    });
+    expect(view.edges).toEqual([]);
+    expect(view.events!.map(item => item.id)).toEqual(['pub']);
+
+    // Reverse direction: future hashed redaction never leaks onto an earlier unrelated deleted floor after structuredClone
+    const earlyOverrides = createEmptyManualOverrides();
+    earlyOverrides.deletedEventPaths = ['0:0'];
+    earlyOverrides.deletedEventRedactions = [{ proseHash: 'future-hash', atom: '独立事件', secretTexts: ['未来秘密'] }];
+    const earlyEvent = event('early-ev', 0, { actorIds: ['viewer'], atom: '独立事件', causalNotes: '未来秘密' });
+    const g2 = structuredClone(projectGraph('wp6', paths(2), [
+      delta(0, { proseHash: 'early-hash', upsertEntities: [entity('viewer')], upsertEvents: [earlyEvent] }),
+      delta(2, { proseHash: 'future-hash' }),
+    ], earlyOverrides));
+    const sliced = sliceProjectedGraphAsOfFloor(g2, 0, { historical: true, preserveDeletions: true });
+    expect([...sliced.floorProseHashes!.keys()]).toEqual([0]);
+    expect(sliced.events.has('early-ev')).toBe(true);
+    expect(filterByPerspective(sliced, { mode: 'character', entityIds: ['viewer'] }, { events: [...sliced.events.values()] }).events!.map(item => item.id)).toEqual(['early-ev']);
+  });
+
+  it('B6 & H1: filters secrets from complete v1 eventPatches and gives lockedSnapshots precedence over delta atoms', () => {
+    const overrides = createEmptyManualOverrides();
+    overrides.deletedEventIds = ['v1-secret', 'h1-ev'];
+    overrides.eventPatches['v1-secret'] = {
+      id: 'v1-secret', floorId: 1, swipeId: 0, atom: '旧锁密约', causalNotes: '旧锁秘密原因', locked: true,
+    };
+    overrides.lockedSnapshots!.events['h1-ev'] = {
+      ...event('h1-ev', 1, { actorIds: ['keeper'], atom: '锁定密约B', causalNotes: '锁定原因B' }),
+      locked: true,
+    };
+    const ds = [
+      delta(0, { upsertEntities: [entity('viewer'), entity('keeper'), entity('box', { kind: 'item' })] }),
+      delta(1, { proseHash: 'p1', upsertEvents: [event('h1-ev', 1, { actorIds: ['keeper'], atom: '旧Delta摘要A', causalNotes: '旧原因A' })] }),
+      delta(2, {
+        upsertEvents: [
+          event('copy-v1', 2, { actorIds: ['viewer'], atom: '提及旧锁秘密原因' }),
+          event('copy-h1-b', 2, { actorIds: ['viewer'], atom: '提及锁定原因B' }),
+          event('safe-h1-a', 2, { actorIds: ['viewer'], atom: '旧原因A不该误拦' }),
+        ],
+        upsertEdges: [edge('state-v1', 'STATE', 'viewer', 'box', { sourceFloor: 2, validFromFloor: 2, detail: '旧锁密约' })],
+      }),
+    ];
+    const g = projectGraph('wp6', paths(2), ds, overrides);
+    for (const target of [g, structuredClone(g)]) {
+      const view = filterByPerspective(target, { mode: 'character', entityIds: ['viewer'] }, {
+        events: [...target.events.values()], edges: [...target.edges.values()],
+      });
+      expect(view.events!.map(item => item.id)).toEqual(['safe-h1-a']);
+      expect(view.edges).toEqual([]);
+    }
+  });
+
+  it('H3: empty-string proseHash never matches or falls back to deletedFloors while undefined proseHash remains compatible', () => {
+    const g = graph([event('ev1', 1, { actorIds: ['viewer'], atom: '公开事件' })]);
+    g.manualOverrides.deletedEventPaths = ['1:0'];
+    g.manualOverrides.deletedEventRedactions = [{ proseHash: '', atom: '公开事件', secretTexts: ['公开事件'] }];
+    expect([...collectRedactedEventIds(g, [], new Set([1]))]).toEqual([]);
+    expect(filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { events: [...g.events.values()] }).events!.map(item => item.id)).toEqual(['ev1']);
+    g.manualOverrides.deletedEventRedactions = [{ atom: '公开事件' }];
+    expect([...collectRedactedEventIds(g, [], new Set([1]))]).toEqual(['ev1']);
+  });
+
+  it('H4: matches redacted events across merged and deleted entities in historical slices while keeping scoped mergedEntities empty', () => {
+    const overrides = createEmptyManualOverrides();
+    overrides.mergedEntities = { 'old-actor': 'canon-actor', 'old-target': 'canon-target', 'old-gone': 'gone' };
+    overrides.deletedEntityIds = ['gone'];
+    overrides.deletedEventRedactions = [
+      buildEventRedaction(event('orig', 1, { atom: '密约', actorIds: ['old-actor', 'old-gone'], targetIds: ['old-target'] }), 'p1'),
+    ];
+    const ds = [
+      delta(1, {
+        proseHash: 'p1',
+        upsertEntities: [entity('old-actor'), entity('canon-actor'), entity('old-gone'), entity('gone'), entity('old-target', { kind: 'item' }), entity('canon-target', { kind: 'item' })],
+        upsertEvents: [
+          event('reextracted', 1, { atom: '密约', actorIds: ['canon-actor'], targetIds: ['canon-target'] }),
+          event('unrelated', 1, { atom: '密约', actorIds: ['keeper'], targetIds: ['canon-target'] }),
+        ],
+      }),
+      delta(2, { proseHash: 'p2', upsertEntities: [entity('keeper')] }),
+    ];
+    const projected = projectGraph('wp6', paths(2), ds, overrides);
+    expect([...projected.events.keys()]).toEqual(['unrelated']);
+
+    const historical = projectGraphAsOfFloor('wp6', paths(2), ds, 1, overrides, { historical: true, preserveDeletions: true });
+    expect(historical.manualOverrides.mergedEntities).toEqual({});
+    expect([...historical.events.keys()]).toEqual(['unrelated']);
+
+    const detached = structuredClone(projectGraph('wp6', paths(2), ds));
+    detached.manualOverrides = structuredClone(overrides);
+    const detachedSlice = sliceProjectedGraphAsOfFloor(detached, 1, { historical: true, preserveDeletions: true });
+    expect(detachedSlice.manualOverrides.mergedEntities).toEqual({});
+    expect([...detachedSlice.events.keys()]).toEqual(['unrelated']);
+  });
+
+  it('H5: allows independent exact-atom events by a different actor while blocking restatements, causalNotes, same-actor repeats and STATE.detail', () => {
+    const overrides = createEmptyManualOverrides();
+    overrides.mergedEntities = { 'old-viewer': 'viewer' };
+    overrides.deletedEventRedactions = [
+      buildEventRedaction(event('del-keeper', 1, { actorIds: ['keeper'], atom: '好。' }), 'p1'),
+      buildEventRedaction(event('del-viewer', 1, { actorIds: ['old-viewer'], atom: '暗号。' }), 'p1'),
+    ];
+    const ds = [
+      delta(1, {
+        proseHash: 'p1',
+        upsertEntities: [entity('viewer'), entity('old-viewer'), entity('keeper'), entity('box', { kind: 'item' })],
+        upsertEvents: [
+          event('viewer-ok-f1', 1, { actorIds: ['viewer'], atom: '好。', verbatimQuotes: ['同楼原话应清空'] }),
+        ],
+      }),
+      delta(2, {
+        proseHash: 'p2',
+        upsertEvents: [
+          event('viewer-ok-f2', 2, { actorIds: ['viewer'], atom: '好。' }),
+          event('viewer-ok-f2-punct', 2, { actorIds: ['viewer'], atom: '“好”' }),
+          event('viewer-restate', 2, { actorIds: ['viewer'], atom: '听说好。的约定' }),
+          event('viewer-causal', 2, { actorIds: ['viewer'], atom: '普通话', causalNotes: '好。' }),
+          event('viewer-same-actor', 2, { actorIds: ['viewer'], atom: '暗号。' }),
+        ],
+        upsertEdges: [
+          edge('state-detail', 'STATE', 'viewer', 'box', { sourceFloor: 2, validFromFloor: 2, detail: '好。' }),
+        ],
+      }),
+    ];
+    const g = projectGraph('wp6', paths(2), ds, overrides);
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, {
+      events: [...g.events.values()], edges: [...g.edges.values()],
+    });
+    expect(view.events!.map(item => item.id)).toEqual(['viewer-ok-f1', 'viewer-ok-f2', 'viewer-ok-f2-punct']);
+    expect(view.events![0].verbatimQuotes).toEqual([]);
+    expect(view.edges).toEqual([]);
   });
 });
 

@@ -7,7 +7,7 @@ import type { DuplicateEntitySuggestion, ExtractionJobInfo, ManualOverrideAction
 import type { RecallDecisionResult, RecallSnapshot, TruncationPlan } from '../types/recall';
 import { GraphStorage, type DeltaStatusUpdate } from '../core/storage';
 import { ChapterCompactor, computeChapterFingerprints, projectChapterGraph, refreshChapterStatuses } from '../core/chapterCompactor';
-import { buildEventRedaction, captureLockedSnapshot, collectDeletedEventFloors, getProjectionSource, projectGraph } from '../core/ledger';
+import { buildEventRedaction, captureLockedSnapshot, collectDeletedEventFloors, getProjectionSource, projectGraph, resolveSourceEvent } from '../core/ledger';
 import { filterByPerspective } from '../core/epistemic';
 import { sliceProjectedGraphAsOfFloor } from '../core/temporal';
 import { findDuplicateEntitySuggestions } from '../core/entityDedupe';
@@ -109,9 +109,19 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const reload = (event: string, args: unknown[]) => {
       this.cancelChapterCompaction();
       let floorId = args.find(arg => typeof arg === 'number') as number | undefined;
+      let preDeleteProseHashes: Map<string, string> | undefined;
       if (event === 'MESSAGE_DELETED') {
         const actualFloorId = this.trackedChatMessages.findIndex((message, index) => message !== this.host.chat[index]);
         if (actualFloorId >= 0) floorId = actualFloorId;
+        if (floorId !== undefined) {
+          preDeleteProseHashes = new Map<string, string>();
+          const rules = this.getEffectiveTagRules(), rulesKey = this.proseRulesKey(rules);
+          for (let index = floorId; index < this.trackedChatMessages.length; index++) {
+            const msg = this.trackedChatMessages[index];
+            const hash = msg ? this.cachedProse(msg, rules, rulesKey).proseHash : '';
+            if (hash) preDeleteProseHashes.set(`${index}:${msg.swipe_id ?? 0}`, hash);
+          }
+        }
       }
       const chatId = this.host.chatId;
       if (event === 'CHAT_DELETED') {
@@ -152,7 +162,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         })()
         : undefined;
       void (async () => {
-        if (floorId !== undefined && event !== 'CHAT_CHANGED' && event !== 'CHAT_DELETED') await this.markDownstreamStale(floorId, staleSource, editedDownstream, event === 'MESSAGE_DELETED');
+        if (floorId !== undefined && event !== 'CHAT_CHANGED' && event !== 'CHAT_DELETED') await this.markDownstreamStale(floorId, staleSource, editedDownstream, event === 'MESSAGE_DELETED', preDeleteProseHashes);
         await this.refresh();
       })().catch(error => this.reportError(error));
     };
@@ -486,12 +496,14 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private affectedFloors(floorId: number, source?: FloorDelta[]): Set<number> {
     return new Set([floorId, floorId + 1, floorId + 2, ...this.affectedDownstreamDeltas(floorId, source).map(delta => delta.floorId)]);
   }
-  private async markDownstreamStale(floorId: number, source?: FloorDelta[], precomputed?: FloorDelta[], invalidateProseHash = false): Promise<void> {
+  private async markDownstreamStale(floorId: number, source?: FloorDelta[], precomputed?: FloorDelta[], invalidateProseHash = false, preDeleteProseHashes?: ReadonlyMap<string, string>): Promise<void> {
     this.historicalGraphCache.clear();
     this.graphRevision++;
     if (invalidateProseHash && !precomputed && this.host.chatId) {
       const chatId = this.host.chatId;
-      const updated = new Set(await this.storage.invalidateDeltasFromFloor(chatId, floorId));
+      const updated = new Set(await (preDeleteProseHashes !== undefined
+        ? this.storage.invalidateDeltasFromFloor(chatId, floorId, preDeleteProseHashes)
+        : this.storage.invalidateDeltasFromFloor(chatId, floorId)));
       if (this.host.chatId === chatId) this.overrides = await this.storage.getOverrides(chatId);
       for (const delta of this.deltas) if (updated.has(delta.key)) { delta.status = 'stale_edit'; delta.proseHash = ''; this.persistedStaleKeys.add(delta.key); }
       return;
@@ -797,17 +809,36 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.stage(job, 'saving');
     const deletedEvents = previous?.proseHash ? previous.upsertEvents.filter(event => this.overrides.deletedEventIds.includes(event.id)) : [];
     if (deletedEvents.length) {
+      const activePaths = new Map([[job.floorId, job.swipeId]]);
       const overrides = await this.storage.updateOverrides(job.chatId, overrides => {
         overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${job.floorId}:${job.swipeId}`])];
         overrides.deletedEventRedactions ??= [];
-        for (const event of deletedEvents) if (!overrides.deletedEventRedactions.some(redaction => redaction.eventId === event.id)) {
-          overrides.deletedEventRedactions.push(buildEventRedaction({ ...event, ...overrides.eventPatches[event.id] }, previous!.proseHash));
+        for (const event of deletedEvents) {
+          if (overrides.deletedEventRedactions.some(redaction =>
+            redaction.eventId === event.id && redaction.floorId === job.floorId && redaction.swipeId === job.swipeId)) continue;
+          const resolved = resolveSourceEvent(event.id, [previous!], overrides, activePaths);
+          overrides.deletedEventRedactions.push(buildEventRedaction(
+            resolved?.event ?? { ...event, ...overrides.eventPatches[event.id] },
+            resolved?.proseHash ?? previous!.proseHash,
+          ));
         }
       });
       if (this.host.chatId === job.chatId) this.overrides = overrides;
       signal.throwIfAborted();
     }
     await this.storage.saveDelta(delta);
+    if (job.chatId === this.host.chatId && delta.proseHash
+      && this.overrides.deletedEventRedactions?.some(redaction =>
+        redaction.floorId === job.floorId && (redaction.swipeId ?? 0) === job.swipeId && redaction.proseHash !== delta.proseHash)) {
+      const synced = await this.storage.updateOverrides(job.chatId, overrides => {
+        for (const redaction of overrides.deletedEventRedactions ?? []) {
+          if (redaction.floorId === job.floorId && (redaction.swipeId ?? 0) === job.swipeId && redaction.proseHash !== delta.proseHash) {
+            redaction.proseHash = delta.proseHash;
+          }
+        }
+      });
+      if (this.host.chatId === job.chatId) this.overrides = synced;
+    }
     if (job.chatId === this.host.chatId) {
       this.graphRevision++;
       this.historicalGraphCache.clear();
@@ -882,6 +913,11 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   }
   async deleteChapterSummary(chapterId: string): Promise<void> {
     const requestedChatId = this.host.chatId ?? this.loadedChatId;
+    if (requestedChatId && this.host.chatId === requestedChatId && !this.disposed) {
+      this.cancelChapterCompaction();
+      this.cancelAllRecalls();
+      this.host.setMemoryPrompt('', this.state.settings);
+    }
     await this.ready;
     const chatId = requestedChatId ?? this.host.chatId;
     if (!chatId) throw new Error('尚未选择聊天');
@@ -1748,15 +1784,16 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         case 'delete_entity': overrides.deletedEntityIds = [...new Set([...overrides.deletedEntityIds, action.entityId])]; break;
         case 'delete_event': {
           overrides.deletedEventIds = [...new Set([...overrides.deletedEventIds, action.eventId])];
-          const event = graph.events.get(action.eventId);
+          const activePaths = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
+          const resolved = resolveSourceEvent(action.eventId, this.deltas, overrides, activePaths);
+          const event = resolved?.event ?? graph.events.get(action.eventId);
           if (event) {
             overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${event.floorId}:${event.swipeId}`])];
-            const delta = this.deltas.filter(delta => delta.floorId === event.floorId && delta.swipeId === event.swipeId)
-              .sort((a, b) => b.extractedAt - a.extractedAt)[0];
             const message = this.host.chat[event.floorId];
-            const proseHash = delta?.proseHash || (message ? this.cachedProse(message).proseHash : undefined);
+            const proseHash = resolved?.proseHash || (message && (message.swipe_id ?? 0) === event.swipeId ? this.cachedProse(message).proseHash : undefined);
             overrides.deletedEventRedactions ??= [];
-            if (!overrides.deletedEventRedactions.some(redaction => redaction.eventId === event.id)) {
+            if (!overrides.deletedEventRedactions.some(redaction =>
+              redaction.eventId === event.id && redaction.floorId === event.floorId && redaction.swipeId === event.swipeId)) {
               overrides.deletedEventRedactions.push(buildEventRedaction(event, proseHash));
             }
           }

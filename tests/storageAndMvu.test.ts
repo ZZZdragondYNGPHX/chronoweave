@@ -6,7 +6,7 @@ import { createEmptyManualOverrides, type ChapterSummaryNode, type EventNode, ty
 import { diffMvu, MvuObserver, readMvuSnapshot } from '../src/st/mvuObserver';
 import { HostBridge } from '../src/st/hostBridge';
 import { recall } from '../src/core/recall';
-import { buildEventRedaction, collectDeletedEventFloors, projectGraph } from '../src/core/ledger';
+import { buildEventRedaction, collectDeletedEventFloors, projectGraph, resolveSourceEvent } from '../src/core/ledger';
 import { computeTruncationPlan } from '../src/st/truncator';
 import { createDefaultSettings } from '../src/types/settings';
 import { registerSecrets } from '../src/core/devLogger';
@@ -96,13 +96,137 @@ describe('stable hashes and IndexedDB', () => {
       expect(saved.deletedEventPaths).toEqual(['0:0']);
       expect(saved.floorTimeMarks).toEqual({ '0:0': { days: 1 } });
       expect(saved.deletedEventRedactions).toHaveLength(4);
-      expect(saved.deletedEventRedactions!.find(redaction => redaction.eventId === 'legacy')).toMatchObject({ atom: '人工修正秘密', proseHash: 'shifted-hash' });
-      expect(saved.deletedEventRedactions!.find(redaction => redaction.eventId === 'snapshot')).toMatchObject({ proseHash: 'locked-hash' });
+      expect(saved.deletedEventRedactions![0]).toMatchObject({ eventId: 'early', floorId: 0, swipeId: 0, proseHash: 'early-hash' });
+      expect(saved.deletedEventRedactions!.find(redaction => redaction.atom === '人工修正秘密')).toMatchObject({ proseHash: 'shifted-hash' });
+      expect(saved.deletedEventRedactions!.find(redaction => redaction.atom === '原文秘密')).toMatchObject({ proseHash: 'locked-hash' });
+      expect(saved.deletedEventRedactions!.find(redaction => redaction.atom === '现代秘密')).toMatchObject({ proseHash: 'shifted-hash' });
       for (const redaction of saved.deletedEventRedactions!.slice(1)) {
         expect(redaction).not.toHaveProperty('floorId'); expect(redaction).not.toHaveProperty('swipeId');
+        expect(redaction).not.toHaveProperty('eventId');
         expect(redaction.proseHash).toBeTruthy();
       }
       expect((await storage.getDeltas('a')).slice(1).every(delta => delta.proseHash === '' && delta.status === 'stale_edit')).toBe(true);
+    } finally { await storage.close(); }
+  });
+
+  it('round 9 B1/B2/B3/B6/H1: prioritizes fallback and delta hashes over stale redactions and strips eventId on unpin', async () => {
+    const storage = new GraphStorage('r9-invalidation', new IDBFactory());
+    try {
+      const d1 = { ...delta('a', 1), proseHash: 'delta-v2' };
+      const ev1: EventNode = { id: 'EV_1_0_0', floorId: 1, swipeId: 0, modality: 'FACT',
+        actorIds: ['keeper'], targetIds: [], atom: '旧Delta摘要', verbatimQuotes: ['旧原话'], salience: 1 };
+      d1.upsertEvents = [ev1];
+      const overrides = createEmptyManualOverrides();
+      overrides.deletedEventIds = ['snap-nodelta', 'edited-ev', 'v1-patch', 'h1-locked'];
+      overrides.lockedSnapshots!.events['snap-nodelta'] = { ...ev1, id: 'snap-nodelta', floorId: 2, atom: '无Delta锁定秘密', locked: true };
+      overrides.lockedSnapshots!.events['h1-locked'] = { ...ev1, id: 'h1-locked', floorId: 1, atom: '锁定摘要B', causalNotes: '锁定原因B', locked: true };
+      overrides.eventPatches['v1-patch'] = { id: 'v1-patch', floorId: 1, swipeId: 0, atom: '旧v1补丁秘密', causalNotes: '旧v1原因', locked: true };
+      overrides.deletedEventRedactions = [
+        { eventId: 'edited-ev', floorId: 1, swipeId: 0, atom: '已编辑秘密', proseHash: 'stale-v1' },
+      ];
+      await storage.saveDeltas([delta('a', 0), d1]);
+      await storage.saveOverrides('a', overrides);
+      // B2 without fallback: prefers delta.proseHash ('delta-v2') over stale redaction.proseHash ('stale-v1')
+      // B1 with fallback: supplies real hash for floor 2 without any delta, and overrides floor 1 if edited in-place
+      const fallback = new Map([['1:0', 'live-edit-v3'], ['2:0', 'nodelta-hash']]);
+      await storage.invalidateDeltasFromFloor('a', 1, fallback);
+      const saved = await storage.getOverrides('a');
+      expect(saved.deletedEventIds).toEqual([]);
+      expect(saved.lockedSnapshots?.events).toEqual({});
+      expect(saved.eventPatches).toEqual({});
+      expect(saved.deletedEventRedactions).toHaveLength(4);
+      expect(saved.deletedEventRedactions!.find(r => r.atom === '无Delta锁定秘密')).toMatchObject({ proseHash: 'nodelta-hash' });
+      expect(saved.deletedEventRedactions!.find(r => r.atom === '已编辑秘密')).toMatchObject({ proseHash: 'live-edit-v3' });
+      expect(saved.deletedEventRedactions!.find(r => r.atom === '旧v1补丁秘密')).toMatchObject({ proseHash: 'live-edit-v3', secretTexts: ['旧v1原因'] });
+      expect(saved.deletedEventRedactions!.find(r => r.atom === '锁定摘要B')).toMatchObject({ proseHash: 'live-edit-v3', secretTexts: ['锁定原因B', '旧原话'] });
+      for (const r of saved.deletedEventRedactions!) {
+        expect(r).not.toHaveProperty('floorId');
+        expect(r).not.toHaveProperty('swipeId');
+        expect(r).not.toHaveProperty('eventId');
+      }
+      // Also verify delta.proseHash beats stale redaction.proseHash when fallbackProseHashes is omitted
+      const overrides2 = createEmptyManualOverrides();
+      overrides2.deletedEventRedactions = [{ eventId: 'ev', floorId: 0, swipeId: 0, atom: '重抽秘密', proseHash: 'before-reextract' }];
+      await storage.saveDelta({ ...delta('b', 0), proseHash: 'after-reextract' });
+      await storage.saveOverrides('b', overrides2);
+      await storage.invalidateDeltasFromFloor('b', 0);
+      const savedB = await storage.getOverrides('b');
+      expect(savedB.deletedEventRedactions).toEqual([{ atom: '重抽秘密', proseHash: 'after-reextract' }]);
+    } finally { await storage.close(); }
+  });
+
+  it('round 9 B6/H1/H2/H3: normalizes legacy imports by priority, cleans stale coordinates, upgrades coarse redactions and strips empty proseHash', async () => {
+    const storage = new GraphStorage('r9-import-normalize', new IDBFactory());
+    try {
+      const validDelta: FloorDelta = {
+        ...delta('a', 0),
+        proseHash: 'p0',
+        upsertEvents: [
+          { id: 'ev-h1', floorId: 0, swipeId: 0, modality: 'FACT', actorIds: ['keeper'], targetIds: [], atom: '旧Delta摘要A', causalNotes: '旧原因A', verbatimQuotes: [], salience: 1 },
+          { id: 'ev-coarse', floorId: 0, swipeId: 0, modality: 'FACT', actorIds: ['keeper'], targetIds: [], atom: '粗粒度密约', causalNotes: '详细原因', verbatimQuotes: ['密语原话'], salience: 1 },
+        ],
+      };
+      const staleDelta: FloorDelta = {
+        ...delta('a', 1),
+        proseHash: '',
+        status: 'stale_edit',
+        upsertEvents: [
+          { id: 'stale-in-delta', floorId: 1, swipeId: 0, modality: 'FACT', actorIds: [], targetIds: [], atom: '已失效秘密', verbatimQuotes: [], salience: 1 },
+        ],
+      };
+      const overrides = createEmptyManualOverrides();
+      overrides.deletedEventIds = ['ev-h1', 'ev-coarse', 'v1-full-patch', 'stale-in-delta', 'EV_1_0_stale_only'];
+      overrides.deletedEventPaths = ['0:0', '1:0'];
+      // H1: locked snapshot B overrides delta A
+      overrides.lockedSnapshots!.events['ev-h1'] = {
+        id: 'ev-h1', floorId: 0, swipeId: 0, modality: 'FACT', actorIds: ['keeper'], targetIds: [],
+        atom: '有效锁定摘要B', causalNotes: '锁定原因B', verbatimQuotes: [], salience: 1, locked: true,
+      };
+      overrides.lockedSnapshots!.events['stale-in-delta'] = { ...staleDelta.upsertEvents[0], locked: true };
+      overrides.eventPatches['EV_1_0_stale_only'] = { atom: '已失效补丁' };
+      // B6: complete v1 lock patch without delta upsertEvent and without optional arrays
+      overrides.eventPatches['v1-full-patch'] = {
+        id: 'v1-full-patch', floorId: 0, swipeId: 0, atom: '完整v1补丁秘密', causalNotes: 'v1隐藏原因', locked: true,
+      };
+      // H3: coarse legacy redactions + empty proseHash entries + unrelated shifted redaction
+      overrides.deletedEventRedactions = [
+        { atom: '粗粒度密约' },
+        { proseHash: '', atom: '粗粒度密约' },
+        { eventId: 'anchored-empty', floorId: 2, swipeId: 0, proseHash: '', atom: '锚定空哈希' },
+        { proseHash: '', atom: '孤立空哈希' },
+        { proseHash: 'other-shifted-hash', atom: '粗粒度密约' },
+      ];
+      expect(resolveSourceEvent('ev-h1', [validDelta], overrides)?.event.atom).toBe('有效锁定摘要B');
+      expect(resolveSourceEvent('v1-full-patch', [validDelta], overrides)).toMatchObject({
+        proseHash: 'p0',
+        event: { id: 'v1-full-patch', floorId: 0, swipeId: 0, atom: '完整v1补丁秘密', actorIds: [], targetIds: [], verbatimQuotes: [] },
+      });
+      await storage.importJson(JSON.stringify({ version: 1, chatId: 'a', exportedAt: 1, deltas: [validDelta, staleDelta], manualOverrides: overrides }));
+      const saved = await storage.getOverrides('a');
+      // H2: stale coordinate IDs, paths, snapshots and patches cleaned
+      expect(saved.deletedEventIds).toEqual(['ev-h1', 'ev-coarse', 'v1-full-patch']);
+      expect(saved.deletedEventPaths).toEqual(['0:0']);
+      expect(saved.lockedSnapshots!.events).not.toHaveProperty('stale-in-delta');
+      expect(saved.eventPatches).not.toHaveProperty('EV_1_0_stale_only');
+      // H1: locked snapshot B wins over delta A
+      expect(saved.deletedEventRedactions!.find(r => r.eventId === 'ev-h1')).toMatchObject({
+        floorId: 0, swipeId: 0, proseHash: 'p0', atom: '有效锁定摘要B', secretTexts: ['锁定原因B'],
+      });
+      expect(JSON.stringify(saved.deletedEventRedactions)).not.toMatch(/旧Delta摘要A|旧原因A|已失效秘密|孤立空哈希/);
+      // B6: complete v1 lock patch backfilled with default arrays and delta proseHash
+      expect(saved.deletedEventRedactions!.find(r => r.eventId === 'v1-full-patch')).toMatchObject({
+        floorId: 0, swipeId: 0, proseHash: 'p0', atom: '完整v1补丁秘密', actorIds: [], targetIds: [], secretTexts: ['v1隐藏原因'],
+      });
+      // H3: coarse redactions upgraded in-place without duplicates, anchored empty proseHash stripped, unrelated shifted kept
+      const coarseMatches = saved.deletedEventRedactions!.filter(r => r.atom === '粗粒度密约');
+      expect(coarseMatches).toHaveLength(2);
+      expect(coarseMatches.find(r => r.eventId === 'ev-coarse')).toMatchObject({
+        floorId: 0, swipeId: 0, proseHash: 'p0', secretTexts: ['详细原因', '密语原话'],
+      });
+      expect(coarseMatches.find(r => r.proseHash === 'other-shifted-hash')).toEqual({ proseHash: 'other-shifted-hash', atom: '粗粒度密约' });
+      const anchoredEmpty = saved.deletedEventRedactions!.find(r => r.eventId === 'anchored-empty')!;
+      expect(anchoredEmpty).toEqual({ eventId: 'anchored-empty', floorId: 2, swipeId: 0, atom: '锚定空哈希' });
+      expect(anchoredEmpty).not.toHaveProperty('proseHash');
     } finally { await storage.close(); }
   });
 

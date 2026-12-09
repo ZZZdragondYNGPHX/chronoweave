@@ -208,6 +208,7 @@ export interface ProjectedGraph {
   edges: Map<string, GraphEdge>;
   spans: Map<string, EvidenceSpan>;
   floorDeltaStatus: Map<number, FloorDeltaStatus>;
+  floorProseHashes?: Map<number, string>;
   manualOverrides: ManualGraphOverrides;
   embeddingKeys?: Map<string, string>;
   embeddingVersions?: Map<string, number>;

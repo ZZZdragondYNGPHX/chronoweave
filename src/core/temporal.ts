@@ -66,10 +66,18 @@ export function projectGraphAsOfFloor(
   const graph = projectGraph(chatId, activeFloorSwipes.filter(path => path.floorId <= asOfFloor), deltas.filter(delta => delta.floorId <= asOfFloor),
     scopeOverrides(manualOverrides, asOfFloor, historical, preserveDeletions), projectionOptions);
   // Imported deltas may already carry later invalidation / resolution metadata.
-  return sliceNodes(graph, asOfFloor, { historical, preserveDeletions });
+  return sliceNodes(graph, asOfFloor, {
+    historical,
+    preserveDeletions,
+    ...(preserveDeletions ? { mergedEntities: manualOverrides.mergedEntities } : {}),
+  });
 }
 
-function sliceNodes(graph: ProjectedGraph, floor: number, options: { historical?: boolean; preserveDeletions?: boolean } = {}): ProjectedGraph {
+function sliceNodes(
+  graph: ProjectedGraph,
+  floor: number,
+  options: { historical?: boolean; preserveDeletions?: boolean; mergedEntities?: Readonly<Record<string, string>> } = {},
+): ProjectedGraph {
   const overrides = scopeOverrides(graph.manualOverrides, floor, options.historical ?? graph.activeFloorSwipes.some(path => path.floorId > floor), options.preserveDeletions);
   const omitted = (before: object, after: object) => Object.keys(before).filter(id => !Object.hasOwn(after, id));
   const unsafeEntities = new Set([
@@ -84,9 +92,15 @@ function sliceNodes(graph: ProjectedGraph, floor: number, options: { historical?
     ...omitted(graph.manualOverrides.edgePatches, overrides.edgePatches),
     ...omitted(graph.manualOverrides.lockedSnapshots?.edges ?? {}, overrides.lockedSnapshots?.edges ?? {})]);
   const source = getProjectionSource(graph);
-  const deletedEventFloors = collectDeletedEventFloors({ ...graph, manualOverrides: overrides }, source?.deltas, source?.options.currentProseHashes);
+  const paths = graph.activeFloorSwipes.filter(path => path.floorId <= floor);
+  const floorProseHashes = graph.floorProseHashes
+    ? new Map([...graph.floorProseHashes].filter(([id]) => id <= floor))
+    : undefined;
+  const scopedGraph: ProjectedGraph = { ...graph, activeFloorSwipes: paths, ...(floorProseHashes ? { floorProseHashes } : {}), manualOverrides: overrides };
+  const deletedEventFloors = collectDeletedEventFloors(scopedGraph, source?.deltas, source?.options.currentProseHashes);
   if (options.preserveDeletions) {
-    for (const id of collectRedactedEventIds({ ...graph, manualOverrides: overrides }, source?.deltas ?? [], deletedEventFloors, source?.options.currentProseHashes)) unsafeEvents.add(id);
+    const mergedEntitiesOverride = options.mergedEntities ?? source?.manualOverrides.mergedEntities ?? graph.manualOverrides.mergedEntities;
+    for (const id of collectRedactedEventIds(scopedGraph, source?.deltas ?? [], deletedEventFloors, source?.options.currentProseHashes, mergedEntitiesOverride)) unsafeEvents.add(id);
   }
   const entities = new Map([...graph.entities].filter(([id, entity]) => entity.firstFloor <= floor
     && !(options.preserveDeletions && overrides.deletedEntityIds.includes(id))).map(([id, entity]) =>
@@ -109,7 +123,6 @@ function sliceNodes(graph: ProjectedGraph, floor: number, options: { historical?
     }));
   // Replaying marks, instead of just retaining clock labels, avoids retroactively
   // activating clocks before the first (future) mark or retaining a future anchor.
-  const paths = graph.activeFloorSwipes.filter(path => path.floorId <= floor);
   const clockDeltas = new Map<string, FloorDelta>();
   for (const path of paths) {
     const clock = graph.timeline?.floorClocks.get(path.floorId);
@@ -121,6 +134,7 @@ function sliceNodes(graph: ProjectedGraph, floor: number, options: { historical?
     spans: new Map([...graph.spans].filter(([, span]) => span.floorId <= floor && !deletedEventFloors.has(span.floorId) && span.eventIds.every(id => events.has(id)))
       .map(([id, span]) => [id, { ...span, eventIds: span.eventIds.filter(id => events.has(id)), entityIds: span.entityIds.filter(id => entities.has(id)) }])),
     floorDeltaStatus: new Map([...graph.floorDeltaStatus].filter(([id]) => id <= floor)),
+    ...(floorProseHashes ? { floorProseHashes } : {}),
     manualOverrides: overrides,
     timeline,
   };

@@ -56,8 +56,10 @@ describe('round 8 shifted deletions and published recall regressions', () => {
       const overrides = await f.storage.getOverrides(f.host.chatId!);
       expect(overrides.deletedEventIds).not.toContain(deleted.id);
       expect(overrides.deletedEventRedactions).toHaveLength(1);
-      expect(overrides.deletedEventRedactions![0]).toMatchObject({ eventId: deleted.id, proseHash: original.proseHash });
+      expect(overrides.deletedEventRedactions![0]).toMatchObject({ atom: deleted.atom, proseHash: original.proseHash });
       expect(overrides.deletedEventRedactions![0]).not.toHaveProperty('floorId');
+      expect(overrides.deletedEventRedactions![0]).not.toHaveProperty('swipeId');
+      expect(overrides.deletedEventRedactions![0]).not.toHaveProperty('eventId');
       expect(f.controller['overrides']).toEqual(overrides);
       // Extraction reuses the old event coordinate, but the message now at f1 is unrelated.
       await f.controller.reextractFloor(1);
@@ -172,6 +174,203 @@ describe('round 8 shifted deletions and published recall regressions', () => {
         expect(memory.mock.calls.filter(([wire]) => wire).every(([wire]) => wire.includes('刷新后的公开送信'))).toBe(true);
       }
     } finally { await f.finish(); }
+  });
+});
+
+describe('round 9 redaction, shift-sync and microtask chapter-delete regressions', () => {
+  it('B1: preserves locked-snapshot deletion hash via preDeleteProseHashes when floor 0 is deleted without a delta', async () => {
+    const f = setup(4);
+    try {
+      f.context.chat![1].mes = '林保管铜钥匙。无Delta密约。';
+      f.context.chat![2].mes = '林公开送信。';
+      f.context.chat![3].mes = '回忆林公开送信'; f.context.chat![3].is_user = true;
+      vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, JSON.stringify({
+        entities: [],
+        events: [{ id: 'ev', modality: 'FACT', atom: '林保管铜钥匙', actorIds: [], targetIds: [], verbatimQuotes: [], salience: 1 }],
+        edges: [],
+      })));
+      await f.controller.ready;
+      const expectedHash = hashText(f.context.chat![1].mes);
+      const overrides = createEmptyManualOverrides();
+      overrides.deletedEventIds = ['snap-only'];
+      overrides.lockedSnapshots!.events['snap-only'] = {
+        id: 'snap-only', floorId: 1, swipeId: 0, modality: 'FACT',
+        actorIds: [], targetIds: [], atom: '林保管铜钥匙', causalNotes: '无Delta密约',
+        verbatimQuotes: ['无Delta原话'], salience: 1, locked: true,
+      };
+      await f.controller.importChatMemoryJson(JSON.stringify({
+        version: 1, chatId: f.host.chatId!, exportedAt: 1, deltas: [], manualOverrides: overrides,
+      }));
+      expect((await f.storage.getOverrides(f.host.chatId!)).deletedEventRedactions![0]).not.toHaveProperty('proseHash');
+      f.context.chat!.splice(0, 1); f.events.get('MESSAGE_DELETED')!(f.context.chat!.length);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle).toHaveLength(3));
+      const shiftedOverrides = await f.storage.getOverrides(f.host.chatId!);
+      expect(shiftedOverrides.deletedEventRedactions).toHaveLength(1);
+      expect(shiftedOverrides.deletedEventRedactions![0]).toMatchObject({ atom: '林保管铜钥匙', proseHash: expectedHash });
+      expect(shiftedOverrides.deletedEventRedactions![0]).not.toHaveProperty('floorId');
+      expect(shiftedOverrides.deletedEventRedactions![0]).not.toHaveProperty('eventId');
+      await f.controller.reextractFloor(0);
+      expect(f.controller.getState().projectedGraph!.events.size).toBe(0);
+      expect(f.controller.getState().projectedGraph!.spans.size).toBe(0);
+    } finally { await f.finish(); }
+  });
+
+  it.each(['unreextracted', 'reextracted'] as const)('B2: keeps shifted redaction synced to post-edit prose hash (%s)', async mode => {
+    const f = setup(4);
+    try {
+      f.context.chat![1].mes = '林保管铜钥匙。旧版密约。';
+      await f.controller.ready; await f.controller.extractFloor(1);
+      const evId = (await f.storage.getDeltas(f.host.chatId!))[0].upsertEvents[0].id;
+      await f.controller.applyManualOverride({ type: 'delete_event', eventId: evId });
+      f.context.chat![1].mes = '林保管铜钥匙。编辑后的新版正文。';
+      const editedHash = hashText(f.context.chat![1].mes);
+      if (mode === 'reextracted') {
+        await f.controller.reextractFloor(1);
+        const synced = await f.storage.getOverrides(f.host.chatId!);
+        expect(synced.deletedEventRedactions![0]).toMatchObject({ eventId: evId, floorId: 1, swipeId: 0, proseHash: editedHash });
+      }
+      f.context.chat!.splice(0, 1); f.events.get('MESSAGE_DELETED')!(f.context.chat!.length);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle).toHaveLength(3));
+      const shifted = await f.storage.getOverrides(f.host.chatId!);
+      expect(shifted.deletedEventRedactions).toHaveLength(1);
+      expect(shifted.deletedEventRedactions![0]).toMatchObject({ atom: '林保管铜钥匙', proseHash: editedHash });
+      expect(shifted.deletedEventRedactions![0]).not.toHaveProperty('floorId');
+      expect(shifted.deletedEventRedactions![0]).not.toHaveProperty('eventId');
+      await f.controller.reextractFloor(0);
+      expect(f.controller.getState().projectedGraph!.events.size).toBe(0);
+    } finally { await f.finish(); }
+  });
+
+  it('B3: records a new deletion when a new floor reuses the same eventId after an earlier shift', async () => {
+    const f = setup(4);
+    try {
+      await f.controller.ready; await f.controller.extractFloor(1);
+      const reusedId = (await f.storage.getDeltas(f.host.chatId!))[0].upsertEvents[0].id;
+      await f.controller.applyManualOverride({ type: 'delete_event', eventId: reusedId });
+      f.context.chat!.splice(0, 1); f.events.get('MESSAGE_DELETED')!(f.context.chat!.length);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle).toHaveLength(3));
+      await f.controller.reextractFloor(1);
+      const newEvent = (await f.storage.getDeltas(f.host.chatId!)).find(d => d.floorId === 1)!.upsertEvents[0];
+      expect(newEvent.id).toBe(reusedId);
+      await f.controller.applyManualOverride({ type: 'delete_event', eventId: reusedId });
+      const overrides = await f.storage.getOverrides(f.host.chatId!);
+      expect(overrides.deletedEventRedactions).toHaveLength(2);
+      expect(overrides.deletedEventRedactions!.find(r => r.floorId === 1 && r.swipeId === 0)).toMatchObject({
+        eventId: reusedId, atom: '林保管铜钥匙',
+      });
+      // Re-extracting floor 1 keeps the newly deleted event redacted
+      await f.controller.reextractFloor(1);
+      expect(f.controller.getState().projectedGraph!.events.has(reusedId)).toBe(false);
+    } finally { await f.finish(); }
+  });
+
+  it('B4: preserves verbatimQuotes of the second event when deleting two events on the same floor consecutively', async () => {
+    const f = setup(3);
+    try {
+      f.context.chat![1].mes = '第一秘密，秘密原话甲。第二秘密，秘密原话乙。';
+      f.context.chat![2].mes = '林提及秘密原话乙。';
+      const twoEvents = JSON.stringify({
+        entities: [{ id: 'lin', name: '林', kind: 'character', aliases: [], summary: '' },
+          { id: 'keeper', name: '守门人', kind: 'character', aliases: [], summary: '' }],
+        events: [
+          { id: 'evA', modality: 'FACT', atom: '第一秘密', actorIds: ['keeper'], targetIds: [], verbatimQuotes: ['秘密原话甲'], salience: 1 },
+          { id: 'evB', modality: 'FACT', atom: '第二秘密', actorIds: ['keeper'], targetIds: [], verbatimQuotes: ['秘密原话乙'], salience: 1 },
+        ],
+        edges: [],
+      });
+      vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, input.floorId === 1 ? twoEvents : model('林提及秘密原话乙')));
+      await f.controller.ready;
+      await f.controller.extractFloor(1);
+      await f.controller.extractFloor(2);
+      const [idA, idB] = (await f.storage.getDeltas(f.host.chatId!)).find(d => d.floorId === 1)!.upsertEvents.map(e => e.id);
+      await f.controller.applyManualOverride({ type: 'delete_event', eventId: idA });
+      // First deletion clears verbatimQuotes on remaining projected events of floor 1
+      expect(f.controller.getState().projectedGraph!.events.get(idB)!.verbatimQuotes).toEqual([]);
+      await f.controller.applyManualOverride({ type: 'delete_event', eventId: idB });
+      const overrides = await f.storage.getOverrides(f.host.chatId!);
+      expect(overrides.deletedEventRedactions!.find(r => r.eventId === idB)).toMatchObject({
+        atom: '第二秘密', secretTexts: ['秘密原话乙'],
+      });
+      const graph = f.controller.getState().projectedGraph!;
+      const linId = [...graph.entities.values()].find(entity => entity.name === '林')!.id;
+      const view = filterByPerspective(graph, { mode: 'character', entityIds: [linId] }, { events: [...graph.events.values()] });
+      expect(view.events).toEqual([]);
+    } finally { await f.finish(); }
+  });
+
+  it('H4: keeps deleted event redacted on re-extraction and historical recall even after merging and deleting participant entities before deletion', async () => {
+    const f = setup(4);
+    try {
+      f.context.chat![1].mes = '旧林与已删路人密室会面，林辞公开送信。';
+      f.context.chat![3].mes = '截至第1楼回忆公开送信'; f.context.chat![3].is_user = true;
+      let phase: 'initial' | 'reextract' = 'initial';
+      vi.mocked(f.extractor.extract).mockImplementation(async input => createFloorDelta(input, JSON.stringify({
+        entities: [
+          { id: 'old-lin', name: '旧林', kind: 'character', aliases: [], summary: '' },
+          { id: 'canon-lin', name: '林辞', kind: 'character', aliases: [], summary: '' },
+          { id: 'gone-npc', name: '已删路人', kind: 'character', aliases: [], summary: '' },
+        ],
+        events: [
+          { id: 'pub', modality: 'FACT', atom: '林辞公开送信', actorIds: ['canon-lin'], targetIds: [], verbatimQuotes: [], salience: 1 },
+          phase === 'initial'
+            ? { id: 'secret-ev', modality: 'FACT', atom: '密室会面', actorIds: ['old-lin', 'gone-npc'], targetIds: [], verbatimQuotes: [], salience: 1 }
+            : { id: 'secret-new', modality: 'FACT', atom: '密室会面', actorIds: ['canon-lin'], targetIds: [], verbatimQuotes: [], salience: 1 },
+        ],
+        edges: [],
+      })));
+      await f.controller.ready;
+      await f.controller.extractFloor(1);
+      const initialEntities = [...f.controller.getState().projectedGraph!.entities.values()];
+      const oldLinId = initialEntities.find(entity => entity.name === '旧林')!.id;
+      const canonLinId = initialEntities.find(entity => entity.name === '林辞')!.id;
+      const goneNpcId = initialEntities.find(entity => entity.name === '已删路人')!.id;
+      const secretId = (await f.storage.getDeltas(f.host.chatId!))[0].upsertEvents.find(e => e.atom === '密室会面')!.id;
+      await f.controller.applyManualOverride({ type: 'merge_entities', sourceEntityId: oldLinId, targetEntityId: canonLinId });
+      await f.controller.applyManualOverride({ type: 'delete_entity', entityId: goneNpcId });
+      await f.controller.applyManualOverride({ type: 'delete_event', eventId: secretId });
+      const savedRedaction = (await f.storage.getOverrides(f.host.chatId!)).deletedEventRedactions!.find(r => r.eventId === secretId)!;
+      expect(savedRedaction.actorIds).toEqual([oldLinId, goneNpcId]);
+      phase = 'reextract';
+      await f.controller.reextractFloor(1);
+      expect([...f.controller.getState().projectedGraph!.events.values()].map(e => e.atom)).toEqual(['林辞公开送信']);
+      await f.controller.updateSettings(s => ({ ...s, retrieval: { ...s.retrieval, queryRewriteEnabled: false }, budget: { ...s.budget, bridgeMaxFloors: 0 } }));
+      const snapshot = (await f.controller.runRecallPreview('截至第1楼回忆公开送信'))!;
+      expect(snapshot.wireText).toContain('林辞公开送信');
+      expect(snapshot.wireText).not.toContain('密室会面');
+    } finally { await f.finish(); }
+  });
+
+  it.each(['preview', 'generation'] as const)('H6: cancels and rolls back %s recall when a lastRecall subscriber queues deleteChapterSummary via microtask', async lane => {
+    const f = setup(3);
+    let off: (() => void) | undefined, deleting: Promise<void> | undefined;
+    try {
+      f.context.chat![2].mes = '帮我总结钥匙章节'; f.context.chat![2].is_user = true;
+      await f.controller.ready; await f.controller.extractFloor(0);
+      await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, mode: 'interceptor' },
+        retrieval: { ...s.retrieval, queryRewriteEnabled: false, decisionEnabled: false },
+        budget: { ...s.budget, bridgeMaxFloors: 0, totalTokens: 12000 } }));
+      const graph = f.controller.getState().projectedGraph!, deltas = await f.storage.getDeltas(f.host.chatId!);
+      const chapter = createChapterSummary(f.host.chatId!, 0, 0, graph.activeFloorSwipes, deltas, graph,
+        JSON.stringify({ title: '钥匙章节', summary: '删后不可发送的章节正文：林保管铜钥匙', keyEntityIds: [], milestoneEventIds: [], netStateChanges: [] }));
+      await f.storage.saveChapter(chapter); await f.controller['refresh']();
+      const rollback = vi.spyOn(f.storage, 'rollbackRecall'), memory = vi.spyOn(f.host, 'setMemoryPrompt');
+      let publishedId: string | undefined;
+      off = f.controller.subscribe(state => {
+        if (publishedId || !state.lastRecall?.activatedChapterIds?.includes(chapter.id)) return;
+        publishedId = state.lastRecall.id;
+        queueMicrotask(() => { deleting = f.controller.deleteChapterSummary(chapter.id); });
+      });
+      const result = lane === 'generation'
+        ? await f.controller.generateInterceptor(structuredClone(f.host.chat))
+        : await f.controller.runRecallPreview();
+      await deleting;
+      expect(publishedId).toBeDefined();
+      if (lane === 'preview') expect(result).toBeNull();
+      expect(rollback).toHaveBeenCalledWith(publishedId, []);
+      expect(f.controller.getState().lastRecall).toBeNull();
+      expect(await f.storage.getLatestRecall(f.host.chatId!)).toBeNull();
+      expect(memory.mock.calls.every(([wire]) => wire === '')).toBe(true);
+    } finally { off?.(); await deleting; await f.finish(); }
   });
 });
 

@@ -47,6 +47,88 @@ export function inheritProjectionSource(target: ProjectedGraph, source: Projecte
   if (provenance) projectionSources.set(target, provenance);
 }
 
+export function resolveSourceEvent(
+  eventId: string,
+  deltas: readonly FloorDelta[],
+  overrides: ManualGraphOverrides,
+  activePaths?: ReadonlyMap<number, number>,
+): { event: EventNode; proseHash?: string } | undefined {
+  const latestByPath = new Map<string, FloorDelta>();
+  for (const delta of deltas) {
+    const key = `${delta.floorId}:${delta.swipeId}`;
+    const existing = latestByPath.get(key);
+    if (!existing || existing.extractedAt <= delta.extractedAt) latestByPath.set(key, delta);
+  }
+  const snapshotValidForPath = (node: PathLocked<Partial<EventNode>>): boolean => {
+    if (node.floorId === undefined || node.swipeId === undefined) return false;
+    if (latestByPath.get(`${node.floorId}:${node.swipeId}`)?.proseHash === '') return false;
+    if (node.lockPath) {
+      return node.lockPath.every(path =>
+        (!activePaths || activePaths.get(path.floorId) === path.swipeId)
+        && latestByPath.get(`${path.floorId}:${path.swipeId}`)?.proseHash !== '');
+    }
+    return true;
+  };
+  const snapshot = overrides.lockedSnapshots?.events?.[eventId] as PathLocked<EventNode> | undefined;
+  if (snapshot && (!activePaths || activePaths.get(snapshot.floorId) === snapshot.swipeId) && snapshotValidForPath(snapshot)) {
+    const { lockPath: _lockPath, ...cleanSnapshot } = snapshot;
+    const delta = latestByPath.get(`${snapshot.floorId}:${snapshot.swipeId}`);
+    return {
+      event: structuredClone(cleanSnapshot as EventNode),
+      ...(delta?.proseHash ? { proseHash: delta.proseHash } : {}),
+    };
+  }
+  const matchingDeltas: Array<{ delta: FloorDelta; event: EventNode }> = [];
+  for (const delta of latestByPath.values()) {
+    if (delta.proseHash === '') continue;
+    const found = delta.upsertEvents.find(event => event.id === eventId);
+    if (found) matchingDeltas.push({ delta, event: found });
+  }
+  if (matchingDeltas.length) {
+    const preferred = activePaths
+      ? matchingDeltas.filter(({ delta }) => activePaths.get(delta.floorId) === delta.swipeId)
+      : [];
+    const pool = preferred.length ? preferred : matchingDeltas;
+    const best = pool.reduce((latest, candidate) =>
+      candidate.delta.extractedAt > latest.delta.extractedAt
+      || (candidate.delta.extractedAt === latest.delta.extractedAt && candidate.delta.floorId >= latest.delta.floorId)
+        ? candidate : latest);
+    const patch = overrides.eventPatches?.[eventId] as PathLocked<Partial<EventNode>> | undefined;
+    const applyPatch = patch && !(patch.locked && patch.floorId !== undefined && patch.swipeId !== undefined && !snapshotValidForPath(patch));
+    const merged: EventNode = applyPatch
+      ? { ...structuredClone(best.event), ...structuredClone(patch), id: eventId }
+      : structuredClone(best.event);
+    delete (merged as PathLocked<EventNode>).lockPath;
+    merged.actorIds = [...(merged.actorIds ?? [])];
+    merged.targetIds = [...(merged.targetIds ?? [])];
+    merged.verbatimQuotes = [...(merged.verbatimQuotes ?? [])];
+    return { event: merged, proseHash: best.delta.proseHash };
+  }
+  const patch = overrides.eventPatches?.[eventId] as PathLocked<Partial<EventNode>> | undefined;
+  if (patch && patch.floorId !== undefined && patch.swipeId !== undefined && typeof patch.atom === 'string'
+    && (!activePaths || activePaths.get(patch.floorId) === patch.swipeId) && snapshotValidForPath(patch)) {
+    const { lockPath: _lockPath, ...cleanPatch } = patch;
+    const delta = latestByPath.get(`${patch.floorId}:${patch.swipeId}`);
+    const event: EventNode = {
+      ...structuredClone(cleanPatch),
+      id: eventId,
+      floorId: patch.floorId,
+      swipeId: patch.swipeId,
+      modality: patch.modality ?? 'FACT',
+      actorIds: [...(patch.actorIds ?? [])],
+      targetIds: [...(patch.targetIds ?? [])],
+      atom: patch.atom,
+      verbatimQuotes: [...(patch.verbatimQuotes ?? [])],
+      salience: patch.salience ?? 1,
+    };
+    return {
+      event,
+      ...(delta?.proseHash ? { proseHash: delta.proseHash } : {}),
+    };
+  }
+  return undefined;
+}
+
 export function buildEventRedaction(event: EventNode, proseHash?: string): DeletedEventRedaction {
   const secretTexts = [...new Set([event.causalNotes, event.sceneTag, ...event.verbatimQuotes,
     event.openLoop?.description, ...(event.mvuDiffNotes ?? []), event.mvuDiscrepancy]
@@ -63,7 +145,7 @@ export function buildEventRedaction(event: EventNode, proseHash?: string): Delet
 export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonly FloorDelta[] = [], currentProseHashes?: ReadonlyMap<number, string>): Set<number> {
   const paths = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
   const overrides = graph.manualOverrides, deletedIds = new Set(overrides.deletedEventIds), floors = new Set<number>();
-  const effectiveProseHashes = currentProseHashes ?? getProjectionSource(graph)?.options.currentProseHashes;
+  const effectiveProseHashes = currentProseHashes ?? getProjectionSource(graph)?.options.currentProseHashes ?? graph.floorProseHashes;
   const latest = new Map<number, FloorDelta>(), latestNonempty = new Map<number, FloorDelta>();
   for (const delta of deltas) {
     if (delta.chatId !== graph.chatId || paths.get(delta.floorId) !== delta.swipeId) continue;
@@ -102,19 +184,32 @@ export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonl
 
 export const normalizeEventAtom = (atom: string): string => atom.normalize('NFKC').replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
-export function collectRedactedEventIds(graph: ProjectedGraph, deltas: readonly FloorDelta[], deletedFloors: ReadonlySet<number>, currentProseHashes?: ReadonlyMap<number, string>): Set<string> {
+export function collectRedactedEventIds(
+  graph: ProjectedGraph,
+  deltas: readonly FloorDelta[],
+  deletedFloors: ReadonlySet<number>,
+  currentProseHashes?: ReadonlyMap<number, string>,
+  mergedEntitiesOverride?: Readonly<Record<string, string>>,
+): Set<string> {
+  const mergedEntities = mergedEntitiesOverride
+    ?? getProjectionSource(graph)?.manualOverrides.mergedEntities
+    ?? graph.manualOverrides.mergedEntities;
   const canonical = (id: string): string => {
     const visited: string[] = [];
-    while (graph.manualOverrides.mergedEntities[id] && !visited.includes(id)) { visited.push(id); id = graph.manualOverrides.mergedEntities[id]; }
+    while (mergedEntities[id] && !visited.includes(id)) { visited.push(id); id = mergedEntities[id]; }
     return visited.includes(id) ? [...visited.slice(visited.indexOf(id))].sort()[0] : id;
   };
-  const entitySet = (ids: string[]) => JSON.stringify([...new Set(ids.map(canonical))].sort());
+  const deletedEntities = new Set(graph.manualOverrides.deletedEntityIds.flatMap(id => [id, canonical(id)]));
+  for (const sourceId of Object.keys(mergedEntities)) {
+    if (deletedEntities.has(canonical(sourceId))) deletedEntities.add(sourceId);
+  }
+  const entitySet = (ids: string[]) => JSON.stringify([...new Set(ids.map(canonical).filter(id => !deletedEntities.has(id)))].sort());
   const redactions = (graph.manualOverrides.deletedEventRedactions ?? [])
     .filter(redaction => !!redaction.atom?.trim()).map(redaction => ({ ...redaction, atom: normalizeEventAtom(redaction.atom!),
       actors: redaction.actorIds !== undefined ? entitySet(redaction.actorIds) : undefined,
       targets: redaction.targetIds !== undefined ? entitySet(redaction.targetIds) : undefined }));
   if (!redactions.length) return new Set();
-  const effectiveProseHashes = currentProseHashes ?? getProjectionSource(graph)?.options.currentProseHashes;
+  const effectiveProseHashes = currentProseHashes ?? getProjectionSource(graph)?.options.currentProseHashes ?? graph.floorProseHashes;
   const paths = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
   const latest = new Map<number, FloorDelta>();
   for (const delta of deltas) {
@@ -128,10 +223,15 @@ export function collectRedactedEventIds(graph: ProjectedGraph, deltas: readonly 
       if (redaction.atom !== atom || redaction.actors !== undefined && redaction.actors !== entitySet(event.actorIds)
         || redaction.targets !== undefined && redaction.targets !== entitySet(event.targetIds)) return false;
       if (redaction.floorId !== undefined) return event.floorId === redaction.floorId && (redaction.swipeId === undefined || event.swipeId === redaction.swipeId);
-      const floorHash = effectiveProseHashes?.get(event.floorId) ?? latest.get(event.floorId)?.proseHash;
-      return redaction.proseHash
-        ? floorHash ? floorHash === redaction.proseHash : deltas.length === 0 && deletedFloors.has(event.floorId)
-        : deletedFloors.has(event.floorId);
+      if (redaction.proseHash !== undefined) {
+        if (redaction.proseHash === '') return false;
+        if (effectiveProseHashes !== undefined || deltas.length > 0) {
+          const floorHash = effectiveProseHashes?.get(event.floorId) ?? latest.get(event.floorId)?.proseHash;
+          return !!floorHash && floorHash === redaction.proseHash;
+        }
+        return deletedFloors.has(event.floorId);
+      }
+      return deletedFloors.has(event.floorId);
     })) ids.add(event.id);
   }
   return ids;
@@ -173,6 +273,13 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
       }
     }
   }
+  const floorProseHashes = new Map<number, string>();
+  for (const path of graph.activeFloorSwipes) {
+    const delta = newest.get(`${path.floorId}:${path.swipeId}`);
+    const proseHash = options.currentProseHashes?.get(path.floorId) ?? (delta?.proseHash || undefined);
+    if (proseHash) floorProseHashes.set(path.floorId, proseHash);
+  }
+  graph.floorProseHashes = floorProseHashes;
   const blockedFloors = new Set<number>(), deletedEventFloors = collectDeletedEventFloors(graph, [...newest.values()], options.currentProseHashes);
   for (const path of graph.activeFloorSwipes) {
     const delta = newest.get(`${path.floorId}:${path.swipeId}`);
