@@ -120,25 +120,42 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     ...(event.mvuDiffNotes ?? []),
     event.mvuDiscrepancy ?? '',
   ].join(' ');
-  const secretTexts: string[] = [];
+  const normalizeSecret = (text: string) => text.normalize('NFKC').toLocaleLowerCase();
+  const secretTexts = new Set<string>();
   const triggerSecrets: Array<{ text: string; floorId: number }> = [];
+  const addSecretTexts = (texts: string[]) => {
+    for (const text of texts) if (text.trim()) secretTexts.add(normalizeSecret(text));
+  };
   const addSecrets = (event: EventNode) => {
-    secretTexts.push(...[event.atom, event.causalNotes ?? '', event.sceneTag ?? '', ...event.verbatimQuotes,
-      event.openLoop?.description ?? '', ...(event.mvuDiffNotes ?? []), event.mvuDiscrepancy ?? ''].filter(text => text.trim().length > 0));
-    if (event.openLoop?.triggerCondition.trim()) triggerSecrets.push({ text: event.openLoop.triggerCondition, floorId: event.floorId });
+    addSecretTexts([event.atom, event.causalNotes ?? '', event.sceneTag ?? '', ...event.verbatimQuotes,
+      event.openLoop?.description ?? '', ...(event.mvuDiffNotes ?? []), event.mvuDiscrepancy ?? '']);
+    if (event.openLoop?.triggerCondition.trim()) triggerSecrets.push({ text: normalizeSecret(event.openLoop.triggerCondition), floorId: event.floorId });
   };
   secretEvents.forEach(addSecrets);
   const source = getProjectionSource(graph);
+  const activeDeltas = (() => {
+    if (!source) return [];
+    const activePaths = new Map(source.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
+    const latest = new Map<number, typeof source.deltas[number]>();
+    for (const delta of source.deltas) {
+      if (delta.chatId !== source.chatId || activePaths.get(delta.floorId) !== delta.swipeId) continue;
+      if (!latest.has(delta.floorId) || latest.get(delta.floorId)!.extractedAt <= delta.extractedAt) latest.set(delta.floorId, delta);
+    }
+    return [...latest.values()].filter(delta => delta.floorId <= floor && delta.status !== 'error' && delta.proseHash
+      && (!source.options.currentProseHashes?.has(delta.floorId) || source.options.currentProseHashes.get(delta.floorId) === delta.proseHash)
+      && (delta.pairedUserProseHash === undefined || !source.options.currentPairedUserProseHashes?.has(delta.floorId)
+        || source.options.currentPairedUserProseHashes.get(delta.floorId) === delta.pairedUserProseHash))
+      .sort((a, b) => a.floorId - b.floorId);
+  })();
   for (const entity of graph.entities.values()) {
-    if (hidden.has(entity.id)) secretTexts.push(...[entity.name, ...entity.aliases].filter(text => text.trim()));
+    if (hidden.has(entity.id)) addSecretTexts([entity.name, ...entity.aliases]);
   }
-  if (source) for (const delta of source.deltas) {
-    if (delta.chatId !== source.chatId) continue;
+  if (source) for (const delta of activeDeltas) {
     for (const entity of delta.upsertEntities) {
       let id = entity.id;
       const visited = new Set<string>();
       while (source.manualOverrides.mergedEntities[id] && !visited.has(id)) { visited.add(id); id = source.manualOverrides.mergedEntities[id]; }
-      if (hidden.has(entity.id) || hidden.has(id)) secretTexts.push(...[entity.name, ...entity.aliases].filter(text => text.trim()));
+      if (hidden.has(entity.id) || hidden.has(id)) addSecretTexts([entity.name, ...entity.aliases]);
     }
   }
   const sourceTimeline = input.timeline ?? graph.timeline;
@@ -148,13 +165,16 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     for (const timeline of new Set([sourceTimeline, graph.timeline])) {
       const clocks = [timeline?.floorClocks.get(floorId), ...(timeline?.milestones.filter(clock => clock.floorId === floorId) ?? [])];
       for (const clock of clocks) for (const text of [clock?.anchor, clock?.mark?.anchor, clock?.mark?.jump]) {
-        if (text?.trim() && !secretTexts.includes(text)) secretTexts.push(text);
+        if (text?.trim()) secretTexts.add(normalizeSecret(text));
       }
     }
   };
   secretFloors.forEach(addClockSecrets);
-  const containsSecret = (text: string, atomFloor?: number) => secretTexts.some(secret => text.includes(secret))
-    || triggerSecrets.some(secret => (atomFloor === undefined || atomFloor >= secret.floorId) && text.includes(secret.text));
+  const containsSecret = (text: string, atomFloor?: number) => {
+    const normalized = normalizeSecret(text);
+    for (const secret of secretTexts) if (normalized.includes(secret)) return true;
+    return triggerSecrets.some(secret => (atomFloor === undefined || atomFloor >= secret.floorId) && normalized.includes(secret.text));
+  };
   const eventContainsSecret = (event: EventNode) => containsSecret(event.atom, event.floorId) || containsSecret(eventOtherText(event));
   let propagated = true;
   while (propagated) {
@@ -188,7 +208,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     return !reason || exclude(edge.id, 'edge', reason);
   };
   const spanAllowed = (span: EvidenceSpan) => {
-    const reason = !span.eventIds.length || !span.eventIds.every(id => graph.events.has(id) && !hidden.has(id))
+    const reason = secretFloors.has(span.floorId) || !span.eventIds.length || !span.eventIds.every(id => graph.events.has(id) && !hidden.has(id))
       || span.entityIds.some(id => hidden.has(id)) || containsSecret(span.text) || !!span.speaker && containsSecret(span.speaker);
     return !reason || exclude(span.id, 'span', 'span covers inaccessible secret');
   };
@@ -220,17 +240,8 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   }
   const safeNames = new Map<string, string>();
   if (source && input.entities?.some(entity => containsSecret(entity.name) || secretFloors.has(entity.lastFloor))) {
-    const activePaths = new Map(source.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
-    const latest = new Map<number, typeof source.deltas[number]>();
-    for (const delta of source.deltas) {
-      if (delta.chatId !== source.chatId || activePaths.get(delta.floorId) !== delta.swipeId) continue;
-      if (!latest.has(delta.floorId) || latest.get(delta.floorId)!.extractedAt <= delta.extractedAt) latest.set(delta.floorId, delta);
-    }
-    for (const delta of [...latest.values()].sort((a, b) => a.floorId - b.floorId)) {
-      if (secretFloors.has(delta.floorId) || delta.floorId > floor || delta.status === 'error' || !delta.proseHash
-        || source.options.currentProseHashes?.has(delta.floorId) && source.options.currentProseHashes.get(delta.floorId) !== delta.proseHash
-        || delta.pairedUserProseHash !== undefined && source.options.currentPairedUserProseHashes?.has(delta.floorId)
-          && source.options.currentPairedUserProseHashes.get(delta.floorId) !== delta.pairedUserProseHash) continue;
+    for (const delta of activeDeltas) {
+      if (secretFloors.has(delta.floorId)) continue;
       for (const entity of delta.upsertEntities) {
         if (!entity.name.trim() || containsSecret(entity.name)) continue;
         let id = entity.id;

@@ -47,6 +47,53 @@ function chapter(extra: Partial<ChapterSummaryNode> = {}): ChapterSummaryNode {
     summary: '秘密与公开事件', keyEntityIds: ['viewer'], milestoneEventIds: ['secret'], netStateChanges: [], status: 'ok', createdAt: 1, ...extra };
 }
 
+describe('mixed evidence and normalized secret boundaries', () => {
+  it('rejects a floor-2 span referencing a floor-1 event for an exact floor-2 range before every recall output', () => {
+    const g = graph([
+      event('event-1', 1, { actorIds: ['viewer'], atom: '旧口令松柏' }),
+      event('event-2', 2, { actorIds: ['viewer'], atom: '公开踏青' }),
+    ]);
+    for (const [id, text, eventIds] of [
+      ['mixed', '公开踏青，旧口令松柏', ['event-1', 'event-2']],
+      ['inside', '公开踏青原文', ['event-2']],
+    ] as const) g.spans.set(id, { id, floorId: 2, swipeId: 0, role: 'assistant', speaker: '', text, entityIds: ['viewer'], eventIds: [...eventIds] });
+    const req = request('第2楼到第2楼回忆公开踏青', 2);
+    const prepared = prepareRecallCandidates(g, req);
+    expect([...prepared.events.keys()]).toEqual(['event-2']);
+    expect([...prepared.spans.keys()]).toEqual(['inside']);
+    expect(prepared.excludedItems).toContainEqual({ id: 'mixed', nodeType: 'span', reason: 'before fromFloor 2' });
+    expect(JSON.stringify(selectRerankCandidates(g, req, prepared))).not.toContain('旧口令');
+    expect(selectDecisionCandidates(g, req, prepared).events.map(event => event.id)).toEqual(['event-2']);
+    const snapshot = recall(g, req, logger, prepared);
+    expect(snapshot.wireText).toContain('公开踏青');
+    expect(snapshot.wireText).not.toContain('旧口令');
+    expect(snapshot.activatedSpanIds).not.toContain('mixed');
+  });
+
+  it.each(['nightingale', 'NIGHTINGALE', 'ＮＩＧＨＴＩＮＧＡＬＥ'])('normalizes hidden aliases, triggers, and speaker text: %s', secret => {
+    const g = graph([
+      event('public', 1, { actorIds: ['viewer'], atom: '公开踏青' }),
+      event('secret', 2, { actorIds: ['keeper'], atom: '另队沿北线离城',
+        openLoop: { id: 'hidden-loop', description: '秘密任务', triggerCondition: 'Nightingale', status: 'open' } }),
+      event('copied-trigger', 3, { actorIds: ['viewer'], atom: `记录${secret}` }),
+    ], [edge('hide', 'CONCEALS', 'keeper', 'hidden-item')],
+    [entity('viewer'), entity('keeper'), entity('hidden-item', { kind: 'item', name: '密印', aliases: ['Nightingale'] })]);
+    const spans = [
+      { id: 'text-copy', floorId: 4, swipeId: 0, role: 'assistant' as const, speaker: '', text: `旁注${secret}`, entityIds: [], eventIds: ['public'] },
+      { id: 'speaker-copy', floorId: 4, swipeId: 0, role: 'assistant' as const, speaker: secret, text: '普通话语', entityIds: [], eventIds: ['public'] },
+    ];
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, {
+      events: [...g.events.values()], spans, verbatimQuotes: [{ floorId: 4, speaker: secret, text: '普通话语' }],
+    });
+    expect(view.events!.map(event => event.id)).toEqual(['public']);
+    expect(view.spans).toEqual([]);
+    expect(view.verbatimQuotes).toEqual([]);
+    g.edges.delete('hide');
+    expect(filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, { events: [...g.events.values()] })
+      .events!.map(event => event.id)).toEqual(['public']);
+  });
+});
+
 describe('WP6 temporal projection and exclusive state slots', () => {
   function transfers() {
     const people = ['A', 'B', 'C', 'D', 'E', 'F'].map(id => entity(id));
@@ -304,18 +351,21 @@ describe('WP6 actor knowledge and perspective isolation', () => {
       delta(0, { upsertEntities: [entity('viewer'), entity('keeper')] }),
       delta(1, { upsertEvents: [event('public', 1, { actorIds: ['viewer'], atom: '公开踏青' }),
         event('removed', 1, { actorIds: ['keeper'], atom: '收藏银笺' })], evidenceSpans: spans }),
-      delta(2),
+      delta(2, { upsertEvents: [event('public-later', 2, { actorIds: ['viewer'], atom: '公开踏青续记' })],
+        evidenceSpans: [{ ...base, id: 'safe-span', floorId: 2, text: '异楼公开踏青原文', eventIds: ['public-later'] }] }),
     ], overrides);
     expect(g.spans.has('removed-span')).toBe(false);
     expect(g.spans.has('partial-span')).toBe(false);
-    expect(g.spans.get('unbound')!.eventIds).toEqual([]);
+    expect(g.spans.has('unbound')).toBe(false);
+    expect(g.spans.has('public-span')).toBe(false);
+    expect(g.events.has('public')).toBe(true);
     const req = request('公开踏青 青灯口令', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
     const prepared = prepareRecallCandidates(g, req);
-    expect([...prepared.spans.keys()]).toEqual(['public-span']);
+    expect([...prepared.spans.keys()]).toEqual(['safe-span']);
     const rerank = JSON.stringify(selectRerankCandidates(g, req, prepared));
     const snap = recall(g, req, logger, prepared);
     expect(snap.wireText).toContain('@VERBATIM');
-    expect(snap.wireText).toContain('公开踏青原文');
+    expect(snap.wireText).toContain('异楼公开踏青原文');
     for (const output of [rerank, snap.wireText]) {
       expect(output).not.toContain('青灯口令');
       expect(output).not.toContain('收藏银笺');

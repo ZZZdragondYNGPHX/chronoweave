@@ -76,12 +76,12 @@ const INTENT_RULES: readonly IntentRule[] = [
   },
 ];
 
-const POV_PREFIX_RE = /(?:从|以|站在)$/;
-const GROUP_MODIFIERS = "(?:(?:两|二|三|四|五|几|多|众|等)[人位]|俩人?|双方|彼此|他们|她们|的?各自|的?共同|一起|的?联合|'s?|both|together){0,2}";
-const POV_SUFFIX_RE = new RegExp(`^${GROUP_MODIFIERS}(?:的?(?:视角|角度|立场)|(?:'s?|\\s+)?(?:perspective|pov)\\b)`, 'i');
-const EYES_PREFIX_RE = /(?:在)$/;
-const EYES_SUFFIX_RE = new RegExp(`^${GROUP_MODIFIERS}(?:的?(?:眼里|看来|心中|眼中))`, 'i');
-const EPISTEMIC_SUBJECT_SUFFIX_RE = new RegExp(`^${GROUP_MODIFIERS}(?:还|究竟|到底|现在|目前|至今|是否|是不是)?(?:知不知道|是否知道|知道吗|是否知晓|知晓|知情|知道|不知道|不知情|以为|误以为|误会|相信|怀疑|隐瞒|瞒着|蒙在鼓里)`, 'i');
+const POV_PREFIX_RE = /(?:从|以|站在|\bfrom)\s*$/i;
+const GROUP_MODIFIERS = "(?:(?:(?:两|二|三|四|五|几|多|众|等)个?[人位]|俩人?|双方|彼此|他们|她们|的?各自|的?共同|一起|的?联合|'s?|both\\b|together\\b)\\s*){0,2}";
+const POV_SUFFIX_RE = new RegExp(`^\\s*${GROUP_MODIFIERS}(?:的?\\s*(?:视角|角度|立场)|(?:'s?\\s*)?(?:perspective|pov)\\b)`, 'i');
+const EYES_PREFIX_RE = /(?:在)\s*$/;
+const EYES_SUFFIX_RE = new RegExp(`^\\s*${GROUP_MODIFIERS}(?:的?\\s*(?:眼里|看来|心中|眼中))`, 'i');
+const EPISTEMIC_SUBJECT_SUFFIX_RE = new RegExp(`^\\s*${GROUP_MODIFIERS}(?:还|究竟|到底|现在|目前|至今|是否|是不是)?\\s*(?:知不知道|是否知道|知道吗|是否知晓|知晓|知情|知道|不知道|不知情|以为|误以为|误会|相信|怀疑|隐瞒|瞒着|蒙在鼓里)`, 'i');
 const DEICTIC_REF_RE = /(?:他们|她们|这个|那个|这些|那些|此事|那事|这次|那次|这件事|那件事|对方|前者|后者|上面|刚才|他|她|它)/u;
 
 function resolveCanonicalEntityId(id: string, graph?: ProjectedGraph): string {
@@ -212,8 +212,8 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
     }
     for (const group of groups) {
       const first = group[0], last = group.at(-1)!;
-      const prefix = normChars.slice(Math.max(0, first.start - 8), first.start).join('').replace(/\s/g, '');
-      const suffix = normChars.slice(last.end, Math.min(normChars.length, last.end + 20)).join('').replace(/\s/g, '');
+      const prefix = normChars.slice(Math.max(0, first.start - 8), first.start).join('').replace(/\s+/g, ' ').trimEnd();
+      const suffix = normChars.slice(last.end, Math.min(normChars.length, last.end + 64)).join('').replace(/\s+/g, ' ').trimStart();
       const explicitPovFrame = (POV_PREFIX_RE.test(prefix) && POV_SUFFIX_RE.test(suffix))
         || (EYES_PREFIX_RE.test(prefix) && EYES_SUFFIX_RE.test(suffix))
         || POV_SUFFIX_RE.test(suffix);

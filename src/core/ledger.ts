@@ -83,7 +83,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
       }
     }
   }
-  const blockedFloors = new Set<number>();
+  const blockedFloors = new Set<number>(), deletedEventFloors = new Set<number>();
   for (const path of graph.activeFloorSwipes) {
     const delta = newest.get(`${path.floorId}:${path.swipeId}`);
     graph.floorDeltaStatus.set(path.floorId, delta?.status ?? 'unextracted');
@@ -94,6 +94,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     upsert(graph.entities, delta.upsertEntities);
     for (const entity of delta.upsertEntities) { embeddingKeys.set(entity.id, `${path.floorId}::${path.swipeId}::entity::${entity.id}`); embeddingVersions.set(entity.id, delta.extractedAt); }
     if (options.entityOnlyFloors?.has(path.floorId)) continue;
+    if (delta.upsertEvents.some(event => manualOverrides.deletedEventIds.includes(event.id))) deletedEventFloors.add(path.floorId);
     upsert(graph.events, delta.upsertEvents);
     for (const event of delta.upsertEvents) { embeddingKeys.set(event.id, `${path.floorId}::${path.swipeId}::event::${event.id}`); embeddingVersions.set(event.id, delta.extractedAt); }
     upsert(graph.edges, delta.upsertEdges);
@@ -223,7 +224,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   for (const [id, span] of graph.spans) {
     span.entityIds = [...new Set(span.entityIds.map(canonical))].filter(id => graph.entities.has(id));
     // Raw evidence cannot be split safely when any referenced event disappears.
-    if (span.eventIds.some(id => !graph.events.has(id))) graph.spans.delete(id);
+    if (span.eventIds.some(id => !graph.events.has(id)) || deletedEventFloors.has(span.floorId)) graph.spans.delete(id);
   }
   graph.timeline = replayTimeline(graph.activeFloorSwipes, newest, blockedFloors, options.entityOnlyFloors, manualOverrides.floorTimeMarks);
   projectionSources.set(graph, { chatId, activeFloorSwipes: graph.activeFloorSwipes, deltas, manualOverrides: graph.manualOverrides, options });

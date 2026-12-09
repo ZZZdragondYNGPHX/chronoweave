@@ -365,6 +365,34 @@ describe('runtime compaction orchestration', () => {
     } finally { gate.resolve(1); await f.finish(); }
   });
 
+  it('restores Regex-cleared history when UI deleteChapterSummary cancels generation and keeps the memory prompt empty', async () => {
+    const f = setup(12, settings => { settings.truncation.mode = 'regex'; });
+    const gate = deferred<number>();
+    try {
+      f.context.chat!.at(-1)!.mes = '总结钥匙';
+      await f.controller.ready; await f.controller.extractFloor(1);
+      await f.controller.generateChapterSummary(1, 4);
+      f.context.chat![1].extra = { display_text: '临时显示', other: 'keep' };
+      const original = structuredClone(f.host.chat);
+      const copy = f.host.chat.map((message, index) => ({ ...message, index, mes: index < 11 ? '' : message.mes }));
+      const count = vi.spyOn(f.host, 'countTokens').mockReturnValueOnce(gate.promise);
+      const prompt = vi.mocked(f.context.setExtensionPrompt!); prompt.mockClear();
+      const saved = vi.spyOn(f.storage, 'saveRecall');
+      const pending = f.controller.generateInterceptor(copy);
+      await vi.waitFor(() => expect(count).toHaveBeenCalledWith(expect.stringContaining('CH_1_4')));
+      await f.controller.deleteChapterSummary('CH_1_4');
+      gate.resolve(1); await pending;
+      expect(copy.map(message => message.mes)).toEqual(original.map(message => message.mes));
+      expect(copy[1].extra).toEqual({ other: 'keep' });
+      expect(f.host.chat).toEqual(original);
+      expect(saved).not.toHaveBeenCalled();
+      expect(f.controller.getState().chapters).toEqual([]);
+      expect(f.controller.getState().lastRecall).toBeNull();
+      expect(prompt).toHaveBeenLastCalledWith('memograph', '', 1, 1, false, 0);
+      expect(prompt.mock.calls.every(([, text]) => text === '')).toBe(true);
+    } finally { gate.resolve(1); await f.finish(); }
+  });
+
   it.each(['unextracted', 'stale_edit', 'error', 'pending', 'prose_mismatch', 'paired_mismatch'] as const)('rejects %s chapter sources without calling the summary model', async source => {
     const f = setup();
     try {

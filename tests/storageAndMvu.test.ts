@@ -30,16 +30,17 @@ describe('stable hashes and IndexedDB', () => {
       const transactions = vi.spyOn(db, 'transaction'), reads = vi.spyOn(IDBIndex.prototype, 'getAll');
       try {
         expect(await storage.getChapters('a')).toEqual([]);
-        expect(transactions.mock.calls).toEqual([['chapters', 'readonly']]);
+        expect(transactions.mock.calls).toEqual([[['chapters', 'embeddings'], 'readonly']]);
+        expect(reads.mock.contexts.every(index => (index as IDBIndex).objectStore.name !== 'embeddings')).toBe(true);
         for (const value of [...chapters, chapter('earlier', 1, [9, 9], 'b')]) await storage.saveChapter(value);
         transactions.mockClear(); reads.mockClear();
         const light = await storage.getChapters('a', { includeEmbeddings: false });
         expect(light.map(value => value.id)).toEqual(['earlier', 'later']);
         expect(light.every(value => !Object.hasOwn(value, 'embedding'))).toBe(true);
-        expect(transactions.mock.calls).toEqual([['chapters', 'readonly']]);
+        expect(transactions.mock.calls).toEqual([[['chapters'], 'readonly']]);
         transactions.mockClear(); reads.mockClear();
         expect(await storage.getChapters('a')).toEqual([chapters[1], chapters[0]]);
-        expect(transactions.mock.calls).toEqual([['chapters', 'readonly'], ['embeddings', 'readonly']]);
+        expect(transactions.mock.calls).toEqual([[['chapters', 'embeddings'], 'readonly']]);
         expect(reads.mock.calls.map((args, index) => {
           const context = reads.mock.contexts[index] as IDBIndex;
           return [context.objectStore.name, context.name, args[0]];
@@ -49,6 +50,33 @@ describe('stable hashes and IndexedDB', () => {
             ['embeddings', 'floorKey', JSON.stringify(['a', 'chapter', 'later'])]]);
       } finally { reads.mockRestore(); transactions.mockRestore(); }
     } finally { await storage.close(); }
+  });
+
+  it('exports an atomic chapter and vector snapshot during a concurrent save with the same createdAt', async () => {
+    const storage = new GraphStorage('chapter-export-snapshot', new IDBFactory());
+    let save: Promise<void> | undefined;
+    const original: ChapterSummaryNode = { id: 'CH_1_1', chatId: 'a', floorStart: 1, floorEnd: 1, status: 'ok', createdAt: 1000,
+      title: '章节', summary: '旧摘要', sourceDeltaHash: '', swipeSignature: '', netStateChanges: [], keyEntityIds: [],
+      milestoneEventIds: [], embedding: [1, 0.5] };
+    const updated = { ...original, summary: '新摘要', embedding: [-1, -0.5] };
+    const getAll = IDBIndex.prototype.getAll;
+    try {
+      await storage.saveChapter(original);
+      const reads = vi.spyOn(IDBIndex.prototype, 'getAll').mockImplementation(function (this: IDBIndex, ...args) {
+        const request = getAll.apply(this, args);
+        if (this.objectStore.name === 'chapters') request.addEventListener('success', () => {
+          save ??= storage.saveChapter(updated);
+        }, { once: true });
+        return request;
+      });
+      try {
+        const bundle = parseExportBundle(await storage.exportJson('a', { includeEmbeddings: true }));
+        expect(save).toBeDefined();
+        expect(bundle.chapters).toEqual([original]);
+        await save;
+      } finally { reads.mockRestore(); }
+      expect(await storage.getChapters('a')).toEqual([updated]);
+    } finally { await save; await storage.close(); }
   });
 
   it('serializes override updates against the latest record and initializes missing records', async () => {

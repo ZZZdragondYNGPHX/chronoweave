@@ -647,7 +647,7 @@ describe('WP2 local multi-intent classification & recentTexts decay gating', () 
     expect(ordinary.actorPerspectiveIds).toBeUndefined();
   });
 
-  it.each(['两人', '二位', '三人', '四位', '五人', '几位', '多人', '众人', '等人', '俩', '俩人', '双方', '彼此', '他们', '她们',
+  it.each(['两人', '两个人', '二位', '三个人', '四位', '五人', '几位', '多人', '众人', '等人', '俩', '俩人', '双方', '彼此', '他们', '她们',
     '各自', '共同', '一起', '联合', '的共同', '的各自', '的联合', '两人共同', "'s", "'", ' both ', ' together ', "'s together "])('keeps coordinated POV actors with group modifier %s without classifying ordinary prose as POV', modifier => {
     const povGraph = projectGraph('pov', [{ floorId: 0, swipeId: 0 }], [makeDelta('pov', 0, 0, {
       upsertEntities: [makeEntity('lin', '林辞'), makeEntity('shen', '沈墨')],
@@ -665,6 +665,21 @@ describe('WP2 local multi-intent classification & recentTexts decay gating', () 
     const ordinary = classifyRecallIntent({ graph: povGraph, latestUserText: `林辞和沈墨${modifier}在书房聊天` });
     expect(ordinary.explicitPerspectiveIds).toBeUndefined();
     expect(ordinary.actorPerspectiveIds).toBeUndefined();
+  });
+
+  it.each(["From Alice and Bob's perspective what happened?", 'From Alice and Bob perspective what happened?',
+    "From Alice and Bob's together perspective what happened?"])('preserves English word boundaries in coordinated POV: %s', latestUserText => {
+    const povGraph = projectGraph('pov', [{ floorId: 0, swipeId: 0 }], [makeDelta('pov', 0, 0, {
+      upsertEntities: [makeEntity('alice', 'Alice'), makeEntity('bob', 'Bob')],
+    })]);
+    const result = classifyRecallIntent({ graph: povGraph, latestUserText });
+    expect(result.explicitPerspectiveIds).toEqual(['alice', 'bob']);
+    expect(result.actorPerspectiveIds).toEqual(['alice', 'bob']);
+    for (const text of ['Alice and Bob are talking in the study', "Alice and Bob's perspectives differ"]) {
+      const ordinary = classifyRecallIntent({ graph: povGraph, latestUserText: text });
+      expect(ordinary.explicitPerspectiveIds).toBeUndefined();
+      expect(ordinary.actorPerspectiveIds).toBeUndefined();
+    }
   });
 
   it('strictly isolates explicitEntityIds from activeEntityIds and extracts floor timeConstraint & actorPerspectiveIds', () => {

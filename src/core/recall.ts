@@ -76,7 +76,14 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
     }
     return [id, e];
   }));
-  let spans = new Map([...graph.spans].filter(([, s]) => allowed.has(s.floorId)));
+  let spans = new Map([...graph.spans].filter(([, span]) => {
+    if (!allowed.has(span.floorId)) return false;
+    if (!span.eventIds.length || span.eventIds.every(id => events.has(id))) return true;
+    if (fromFloor !== undefined && span.eventIds.some(id => (graph.events.get(id)?.floorId ?? Infinity) < fromFloor)) {
+      excludedItems.push({ id: span.id, nodeType: 'span', reason: `before fromFloor ${fromFloor}` });
+    } else excludedItems.push({ id: span.id, nodeType: 'span', reason: 'span references unavailable event' });
+    return false;
+  }));
   const entityIds = new Set([...events.values()].flatMap(e => [...e.actorIds, ...e.targetIds]).concat([...spans.values()].flatMap(s => s.entityIds)));
   let validEdges: GraphEdge[] = [...graph.edges.values()].filter(e => allowed.has(e.sourceFloor)).map(e => {
     if (['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(e.kind)) {
