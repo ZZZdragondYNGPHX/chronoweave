@@ -7,7 +7,9 @@ import type { DuplicateEntitySuggestion, ExtractionJobInfo, ManualOverrideAction
 import type { RecallDecisionResult, RecallSnapshot, TruncationPlan } from '../types/recall';
 import { GraphStorage, type DeltaStatusUpdate } from '../core/storage';
 import { ChapterCompactor, computeChapterFingerprints, projectChapterGraph, refreshChapterStatuses } from '../core/chapterCompactor';
-import { captureLockedSnapshot, projectGraph } from '../core/ledger';
+import { buildEventRedaction, captureLockedSnapshot, collectDeletedEventFloors, getProjectionSource, projectGraph, resolveSourceEvent } from '../core/ledger';
+import { filterByPerspective } from '../core/epistemic';
+import { sliceProjectedGraphAsOfFloor } from '../core/temporal';
 import { findDuplicateEntitySuggestions } from '../core/entityDedupe';
 import { buildSeasonHandoverMarkdown, buildSeasonWorldInfoJson } from '../core/seasonExport';
 import { cleanTags } from '../core/tagCleaner';
@@ -15,7 +17,7 @@ import { hashInput, hashPairedUser, hashText, hashJson } from '../core/hash';
 import { Extractor } from '../core/extractor';
 import { EmbeddingClient, LlmClient, RerankClient } from '../core/llmClient';
 import { normalizeLlmGuardConfig } from '../core/llmGuard';
-import { buildLocalRecallContext, planRecallQueries } from '../core/queryPlanner';
+import { buildLocalRecallContext, classifyRecallIntent, planRecallQueries } from '../core/queryPlanner';
 import { prepareRecallCandidates, recall, selectRerankCandidates, type PreparedRecallCandidates } from '../core/recall';
 import { decideRecallSelection, selectDecisionCandidates } from '../core/recallDecider';
 import { estimateTokens, wrapWireForGuards } from '../core/wireEncoder';
@@ -43,6 +45,12 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private deltas: FloorDelta[] = [];
   private trackedChatMessages: ChatMessage[] = [];
   private readonly proseCache = new WeakMap<ChatMessage, { rawMes: string; rulesKey: string; cleanedProse: string; proseHash: string }>();
+  private readonly historicalGraphCache = new Map<string, { graph: ProjectedGraph; authorityGraph: ProjectedGraph }>();
+  private static readonly MAX_HISTORICAL_GRAPH_CACHE = 4;
+  private graphRevision = 0;
+  private graphContentVersion = 0;
+  private lastGraphContentKey = '';
+  private chapterEmbeddingHashes = new Map<string, string>();
   private persistedStaleKeys = new Set<string>();
   private persistedStatuses = new Map<string, FloorDelta['status']>();
   private readonly editedUnextractedFloors = new Map<string, Set<number>>();
@@ -63,13 +71,15 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private currentJob?: Job;
   private readonly logger: DevLogger;
   private readonly recallLanes: Record<RecallLane, RecallLaneState> = { generation: { revision: 0 }, preview: { revision: 0 } };
-  private activeGeneration?: { chatId: string | null; refreshPromise: Promise<void>; promise: Promise<RecallSnapshot | null>; resolve: (snapshot: RecallSnapshot | null) => void };
+  private activeGeneration?: { chatId: string | null; truncationMode: MemoGraphSettings['truncation']['mode']; refreshPromise: Promise<void>; promise: Promise<RecallSnapshot | null>; resolve: (snapshot: RecallSnapshot | null) => void };
   private chapterAbort?: AbortController;
   private autoChapterPending?: object;
   private pendingAutoChapterCheck = false;
   private chapterRevision = 0;
   private refreshRevision = 0;
+  private publishedRefreshRevision = 0;
   private latestRefresh?: Promise<void>;
+  private refreshFailure?: { revision: number; error: unknown };
   private readonly unsubscribe: Array<() => void> = [];
   private readonly observer: MvuObserver;
   private readonly llm: LlmClient;
@@ -99,9 +109,19 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const reload = (event: string, args: unknown[]) => {
       this.cancelChapterCompaction();
       let floorId = args.find(arg => typeof arg === 'number') as number | undefined;
+      let preDeleteProseHashes: Map<string, string> | undefined;
       if (event === 'MESSAGE_DELETED') {
         const actualFloorId = this.trackedChatMessages.findIndex((message, index) => message !== this.host.chat[index]);
         if (actualFloorId >= 0) floorId = actualFloorId;
+        if (floorId !== undefined) {
+          preDeleteProseHashes = new Map<string, string>();
+          const rules = this.getEffectiveTagRules(), rulesKey = this.proseRulesKey(rules);
+          for (let index = floorId; index < this.trackedChatMessages.length; index++) {
+            const msg = this.trackedChatMessages[index];
+            const hash = msg ? this.cachedProse(msg, rules, rulesKey).proseHash : '';
+            if (hash) preDeleteProseHashes.set(`${index}:${msg.swipe_id ?? 0}`, hash);
+          }
+        }
       }
       const chatId = this.host.chatId;
       if (event === 'CHAT_DELETED') {
@@ -142,7 +162,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         })()
         : undefined;
       void (async () => {
-        if (floorId !== undefined && event !== 'CHAT_CHANGED' && event !== 'CHAT_DELETED') await this.markDownstreamStale(floorId, staleSource, editedDownstream, event === 'MESSAGE_DELETED');
+        if (floorId !== undefined && event !== 'CHAT_CHANGED' && event !== 'CHAT_DELETED') await this.markDownstreamStale(floorId, staleSource, editedDownstream, event === 'MESSAGE_DELETED', preDeleteProseHashes);
         await this.refresh();
       })().catch(error => this.reportError(error));
     };
@@ -176,8 +196,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.batchCancelGeneration++;
     this.pendingAutoChapterCheck = false;
     this.cancelChapterCompaction();
-    this.refreshRevision++; this.cancelAllRecalls();
-    this.deltas = []; this.trackedChatMessages = []; this.persistedStaleKeys.clear(); this.persistedStatuses.clear(); this.overrides = createEmptyManualOverrides(); this.loadedChatId = null;
+    this.refreshRevision++; this.publishedRefreshRevision = this.refreshRevision; this.refreshFailure = undefined; this.cancelAllRecalls();
+    this.deltas = []; this.trackedChatMessages = []; this.persistedStaleKeys.clear(); this.persistedStatuses.clear(); this.overrides = createEmptyManualOverrides(); this.loadedChatId = null; this.historicalGraphCache.clear(); this.graphRevision++; this.lastGraphContentKey = '';
+    this.chapterEmbeddingHashes.clear();
     this.setState({ chatId: null, projectedGraph: null, chapters: [], chronicle: [], truncationPlan: null, lastRecall: null });
   }
   clearMemoryPrompt(): void { this.host.setMemoryPrompt('', this.state.settings); }
@@ -216,7 +237,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.registerPresetSecrets(settings);
     if (!Number.isFinite(settings.budget.totalTokens) || settings.budget.totalTokens < 0 || !Number.isFinite(settings.truncation.keepRecentFloors) || settings.truncation.keepRecentFloors < 0) throw new Error('Token 预算和保留楼层必须为非负数');
     for (const preset of settings.rerankPresets) if (!Number.isFinite(preset.topN) || preset.topN < 1 || !Number.isFinite(preset.scoreThreshold) || preset.scoreThreshold < 0 || preset.scoreThreshold > 1) throw new Error('Rerank topN 必须 >= 1，scoreThreshold 必须在 0..1 之间');
-    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls();
+    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls(); this.historicalGraphCache.clear();
     if (!settings.compaction.autoChapterEnabled) this.pendingAutoChapterCheck = false;
     this.host.extensionSettings.memograph = settings;
     this.host.saveSettings();
@@ -257,9 +278,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (this.loadedChatId !== null && this.loadedChatId !== chatId) this.clearLoadedChat();
     let refresh = (async () => {
       const revision = ++this.refreshRevision;
+      this.refreshFailure = undefined;
       if (!chatId) { if (this.host.accountError) this.reportError(new Error(this.host.accountError)); this.clearLoadedChat(); this.setState({ chatId: null, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph: null, chronicle: [], truncationPlan: null, lastRecall: null, mvuDetected: false }); return; }
       const chat = [...this.host.chat];
-      const [deltas, overrides, chapters, snapshots] = await Promise.all([this.storage.getDeltas(chatId, { includeEmbeddings: false }), this.storage.getOverrides(chatId), this.storage.getChapters(chatId, { includeEmbeddings: false }), Promise.all(chat.map((message, floorId) => readMvuSnapshot(floorId, message, this.logger)))]);
+      const [deltas, overrides, chapters, snapshots] = await Promise.all([this.storage.getDeltas(chatId, { includeEmbeddings: false }), this.storage.getOverrides(chatId), this.storage.getChapters(chatId), Promise.all(chat.map((message, floorId) => readMvuSnapshot(floorId, message, this.logger)))]);
       if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
       const rules = this.getEffectiveTagRules(), rulesKey = this.proseRulesKey(rules);
       const currentPairedUserProseHashes = this.currentPairedUserProseHashes(chat, rules);
@@ -292,19 +314,52 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
       if (this.loadedChatId !== chatId) this.logger.log('info', 'runtime', '聊天已加载', { chatId, floors: chat.length, deltas: checkedDeltas.length });
       this.deltas = checkedDeltas; this.persistedStatuses = persistedStatuses; this.persistedStaleKeys = new Set(deltas.filter(delta => delta.status === 'stale_edit').map(delta => delta.key)); this.overrides = overrides;
+      const refreshedChapters = refreshChapterStatuses(chapters, activeFloorSwipes, checkedDeltas, overrides, { currentProseHashes: this.currentProseHashes(chat, rules), currentPairedUserProseHashes });
+      if (lastRecall?.activatedChapterIds?.some(id => !refreshedChapters.some(chapter => chapter.id === id))
+        || lastRecall?.seedScores.some(score => score.nodeType === 'chapter' && !refreshedChapters.some(chapter => chapter.id === score.nodeId))) lastRecall = null;
+      this.chapterEmbeddingHashes.clear();
+      for (const chapter of refreshedChapters) {
+        if (chapter.embedding === undefined) continue;
+        const values = new Float32Array(chapter.embedding.map(value => value === 0 ? 0 : value));
+        const bytes = new Uint8Array(values.buffer);
+        let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+        for (let index = 0; index < bytes.length; index++) {
+          h1 = Math.imul(h1 ^ bytes[index], 0x01000193);
+          h2 = Math.imul(h2 ^ bytes[index], 0x85ebca6b);
+          if (index % 4 === 3) { h1 ^= h1 >>> 16; h2 ^= h2 >>> 16; }
+        }
+        this.chapterEmbeddingHashes.set(chapter.id, `${values.length}:${h1 >>> 0}:${h2 >>> 0}`);
+      }
+      const nextContentKey = this.computeDeltaOverrideContentKey(chatId, refreshedChapters);
+      if (nextContentKey !== this.lastGraphContentKey) {
+        this.graphContentVersion++;
+        this.lastGraphContentKey = nextContentKey;
+        this.historicalGraphCache.clear();
+      }
       this.loadedChatId = chatId; this.trackedChatMessages = chat;
-      this.setState({ chatId, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph, chapters: refreshChapterStatuses(chapters, activeFloorSwipes, checkedDeltas, overrides, { currentProseHashes: this.currentProseHashes(chat, rules), currentPairedUserProseHashes }), chronicle, truncationPlan: plan, lastRecall, mvuDetected: snapshots.some(snapshot => snapshot.detected) });
+      this.setState({ chatId, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph,
+        chapters: refreshedChapters.map(({ embedding: _embedding, ...chapter }) => chapter),
+        chronicle, truncationPlan: plan, lastRecall, mvuDetected: snapshots.some(snapshot => snapshot.detected) });
+      if (revision === this.refreshRevision) this.publishedRefreshRevision = revision;
       this.logger.log('debug', 'mvu', '聊天 MVU 扫描完成', { floors: chat.length, mvuDetectedFloors: snapshots.filter(snapshot => snapshot.detected).length });
     })();
     this.latestRefresh = refresh;
+    let awaitedRevision = this.refreshRevision;
     // Track only publication work so superseded callers never wait on one another.
-    while (true) {
-      try { await refresh; }
-      catch (error) {
-        if (this.latestRefresh === refresh || this.disposed || chatId !== this.host.chatId) throw error;
+    try {
+      while (true) {
+        try { await refresh; }
+        catch (error) {
+          if (awaitedRevision === this.refreshRevision) { this.refreshFailure = { revision: awaitedRevision, error }; throw error; }
+          if (this.disposed || chatId !== this.host.chatId) throw error;
+        }
+        if (!this.latestRefresh && this.refreshFailure?.revision === this.refreshRevision) throw this.refreshFailure.error;
+        if (this.disposed || chatId !== this.host.chatId || !this.latestRefresh || this.latestRefresh === refresh) return;
+        refresh = this.latestRefresh;
+        awaitedRevision = this.refreshRevision;
       }
-      if (this.disposed || chatId !== this.host.chatId || this.latestRefresh === refresh) return;
-      refresh = this.latestRefresh!;
+    } finally {
+      if (this.latestRefresh === refresh) this.latestRefresh = undefined;
     }
   }
   private captureChatMessages(): Array<{ ref: ChatMessage; mes: string; name: string; swipeId: number; isSystem: boolean }> {
@@ -441,15 +496,15 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private affectedFloors(floorId: number, source?: FloorDelta[]): Set<number> {
     return new Set([floorId, floorId + 1, floorId + 2, ...this.affectedDownstreamDeltas(floorId, source).map(delta => delta.floorId)]);
   }
-  private async markDownstreamStale(floorId: number, source?: FloorDelta[], precomputed?: FloorDelta[], invalidateProseHash = false): Promise<void> {
+  private async markDownstreamStale(floorId: number, source?: FloorDelta[], precomputed?: FloorDelta[], invalidateProseHash = false, preDeleteProseHashes?: ReadonlyMap<string, string>): Promise<void> {
+    this.historicalGraphCache.clear();
+    this.graphRevision++;
     if (invalidateProseHash && !precomputed && this.host.chatId) {
       const chatId = this.host.chatId;
-      const updated = new Set(await this.storage.invalidateDeltasFromFloor(chatId, floorId));
-      if (this.host.chatId === chatId) {
-        for (const key of Object.keys(this.overrides.floorTimeMarks ?? {})) {
-          if (Number(key.split(':')[0]) >= floorId) delete this.overrides.floorTimeMarks![key];
-        }
-      }
+      const updated = new Set(await (preDeleteProseHashes !== undefined
+        ? this.storage.invalidateDeltasFromFloor(chatId, floorId, preDeleteProseHashes)
+        : this.storage.invalidateDeltasFromFloor(chatId, floorId)));
+      if (this.host.chatId === chatId) this.overrides = await this.storage.getOverrides(chatId);
       for (const delta of this.deltas) if (updated.has(delta.key)) { delta.status = 'stale_edit'; delta.proseHash = ''; this.persistedStaleKeys.add(delta.key); }
       return;
     }
@@ -752,7 +807,43 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     }
     if (this.pendingMvuFollowup.get(job.id) === snapshot.hash) this.pendingMvuFollowup.delete(job.id);
     this.stage(job, 'saving');
+    const deletedEvents = previous?.proseHash ? previous.upsertEvents.filter(event => this.overrides.deletedEventIds.includes(event.id)) : [];
+    if (deletedEvents.length) {
+      const activePaths = new Map([[job.floorId, job.swipeId]]);
+      const overrides = await this.storage.updateOverrides(job.chatId, overrides => {
+        overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${job.floorId}:${job.swipeId}`])];
+        overrides.deletedEventRedactions ??= [];
+        for (const event of deletedEvents) {
+          if (overrides.deletedEventRedactions.some(redaction =>
+            redaction.eventId === event.id && redaction.floorId === job.floorId && redaction.swipeId === job.swipeId)) continue;
+          const resolved = resolveSourceEvent(event.id, [previous!], overrides, activePaths);
+          overrides.deletedEventRedactions.push(buildEventRedaction(
+            resolved?.event ?? { ...event, ...overrides.eventPatches[event.id] },
+            resolved?.proseHash ?? previous!.proseHash,
+          ));
+        }
+      });
+      if (this.host.chatId === job.chatId) this.overrides = overrides;
+      signal.throwIfAborted();
+    }
     await this.storage.saveDelta(delta);
+    if (job.chatId === this.host.chatId && delta.proseHash
+      && this.overrides.deletedEventRedactions?.some(redaction =>
+        redaction.floorId === job.floorId && (redaction.swipeId ?? 0) === job.swipeId && redaction.proseHash !== delta.proseHash)) {
+      const synced = await this.storage.updateOverrides(job.chatId, overrides => {
+        for (const redaction of overrides.deletedEventRedactions ?? []) {
+          if (redaction.floorId === job.floorId && (redaction.swipeId ?? 0) === job.swipeId && redaction.proseHash !== delta.proseHash) {
+            redaction.proseHash = delta.proseHash;
+          }
+        }
+      });
+      if (this.host.chatId === job.chatId) this.overrides = synced;
+    }
+    if (job.chatId === this.host.chatId) {
+      this.graphRevision++;
+      this.historicalGraphCache.clear();
+      this.cancelRecallLane('preview');
+    }
     this.editedUnextractedFloors.get(job.chatId)?.delete(job.floorId);
     if (!previous || hashJsonExtraction(previous) !== hashJsonExtraction(delta)) await this.markDownstreamStale(job.floorId, [...(previous ? [previous] : []), delta]);
     if (job.chatId !== this.host.chatId) return;
@@ -822,6 +913,11 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   }
   async deleteChapterSummary(chapterId: string): Promise<void> {
     const requestedChatId = this.host.chatId ?? this.loadedChatId;
+    if (requestedChatId && this.host.chatId === requestedChatId && !this.disposed) {
+      this.cancelChapterCompaction();
+      this.cancelAllRecalls();
+      this.host.setMemoryPrompt('', this.state.settings);
+    }
     await this.ready;
     const chatId = requestedChatId ?? this.host.chatId;
     if (!chatId) throw new Error('尚未选择聊天');
@@ -962,15 +1058,35 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     state.revision++;
     state.abort?.abort();
     state.abort = undefined;
-    state.chat = undefined;
     if (lane === 'generation') {
       this.activeGeneration?.resolve(null);
-      this.activeGeneration = undefined;
+      // Retain only a current Regex generation's ownership until its copy can be restored.
+      if (this.activeGeneration?.truncationMode !== 'regex' || this.disposed || this.activeGeneration?.chatId !== this.host.chatId
+        || state.chat && this.hasChatMessagesChanged(state.chat)) this.activeGeneration = undefined;
     }
+    state.chat = undefined;
   }
   private cancelAllRecalls(): void {
     this.cancelRecallLane('generation');
     this.cancelRecallLane('preview');
+  }
+  private async checkPublishedRecall(abort: AbortController, cancelled: () => boolean, graphRevision: number, contentVersion: number, rollbackSavedRecall?: () => Promise<void>): Promise<{ isCancelled: boolean; isContentStale: boolean }> {
+    while (!cancelled() && this.latestRefresh && this.refreshRevision !== this.publishedRefreshRevision) {
+      const pendingRefresh = this.latestRefresh;
+      let onAbort!: () => void;
+      const aborted = new Promise<void>(resolve => {
+        onAbort = resolve;
+        abort.signal.addEventListener('abort', onAbort, { once: true });
+      });
+      try { await Promise.race([pendingRefresh.catch(() => {}), aborted]); }
+      finally { abort.signal.removeEventListener('abort', onAbort); }
+      if (this.latestRefresh === pendingRefresh) break;
+    }
+    const isCancelled = cancelled();
+    const isContentStale = this.graphRevision !== graphRevision || this.graphContentVersion !== contentVersion
+      || this.refreshRevision !== this.publishedRefreshRevision;
+    if (isCancelled || isContentStale) await rollbackSavedRecall?.();
+    return { isCancelled, isContentStale };
   }
   async runRecallPreview(queryOverride?: string): Promise<RecallSnapshot | null> {
     const identity = this.captureChatIdentity();
@@ -1002,37 +1118,290 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (abort.signal.aborted || revision !== lane.revision || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId || this.hasChatMessagesChanged(chat)) return null;
       const plan = this.state.truncationPlan;
       if (!plan || this.state.projectedGraph?.chatId !== chatId) return null;
-      return await this.computeRecall('preview', queryOverride, plan, revision, abort, chat);
+      const graphRevision = this.graphRevision, contentVersion = this.graphContentVersion;
+      let rollbackSavedRecall: (() => Promise<void>) | undefined;
+      const snapshot = await this.computeRecall('preview', queryOverride, plan, revision, abort, chat, rollback => { rollbackSavedRecall = rollback; });
+      if (snapshot) {
+        const { isCancelled } = await this.checkPublishedRecall(abort, () => abort.signal.aborted || revision !== lane.revision || this.disposed
+          || chatId !== this.host.chatId || this.hasChatMessagesChanged(chat), graphRevision, contentVersion, rollbackSavedRecall);
+        if (isCancelled) return null;
+      }
+      return snapshot;
     } finally {
       abort.signal.removeEventListener('abort', onAbort);
       if (lane.abort === abort) { lane.abort = undefined; lane.chat = undefined; }
     }
   }
-  private async computeRecall(lane: RecallLane, queryOverride: string | undefined, plan: TruncationPlan, revision: number, abort: AbortController, initialChat: NonNullable<RecallLaneState['chat']>): Promise<RecallSnapshot | null> {
-    const state = this.recallLanes[lane];
-    if (revision !== state.revision) return null;
-    const projected = this.state.projectedGraph;
-    if (!projected) return null;
+  private computeDeltaOverrideContentKey(chatId: string, chapters = this.state.chapters): string {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    const mixNum = (v: number) => {
+      const n = Number.isFinite(v) ? Math.round(v * 1e4) : 0;
+      h1 = Math.imul(h1 ^ (n & 0xffff), 0x01000193);
+      h1 = Math.imul(h1 ^ ((n >>> 16) & 0xffff), 0x01000193);
+      h2 = Math.imul(h2 ^ n, 0x85ebca6b);
+    };
+    const mixStr = (s: string | undefined) => {
+      if (s === undefined) { mixNum(-1); return; }
+      const len = s.length;
+      mixNum(len);
+      for (let i = 0; i < len; i++) {
+        const ch = s.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 0x01000193);
+        h2 = Math.imul(h2 ^ ((ch << 5) ^ i), 0x85ebca6b);
+      }
+    };
+    const mixStrList = (list: readonly string[] | undefined) => {
+      if (!list) { mixNum(-1); return; }
+      mixNum(list.length);
+      for (const item of list) mixStr(item);
+    };
+    mixStr(chatId);
+    mixNum(this.deltas.length);
+    for (const d of this.deltas) {
+      mixStr(d.key);
+      mixNum(d.floorId);
+      mixNum(d.swipeId);
+      mixNum(d.extractedAt);
+      mixStr(d.status);
+      mixStr(d.proseHash);
+      mixStr(d.pairedUserProseHash);
+      mixStr(d.inputHash);
+      mixStr(d.mvuHash);
+      if (d.timeMark) {
+        mixNum(d.timeMark.days ?? -1);
+        mixStr(d.timeMark.slot);
+        mixStr(d.timeMark.jump);
+        mixStr(d.timeMark.anchor);
+      } else {
+        mixNum(-2);
+      }
+      mixNum(d.upsertEntities.length);
+      for (const e of d.upsertEntities) {
+        mixStr(e.id); mixStr(e.name); mixStr(e.kind); mixStr(e.summary);
+        mixStrList(e.aliases); mixNum(e.firstFloor); mixNum(e.lastFloor); mixNum(e.locked ? 1 : 0);
+        mixNum(e.embedding?.length ?? -1);
+      }
+      mixNum(d.upsertEvents.length);
+      for (const e of d.upsertEvents) {
+        mixStr(e.id); mixNum(e.floorId); mixNum(e.swipeId); mixStr(e.modality);
+        mixStrList(e.actorIds); mixStrList(e.targetIds);
+        mixStr(e.atom); mixStr(e.causalNotes); mixStr(e.sceneTag);
+        mixStrList(e.verbatimQuotes); mixStrList(e.mvuDiffNotes); mixStr(e.mvuDiscrepancy);
+        mixStr(e.salience === undefined ? 'undef' : String(e.salience)); mixNum(e.locked ? 1 : 0); mixNum(e.embedding?.length ?? -1);
+        if (e.openLoop) {
+          mixStr(e.openLoop.id); mixStr(e.openLoop.description); mixStr(e.openLoop.triggerCondition);
+          mixStr(e.openLoop.status); mixNum(e.openLoop.resolvedAtFloor ?? -1);
+        } else {
+          mixNum(-2);
+        }
+        if (e.retrievalCues) {
+          mixNum(e.retrievalCues.version);
+          mixStrList(e.retrievalCues.concepts);
+          mixStrList(e.retrievalCues.searchAliases);
+          mixStrList(e.retrievalCues.implicitCues);
+          mixStr(e.retrievalCues.contextHint);
+        } else {
+          mixNum(-2);
+        }
+      }
+      mixNum(d.upsertEdges.length);
+      for (const e of d.upsertEdges) {
+        mixStr(e.id); mixStr(e.kind); mixStr(e.fromId); mixStr(e.toId);
+        mixStr(e.label); mixStr(e.detail);
+        mixNum(e.validFromFloor); mixNum(e.invalidAtFloor ?? -1);
+        mixNum(e.sourceFloor); mixNum(e.sourceSwipeId); mixStr(String(e.weight)); mixNum(e.locked ? 1 : 0);
+      }
+      mixNum(d.evidenceSpans.length);
+      for (const s of d.evidenceSpans) {
+        mixStr(s.id); mixNum(s.floorId); mixNum(s.swipeId); mixStr(s.role); mixStr(s.speaker);
+        mixStr(s.text); mixStrList(s.entityIds); mixStrList(s.eventIds); mixNum(s.embedding?.length ?? -1);
+      }
+      mixNum(d.invalidateEdgeIds.length);
+      for (const inv of d.invalidateEdgeIds) { mixStr(inv.edgeId); mixNum(inv.invalidAtFloor); }
+      mixNum(d.resolveLoopIds.length);
+      for (const res of d.resolveLoopIds) { mixStr(res.eventId); mixStr(res.status); mixNum(res.resolvedAtFloor); }
+    }
+    mixStr(JSON.stringify(this.overrides));
+    mixNum(chapters.length);
+    for (const chapter of chapters) {
+      mixStr(chapter.id); mixStr(chapter.status); mixNum(chapter.floorStart); mixNum(chapter.floorEnd);
+      mixStr(String(chapter.createdAt)); mixStr(chapter.title); mixStr(chapter.storyTimeSpan); mixStr(chapter.summary);
+      mixStrList(chapter.netStateChanges); mixStrList(chapter.keyEntityIds); mixStrList(chapter.milestoneEventIds);
+      mixStr(this.chapterEmbeddingHashes.get(chapter.id));
+    }
+    return `${chatId}::${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+  }
+  private computeHistoricalGraphCacheKey(
+    chatId: string,
+    paths: ReadonlyArray<{ floorId: number; swipeId: number }>,
+    entityOnlyFloors: ReadonlySet<number>,
+    maxFloor: number,
+    fullPaths: ReadonlyArray<{ floorId: number; swipeId: number }>,
+    currentProseHashes: ReadonlyMap<number, string>,
+    currentPairedUserProseHashes: ReadonlyMap<number, string>,
+  ): string {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    const mixNum = (v: number) => {
+      const n = Number.isFinite(v) ? Math.round(v * 1e4) : 0;
+      h1 = Math.imul(h1 ^ (n & 0xffff), 0x01000193);
+      h1 = Math.imul(h1 ^ ((n >>> 16) & 0xffff), 0x01000193);
+      h2 = Math.imul(h2 ^ n, 0x85ebca6b);
+    };
+    const mixStr = (s: string | undefined) => {
+      if (!s) { mixNum(-1); return; }
+      const len = s.length;
+      mixNum(len);
+      for (let i = 0; i < len; i++) {
+        const ch = s.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 0x01000193);
+        h2 = Math.imul(h2 ^ ((ch << 5) ^ i), 0x85ebca6b);
+      }
+    };
+    mixStr(chatId);
+    mixNum(maxFloor);
+    mixNum(paths.length);
+    for (const p of paths) { mixNum(p.floorId); mixNum(p.swipeId); }
+    mixNum(entityOnlyFloors.size);
+    for (const f of [...entityOnlyFloors].sort((a, b) => a - b)) mixNum(f);
+    mixNum(fullPaths.length);
+    for (const p of fullPaths) {
+      mixNum(p.floorId);
+      mixNum(p.swipeId);
+      mixStr(currentProseHashes.get(p.floorId));
+      mixStr(currentPairedUserProseHashes.get(p.floorId));
+    }
+    mixStr(this.computeDeltaOverrideContentKey(chatId));
+    return `${chatId}::${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+  }
+  private getOrBuildHistoricalGraph(projected: ProjectedGraph, plan: TruncationPlan): { graph: ProjectedGraph; authorityGraph: ProjectedGraph } {
     const historical = new Set(plan.truncatedFloorIds);
     const firstTruncatedFloor = Math.min(Infinity, ...historical);
     const entityOnlyFloors = new Set(plan.sentFloorIds.filter(floorId => historical.size > 0 && floorId < firstTruncatedFloor));
     const paths = this.host.chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 })).filter(path => historical.has(path.floorId) || entityOnlyFloors.has(path.floorId));
-    const currentProseHashes = this.currentProseHashes(), currentPairedUserProseHashes = this.currentPairedUserProseHashes();
-    const graph = projectGraph(projected.chatId, paths, this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes, entityOnlyFloors });
     const maxFloor = Math.max(-1, ...plan.sentFloorIds, ...plan.truncatedFloorIds);
-    graph.timeline = maxFloor === this.host.chat.length - 1 ? projected.timeline : projectGraph(
-      projected.chatId,
-      this.host.chat.slice(0, maxFloor + 1).map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 })),
-      this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes },
-    ).timeline;
+    const fullPaths = this.host.chat.slice(0, maxFloor + 1).map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 }));
+    const currentProseHashes = this.currentProseHashes(), currentPairedUserProseHashes = this.currentPairedUserProseHashes();
+    const cacheKey = this.computeHistoricalGraphCacheKey(projected.chatId, paths, entityOnlyFloors, maxFloor, fullPaths, currentProseHashes, currentPairedUserProseHashes);
+    const cached = this.historicalGraphCache.get(cacheKey);
+    if (cached) {
+      this.historicalGraphCache.delete(cacheKey);
+      this.historicalGraphCache.set(cacheKey, cached);
+      return cached;
+    }
+    const graph = projectGraph(projected.chatId, paths, this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes, entityOnlyFloors });
+    const authorityGraph = maxFloor === this.host.chat.length - 1
+      ? projected
+      : projectGraph(projected.chatId, fullPaths, this.deltas, this.overrides, { currentProseHashes, currentPairedUserProseHashes });
+    graph.timeline = authorityGraph.timeline;
+    const entry = { graph, authorityGraph };
+    this.historicalGraphCache.set(cacheKey, entry);
+    if (this.historicalGraphCache.size > MemoGraphRuntimeController.MAX_HISTORICAL_GRAPH_CACHE) {
+      const oldestKey = this.historicalGraphCache.keys().next().value;
+      if (oldestKey !== undefined) this.historicalGraphCache.delete(oldestKey);
+    }
+    return entry;
+  }
+  private async computeRecall(lane: RecallLane, queryOverride: string | undefined, plan: TruncationPlan, revision: number, abort: AbortController, initialChat: NonNullable<RecallLaneState['chat']>, onSaved?: (rollback: () => Promise<void>) => void): Promise<RecallSnapshot | null> {
+    const state = this.recallLanes[lane];
+    if (revision !== state.revision) return null;
+    const projected = this.state.projectedGraph;
+    if (!projected) return null;
+    const startGraphRevision = this.graphRevision;
+    const startGraphContentVersion = this.graphContentVersion;
+    const contentStale = () => this.graphContentVersion !== startGraphContentVersion;
+    const { graph, authorityGraph } = this.getOrBuildHistoricalGraph(projected, plan);
     const chatId = this.host.chatId;
     const chatChanged = () => this.hasChatMessagesChanged(initialChat);
-    const queryMessage = [...this.host.chat].reverse().find(message => message.is_user) ?? this.host.chat.at(-1);
-    const queryText = queryOverride ?? (queryMessage ? this.cachedProse(queryMessage).cleanedProse : '');
+    const sentFloorIds = [...plan.sentFloorIds].reverse();
+    const sentFloorSet = new Set(plan.sentFloorIds);
+    const queryFloorId = sentFloorIds.find(id => this.host.chat[id]?.is_user)
+      ?? sentFloorIds.find(id => !!this.host.chat[id]) ?? -1;
+    const queryMessage = this.host.chat[queryFloorId];
+    const rawQueryText = queryOverride ?? (queryMessage ? this.cachedProse(queryMessage).cleanedProse : '');
     const settings = this.state.settings;
-    const recentTexts = plan.sentFloorIds.slice(-3).map(id => this.host.chat[id] ? this.cachedProse(this.host.chat[id]).cleanedProse : '');
     const latestAssistantId = [...plan.sentFloorIds].reverse().find(id => !this.host.chat[id]?.is_user);
-    const local = buildLocalRecallContext({ latestUserText: queryText, recentTexts, latestAssistantText: latestAssistantId === undefined ? '' : this.cachedProse(this.host.chat[latestAssistantId]).cleanedProse, truncationPlan: plan, deltas: this.deltas, graph: projected });
+    const initialIntent = classifyRecallIntent({ latestUserText: rawQueryText, graph: projected });
+    const nextOptions = {
+      intent: initialIntent,
+      authorityGraph,
+      ...(initialIntent.explicitPerspectiveIds?.length
+        ? { perspective: { mode: 'character' as const, entityIds: initialIntent.explicitPerspectiveIds } }
+        : {}),
+      usePmi: false,
+      usePrf: false,
+    };
+    const constraint = initialIntent.timeConstraint;
+    const upperFloor = constraint?.asOfFloor ?? constraint?.toFloor, fromFloor = constraint?.fromFloor;
+    let plannerBaseGraph = graph, authorityForCheck = authorityGraph;
+    if (upperFloor !== undefined) {
+      const historical = authorityGraph.activeFloorSwipes.some(path => path.floorId > upperFloor)
+        || (getProjectionSource(authorityGraph)?.deltas ?? []).some(delta => delta.chatId === authorityGraph.chatId && delta.floorId > upperFloor);
+      authorityForCheck = sliceProjectedGraphAsOfFloor(authorityGraph, upperFloor, { historical, preserveDeletions: true });
+      plannerBaseGraph = graph === authorityGraph ? authorityForCheck : sliceProjectedGraphAsOfFloor(graph, upperFloor, { historical, preserveDeletions: true });
+    }
+    const activeDeltasByFloor = new Map<number, FloorDelta>();
+    for (const delta of this.deltas) {
+      if (delta.chatId !== chatId || delta.swipeId !== (this.host.chat[delta.floorId]?.swipe_id ?? 0)) continue;
+      const latest = activeDeltasByFloor.get(delta.floorId);
+      if (!latest || latest.extractedAt <= delta.extractedAt) activeDeltasByFloor.set(delta.floorId, delta);
+    }
+    const pairedUserProseHashes = this.currentPairedUserProseHashes(), currentProseHashes = this.currentProseHashes();
+    const deletedEventFloors = collectDeletedEventFloors(projected, [...activeDeltasByFloor.values()], currentProseHashes);
+    const checkFloorProseAllowed = (floorId: number): boolean => {
+      if (deletedEventFloors.has(floorId)) return false;
+      if (upperFloor !== undefined && floorId > upperFloor || fromFloor !== undefined && floorId < fromFloor) return false;
+      const message = this.host.chat[floorId];
+      if (!message) return false;
+      const text = this.cachedProse(message).cleanedProse;
+      const delta = activeDeltasByFloor.get(floorId);
+      if (delta && (!['ok', 'stale_mvu'].includes(delta.status) || delta.proseHash !== this.cachedProse(message).proseHash
+        || delta.pairedUserProseHash !== undefined && delta.pairedUserProseHash !== pairedUserProseHashes.get(floorId)
+        || delta.upsertEvents.some(event => this.overrides.deletedEventIds.includes(event.id) || !authorityForCheck.events.has(event.id)))) return false;
+      if (nextOptions.perspective?.mode === 'character') {
+        if (!delta) return false;
+        const events = [...authorityForCheck.events.values()].filter(event => event.floorId === floorId);
+        const view = filterByPerspective(authorityForCheck, nextOptions.perspective, {
+          events, spans: [{ id: `recent:${floorId}`, floorId, swipeId: message.swipe_id ?? 0,
+            role: message.is_user ? 'user' : 'assistant', speaker: message.name ?? '', text, entityIds: [], eventIds: events.map(event => event.id) }],
+          asOfFloor: upperFloor,
+        });
+        if (!events.length || view.events!.length !== events.length || !view.spans!.length) return false;
+      }
+      return true;
+    };
+    const floorProseAllowed = new Map<number, boolean>();
+    const isFloorProseAllowed = (floorId: number): boolean => {
+      if (!floorProseAllowed.has(floorId)) floorProseAllowed.set(floorId, checkFloorProseAllowed(floorId));
+      return floorProseAllowed.get(floorId)!;
+    };
+    const safeQueryText = queryOverride === undefined && queryMessage && !queryMessage.is_user && !isFloorProseAllowed(queryFloorId)
+      ? '' : rawQueryText;
+    const queryText = safeQueryText;
+    const recentTexts = plan.sentFloorIds.slice(-3).flatMap(floorId =>
+      floorId !== queryFloorId && isFloorProseAllowed(floorId) ? [this.cachedProse(this.host.chat[floorId]).cleanedProse] : []);
+    if (queryText.trim()) recentTexts.push(queryText);
+    let localGraph = upperFloor !== undefined ? authorityForCheck : projected;
+    if (nextOptions.perspective?.mode === 'character') {
+      const view = filterByPerspective(authorityForCheck, nextOptions.perspective, {
+        entities: [...localGraph.entities.values()], events: [...localGraph.events.values()],
+        edges: [...localGraph.edges.values()], spans: [...localGraph.spans.values()], asOfFloor: upperFloor,
+      });
+      localGraph = { ...localGraph,
+        entities: new Map(view.entities!.map(entity => [entity.id, entity])),
+        events: new Map(view.events!.map(event => [event.id, event])),
+        edges: new Map(view.edges!.map(edge => [edge.id, edge])),
+        spans: new Map(view.spans!.map(span => [span.id, span])),
+      };
+    }
+    const local = buildLocalRecallContext({ latestUserText: queryText, recentTexts,
+      latestAssistantText: latestAssistantId !== undefined && recentTexts.includes(this.cachedProse(this.host.chat[latestAssistantId]).cleanedProse)
+        ? this.cachedProse(this.host.chat[latestAssistantId]).cleanedProse : '',
+      truncationPlan: plan, deltas: this.deltas.filter(delta => sentFloorSet.has(delta.floorId)
+        && (!(nextOptions.perspective?.mode === 'character' || upperFloor !== undefined || fromFloor !== undefined || safeQueryText !== rawQueryText)
+          || isFloorProseAllowed(delta.floorId))), graph: localGraph });
+    nextOptions.intent = safeQueryText === rawQueryText ? local.intent : initialIntent;
     let queries = local.queries, rewrittenQueries: string[] = [], plannerEntityIds: string[] = [], plannerLoopIds: string[] = [];
     let prepared: PreparedRecallCandidates | undefined;
     let decisionResult: RecallDecisionResult | undefined;
@@ -1043,13 +1412,58 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     });
     const nodeEmbeddings = new Map<string, Float32Array>();
     let queryEmbeddings: number[][] | undefined, rerankScores: Map<string, number> | undefined, rerankThreshold: number | undefined;
-    const stale = () => abort.signal.aborted || revision !== state.revision || chatId !== this.host.chatId || chatChanged() || this.disposed;
+    const stale = () => abort.signal.aborted || revision !== state.revision || this.graphRevision !== startGraphRevision
+      || (lane === 'generation' && contentStale()) || chatId !== this.host.chatId || chatChanged() || this.disposed;
+    const awaitPendingRefreshIfNeeded = async (includePreview = false): Promise<boolean> => {
+      if (stale()) return false;
+      while ((lane === 'generation' || includePreview) && this.latestRefresh && this.refreshRevision !== this.publishedRefreshRevision) {
+        const pendingRefresh = this.latestRefresh;
+        let onAbort!: () => void;
+        const cancelled = new Promise<void>(resolve => {
+          onAbort = () => resolve();
+          abort.signal.addEventListener('abort', onAbort, { once: true });
+        });
+        try { await Promise.race([pendingRefresh.catch(() => {}), cancelled]); }
+        finally { abort.signal.removeEventListener('abort', onAbort); }
+        if (stale()) return false;
+        if (this.latestRefresh === pendingRefresh) break;
+      }
+      return !stale() && (!(lane === 'generation' || includePreview) || !contentStale() && this.refreshRevision === this.publishedRefreshRevision);
+    };
     if (stale()) return null;
     if (plan.truncatedFloorIds.length > 0) {
+      if (!await awaitPendingRefreshIfNeeded()) return null;
       const rewritePreset = settings.llmPresets.find(item => item.id === (settings.retrieval.queryRewritePresetId ?? settings.activeExtractPresetId));
       if (plan.farTruncatedFloorIds.length > 0 && settings.retrieval.queryRewriteEnabled && rewritePreset) {
         try {
-          const result = await planRecallQueries(this.llm, rewritePreset, { recentTexts: [...new Set([...recentTexts.filter(text => text !== queryText), queryText])].slice(-3), shortContinue: local.shortContinue, graph }, abort.signal, this.logger);
+          let plannerGraph = plannerBaseGraph;
+          plannerGraph = { ...plannerGraph,
+            events: new Map([...plannerGraph.events].filter(([, event]) => fromFloor === undefined || event.floorId >= fromFloor)
+              .map(([id, event]) => [id, { ...event, openLoop: authorityForCheck.events.get(id)?.openLoop }])),
+            edges: new Map([...plannerGraph.edges].filter(([, edge]) => fromFloor === undefined || edge.sourceFloor >= fromFloor)),
+          };
+          plannerGraph.spans = new Map([...plannerGraph.spans].filter(([, span]) => (fromFloor === undefined || span.floorId >= fromFloor)
+            && span.eventIds.every(id => plannerGraph.events.has(id))));
+          if (nextOptions.perspective?.mode === 'character') {
+            const view = filterByPerspective(authorityForCheck, nextOptions.perspective, {
+              entities: [...plannerGraph.entities.values()], events: [...plannerGraph.events.values()],
+              edges: [...plannerGraph.edges.values()], spans: [...plannerGraph.spans.values()], asOfFloor: upperFloor,
+            });
+            plannerGraph = { ...plannerGraph, entities: new Map(view.entities!.map(entity => [entity.id, entity])),
+              events: new Map(view.events!.map(event => [event.id, event])),
+              edges: new Map(view.edges!.map(edge => [edge.id, edge])),
+              spans: new Map(view.spans!.map(span => [span.id, span])),
+            };
+          }
+          if (fromFloor !== undefined) {
+            const referenced = new Set([
+              ...[...plannerGraph.events.values()].flatMap(event => [...event.actorIds, ...event.targetIds]),
+              ...[...plannerGraph.edges.values()].flatMap(edge => [edge.fromId, edge.toId]),
+              ...[...plannerGraph.spans.values()].flatMap(span => span.entityIds),
+            ]);
+            plannerGraph.entities = new Map([...plannerGraph.entities].filter(([id]) => referenced.has(id)));
+          }
+          const result = await planRecallQueries(this.llm, rewritePreset, { recentTexts: [...new Set([...recentTexts.filter(text => text !== queryText), queryText].filter(Boolean))].slice(-3), shortContinue: local.shortContinue, graph: plannerGraph }, abort.signal, this.logger);
           if (stale()) return null;
           queries = rewrittenQueries = result.queries; plannerEntityIds = result.entityIds; plannerLoopIds = result.loopIds;
         } catch (error) {
@@ -1058,6 +1472,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
           this.toast('warning', `Query 重写不可用，已使用本地查询：${redactText(String(error))}`);
         }
       }
+      if (!await awaitPendingRefreshIfNeeded()) return null;
       const preset = settings.embeddingPresets.find(item => item.id === settings.activeEmbeddingPresetId);
       if (settings.activeEmbeddingPresetId) {
         try {
@@ -1080,6 +1495,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       }
       const hasHistoricalEmbedding = nodeEmbeddings.size > 0 || [...graph.entities.values(), ...graph.events.values(), ...graph.spans.values()].some(node => !!node.embedding?.length);
       if (preset && hasHistoricalEmbedding && queries.length) {
+        if (!await awaitPendingRefreshIfNeeded()) return null;
         try { queryEmbeddings = await this.embeddings.embed(preset, queries.slice(0, 4), abort.signal); }
         catch (error) {
           if (stale()) return null;
@@ -1088,12 +1504,13 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         }
         if (stale()) return null;
       }
-      const request = { chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, truncationPlan: plan, budget: settings.budget };
+      const request = { nextOptions, chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, truncationPlan: plan, budget: settings.budget };
       prepared = prepareRecallCandidates(graph, request);
       const rerankPreset = settings.rerankPresets.find(item => item.id === settings.activeRerankPresetId);
       if (plan.farTruncatedFloorIds.length > 0 && rerankPreset) {
         const documents = selectRerankCandidates(graph, request, prepared);
         if (documents.length) {
+          if (!await awaitPendingRefreshIfNeeded()) return null;
           try {
             const scores = await this.rerank.rerank(rerankPreset, queries.join('\n'), documents.map(document => document.text), abort.signal);
             if (stale()) return null;
@@ -1112,8 +1529,14 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (plan.farTruncatedFloorIds.length > 0 && settings.retrieval.decisionEnabled && decisionPreset) {
         const candidates = selectDecisionCandidates(graph, { ...request, rerankScores }, prepared, settings.retrieval.decisionMaxCandidates);
         if (candidates.events.length || candidates.chapters.length) {
+          if (!await awaitPendingRefreshIfNeeded()) return null;
           try {
-            decisionResult = await decideRecallSelection(this.llm, decisionPreset, { queryText, recentTexts, activeEntityNames: local.activeEntityAnchors.map(anchor => projected.entities.get(anchor.entityId)?.name ?? graph.entities.get(anchor.entityId)?.name ?? anchor.entityId), candidates }, abort.signal, this.logger);
+            decisionResult = await decideRecallSelection(this.llm, decisionPreset, { queryText, recentTexts, activeEntityNames: [...new Set([
+              ...local.activeEntityAnchors.map(anchor => anchor.entityId), ...plannerEntityIds,
+            ])].flatMap(id => {
+              const entity = prepared!.entities.get(id);
+              return entity ? [entity.name] : [];
+            }), candidates }, abort.signal, this.logger);
             if (stale()) return null;
           } catch (error) {
             if (stale()) return null;
@@ -1128,7 +1551,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const totalBudget = Math.max(0, Math.floor(budget.totalTokens));
     let encodingBudget = totalBudget;
     const encode = () => {
-      const result = recall(graph, { decisionResult, decisionAllowSkipRecall: settings.retrieval.decisionAllowSkipRecall, chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, rewrittenQueries, usedQueryRewrite: rewrittenQueries.length > 0, rerankScores, rerankThreshold, truncationPlan: plan, budget: { ...budget, totalTokens: encodingBudget } }, this.logger, prepared);
+      const result = recall(graph, { nextOptions, decisionResult, decisionAllowSkipRecall: settings.retrieval.decisionAllowSkipRecall, chapters, queryText, recentTexts, queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, rewrittenQueries, usedQueryRewrite: rewrittenQueries.length > 0, rerankScores, rerankThreshold, truncationPlan: plan, budget: { ...budget, totalTokens: encodingBudget } }, this.logger, prepared);
       if (result.wireText && this.state.settings.compatibility.fenceWireForGuards) {
         const wrapped = wrapWireForGuards(result.wireText);
         const overhead = estimateTokens(wrapped) - estimateTokens(result.wireText);
@@ -1153,16 +1576,34 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       encodingBudget = Math.max(0, Math.min(encodingBudget - 1, Math.floor(encodingBudget * totalBudget / realTokens * 0.9)));
       snapshot = encode();
     }
-    if (stale()) return null;
     snapshot.tokenUsage.totalBudget = totalBudget;
+    if (!await awaitPendingRefreshIfNeeded(true)) return stale() || lane === 'generation' ? null : snapshot;
+    if (contentStale()) return lane === 'generation' ? null : snapshot;
     let evictedRecalls: RecallSnapshot[] | undefined;
-    try { evictedRecalls = await this.storage.saveRecall(snapshot, abort.signal, stale); }
-    catch (error) { if (stale()) return null; this.toast('warning', `召回快照保存失败，仍继续注入记忆：${redactText(String(error))}`); }
-    if (stale()) {
-      if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
-      return null;
+    try { evictedRecalls = await this.storage.saveRecall(snapshot, abort.signal, () => stale() || contentStale()); }
+    catch (error) {
+      if (stale()) return null;
+      if (contentStale()) return lane === 'generation' ? null : snapshot;
+      this.toast('warning', `召回快照保存失败，仍继续注入记忆：${redactText(String(error))}`);
     }
+    if (!await awaitPendingRefreshIfNeeded(true)) {
+      if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
+      return stale() || lane === 'generation' ? null : snapshot;
+    }
+    if (stale() || contentStale()) {
+      if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
+      return stale() || lane === 'generation' ? null : snapshot;
+    }
+    const rollbackSavedRecall = async () => {
+      if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
+      if (this.state.lastRecall?.id === snapshot.id) this.setState({ lastRecall: null });
+    };
     this.setState({ lastRecall: snapshot });
+    if (stale() || contentStale() || (this.refreshRevision !== this.publishedRefreshRevision && !await awaitPendingRefreshIfNeeded(true))) {
+      await rollbackSavedRecall();
+      return stale() || lane === 'generation' ? null : snapshot;
+    }
+    onSaved?.(rollbackSavedRecall);
     return snapshot;
   }
   async generateInterceptor(chatCopy: ChatMessage[], generationType?: string): Promise<void> {
@@ -1182,9 +1623,11 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     let resolve!: (snapshot: RecallSnapshot | null) => void;
     const promise = new Promise<RecallSnapshot | null>(success => { resolve = success; });
     const refreshPromise = this.refresh();
-    const generation = { chatId, refreshPromise, promise, resolve };
+    const generation = { chatId, truncationMode: settings.truncation.mode, refreshPromise, promise, resolve };
     this.activeGeneration = generation;
     let snapshot: RecallSnapshot | null = null;
+    let injected = false;
+    let generationPlan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
     try {
       try { await refreshPromise; }
       catch (error) {
@@ -1192,29 +1635,65 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         throw error;
       }
       if (abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId || settings !== this.state.settings || !this.state.truncationPlan) return;
-      const plan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
-      this.logger.log('info', 'truncator', '生成拦截计划', { generationType, sent: plan.sentFloorIds, truncated: plan.truncatedFloorIds, bridge: plan.bridgeFloorIds, far: plan.farTruncatedFloorIds });
-      this.setState({ truncationPlan: plan });
-      if (settings.truncation.mode === 'interceptor') {
-        const result = applyInterceptorTruncation(chatCopy, settings, this.host.chat, plan, this.host.toolCallingSupported);
-        chatCopy.splice(0, chatCopy.length, ...result);
+      const cancelled = () => abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat)
+        || this.disposed || chatId !== this.host.chatId || settings !== this.state.settings;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (cancelled()) return;
+        const plan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
+        generationPlan = plan;
+        this.logger.log('info', 'truncator', '生成拦截计划', { generationType, sent: plan.sentFloorIds, truncated: plan.truncatedFloorIds, bridge: plan.bridgeFloorIds, far: plan.farTruncatedFloorIds });
+        this.setState({ truncationPlan: plan });
+        const graphRevision = this.graphRevision, contentVersion = this.graphContentVersion;
+        let rollbackSavedRecall: (() => Promise<void>) | undefined;
+        snapshot = await this.computeRecall('generation', undefined, plan, revision, abort, initialChat, rollback => { rollbackSavedRecall = rollback; });
+        if (snapshot) {
+          const { isCancelled, isContentStale } = await this.checkPublishedRecall(abort, cancelled, graphRevision, contentVersion, rollbackSavedRecall);
+          if (isCancelled || isContentStale) {
+            snapshot = null;
+            if (isCancelled) return;
+          }
+        }
+        if (cancelled()) return;
+        if (this.graphRevision !== graphRevision || this.graphContentVersion !== contentVersion) snapshot = null;
+        if (!snapshot) {
+          if (attempt < 2) await this.refresh();
+          continue;
+        }
+        if (settings.truncation.mode === 'interceptor') {
+          const result = applyInterceptorTruncation(chatCopy, settings, this.host.chat, plan, this.host.toolCallingSupported);
+          chatCopy.splice(0, chatCopy.length, ...result);
+        }
+        if (settings.truncation.mode === 'regex') {
+          const floorIds = mapInterceptorFloors(chatCopy, this.host.chat, this.host.toolCallingSupported);
+          for (let index = 0; index < chatCopy.length; index++) {
+            const message = chatCopy[index], floorId = floorIds[index];
+            if (!plan.truncatedFloorIds.includes(floorId)) continue;
+            const extra = { ...message.extra };
+            const hasAttachments = !!(extra.file || extra.files || extra.media || extra.tool_invocations || extra.display_text);
+            for (const key of ['file', 'files', 'fileLength', 'media', 'tool_invocations', 'display_text']) delete extra[key];
+            chatCopy[index] = { ...message, mes: '', extra };
+            if (hasAttachments) this.logger.log('warn', 'truncator', '已清除截断楼层在 Regex 后拼入的附件文本与临时引用', { floorId });
+          }
+        }
+        this.host.setMemoryPrompt(snapshot.wireText, settings);
+        injected = true;
+        return;
       }
-      if (settings.truncation.mode === 'regex') {
+    } finally {
+      const restorePlan = generationPlan ?? this.state.truncationPlan;
+      if (!injected && settings.truncation.mode === 'regex' && this.activeGeneration === generation && !this.disposed
+        && chatId === this.host.chatId && !this.hasChatMessagesChanged(initialChat) && restorePlan) {
         const floorIds = mapInterceptorFloors(chatCopy, this.host.chat, this.host.toolCallingSupported);
         for (let index = 0; index < chatCopy.length; index++) {
-          const message = chatCopy[index], floorId = floorIds[index];
-          if (!plan.truncatedFloorIds.includes(floorId)) continue;
-          const extra = { ...message.extra };
-          const hasAttachments = !!(extra.file || extra.files || extra.media || extra.tool_invocations || extra.display_text);
-          for (const key of ['file', 'files', 'fileLength', 'media', 'tool_invocations', 'display_text']) delete extra[key];
-          chatCopy[index] = { ...message, mes: '', extra };
-          if (hasAttachments) this.logger.log('warn', 'truncator', '已清除截断楼层在 Regex 后拼入的附件文本与临时引用', { floorId });
+          const floorId = floorIds[index], original = this.host.chat[floorId];
+          if (!restorePlan.truncatedFloorIds.includes(floorId) || !original?.mes) continue;
+          const message = chatCopy[index];
+          const hasBody = message.mes === original.mes || message.mes.startsWith(`${original.mes}\n`) || message.mes.startsWith(`${original.mes}\r\n`);
+          const extra = { ...chatCopy[index].extra };
+          delete extra.display_text;
+          chatCopy[index] = { ...message, mes: hasBody ? message.mes : message.mes === '' ? original.mes : `${original.mes}\n${message.mes}`, extra };
         }
       }
-      snapshot = await this.computeRecall('generation', undefined, plan, revision, abort, initialChat);
-      if (!snapshot || abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || chatId !== this.host.chatId || settings !== this.state.settings) return;
-      this.host.setMemoryPrompt(snapshot.wireText, settings);
-    } finally {
       if (lane.abort === abort) { lane.abort = undefined; lane.chat = undefined; }
       generation.resolve(snapshot ?? null);
       if (this.activeGeneration === generation) this.activeGeneration = undefined;
@@ -1303,7 +1782,23 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         }
         case 'patch_edge': overrides.edgePatches[action.edgeId] = { ...overrides.edgePatches[action.edgeId], ...action.patch, id: action.edgeId }; break;
         case 'delete_entity': overrides.deletedEntityIds = [...new Set([...overrides.deletedEntityIds, action.entityId])]; break;
-        case 'delete_event': overrides.deletedEventIds = [...new Set([...overrides.deletedEventIds, action.eventId])]; break;
+        case 'delete_event': {
+          overrides.deletedEventIds = [...new Set([...overrides.deletedEventIds, action.eventId])];
+          const activePaths = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
+          const resolved = resolveSourceEvent(action.eventId, this.deltas, overrides, activePaths);
+          const event = resolved?.event ?? graph.events.get(action.eventId);
+          if (event) {
+            overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${event.floorId}:${event.swipeId}`])];
+            const message = this.host.chat[event.floorId];
+            const proseHash = resolved?.proseHash || (message && (message.swipe_id ?? 0) === event.swipeId ? this.cachedProse(message).proseHash : undefined);
+            overrides.deletedEventRedactions ??= [];
+            if (!overrides.deletedEventRedactions.some(redaction =>
+              redaction.eventId === event.id && redaction.floorId === event.floorId && redaction.swipeId === event.swipeId)) {
+              overrides.deletedEventRedactions.push(buildEventRedaction(event, proseHash));
+            }
+          }
+          break;
+        }
         case 'delete_edge': overrides.deletedEdgeIds = [...new Set([...overrides.deletedEdgeIds, action.edgeId])]; break;
         case 'merge_entities': {
           let target = action.targetEntityId;
@@ -1317,7 +1812,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         case 'toggle_lock_edge': toggle('edges', graph.edges.get(action.edgeId), snapshots.edges, overrides.edgePatches); break;
       }
     });
-    if (this.host.chatId === chatId) this.overrides = overrides;
+    if (this.host.chatId === chatId) { this.overrides = overrides; this.historicalGraphCache.clear(); this.graphRevision++; }
     await this.refresh();
   }
   async getDuplicateEntitySuggestions(): Promise<DuplicateEntitySuggestion[]> {
@@ -1368,14 +1863,14 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   async importChatMemoryJson(jsonText: string): Promise<void> {
     await this.ready; await this.host.ensureAccountResolved();
     if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天');
-    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls();
+    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls(); this.historicalGraphCache.clear();
     await this.storage.importJson(jsonText, this.host.chatId);
     this.host.setMemoryPrompt('', this.state.settings); this.setState({ lastRecall: null });
     await this.refresh(); this.toast('success', '聊天记忆已导入');
   }
   dispose(): void {
     this.pendingAutoChapterCheck = false;
-    this.disposed = true; this.refreshRevision++; this.cancelAllRecalls();
+    this.disposed = true; this.refreshRevision++; this.cancelAllRecalls(); this.historicalGraphCache.clear();
     this.clearMemoryPrompt();
     disableManagedTruncationRegex(this.host);
     this.cancelChapterCompaction(); this.cancelActiveJobs(); this.observer.stop();

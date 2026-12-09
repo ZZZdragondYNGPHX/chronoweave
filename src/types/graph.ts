@@ -34,6 +34,14 @@ export interface OpenLoopInfo {
   resolvedAtFloor?: number;
 }
 
+export interface RetrievalCuesV1 {
+  version: 1;
+  concepts?: string[];
+  searchAliases?: string[];
+  implicitCues?: string[];
+  contextHint?: string;
+}
+
 export interface EventNode {
   id: string;
   floorId: number;
@@ -48,6 +56,7 @@ export interface EventNode {
   openLoop?: OpenLoopInfo;
   mvuDiffNotes?: string[];
   mvuDiscrepancy?: string;
+  retrievalCues?: RetrievalCuesV1;
   salience: number;
   locked?: boolean;
   embedding?: number[];
@@ -150,6 +159,18 @@ export interface LockedSnapshots {
   edges: Record<string, GraphEdge>;
 }
 
+export interface DeletedEventRedaction {
+  eventId?: string;
+  proseHash?: string;
+  floorId?: number;
+  swipeId?: number;
+  atom?: string;
+  actorIds?: string[];
+  targetIds?: string[];
+  secretTexts?: string[];
+  triggerCondition?: string;
+}
+
 export interface ManualGraphOverrides {
   floorTimeMarks?: Record<string, FloorTimeMark | null>;
   entityPatches: Record<string, Partial<EntityNode>>;
@@ -158,6 +179,8 @@ export interface ManualGraphOverrides {
   lockedSnapshots?: LockedSnapshots;
   deletedEntityIds: string[];
   deletedEventIds: string[];
+  deletedEventPaths?: string[]; // `${floorId}:${swipeId}`
+  deletedEventRedactions?: DeletedEventRedaction[];
   deletedEdgeIds: string[];
   mergedEntities: Record<string, string>; // sourceEntityId -> canonicalEntityId
 }
@@ -185,6 +208,7 @@ export interface ProjectedGraph {
   edges: Map<string, GraphEdge>;
   spans: Map<string, EvidenceSpan>;
   floorDeltaStatus: Map<number, FloorDeltaStatus>;
+  floorProseHashes?: Map<number, string>;
   manualOverrides: ManualGraphOverrides;
   embeddingKeys?: Map<string, string>;
   embeddingVersions?: Map<string, number>;

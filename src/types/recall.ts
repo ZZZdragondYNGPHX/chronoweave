@@ -1,4 +1,4 @@
-import type { ChapterSummaryNode, EntityNode, EventNode, GraphEdge, ProjectedTimeline } from './graph';
+import type { ChapterSummaryNode, EntityNode, EventNode, GraphEdge, ProjectedGraph, ProjectedTimeline } from './graph';
 
 export interface TruncationPlan {
   totalFloors: number;
@@ -19,6 +19,10 @@ export interface RecallDecisionResult {
   latencyMs: number;
 }
 
+export type RecallChannelId = 'bm25f' | 'entity' | 'concept' | 'openLoop' | 'vector' | 'ppr' | 'pmi' | 'prf';
+
+export type RecallFusionMode = 'legacy_linear' | 'uniform_rrf' | 'intent_rrf';
+
 export interface RecallSeedScore {
   decisionRank?: number;
   nodeId: string;
@@ -29,6 +33,9 @@ export interface RecallSeedScore {
   pprScore: number;
   anchorScore?: number;
   rerankScore?: number;
+  channelRanks?: Partial<Record<RecallChannelId, number>>;
+  fusionScore?: number;
+  fusionReasons?: string[];
 }
 
 export interface RecallPathEdge {
@@ -49,7 +56,17 @@ export interface WireTokenUsage {
   headerUsed: number;
 }
 
+export interface RecallDiagnostics {
+  indexCacheHit?: boolean;
+  prepareMs?: number;
+  encodeMs?: number;
+  totalMs?: number;
+}
+
 export interface RecallSnapshot {
+  diagnostics?: RecallDiagnostics;
+  budgetDiagnostics?: WireBudgetDiagnostics;
+  excludedItems?: RecallExcludedItem[];
   id: string;
   timestamp: number;
   chatId: string;
@@ -65,6 +82,9 @@ export interface RecallSnapshot {
   activeAnchorEntityIds?: string[];
   usedQueryRewrite?: boolean;
   usedRerank?: boolean;
+  intent?: RecallIntent;
+  activeChannels?: RecallChannelId[];
+  skippedChannels?: Array<{ channel: RecallChannelId; reason: string }>;
   skipReason?: 'no_truncated_floors' | 'bridge_only' | null;
   truncationPlan: TruncationPlan;
   totalCandidateCount?: number;
@@ -81,7 +101,95 @@ export interface RecallSnapshot {
   tokenUsage: WireTokenUsage;
 }
 
+export type NextBm25fField = 'entityName' | 'openLoop' | 'atom' | 'causal' | 'cues' | 'verbatim';
+
+export interface NextBm25fFieldConfig {
+  weight: number;
+  b: number;
+}
+
+export interface NextBm25fOptions {
+  k1?: number;
+  fields?: Partial<Record<NextBm25fField, Partial<NextBm25fFieldConfig>>>;
+  bScale?: number;
+  highDfThreshold?: number;
+  highDfMinFactor?: number;
+  emitEntityTokens?: boolean;
+  unigramQueryWeight?: number;
+  entityTokenQueryWeight?: number;
+}
+
+export type RetrievalCueMode = 'none' | 'fallback' | 'all';
+
+export type RecallIntentKind =
+  | 'continue'
+  | 'fact'
+  | 'state'
+  | 'history'
+  | 'causal'
+  | 'epistemic'
+  | 'prospective'
+  | 'overview'
+  | 'low_info'
+  | 'unknown';
+
+export interface RecallIntentTimeConstraint {
+  fromFloor?: number;
+  toFloor?: number;
+  asOfFloor?: number;
+  historical?: boolean;
+}
+
+export interface RecallIntent {
+  kinds: RecallIntentKind[];
+  primary: RecallIntentKind;
+  activeEntityIds: string[];
+  explicitEntityIds: string[];
+  actorPerspectiveIds?: string[];
+  /** Entity IDs explicitly framed as a character POV (e.g. "从X视角"), distinct from omniscient epistemic queries. */
+  explicitPerspectiveIds?: string[];
+  timeConstraint?: RecallIntentTimeConstraint;
+  confidence: number;
+}
+
+export interface NextRecallOptions {
+  useHierarchy?: boolean;
+  budgetMode?: 'legacy' | 'marginal';
+  perspective?: RecallPerspective;
+  asOfFloor?: number;
+  useTemporal?: boolean;
+  useEpistemic?: boolean;
+  useProspective?: boolean;
+  bm25f?: NextBm25fOptions;
+  useUniformWeights?: boolean;
+  useEntityChannel?: boolean;
+  cueMode?: RetrievalCueMode;
+  intent?: RecallIntent;
+  /** Optional full active-path graph (including sent floors) for epistemic access control, authoritative open-loop status, and asOfFloor timeline replay. */
+  authorityGraph?: ProjectedGraph;
+  fusionMode?: RecallFusionMode;
+  rrfK?: number;
+  channelTopK?: number;
+  eventPoolSize?: number;
+  enableEmptyGating?: boolean;
+  /** Defaults: relation PPR, damping 0.70, graph-aware MMR with lambda 0.75. */
+  pprMode?: 'none' | 'legacy' | 'relation';
+  pprDamping?: number;
+  useMmr?: boolean;
+  mmrLambda?: number;
+  /** Hard edge cap; default min(64, max(8, floor(totalTokens / 32))), with at most two expansion layers. */
+  maxClosureEdges?: number;
+  /** Experimental statistical PPMI co-occurrence expansion channel (WP5). */
+  usePmi?: boolean;
+  /** Experimental bounded 1-round PRF / fact-path reconstruction channel (WP5). */
+  usePrf?: boolean;
+  pmiMinSupport?: number;
+  pmiMaxNeighbors?: number;
+  prfMaxDepth?: number;
+}
+
 export interface RecallRequest {
+  nextOptions?: NextRecallOptions;
   decisionResult?: RecallDecisionResult;
   decisionAllowSkipRecall?: boolean;
   chapters?: ChapterSummaryNode[];
@@ -109,6 +217,14 @@ export interface RecallRequest {
 }
 
 export interface WireEncodeInput {
+  budgetMode?: 'legacy' | 'marginal';
+  candidateScores?: ReadonlyMap<string, number>;
+  protectedEventIds?: ReadonlySet<string>;
+  protectedEdgeIds?: ReadonlySet<string>;
+  intent?: RecallIntent;
+  hierarchyPlan?: HierarchyPlan;
+  perspective?: RecallPerspective;
+  epistemicHighlights?: Array<{ actorId: string; targetId: string; status: string; label?: string }>;
   timeline?: ProjectedTimeline;
   chapters?: ChapterSummaryNode[];
   sentFloorIds: number[];
@@ -126,7 +242,11 @@ export interface WireEncodeInput {
   };
 }
 
+export type RecallPerspective = { mode: 'omniscient' | 'character'; entityIds?: string[] };
+export type RecallExcludedItem = { id: string; nodeType: 'event' | 'edge' | 'span' | 'chapter'; reason: string };
+
 export interface WireEncodeOutput {
+  budgetDiagnostics?: WireBudgetDiagnostics;
   includedChapterIds?: string[];
   wireText: string;
   humanReadableSummary: string;
@@ -135,4 +255,32 @@ export interface WireEncodeOutput {
   includedBridgeEventIds: string[];
   includedRecalledEventIds: string[];
   includedEdgeIds: string[];
+}
+
+export interface SceneGroup {
+  id: string;
+  floorStart: number;
+  floorEnd: number;
+  eventIds: string[];
+  entityIds: string[];
+  sceneTag?: string;
+  storyClock?: string;
+}
+
+/** A derived retrieval view; it never changes event/chapter ownership. */
+export interface HierarchyPlan {
+  intent: RecallIntent['primary'];
+  sceneGroups: SceneGroup[];
+  eventSceneIds: ReadonlyMap<string, string>;
+  eventChapterIds: ReadonlyMap<string, readonly string[]>;
+  chapterEventIds: ReadonlyMap<string, readonly string[]>;
+  scoreMultipliers: ReadonlyMap<string, number>;
+  exemptEventIds: ReadonlySet<string>;
+  preferredGranularity: 'chapter' | 'evidence';
+}
+
+export interface WireBudgetDiagnostics {
+  trimmedCount: number;
+  protectedTrimmedIds: string[];
+  reason: 'within_budget' | 'budget_limit' | 'protected_over_budget' | 'non_positive_gain';
 }

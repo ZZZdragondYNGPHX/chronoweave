@@ -34,6 +34,7 @@ const clip = (text: string, max: number) => Array.from(text).slice(0, max).join(
 
 export function selectDecisionCandidates(graph: ProjectedGraph, request: RecallRequest, prepared?: PreparedRecallCandidates, maxCandidates = 30): DecisionCandidatePool {
   const pool = prepared ?? prepareRecallCandidates(graph, request);
+  const timeline = pool.temporalGraph.timeline ?? graph.timeline;
   const far = new Set(request.truncationPlan.farTruncatedFloorIds);
   const limit = Number.isFinite(maxCandidates) ? Math.max(10, Math.min(48, Math.floor(maxCandidates))) : 30;
   const maxPpr = Math.max(Number.EPSILON, ...pool.ppr.values());
@@ -43,7 +44,7 @@ export function selectDecisionCandidates(graph: ProjectedGraph, request: RecallR
     .map(e => {
       const hints = (pool.edgesByNode.get(e.id) ?? []).filter(edge => edge.invalidAtFloor === undefined && ['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(edge.kind)).slice(0, 2)
         .map(edge => `${pool.entities.get(edge.fromId)?.name ?? edge.fromId} ${edge.kind} ${pool.entities.get(edge.toId)?.name ?? edge.toId}: ${clip(edge.label, 60)}`);
-      const clock = graph.timeline?.active ? graph.timeline.floorClocks.get(e.floorId) : undefined;
+      const clock = timeline?.active ? timeline.floorClocks.get(e.floorId) : undefined;
       return { id: e.id, floorId: e.floorId, storyTime: clock?.spanLabel ?? clock?.label, modality: e.modality, atom: clip(e.atom, 180), actors: e.actorIds.map(id => pool.entities.get(id)?.name ?? id),
         ...(e.openLoop?.status === 'open' ? { openLoop: { description: e.openLoop.description, triggerCondition: e.openLoop.triggerCondition } } : {}),
         ...(hints.length ? { epistemicHint: hints.join('; ') } : {}) };

@@ -20,7 +20,7 @@ export interface ApplyMemoryModeResult {
 export const MEMORY_MODE_DESCRIPTORS: readonly MemoryModeDescriptor[] = [
   {
     id: 'fast_local', label: '极速本地', tag: '零额外等待',
-    summary: '仅使用本地 BM25 + 图谱多跳扩散（以及已激活的向量），关闭所有远期模型增强。',
+    summary: '使用本地多通道倒排检索（BM25F / 实体 / 线索 / 伏笔）+ 有向图谱多跳扩散与预算精选（以及已激活的向量），关闭所有远期模型增强。',
     latencyHint: '0 次远期 LLM 请求',
   },
   {

@@ -75,7 +75,7 @@ function createExtensionsMenuItem(controller: MemoGraphController): HTMLDivEleme
   icon.innerHTML = ASTROLABE_MENU_SVG;
 
   const label = document.createElement('span');
-  label.textContent = 'MemoGraph 记忆手稿';
+  label.textContent = 'MemoGraph';
 
   const badge = document.createElement('span');
   badge.className = 'mg-ext-menu-badge';
