@@ -1,6 +1,6 @@
 import { replayTimeline } from './timeline';
 import { createEmptyManualOverrides } from '../types/graph';
-import type { EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
+import type { DeletedEventRedaction, EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
 
 type LockKind = 'entities' | 'events' | 'edges';
 type LockNode = EntityNode | EventNode | GraphEdge;
@@ -47,17 +47,40 @@ export function inheritProjectionSource(target: ProjectedGraph, source: Projecte
   if (provenance) projectionSources.set(target, provenance);
 }
 
-export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonly FloorDelta[] = []): Set<number> {
+export function buildEventRedaction(event: EventNode, proseHash?: string): DeletedEventRedaction {
+  const secretTexts = [...new Set([event.causalNotes, event.sceneTag, ...event.verbatimQuotes,
+    event.openLoop?.description, ...(event.mvuDiffNotes ?? []), event.mvuDiscrepancy]
+    .map(text => text?.trim()).filter((text): text is string => !!text))];
+  const triggerCondition = event.openLoop?.triggerCondition.trim();
+  return {
+    eventId: event.id, floorId: event.floorId, swipeId: event.swipeId, atom: event.atom,
+    actorIds: [...event.actorIds], targetIds: [...event.targetIds],
+    ...(proseHash ? { proseHash } : {}), secretTexts,
+    ...(triggerCondition ? { triggerCondition } : {}),
+  };
+}
+
+export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonly FloorDelta[] = [], currentProseHashes?: ReadonlyMap<number, string>): Set<number> {
   const paths = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
   const overrides = graph.manualOverrides, deletedIds = new Set(overrides.deletedEventIds), floors = new Set<number>();
-  const redactedHashes = new Set((overrides.deletedEventRedactions ?? []).map(redaction => redaction.proseHash).filter(Boolean));
+  const effectiveProseHashes = currentProseHashes ?? getProjectionSource(graph)?.options.currentProseHashes;
+  const latest = new Map<number, FloorDelta>(), latestNonempty = new Map<number, FloorDelta>();
   for (const delta of deltas) {
-    if (delta.chatId === graph.chatId && paths.get(delta.floorId) === delta.swipeId
-      && (delta.upsertEvents.some(event => deletedIds.has(event.id)) || !!delta.proseHash && redactedHashes.has(delta.proseHash))) floors.add(delta.floorId);
+    if (delta.chatId !== graph.chatId || paths.get(delta.floorId) !== delta.swipeId) continue;
+    if (!latest.has(delta.floorId) || latest.get(delta.floorId)!.extractedAt <= delta.extractedAt) latest.set(delta.floorId, delta);
+    if (delta.proseHash && (!latestNonempty.has(delta.floorId) || latestNonempty.get(delta.floorId)!.extractedAt <= delta.extractedAt)) latestNonempty.set(delta.floorId, delta);
+  }
+  for (const delta of latest.values()) {
+    if (delta.proseHash && (!effectiveProseHashes?.has(delta.floorId) || effectiveProseHashes.get(delta.floorId) === delta.proseHash)
+      && delta.upsertEvents.some(event => deletedIds.has(event.id))) floors.add(delta.floorId);
   }
   for (const id of deletedIds) {
     const event = graph.events.get(id);
     if (event && paths.get(event.floorId) === event.swipeId) floors.add(event.floorId);
+    for (const node of [overrides.lockedSnapshots?.events?.[id], overrides.eventPatches[id]]) {
+      if (node?.floorId !== undefined && node.swipeId !== undefined && paths.get(node.floorId) === node.swipeId
+        && latest.get(node.floorId)?.proseHash !== '') floors.add(node.floorId);
+    }
     const path = id.match(/^EV_(\d+)_(\d+)_/);
     if (path && paths.get(Number(path[1])) === Number(path[2])) floors.add(Number(path[1]));
   }
@@ -65,15 +88,33 @@ export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonl
     const path = key.match(/^(\d+):(\d+)$/);
     if (path && paths.get(Number(path[1])) === Number(path[2])) floors.add(Number(path[1]));
   }
+  for (const redaction of overrides.deletedEventRedactions ?? []) {
+    if (redaction.floorId !== undefined) {
+      if (paths.has(redaction.floorId) && paths.get(redaction.floorId) === (redaction.swipeId ?? paths.get(redaction.floorId))) floors.add(redaction.floorId);
+    } else if (redaction.proseHash) {
+      for (const floorId of paths.keys()) {
+        if ((effectiveProseHashes?.get(floorId) ?? latestNonempty.get(floorId)?.proseHash) === redaction.proseHash) floors.add(floorId);
+      }
+    }
+  }
   return floors;
 }
 
-export const normalizeEventAtom = (atom: string): string => atom.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+export const normalizeEventAtom = (atom: string): string => atom.normalize('NFKC').replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
-export function collectRedactedEventIds(graph: ProjectedGraph, deltas: readonly FloorDelta[], deletedFloors: ReadonlySet<number>): Set<string> {
+export function collectRedactedEventIds(graph: ProjectedGraph, deltas: readonly FloorDelta[], deletedFloors: ReadonlySet<number>, currentProseHashes?: ReadonlyMap<number, string>): Set<string> {
+  const canonical = (id: string): string => {
+    const visited: string[] = [];
+    while (graph.manualOverrides.mergedEntities[id] && !visited.includes(id)) { visited.push(id); id = graph.manualOverrides.mergedEntities[id]; }
+    return visited.includes(id) ? [...visited.slice(visited.indexOf(id))].sort()[0] : id;
+  };
+  const entitySet = (ids: string[]) => JSON.stringify([...new Set(ids.map(canonical))].sort());
   const redactions = (graph.manualOverrides.deletedEventRedactions ?? [])
-    .filter(redaction => !!redaction.atom?.trim()).map(redaction => ({ ...redaction, atom: normalizeEventAtom(redaction.atom!) }));
+    .filter(redaction => !!redaction.atom?.trim()).map(redaction => ({ ...redaction, atom: normalizeEventAtom(redaction.atom!),
+      actors: redaction.actorIds !== undefined ? entitySet(redaction.actorIds) : undefined,
+      targets: redaction.targetIds !== undefined ? entitySet(redaction.targetIds) : undefined }));
   if (!redactions.length) return new Set();
+  const effectiveProseHashes = currentProseHashes ?? getProjectionSource(graph)?.options.currentProseHashes;
   const paths = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
   const latest = new Map<number, FloorDelta>();
   for (const delta of deltas) {
@@ -83,8 +124,15 @@ export function collectRedactedEventIds(graph: ProjectedGraph, deltas: readonly 
   const ids = new Set<string>();
   for (const event of graph.events.values()) {
     const atom = normalizeEventAtom(event.atom);
-    if (redactions.some(redaction => (redaction.proseHash ? redaction.proseHash === latest.get(event.floorId)?.proseHash : deletedFloors.has(event.floorId))
-      && redaction.atom === atom)) ids.add(event.id);
+    if (redactions.some(redaction => {
+      if (redaction.atom !== atom || redaction.actors !== undefined && redaction.actors !== entitySet(event.actorIds)
+        || redaction.targets !== undefined && redaction.targets !== entitySet(event.targetIds)) return false;
+      if (redaction.floorId !== undefined) return event.floorId === redaction.floorId && (redaction.swipeId === undefined || event.swipeId === redaction.swipeId);
+      const floorHash = effectiveProseHashes?.get(event.floorId) ?? latest.get(event.floorId)?.proseHash;
+      return redaction.proseHash
+        ? floorHash ? floorHash === redaction.proseHash : deltas.length === 0 && deletedFloors.has(event.floorId)
+        : deletedFloors.has(event.floorId);
+    })) ids.add(event.id);
   }
   return ids;
 }
@@ -125,7 +173,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
       }
     }
   }
-  const blockedFloors = new Set<number>(), deletedEventFloors = collectDeletedEventFloors(graph, [...newest.values()]);
+  const blockedFloors = new Set<number>(), deletedEventFloors = collectDeletedEventFloors(graph, [...newest.values()], options.currentProseHashes);
   for (const path of graph.activeFloorSwipes) {
     const delta = newest.get(`${path.floorId}:${path.swipeId}`);
     graph.floorDeltaStatus.set(path.floorId, delta?.status ?? 'unextracted');
@@ -257,7 +305,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   }
   for (const id of deletedEntities) graph.entities.delete(id);
   for (const id of manualOverrides.deletedEventIds) graph.events.delete(id);
-  for (const id of collectRedactedEventIds(graph, [...newest.values()], deletedEventFloors)) graph.events.delete(id);
+  for (const id of collectRedactedEventIds(graph, [...newest.values()], deletedEventFloors, options.currentProseHashes)) graph.events.delete(id);
   for (const event of graph.events.values()) {
     delete (event as EventNode & { storyTime?: unknown }).storyTime;
     if (deletedEventFloors.has(event.floorId)) event.verbatimQuotes = [];

@@ -2,17 +2,110 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory, IDBIndex } from 'fake-indexeddb';
 import { GraphStorage, parseExportBundle } from '../src/core/storage';
 import { canonicalJson, hashInput, hashJson, hashText } from '../src/core/hash';
-import { createEmptyManualOverrides, type ChapterSummaryNode, type FloorDelta } from '../src/types/graph';
+import { createEmptyManualOverrides, type ChapterSummaryNode, type EventNode, type FloorDelta } from '../src/types/graph';
 import { diffMvu, MvuObserver, readMvuSnapshot } from '../src/st/mvuObserver';
 import { HostBridge } from '../src/st/hostBridge';
 import { recall } from '../src/core/recall';
-import { projectGraph } from '../src/core/ledger';
+import { buildEventRedaction, collectDeletedEventFloors, projectGraph } from '../src/core/ledger';
 import { computeTruncationPlan } from '../src/st/truncator';
 import { createDefaultSettings } from '../src/types/settings';
 import { registerSecrets } from '../src/core/devLogger';
 const delta = (chatId: string, floorId = 0): FloorDelta => ({ key: `${chatId}::${floorId}::0`, chatId, floorId, swipeId: 0, inputHash: 'in', proseHash: 'p', mvuHash: 'm', extractedAt: 1, status: 'ok', upsertEntities: [], upsertEvents: [], upsertEdges: [], evidenceSpans: [], invalidateEdgeIds: [], resolveLoopIds: [] });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 describe('stable hashes and IndexedDB', () => {
+  it('validates every redaction field with a strict whitelist and accepts legacy records', async () => {
+    const storage = new GraphStorage('redaction-schema', new IDBFactory());
+    try {
+      const overrides = createEmptyManualOverrides();
+      const complete = { eventId: 'secret', floorId: 1, swipeId: 2, proseHash: 'hash', atom: '摘要',
+        actorIds: ['a'], targetIds: ['b'], secretTexts: ['原因', '原话'], triggerCondition: '暗号' };
+      overrides.deletedEventRedactions = [complete, { atom: 'legacy' }, { proseHash: 'legacy' }, { eventId: 'id-only' }, { secretTexts: ['secret'] }];
+      await storage.saveOverrides('a', overrides);
+      const bundle = parseExportBundle(await storage.exportJson('a'));
+      expect(bundle.manualOverrides.deletedEventRedactions).toEqual(overrides.deletedEventRedactions);
+      for (const [field, value] of Object.entries({ eventId: 1, proseHash: null, floorId: -1, swipeId: 0.5, atom: [],
+        actorIds: [1], targetIds: 'b', secretTexts: [false], triggerCondition: {}, unknown: 'x' })) {
+        const invalid = structuredClone(bundle);
+        invalid.manualOverrides.deletedEventRedactions = [{ ...complete, [field]: value }];
+        expect(() => parseExportBundle(JSON.stringify(invalid)), field).toThrow('deletedEventRedactions');
+      }
+      expect(() => parseExportBundle(JSON.stringify({ ...bundle, manualOverrides: {
+        ...overrides, deletedEventRedactions: [{ floorId: 1, actorIds: [] }],
+      } }))).toThrow('deletedEventRedactions');
+    } finally { await storage.close(); }
+  });
+
+  it.each([false, true])('imports patched and locked-only deleted events without reviving original atoms or invalid paths (modern=%s)', async modern => {
+    const storage = new GraphStorage('redaction-import', new IDBFactory());
+    try {
+      const source = delta('a'), invalid = { ...delta('a', 1), proseHash: '' };
+      const deleted: EventNode = { id: 'patched', floorId: 0, swipeId: 0, modality: 'FACT',
+        actorIds: ['a'], targetIds: [], atom: '原摘要 A', verbatimQuotes: [], salience: 1 };
+      source.upsertEvents = [deleted];
+      invalid.upsertEvents = [{ ...deleted, id: 'invalid', floorId: 1 }];
+      const overrides = createEmptyManualOverrides();
+      overrides.deletedEventIds = ['patched', 'locked-only', 'invalid', 'no-delta'];
+      overrides.eventPatches.patched = { atom: '修正摘要 B', causalNotes: '修正原因', openLoop: {
+        id: 'loop', description: '密约', triggerCondition: '暗号', status: 'open',
+      } };
+      overrides.lockedSnapshots!.events = Object.fromEntries([
+        { ...deleted, id: 'locked-only', atom: '锁定秘密', sceneTag: '密室', locked: true },
+        { ...invalid.upsertEvents[0], locked: true },
+        { ...deleted, id: 'no-delta', floorId: 2, atom: '无哈希秘密', locked: true },
+      ].map(event => [event.id, event]));
+      if (modern) overrides.deletedEventRedactions = [buildEventRedaction({ ...deleted, ...overrides.eventPatches.patched }, source.proseHash)];
+      await storage.importJson(JSON.stringify({ version: 1, chatId: 'a', exportedAt: 1, deltas: [source, invalid], manualOverrides: overrides }));
+      const saved = await storage.getOverrides('a');
+      expect(saved.deletedEventPaths).toEqual(['0:0', '2:0']);
+      expect(saved.deletedEventRedactions).toHaveLength(3);
+      expect(saved.deletedEventRedactions!.find(redaction => redaction.eventId === 'patched')).toMatchObject({
+        atom: '修正摘要 B', secretTexts: ['修正原因', '密约'], triggerCondition: '暗号', floorId: 0, swipeId: 0,
+      });
+      expect(saved.deletedEventRedactions!.find(redaction => redaction.eventId === 'no-delta')).not.toHaveProperty('proseHash');
+      expect(JSON.stringify(saved.deletedEventRedactions)).not.toMatch(/原摘要 A|invalid/);
+      const projected = projectGraph('a', [0, 1, 2].map(floorId => ({ floorId, swipeId: 0 })), [source, invalid], saved);
+      expect([...collectDeletedEventFloors(projected, [source, invalid])]).toEqual([0, 2]);
+      await storage.importJson(await storage.exportJson('a'), 'copy');
+      expect((await storage.getOverrides('copy')).deletedEventRedactions).toEqual(saved.deletedEventRedactions);
+    } finally { await storage.close(); }
+  });
+
+  it('moves deleted-event redactions to their original hashes before invalidating floor coordinates in one transaction', async () => {
+    const storage = new GraphStorage('redaction-invalidation', new IDBFactory());
+    try {
+      const shifted = delta('a', 1), locked = delta('a', 2);
+      const deleted: EventNode = { id: 'legacy', floorId: 1, swipeId: 0, modality: 'FACT',
+        actorIds: [], targetIds: [], atom: '原文秘密', verbatimQuotes: [], salience: 1 };
+      shifted.proseHash = 'shifted-hash'; shifted.upsertEvents = [deleted];
+      locked.proseHash = 'locked-hash';
+      const overrides = createEmptyManualOverrides();
+      overrides.deletedEventIds = ['early', 'legacy', 'snapshot', 'modern', 'EV_3_0_absent'];
+      overrides.eventPatches.legacy = { atom: '人工修正秘密' };
+      overrides.floorTimeMarks = { '0:0': { days: 1 }, '1:0': { days: 2 } };
+      overrides.deletedEventPaths = ['0:0', '1:0', '3:1'];
+      overrides.lockedSnapshots!.events.snapshot = { ...deleted, id: 'snapshot', floorId: 2, locked: true };
+      overrides.deletedEventRedactions = [
+        { eventId: 'early', floorId: 0, swipeId: 0, atom: '保留', proseHash: 'early-hash' },
+        { eventId: 'modern', floorId: 1, swipeId: 0, atom: '现代秘密' },
+        { floorId: 3, swipeId: 0, atom: '无来源秘密' },
+      ];
+      await storage.saveDeltas([delta('a'), shifted, locked]); await storage.saveOverrides('a', overrides);
+      expect(await storage.invalidateDeltasFromFloor('a', 1)).toEqual([shifted.key, locked.key]);
+      const saved = await storage.getOverrides('a');
+      expect(saved.deletedEventIds).toEqual(['early']);
+      expect(saved.deletedEventPaths).toEqual(['0:0']);
+      expect(saved.floorTimeMarks).toEqual({ '0:0': { days: 1 } });
+      expect(saved.deletedEventRedactions).toHaveLength(4);
+      expect(saved.deletedEventRedactions!.find(redaction => redaction.eventId === 'legacy')).toMatchObject({ atom: '人工修正秘密', proseHash: 'shifted-hash' });
+      expect(saved.deletedEventRedactions!.find(redaction => redaction.eventId === 'snapshot')).toMatchObject({ proseHash: 'locked-hash' });
+      for (const redaction of saved.deletedEventRedactions!.slice(1)) {
+        expect(redaction).not.toHaveProperty('floorId'); expect(redaction).not.toHaveProperty('swipeId');
+        expect(redaction.proseHash).toBeTruthy();
+      }
+      expect((await storage.getDeltas('a')).slice(1).every(delta => delta.proseHash === '' && delta.status === 'stale_edit')).toBe(true);
+    } finally { await storage.close(); }
+  });
+
   it('round-trips optional deleted event paths and redactions, omits empty arrays and preserves legacy override exports', async () => {
     const storage = new GraphStorage('deleted-event-paths', new IDBFactory());
     try {

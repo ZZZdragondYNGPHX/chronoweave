@@ -1,6 +1,6 @@
 import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorClockInfo, GraphEdge, ProjectedGraph, ProjectedTimeline } from '../types/graph';
 import type { RecallExcludedItem, RecallPerspective, WireEncodeInput } from '../types/recall';
-import { collectDeletedEventFloors, getProjectionSource } from './ledger';
+import { buildEventRedaction, collectDeletedEventFloors, getProjectionSource } from './ledger';
 
 export type KnowledgeStatus = 'KNOWN' | 'BELIEVED' | 'MISBELIEVED' | 'UNAWARE' | 'UNKNOWN' | 'CONFLICTED';
 export interface ActorKnowledge {
@@ -76,24 +76,25 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   const floor = input.asOfFloor ?? currentFloor(graph);
   const actors = [...new Set(perspective.entityIds ?? [])];
   const epistemicHighlights: NonNullable<WireEncodeInput['epistemicHighlights']> = [];
-  const targets = new Set<string>(), cognitiveByPair = new Map<string, GraphEdge[]>(), concealersByTarget = new Map<string, Set<string>>();
+  const targets = new Set<string>(), cognitiveByPair = new Map<string, Map<string, GraphEdge[]>>(), concealersByTarget = new Map<string, Set<string>>();
   for (const edge of graph.edges.values()) {
     if (!active(edge, floor)) continue;
     if (cognitiveKinds.has(edge.kind)) {
-      const key = `${edge.fromId}\0${edge.toId}`, evidence = cognitiveByPair.get(key) ?? [];
-      evidence.push(edge); cognitiveByPair.set(key, evidence); targets.add(edge.toId);
+      const byTarget = cognitiveByPair.get(edge.fromId) ?? new Map<string, GraphEdge[]>();
+      const evidence = byTarget.get(edge.toId) ?? [];
+      evidence.push(edge); byTarget.set(edge.toId, evidence); cognitiveByPair.set(edge.fromId, byTarget); targets.add(edge.toId);
     } else if (edge.kind === 'CONCEALS') {
       const concealers = concealersByTarget.get(edge.toId) ?? new Set<string>();
       concealers.add(edge.fromId); concealersByTarget.set(edge.toId, concealers); targets.add(edge.toId);
     }
   }
-  const knowledgeByPair = new Map<string, ActorKnowledge>();
+  const knowledgeByPair = new Map<string, Map<string, ActorKnowledge>>();
   const knowledgeOf = (actor: string, target: string): ActorKnowledge => {
-    const key = `${actor}\0${target}`;
-    let knowledge = knowledgeByPair.get(key);
+    const byTarget = knowledgeByPair.get(actor) ?? new Map<string, ActorKnowledge>();
+    let knowledge = byTarget.get(target);
     if (!knowledge) {
-      knowledge = actorKnowledge(graph, actor, target, floor, cognitiveByPair.get(key) ?? [], !!concealersByTarget.get(target)?.size);
-      knowledgeByPair.set(key, knowledge);
+      knowledge = actorKnowledge(graph, actor, target, floor, cognitiveByPair.get(actor)?.get(target) ?? [], !!concealersByTarget.get(target)?.size);
+      byTarget.set(target, knowledge); knowledgeByPair.set(actor, byTarget);
     }
     return knowledge;
   };
@@ -116,7 +117,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       if (!ownBelief && ['UNAWARE', 'MISBELIEVED', 'CONFLICTED'].includes(knowledge.status)) return `${actor}: ${knowledge.status}`;
       const concealers = concealersByTarget.get(targetId);
       const concealed = !!concealers && (concealers.size > 1 || !concealers.has(actor));
-      const explicitKnows = (cognitiveByPair.get(`${actor}\0${targetId}`) ?? []).some(edge => edge.kind === 'KNOWS');
+      const explicitKnows = (cognitiveByPair.get(actor)?.get(targetId) ?? []).some(edge => edge.kind === 'KNOWS');
       const executor = event?.actorIds.includes(actor);
       if (concealed && !explicitKnows && !executor) return `${actor}: concealed source without KNOWS`;
       if (event && knowledge.status === 'UNKNOWN' && !executor) return `${actor}: UNKNOWN without personal evidence`;
@@ -157,21 +158,48 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   };
   secretEvents.forEach(addSecrets);
   const source = getProjectionSource(graph);
-  const activeSwipeDeltas = (() => {
-    if (!source) return [];
-    const activePaths = new Map(source.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
-    const latest = new Map<number, typeof source.deltas[number]>();
+  const activePaths = new Map(graph.activeFloorSwipes.filter(path => path.floorId <= floor).map(path => [path.floorId, path.swipeId]));
+  const latest = new Map<number, NonNullable<typeof source>['deltas'][number]>();
+  if (source) {
     for (const delta of source.deltas) {
       if (delta.chatId !== source.chatId || activePaths.get(delta.floorId) !== delta.swipeId) continue;
       if (!latest.has(delta.floorId) || latest.get(delta.floorId)!.extractedAt <= delta.extractedAt) latest.set(delta.floorId, delta);
     }
-    return [...latest.values()].filter(delta => delta.floorId <= floor).sort((a, b) => a.floorId - b.floorId);
-  })();
-  for (const floorId of collectDeletedEventFloors(graph, activeSwipeDeltas)) if (floorId <= floor) secretFloors.add(floorId);
-  addSecretTexts((graph.manualOverrides.deletedEventRedactions ?? []).map(redaction => redaction.atom ?? ''));
+  }
+  const activeSwipeDeltas = [...latest.values()].filter(delta => delta.proseHash !== '').sort((a, b) => a.floorId - b.floorId);
+  const currentProseHashes = source?.options.currentProseHashes;
+  const deletedFloors = new Set([...collectDeletedEventFloors(graph, [...latest.values()], currentProseHashes)].filter(floorId => floorId <= floor));
+  for (const floorId of deletedFloors) secretFloors.add(floorId);
+  const addDeletedSecrets = (event: EventNode) => {
+    const redaction = buildEventRedaction(event);
+    addSecretTexts(redaction.secretTexts!);
+    for (const text of [redaction.atom, redaction.triggerCondition]) {
+      if (text?.trim()) triggerSecrets.push({ text: normalizeSecret(text), floorId: event.floorId });
+    }
+  };
   const deletedIds = new Set(graph.manualOverrides.deletedEventIds);
   for (const delta of activeSwipeDeltas) {
-    for (const event of delta.upsertEvents) if (deletedIds.has(event.id)) addSecretTexts([event.atom]);
+    if (currentProseHashes?.has(delta.floorId) && currentProseHashes.get(delta.floorId) !== delta.proseHash) continue;
+    for (const event of delta.upsertEvents) if (deletedIds.has(event.id)) addDeletedSecrets({ ...event, ...graph.manualOverrides.eventPatches[event.id] });
+  }
+  for (const snapshot of Object.values(graph.manualOverrides.lockedSnapshots?.events ?? {})) {
+    if (deletedIds.has(snapshot.id) && snapshot.floorId <= floor && activePaths.get(snapshot.floorId) === snapshot.swipeId
+      && latest.get(snapshot.floorId)?.proseHash !== '') addDeletedSecrets(snapshot);
+  }
+  for (const redaction of graph.manualOverrides.deletedEventRedactions ?? []) {
+    const redactionFloors = redaction.floorId !== undefined
+      ? redaction.floorId <= floor && activePaths.has(redaction.floorId)
+        && (redaction.swipeId === undefined || activePaths.get(redaction.floorId) === redaction.swipeId) ? [redaction.floorId] : []
+      : redaction.proseHash
+        ? source
+          ? [...activePaths.keys()].filter(floorId => (currentProseHashes?.get(floorId) ?? latest.get(floorId)?.proseHash) === redaction.proseHash)
+          : [...deletedFloors]
+        : [...deletedFloors];
+    if (!redactionFloors.length) continue;
+    addSecretTexts(redaction.secretTexts ?? []);
+    for (const redactionFloor of redactionFloors) for (const text of [redaction.atom, redaction.triggerCondition]) {
+      if (text?.trim()) triggerSecrets.push({ text: normalizeSecret(text), floorId: redactionFloor });
+    }
   }
   const verifiedActiveDeltas = activeSwipeDeltas.filter(delta => delta.status !== 'error' && delta.proseHash
       && (!source!.options.currentProseHashes?.has(delta.floorId) || source!.options.currentProseHashes.get(delta.floorId) === delta.proseHash)
@@ -217,7 +245,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
         secretFloors.add(event.floorId);
         addClockSecrets(event.floorId);
         secretEvents.push(event);
-        addSecrets(event);
+        addDeletedSecrets(event);
         propagated = true;
       }
     }

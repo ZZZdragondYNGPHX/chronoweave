@@ -36,6 +36,145 @@ function setup(count = 3, legacyDeveloper = false, factory = new IDBFactory()) {
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
+describe('round 8 shifted deletions and published recall regressions', () => {
+  it.each(['modern', 'legacy'] as const)('blocks shifted opening prose before extraction and frees reused event coordinates (%s)', async mode => {
+    const f = setup(4);
+    try {
+      f.context.chat![1].mes = '林保管铜钥匙。北上密约。';
+      f.context.chat![2].mes = '林公开送信。';
+      f.context.chat![3].mes = '回忆公开送信'; f.context.chat![3].is_user = true;
+      await f.controller.ready; await f.controller.extractFloor(1);
+      const original = (await f.storage.getDeltas(f.host.chatId!))[0], deleted = original.upsertEvents[0];
+      if (mode === 'modern') await f.controller.applyManualOverride({ type: 'delete_event', eventId: deleted.id });
+      else {
+        const overrides = createEmptyManualOverrides(); overrides.deletedEventIds = [deleted.id];
+        overrides.eventPatches[deleted.id] = { causalNotes: '人工秘密原因' };
+        await f.storage.saveOverrides(f.host.chatId!, overrides); await f.controller['refresh']();
+      }
+      f.context.chat!.splice(0, 1); f.events.get('MESSAGE_DELETED')!(f.context.chat!.length);
+      await vi.waitFor(() => expect(f.controller.getState().chronicle).toHaveLength(3));
+      const overrides = await f.storage.getOverrides(f.host.chatId!);
+      expect(overrides.deletedEventIds).not.toContain(deleted.id);
+      expect(overrides.deletedEventRedactions).toHaveLength(1);
+      expect(overrides.deletedEventRedactions![0]).toMatchObject({ eventId: deleted.id, proseHash: original.proseHash });
+      expect(overrides.deletedEventRedactions![0]).not.toHaveProperty('floorId');
+      expect(f.controller['overrides']).toEqual(overrides);
+      // Extraction reuses the old event coordinate, but the message now at f1 is unrelated.
+      await f.controller.reextractFloor(1);
+      expect((await f.storage.getDeltas(f.host.chatId!)).find(delta => delta.floorId === 1)!.upsertEvents[0].id).toBe(deleted.id);
+      expect(f.controller.getState().projectedGraph!.events.has(deleted.id)).toBe(true);
+      await f.controller.updateSettings(s => ({ ...s, truncation: { ...s.truncation, alwaysKeepFloor0: true },
+        retrieval: { ...s.retrieval, queryRewriteEnabled: true, decisionEnabled: false }, budget: { ...s.budget, bridgeMaxFloors: 0 } }));
+      const complete = vi.spyOn(f.controller['llm'], 'complete').mockResolvedValue('{"queries":["公开送信"],"entityIds":[],"loopIds":[]}');
+      await f.controller.runRecallPreview('回忆公开送信');
+      expect(complete).toHaveBeenCalledOnce();
+      expect(JSON.stringify(complete.mock.calls)).not.toMatch(/北上密约|林保管铜钥匙/);
+      const after = await f.storage.getOverrides(f.host.chatId!);
+      expect(after.deletedEventPaths ?? []).not.toContain('1:0');
+      expect(after.deletedEventRedactions).toEqual(overrides.deletedEventRedactions);
+    } finally { await f.finish(); }
+  });
+
+  it('does not reconstruct deletion paths or empty-hash redactions from invalid extraction history', async () => {
+    const f = setup();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const [invalid] = await f.storage.getDeltas(f.host.chatId!);
+      const overrides = createEmptyManualOverrides(); overrides.deletedEventIds = [invalid.upsertEvents[0].id];
+      invalid.proseHash = ''; invalid.status = 'stale_edit';
+      await f.storage.saveDelta(invalid); await f.storage.saveOverrides(f.host.chatId!, overrides);
+      f.host.chat[0].mes = '新移入坐标的公开事实';
+      await f.controller['refresh'](); await f.controller.reextractFloor(0);
+      const saved = await f.storage.getOverrides(f.host.chatId!);
+      expect(saved).not.toHaveProperty('deletedEventPaths');
+      expect(saved).not.toHaveProperty('deletedEventRedactions');
+    } finally { await f.finish(); }
+  });
+
+  it.each([
+    { lane: 'generation', timing: 'sync' }, { lane: 'generation', timing: 'microtask' },
+    { lane: 'preview', timing: 'sync' }, { lane: 'preview', timing: 'microtask' },
+  ] as const)('rolls back a published $lane snapshot when cancellation occurs in a $timing subscriber', async ({ lane, timing }) => {
+    const f = setup();
+    let off: (() => void) | undefined;
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const rollback = vi.spyOn(f.storage, 'rollbackRecall'), memory = vi.spyOn(f.host, 'setMemoryPrompt');
+      let publishedId: string | undefined;
+      off = f.controller.subscribe(state => {
+        if (publishedId || !state.lastRecall) return;
+        publishedId = state.lastRecall.id;
+        const cancel = () => f.controller['cancelRecallLane'](lane);
+        if (timing === 'sync') cancel(); else queueMicrotask(cancel);
+      });
+      const result = lane === 'generation' ? await f.controller.generateInterceptor(structuredClone(f.host.chat)) : await f.controller.runRecallPreview();
+      if (lane === 'preview') expect(result).toBeNull();
+      expect(publishedId).toBeDefined();
+      expect(rollback).toHaveBeenCalledWith(publishedId, []);
+      expect(f.controller.getState().lastRecall).toBeNull();
+      expect(await f.storage.getLatestRecall(f.host.chatId!)).toBeNull();
+      expect(memory.mock.calls.every(([wire]) => wire === '')).toBe(true);
+    } finally { off?.(); await f.finish(); }
+  });
+
+  it.each(['generation', 'preview'] as const)('rolls back the published %s snapshot when cancellation interrupts its refresh wait', async lane => {
+    const f = setup(), entered = deferred<void>(), release = deferred<void>();
+    let off: (() => void) | undefined, refreshing: Promise<void> | undefined;
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const rollback = vi.spyOn(f.storage, 'rollbackRecall');
+      let publishedId: string | undefined;
+      off = f.controller.subscribe(state => {
+        if (publishedId || !state.lastRecall) return;
+        publishedId = state.lastRecall.id;
+        const getChapters = f.storage.getChapters.bind(f.storage);
+        vi.spyOn(f.storage, 'getChapters').mockImplementationOnce(async (...args) => {
+          entered.resolve(); await release.promise; return getChapters(...args);
+        });
+        refreshing = f.controller['refresh']();
+      });
+      const pending = lane === 'generation' ? f.controller.generateInterceptor(structuredClone(f.host.chat)) : f.controller.runRecallPreview();
+      await entered.promise; f.controller['cancelRecallLane'](lane);
+      const result = await pending;
+      if (lane === 'preview') expect(result).toBeNull();
+      expect(rollback).toHaveBeenCalledWith(publishedId, []);
+      expect(f.controller.getState().lastRecall).toBeNull();
+      expect(await f.storage.getLatestRecall(f.host.chatId!)).toBeNull();
+    } finally { off?.(); release.resolve(); await refreshing; await f.finish(); }
+  });
+
+  it.each(['generation', 'preview'] as const)('rolls back a published %s snapshot after a content refresh has already completed', async lane => {
+    const f = setup();
+    try {
+      await f.controller.ready; await f.controller.extractFloor(0);
+      const compute = f.controller['computeRecall'].bind(f.controller);
+      const internal = f.controller as unknown as { computeRecall: typeof compute };
+      let publishedId: string | undefined;
+      vi.spyOn(internal, 'computeRecall').mockImplementationOnce(async (...args) => {
+        const snapshot = await compute(...args);
+        publishedId = snapshot!.id;
+        const [delta] = await f.storage.getDeltas(f.host.chatId!);
+        delta.upsertEvents[0].atom = '刷新后的公开送信';
+        await f.storage.saveDelta(delta); await f.controller['refresh']();
+        expect(f.controller['refreshRevision']).toBe(f.controller['publishedRefreshRevision']);
+        return snapshot;
+      });
+      const rollback = vi.spyOn(f.storage, 'rollbackRecall'), memory = vi.spyOn(f.host, 'setMemoryPrompt');
+      const result = lane === 'generation' ? await f.controller.generateInterceptor(structuredClone(f.host.chat)) : await f.controller.runRecallPreview();
+      expect(rollback).toHaveBeenCalledWith(publishedId, []);
+      if (lane === 'preview') {
+        expect(result).toMatchObject({ id: publishedId, wireText: expect.stringContaining('林保管铜钥匙') });
+        expect(f.controller.getState().lastRecall).toBeNull();
+        expect(await f.storage.getLatestRecall(f.host.chatId!)).toBeNull();
+      } else {
+        expect(f.controller.getState().lastRecall!.id).not.toBe(publishedId);
+        expect((await f.storage.getLatestRecall(f.host.chatId!))!.id).not.toBe(publishedId);
+        expect(memory.mock.calls.filter(([wire]) => wire).every(([wire]) => wire.includes('刷新后的公开送信'))).toBe(true);
+      }
+    } finally { await f.finish(); }
+  });
+});
+
 describe('runtime audit regressions', () => {
   it('keeps manually resolved, broken and reopened loops consistent across routing, Wire, backups and locked re-extraction', async () => {
     const f = setup(2);
@@ -2564,7 +2703,10 @@ describe('restricted recall request and generation recovery regressions', () => 
       }
       if (mode !== 'legacy-storage') expect((await f.storage.getOverrides(f.host.chatId!)).deletedEventPaths).toEqual(['0:0']);
       await f.controller.reextractFloor(0);
-      expect((await f.storage.getOverrides(f.host.chatId!)).deletedEventRedactions).toEqual([{ proseHash: delta.proseHash, atom: '第二辆马车北上' }]);
+      expect((await f.storage.getOverrides(f.host.chatId!)).deletedEventRedactions).toEqual([{
+        eventId: 'legacy-north', floorId: 0, swipeId: 0, proseHash: delta.proseHash, atom: '第二辆马车北上',
+        actorIds: [], targetIds: [], secretTexts: [],
+      }]);
       const current = (await f.storage.getDeltas(f.host.chatId!))[0];
       expect(current.proseHash).toBe(delta.proseHash);
       expect(current.swipeId).toBe(0);
@@ -2674,7 +2816,10 @@ describe('restricted recall request and generation recovery regressions', () => 
       expect(rerank.mock.calls.length).toBeGreaterThanOrEqual(2);
       expect(JSON.stringify(rerank.mock.calls)).not.toMatch(/冬历十八日|date-again/);
       const overrides = parseExportBundle(await f.controller.exportChatMemoryJson()).manualOverrides;
-      expect(overrides.deletedEventRedactions).toEqual([{ proseHash: delta.proseHash, atom: '冬历十八日秘密会面' }]);
+      expect(overrides.deletedEventRedactions).toEqual([{
+        eventId: 'legacy-date', floorId: 0, swipeId: 0, proseHash: delta.proseHash, atom: '冬历十八日秘密会面',
+        actorIds: [], targetIds: [], secretTexts: [],
+      }]);
     } finally { await f.finish(); }
   });
 

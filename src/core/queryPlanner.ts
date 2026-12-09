@@ -77,7 +77,7 @@ const INTENT_RULES: readonly IntentRule[] = [
   },
 ];
 
-const POV_PREFIX_RE = /(?:(?:从|以|站在)\s*(?:所有|全部|这两[个人位]|这几[个人位])?|\b(?:from|in)\s+(?:(?:both|all|either|neither|the|just|only)\s+){0,2}(?:of\s+)?)\s*$/i;
+const POV_PREFIX_RE = /(?:(?:从|以|站在)\s*(?:所有|全部|这两[个人位]|这几[个人位])?|\b(?:from|(?<!\b(?:difference|gap|contrast|shift|change)\s+)in)\s+(?:(?:both|all|either|neither|the|just|only|my|your|his|her|its|our|their)\s+){0,3}(?:of\s+)?(?:(?:my|your|his|her|its|our|their)\s+)?)\s*$/i;
 const GROUP_MODIFIERS = "(?:(?:(?:两|二|三|四|五|几|多|众|等)个?[人位]|俩人?|双方|彼此|他们|她们|的?各自|的?共同|一起|的?联合|['’‘＇]s?|both\\b|together\\b)\\s*){0,2}";
 const POV_SUFFIX_RE = new RegExp(`^\\s*${GROUP_MODIFIERS}(?:的?\\s*(?:视角|角度|立场)|(?:['’‘＇]s?\\s*)?(?:perspectives?|povs?)\\b)`, 'i');
 const EYES_PREFIX_RE = /(?:在)\s*$/;
@@ -213,7 +213,7 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
     }
     for (const group of groups) {
       const first = group[0], last = group.at(-1)!;
-      const prefix = normChars.slice(Math.max(0, first.start - 24), first.start).join('').replace(/\s+/g, ' ');
+      const prefix = normChars.slice(Math.max(0, first.start - 36), first.start).join('').replace(/\s+/g, ' ');
       const suffix = normChars.slice(last.end, Math.min(normChars.length, last.end + 64)).join('').replace(/\s+/g, ' ').trimStart();
       const povSuffix = POV_SUFFIX_RE.exec(suffix);
       // Plural English viewpoints need a request frame; "their perspectives differ" is ordinary prose.

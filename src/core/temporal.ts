@@ -21,6 +21,7 @@ function scopeOverrides(overrides: ManualGraphOverrides, floor: number, historic
     else delete scoped.deletedEventPaths;
   }
   if (historical && !preserveDeletions) delete scoped.deletedEventRedactions;
+  else if (scoped.deletedEventRedactions) scoped.deletedEventRedactions = scoped.deletedEventRedactions.filter(redaction => redaction.floorId === undefined || redaction.floorId <= floor);
   const entitySafe = (node: Partial<EntityNode>) => node.firstFloor !== undefined && node.lastFloor !== undefined && node.firstFloor <= floor && node.lastFloor <= floor;
   const eventSafe = (node: Partial<EventNode>) => node.floorId !== undefined && node.floorId <= floor && (node.openLoop?.resolvedAtFloor ?? 0) <= floor;
   const edgeSafe = (node: Partial<GraphEdge>) => node.sourceFloor !== undefined && node.validFromFloor !== undefined
@@ -82,9 +83,10 @@ function sliceNodes(graph: ProjectedGraph, floor: number, options: { historical?
   const unsafeEdges = new Set([...(options.preserveDeletions ? overrides.deletedEdgeIds : []),
     ...omitted(graph.manualOverrides.edgePatches, overrides.edgePatches),
     ...omitted(graph.manualOverrides.lockedSnapshots?.edges ?? {}, overrides.lockedSnapshots?.edges ?? {})]);
-  const deletedEventFloors = collectDeletedEventFloors({ ...graph, manualOverrides: overrides }, getProjectionSource(graph)?.deltas);
+  const source = getProjectionSource(graph);
+  const deletedEventFloors = collectDeletedEventFloors({ ...graph, manualOverrides: overrides }, source?.deltas, source?.options.currentProseHashes);
   if (options.preserveDeletions) {
-    for (const id of collectRedactedEventIds({ ...graph, manualOverrides: overrides }, getProjectionSource(graph)?.deltas ?? [], deletedEventFloors)) unsafeEvents.add(id);
+    for (const id of collectRedactedEventIds({ ...graph, manualOverrides: overrides }, source?.deltas ?? [], deletedEventFloors, source?.options.currentProseHashes)) unsafeEvents.add(id);
   }
   const entities = new Map([...graph.entities].filter(([id, entity]) => entity.firstFloor <= floor
     && !(options.preserveDeletions && overrides.deletedEntityIds.includes(id))).map(([id, entity]) =>

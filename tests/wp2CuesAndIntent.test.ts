@@ -698,6 +698,26 @@ describe('WP2 local multi-intent classification & recentTexts decay gating', () 
     expect(result.primary).toBe('epistemic');
   });
 
+  it.each(['my', 'your', 'his', 'her', 'its', 'our', 'their'])('recognizes coordinated relatives after the possessive POV modifier %s', modifier => {
+    const povGraph = projectGraph('pov', [{ floorId: 0, swipeId: 0 }], [makeDelta('pov', 0, 0, {
+      upsertEntities: [makeEntity('uncle', 'uncle'), makeEntity('aunt', 'aunt')],
+    })]);
+    for (const prefix of [`From ${modifier}`, `From only ${modifier}`, `From all of ${modifier}`, `In just the ${modifier}`]) {
+      const result = classifyRecallIntent({ graph: povGraph, latestUserText: `${prefix} uncle’s and aunt’s perspectives, retell the trip.` });
+      expect(result.explicitPerspectiveIds, prefix).toEqual(['uncle', 'aunt']);
+      expect(result.actorPerspectiveIds, prefix).toEqual(['uncle', 'aunt']);
+    }
+  });
+
+  it.each(['difference', 'gap', 'contrast', 'shift', 'change'])('does not treat a statement about a %s in perspectives as a POV request', qualifier => {
+    const povGraph = projectGraph('pov', [{ floorId: 0, swipeId: 0 }], [makeDelta('pov', 0, 0, {
+      upsertEntities: [makeEntity('alice', 'Alice'), makeEntity('bob', 'Bob')],
+    })]);
+    const result = classifyRecallIntent({ graph: povGraph, latestUserText: `I noticed a ${qualifier} in Alice’s and Bob’s perspectives.` });
+    expect(result.explicitPerspectiveIds).toBeUndefined();
+    expect(result.actorPerspectiveIds).toBeUndefined();
+  });
+
   it.each(['delta', 'event-id', 'recorded-path'] as const)('drops deleted-floor continuation hooks using %s provenance', source => {
     const deletedId = source === 'event-id' ? 'EV_0_0_deleted' : 'legacy-north';
     const d = makeDelta('local', 0, 0, {

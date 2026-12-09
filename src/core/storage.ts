@@ -2,7 +2,7 @@ import type { ChapterSummaryNode, FloorDelta, GraphExportBundle, ManualGraphOver
 import { createEmptyManualOverrides } from '../types/graph';
 import type { RecallSnapshot } from '../types/recall';
 import { redactText } from './devLogger';
-import { normalizeEventAtom } from './ledger';
+import { buildEventRedaction } from './ledger';
 
 const requestResult = <T>(request: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) => {
   request.onsuccess = () => resolve(request.result);
@@ -182,8 +182,9 @@ export function parseExportBundle(json: string): GraphExportBundle {
     return true;
   };
   const deletedEventRedactions: Validator = value => Array.isArray(value) && value.every(redaction => {
-    fields(redaction, { proseHash: text, atom: text }, [], 'deletedEventRedactions');
-    return Object.hasOwn(redaction, 'proseHash') || Object.hasOwn(redaction, 'atom');
+    fields(redaction, { eventId: text, proseHash: text, floorId: floor, swipeId: floor, atom: text,
+      actorIds: strings, targetIds: strings, secretTexts: strings, triggerCondition: text }, [], 'deletedEventRedactions');
+    return ['proseHash', 'atom', 'eventId', 'secretTexts'].some(key => Object.hasOwn(redaction, key));
   });
   const overridesSchema = { floorTimeMarks, lockedSnapshots: snapshots, entityPatches: records(entitySchema), eventPatches: records(eventSchema), edgePatches: records(edgeSchema), deletedEntityIds: strings, deletedEventIds: strings, deletedEventPaths, deletedEventRedactions, deletedEdgeIds: strings, mergedEntities: merged };
   fields(bundle.manualOverrides, overridesSchema, Object.keys(overridesSchema).filter(key => !['lockedSnapshots', 'floorTimeMarks', 'deletedEventPaths', 'deletedEventRedactions'].includes(key)), 'manualOverrides');
@@ -403,29 +404,69 @@ export class GraphStorage {
     const overridesStore = tx.objectStore('overrides'), overridesRequest = overridesStore.get(chatId);
     overridesRequest.onsuccess = () => {
       const row = overridesRequest.result as { chatId: string; value: ManualGraphOverrides } | undefined;
-      if (!row) return;
-      let changed = false;
-      for (const key of Object.keys(row.value.floorTimeMarks ?? {})) {
-        if (Number(key.split(':')[0]) >= floorId) { delete row.value.floorTimeMarks![key]; changed = true; }
-      }
-      if (row.value.deletedEventPaths?.some(key => Number(key.split(':')[0]) >= floorId)) {
-        row.value.deletedEventPaths = row.value.deletedEventPaths.filter(key => Number(key.split(':')[0]) < floorId);
-        changed = true;
-      }
-      if (changed) overridesStore.put(row);
-    };
-    const req = store.index('chatId').openCursor(chatId);
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (!cursor) return;
-      const existing = cursor.value as FloorDelta;
-      if (existing.floorId >= floorId) {
-        existing.status = 'stale_edit';
-        existing.proseHash = '';
-        cursor.update(existing);
-        updated.push(existing.key);
-      }
-      cursor.continue();
+      const overrides = row?.value;
+      const deletedIds = new Set(overrides?.deletedEventIds), shiftedIds = new Set<string>();
+      const originalHashes = new Map<string, string>();
+      const coveredEventIds = new Set(overrides?.deletedEventRedactions?.map(redaction => redaction.eventId));
+      const req = store.index('chatId').openCursor(chatId);
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          if (!overrides || !row) return;
+          for (const key of Object.keys(overrides.floorTimeMarks ?? {})) {
+            if (Number(key.split(':')[0]) >= floorId) delete overrides.floorTimeMarks![key];
+          }
+          if (overrides.deletedEventPaths) overrides.deletedEventPaths = overrides.deletedEventPaths.filter(key => Number(key.split(':')[0]) < floorId);
+          for (const snapshot of Object.values(overrides.lockedSnapshots?.events ?? {})) {
+            if (snapshot.floorId < floorId || !deletedIds.has(snapshot.id)) continue;
+            shiftedIds.add(snapshot.id);
+            const proseHash = originalHashes.get(`${snapshot.floorId}:${snapshot.swipeId}`);
+            if (proseHash && !coveredEventIds.has(snapshot.id)) {
+              const { floorId: _floor, swipeId: _swipe, ...redaction } = buildEventRedaction(snapshot, proseHash);
+              (overrides.deletedEventRedactions ??= []).push(redaction);
+              coveredEventIds.add(snapshot.id);
+            }
+          }
+          if (overrides.deletedEventRedactions) overrides.deletedEventRedactions = overrides.deletedEventRedactions.flatMap(redaction => {
+            if (redaction.floorId === undefined || redaction.floorId < floorId) return [redaction];
+            if (redaction.eventId) shiftedIds.add(redaction.eventId);
+            const proseHash = redaction.proseHash || originalHashes.get(`${redaction.floorId}:${redaction.swipeId ?? 0}`);
+            if (!proseHash) return [];
+            const { floorId: _floor, swipeId: _swipe, ...unanchored } = redaction;
+            return [{ ...unanchored, proseHash }];
+          });
+          const removedDeletedIds = new Set<string>();
+          overrides.deletedEventIds = overrides.deletedEventIds.filter(id => {
+            const path = id.match(/^EV_(\d+)_(\d+)_/);
+            const drop = shiftedIds.has(id) || !!(path && Number(path[1]) >= floorId);
+            if (drop) removedDeletedIds.add(id);
+            return !drop;
+          });
+          for (const id of removedDeletedIds) {
+            if (overrides.lockedSnapshots?.events) delete overrides.lockedSnapshots.events[id];
+            delete overrides.eventPatches[id];
+          }
+          overridesStore.put(row);
+          return;
+        }
+        const existing = cursor.value as FloorDelta;
+        if (existing.floorId >= floorId) {
+          if (existing.proseHash) originalHashes.set(`${existing.floorId}:${existing.swipeId}`, existing.proseHash);
+          for (const event of existing.upsertEvents) if (deletedIds.has(event.id)) {
+            shiftedIds.add(event.id);
+            if (overrides && existing.proseHash && !coveredEventIds.has(event.id)) {
+              const { floorId: _floor, swipeId: _swipe, ...redaction } = buildEventRedaction({ ...event, ...overrides.eventPatches[event.id] }, existing.proseHash);
+              (overrides.deletedEventRedactions ??= []).push(redaction);
+              coveredEventIds.add(event.id);
+            }
+          }
+          existing.status = 'stale_edit';
+          existing.proseHash = '';
+          cursor.update(existing);
+          updated.push(existing.key);
+        }
+        cursor.continue();
+      };
     };
     await done;
     return updated;
@@ -560,13 +601,22 @@ export class GraphStorage {
     const bundle = parseExportBundle(json);
     const overrides = bundle.manualOverrides;
     const deletedIds = new Set(overrides.deletedEventIds);
-    for (const delta of bundle.deltas) for (const event of delta.upsertEvents) if (deletedIds.has(event.id)) {
-      overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${delta.floorId}:${delta.swipeId}`])];
-      overrides.deletedEventRedactions ??= [];
-      if (!overrides.deletedEventRedactions.some(redaction => redaction.proseHash === delta.proseHash
-        && normalizeEventAtom(redaction.atom ?? '') === normalizeEventAtom(event.atom))) {
-        overrides.deletedEventRedactions.push({ proseHash: delta.proseHash, atom: event.atom });
+    const coveredEventIds = new Set(overrides.deletedEventRedactions?.map(redaction => redaction.eventId));
+    for (const delta of bundle.deltas) {
+      if (!delta.proseHash) continue;
+      for (const event of delta.upsertEvents) if (deletedIds.has(event.id) && !coveredEventIds.has(event.id)) {
+        overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${delta.floorId}:${delta.swipeId}`])];
+        (overrides.deletedEventRedactions ??= []).push(buildEventRedaction({ ...event, ...overrides.eventPatches[event.id] }, delta.proseHash));
+        coveredEventIds.add(event.id);
       }
+    }
+    for (const snapshot of Object.values(overrides.lockedSnapshots?.events ?? {})) {
+      if (!deletedIds.has(snapshot.id) || coveredEventIds.has(snapshot.id)) continue;
+      const delta = bundle.deltas.find(delta => delta.floorId === snapshot.floorId && delta.swipeId === snapshot.swipeId);
+      if (delta?.proseHash === '') continue;
+      overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${snapshot.floorId}:${snapshot.swipeId}`])];
+      (overrides.deletedEventRedactions ??= []).push(buildEventRedaction(snapshot, delta?.proseHash));
+      coveredEventIds.add(snapshot.id);
     }
     const chatId = targetChatId ?? bundle.chatId;
     const db = await this.open();
