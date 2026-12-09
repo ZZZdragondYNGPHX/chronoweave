@@ -13,7 +13,7 @@ import { registerSecrets } from '../src/core/devLogger';
 const delta = (chatId: string, floorId = 0): FloorDelta => ({ key: `${chatId}::${floorId}::0`, chatId, floorId, swipeId: 0, inputHash: 'in', proseHash: 'p', mvuHash: 'm', extractedAt: 1, status: 'ok', upsertEntities: [], upsertEvents: [], upsertEdges: [], evidenceSpans: [], invalidateEdgeIds: [], resolveLoopIds: [] });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 describe('stable hashes and IndexedDB', () => {
-  it('round-trips optional deleted event paths, omits empty paths and preserves legacy override exports', async () => {
+  it('round-trips optional deleted event paths and redactions, omits empty arrays and preserves legacy override exports', async () => {
     const storage = new GraphStorage('deleted-event-paths', new IDBFactory());
     try {
       const legacy = createEmptyManualOverrides();
@@ -21,21 +21,28 @@ describe('stable hashes and IndexedDB', () => {
       const original = JSON.parse(await storage.exportJson('a'));
       expect(original.manualOverrides).toEqual(legacy);
       expect(original.manualOverrides).not.toHaveProperty('deletedEventPaths');
-      await storage.saveOverrides('a', { ...legacy, deletedEventPaths: [] });
+      expect(original.manualOverrides).not.toHaveProperty('deletedEventRedactions');
+      await storage.saveOverrides('a', { ...legacy, deletedEventPaths: [], deletedEventRedactions: [] });
       expect(JSON.stringify(JSON.parse(await storage.exportJson('a')).manualOverrides)).toBe(JSON.stringify(original.manualOverrides));
-      await storage.saveOverrides('a', { ...legacy, deletedEventIds: ['legacy-north'], deletedEventPaths: ['0:0', '12:3'] });
+      const redactions = [{ proseHash: 'hash' }, { atom: '旧事实' }, { proseHash: 'both', atom: '另一事实' }];
+      await storage.saveOverrides('a', { ...legacy, deletedEventIds: ['legacy-north'], deletedEventPaths: ['0:0', '12:3'], deletedEventRedactions: redactions });
       const json = await storage.exportJson('a'), bundle = parseExportBundle(json);
       expect(bundle.manualOverrides.deletedEventPaths).toEqual(['0:0', '12:3']);
+      expect(bundle.manualOverrides.deletedEventRedactions).toEqual(redactions);
       await storage.importJson(json, 'copy');
       expect((await storage.getOverrides('copy')).deletedEventPaths).toEqual(['0:0', '12:3']);
+      expect((await storage.getOverrides('copy')).deletedEventRedactions).toEqual(redactions);
       for (const value of [null, {}, '0:0', [0], ['-1:0'], ['1:-1'], ['1:2:3'], ['1.5:0']]) {
         const invalid = structuredClone(bundle) as unknown as { manualOverrides: { deletedEventPaths: unknown } };
         invalid.manualOverrides.deletedEventPaths = value;
         expect(() => parseExportBundle(JSON.stringify(invalid)), JSON.stringify(value)).toThrow('deletedEventPaths');
       }
       delete bundle.manualOverrides.deletedEventPaths;
+      delete bundle.manualOverrides.deletedEventRedactions;
+      expect(parseExportBundle(JSON.stringify({ ...bundle, manualOverrides: { ...bundle.manualOverrides, deletedEventRedactions: [] } })).manualOverrides.deletedEventRedactions).toEqual([]);
       await storage.importJson(JSON.stringify(bundle), 'legacy');
       expect(await storage.getOverrides('legacy')).not.toHaveProperty('deletedEventPaths');
+      expect(await storage.getOverrides('legacy')).not.toHaveProperty('deletedEventRedactions');
     } finally { await storage.close(); }
   });
 
@@ -739,6 +746,13 @@ it('rejects malformed optional fields and patches before replacing any stored ro
     b => { b.manualOverrides.edgePatches.R = { locked: [] }; },
     b => { b.manualOverrides.deletedEntityIds = [0]; },
     b => { b.manualOverrides.deletedEventIds = {}; },
+    b => { b.manualOverrides.deletedEventRedactions = {}; },
+    b => { b.manualOverrides.deletedEventRedactions = [null]; },
+    b => { b.manualOverrides.deletedEventRedactions = [[]]; },
+    b => { b.manualOverrides.deletedEventRedactions = [{}]; },
+    b => { b.manualOverrides.deletedEventRedactions = [{ proseHash: 7 }]; },
+    b => { b.manualOverrides.deletedEventRedactions = [{ atom: [] }]; },
+    b => { b.manualOverrides.deletedEventRedactions = [{ atom: 'secret', extra: 'unknown' }]; },
     b => { b.manualOverrides.deletedEdgeIds = null; },
     b => { b.manualOverrides.mergedEntities = { source: [] }; },
   ];

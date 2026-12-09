@@ -570,7 +570,7 @@ describe('M2 storage and thousand-floor benchmarks', () => {
     } finally { f.controller.dispose(); await f.storage.close(); }
   });
 
-  it('keeps a 500-floor character preview below 500ms of synchronous work and checks each sent floor only once', async () => {
+  it.each([false, true])('keeps a 500-floor character preview below 500ms of synchronous work and checks each sent floor only once (2500 edges=%s)', async withEdges => {
     const f = await runtimeFixture([], 500);
     try {
       const deltas = Array.from({ length: 500 }, (_, floorId) => ({
@@ -579,12 +579,24 @@ describe('M2 storage and thousand-floor benchmarks', () => {
         upsertEvents: [
           { ...openLoop(`public-${floorId}`, floorId, ['p0'], '公开旅程'), openLoop: undefined },
           { ...openLoop(`secret-${floorId}`, floorId, ['p1'], '秘密旁支'), openLoop: undefined },
+          ...(withEdges ? [{ ...openLoop(`public-next-${floorId}`, floorId, ['p0'], '公开归程'), openLoop: undefined }] : []),
         ],
+        upsertEdges: withEdges ? [
+          { id: `knows-${floorId}`, kind: 'KNOWS' as const, fromId: 'p0', toId: `public-${floorId}`, label: '知情', sourceFloor: floorId, sourceSwipeId: 0, validFromFloor: floorId, weight: 1 },
+          { id: `conceals-${floorId}`, kind: 'CONCEALS' as const, fromId: 'p1', toId: `secret-${floorId}`, label: '隐瞒', sourceFloor: floorId, sourceSwipeId: 0, validFromFloor: floorId, weight: 1 },
+          { id: `state-${floorId}`, kind: 'STATE' as const, fromId: 'p0', toId: 'p1', label: '同行', sourceFloor: floorId, sourceSwipeId: 0, validFromFloor: floorId, weight: 1 },
+          { id: `causes-${floorId}`, kind: 'CAUSES' as const, fromId: `public-${floorId}`, toId: `public-next-${floorId}`, label: '因果', sourceFloor: floorId, sourceSwipeId: 0, validFromFloor: floorId, weight: 1 },
+          { id: `enables-${floorId}`, kind: 'ENABLES' as const, fromId: 'p0', toId: `public-next-${floorId}`, label: '促成', sourceFloor: floorId, sourceSwipeId: 0, validFromFloor: floorId, weight: 1 },
+        ] : [],
       }));
       await f.storage.saveDeltas(deltas);
       await f.controller.updateSettings(settings => ({ ...settings, retrieval: { ...settings.retrieval, queryRewriteEnabled: false, decisionEnabled: false },
         truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 3 },
         budget: { ...settings.budget, bridgeMaxFloors: 1 } }));
+      const graph = f.controller.getState().projectedGraph!;
+      expect(graph.events.size).toBe(withEdges ? 1500 : 1000);
+      expect(graph.edges.size).toBe(withEdges ? 2500 : 0);
+      expect([...graph.edges.values()].filter(edge => edge.kind === 'KNOWS' || edge.kind === 'CONCEALS')).toHaveLength(withEdges ? 1000 : 0);
       const computeRecall = f.controller['computeRecall'].bind(f.controller);
       let synchronousMs = -1;
       vi.spyOn(f.controller as unknown as { computeRecall: typeof computeRecall }, 'computeRecall').mockImplementation((...args) => {
@@ -596,11 +608,12 @@ describe('M2 storage and thousand-floor benchmarks', () => {
       const snapshot = await f.controller.runRecallPreview('从人物0的视角回忆公开旅程');
       expect(snapshot!.wireText).toContain('POV: "p0" (restricted)');
       expect(snapshot!.wireText).not.toContain('秘密旁支');
+      expect(snapshot!.truncationPlan.sentFloorIds).toEqual([497, 498, 499]);
       const floorChecks = perspective.mock.calls.flatMap(([, , input]) => input.spans?.filter(span => span.id.startsWith('recent:')).map(span => span.floorId) ?? []);
       expect(floorChecks).toEqual([497, 498, 499]);
       expect(synchronousMs).toBeGreaterThan(0);
       expect(synchronousMs).toBeLessThan(500);
-      console.info(`500-floor character preview: ${synchronousMs.toFixed(1)}ms synchronous; ${floorChecks.length} sent-floor checks`);
+      console.info(`500-floor character preview (${graph.events.size} events, ${graph.edges.size} edges): ${synchronousMs.toFixed(1)}ms synchronous; ${floorChecks.length} sent-floor checks`);
     } finally { f.controller.dispose(); await f.storage.close(); }
   });
 

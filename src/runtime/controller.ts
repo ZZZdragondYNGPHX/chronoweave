@@ -7,7 +7,7 @@ import type { DuplicateEntitySuggestion, ExtractionJobInfo, ManualOverrideAction
 import type { RecallDecisionResult, RecallSnapshot, TruncationPlan } from '../types/recall';
 import { GraphStorage, type DeltaStatusUpdate } from '../core/storage';
 import { ChapterCompactor, computeChapterFingerprints, projectChapterGraph, refreshChapterStatuses } from '../core/chapterCompactor';
-import { captureLockedSnapshot, collectDeletedEventFloors, getProjectionSource, projectGraph } from '../core/ledger';
+import { captureLockedSnapshot, collectDeletedEventFloors, getProjectionSource, normalizeEventAtom, projectGraph } from '../core/ledger';
 import { filterByPerspective } from '../core/epistemic';
 import { sliceProjectedGraphAsOfFloor } from '../core/temporal';
 import { findDuplicateEntitySuggestions } from '../core/entityDedupe';
@@ -496,6 +496,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         for (const key of Object.keys(this.overrides.floorTimeMarks ?? {})) {
           if (Number(key.split(':')[0]) >= floorId) delete this.overrides.floorTimeMarks![key];
         }
+        if (this.overrides.deletedEventPaths) this.overrides.deletedEventPaths = this.overrides.deletedEventPaths.filter(key => Number(key.split(':')[0]) < floorId);
       }
       for (const delta of this.deltas) if (updated.has(delta.key)) { delta.status = 'stale_edit'; delta.proseHash = ''; this.persistedStaleKeys.add(delta.key); }
       return;
@@ -799,6 +800,19 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     }
     if (this.pendingMvuFollowup.get(job.id) === snapshot.hash) this.pendingMvuFollowup.delete(job.id);
     this.stage(job, 'saving');
+    const deletedEvents = previous?.upsertEvents.filter(event => this.overrides.deletedEventIds.includes(event.id)) ?? [];
+    if (deletedEvents.length) {
+      const overrides = await this.storage.updateOverrides(job.chatId, overrides => {
+        overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${job.floorId}:${job.swipeId}`])];
+        overrides.deletedEventRedactions ??= [];
+        for (const event of deletedEvents) if (!overrides.deletedEventRedactions.some(redaction => redaction.proseHash === previous!.proseHash
+          && normalizeEventAtom(redaction.atom ?? '') === normalizeEventAtom(event.atom))) {
+          overrides.deletedEventRedactions.push({ proseHash: previous!.proseHash, atom: event.atom });
+        }
+      });
+      if (this.host.chatId === job.chatId) this.overrides = overrides;
+      signal.throwIfAborted();
+    }
     await this.storage.saveDelta(delta);
     if (job.chatId === this.host.chatId) {
       this.graphRevision++;
@@ -1233,7 +1247,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     }
     return entry;
   }
-  private async computeRecall(lane: RecallLane, queryOverride: string | undefined, plan: TruncationPlan, revision: number, abort: AbortController, initialChat: NonNullable<RecallLaneState['chat']>): Promise<RecallSnapshot | null> {
+  private async computeRecall(lane: RecallLane, queryOverride: string | undefined, plan: TruncationPlan, revision: number, abort: AbortController, initialChat: NonNullable<RecallLaneState['chat']>, onSaved?: (rollback: () => Promise<void>) => void): Promise<RecallSnapshot | null> {
     const state = this.recallLanes[lane];
     if (revision !== state.revision) return null;
     const projected = this.state.projectedGraph;
@@ -1358,7 +1372,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         if (stale()) return false;
         if (this.latestRefresh === pendingRefresh) break;
       }
-      return !stale() && (!(lane === 'generation' || includePreview) || this.refreshRevision === this.publishedRefreshRevision);
+      return !stale() && (!(lane === 'generation' || includePreview) || !contentStale() && this.refreshRevision === this.publishedRefreshRevision);
     };
     if (stale()) return null;
     if (plan.truncatedFloorIds.length > 0) {
@@ -1524,12 +1538,16 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
       return stale() || lane === 'generation' ? null : snapshot;
     }
-    this.setState({ lastRecall: snapshot });
-    if (lane === 'generation' && this.refreshRevision !== this.publishedRefreshRevision && !await awaitPendingRefreshIfNeeded()) {
+    const rollbackSavedRecall = async () => {
       if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
       if (this.state.lastRecall?.id === snapshot.id) this.setState({ lastRecall: null });
-      return null;
+    };
+    this.setState({ lastRecall: snapshot });
+    if (this.refreshRevision !== this.publishedRefreshRevision && !await awaitPendingRefreshIfNeeded(true)) {
+      await rollbackSavedRecall();
+      return lane === 'generation' ? null : snapshot;
     }
+    onSaved?.(rollbackSavedRecall);
     return snapshot;
   }
   async generateInterceptor(chatCopy: ChatMessage[], generationType?: string): Promise<void> {
@@ -1570,7 +1588,26 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         this.logger.log('info', 'truncator', '生成拦截计划', { generationType, sent: plan.sentFloorIds, truncated: plan.truncatedFloorIds, bridge: plan.bridgeFloorIds, far: plan.farTruncatedFloorIds });
         this.setState({ truncationPlan: plan });
         const graphRevision = this.graphRevision, contentVersion = this.graphContentVersion;
-        snapshot = await this.computeRecall('generation', undefined, plan, revision, abort, initialChat);
+        let rollbackSavedRecall: (() => Promise<void>) | undefined;
+        snapshot = await this.computeRecall('generation', undefined, plan, revision, abort, initialChat, rollback => { rollbackSavedRecall = rollback; });
+        if (snapshot && this.refreshRevision !== this.publishedRefreshRevision) {
+          while (!cancelled() && this.latestRefresh && this.refreshRevision !== this.publishedRefreshRevision) {
+            const pendingRefresh = this.latestRefresh;
+            let onAbort!: () => void;
+            const aborted = new Promise<void>(resolve => {
+              onAbort = resolve;
+              abort.signal.addEventListener('abort', onAbort, { once: true });
+            });
+            try { await Promise.race([pendingRefresh.catch(() => {}), aborted]); }
+            finally { abort.signal.removeEventListener('abort', onAbort); }
+            if (this.latestRefresh === pendingRefresh) break;
+          }
+          if (cancelled() || this.graphRevision !== graphRevision || this.graphContentVersion !== contentVersion
+            || this.refreshRevision !== this.publishedRefreshRevision) {
+            await rollbackSavedRecall?.();
+            snapshot = null;
+          }
+        }
         if (cancelled()) return;
         if (this.graphRevision !== graphRevision || this.graphContentVersion !== contentVersion) snapshot = null;
         if (!snapshot) {
@@ -1703,7 +1740,18 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         case 'delete_event': {
           overrides.deletedEventIds = [...new Set([...overrides.deletedEventIds, action.eventId])];
           const event = graph.events.get(action.eventId);
-          if (event) overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${event.floorId}:${event.swipeId}`])];
+          if (event) {
+            overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${event.floorId}:${event.swipeId}`])];
+            const delta = this.deltas.filter(delta => delta.floorId === event.floorId && delta.swipeId === event.swipeId)
+              .sort((a, b) => b.extractedAt - a.extractedAt)[0];
+            const message = this.host.chat[event.floorId];
+            const proseHash = delta?.proseHash || (message ? this.cachedProse(message).proseHash : undefined);
+            overrides.deletedEventRedactions ??= [];
+            if (!overrides.deletedEventRedactions.some(redaction => redaction.proseHash === proseHash
+              && normalizeEventAtom(redaction.atom ?? '') === normalizeEventAtom(event.atom))) {
+              overrides.deletedEventRedactions.push({ ...(proseHash ? { proseHash } : {}), atom: event.atom });
+            }
+          }
           break;
         }
         case 'delete_edge': overrides.deletedEdgeIds = [...new Set([...overrides.deletedEdgeIds, action.edgeId])]; break;

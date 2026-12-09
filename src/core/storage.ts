@@ -2,6 +2,7 @@ import type { ChapterSummaryNode, FloorDelta, GraphExportBundle, ManualGraphOver
 import { createEmptyManualOverrides } from '../types/graph';
 import type { RecallSnapshot } from '../types/recall';
 import { redactText } from './devLogger';
+import { normalizeEventAtom } from './ledger';
 
 const requestResult = <T>(request: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) => {
   request.onsuccess = () => resolve(request.result);
@@ -180,8 +181,12 @@ export function parseExportBundle(json: string): GraphExportBundle {
     }
     return true;
   };
-  const overridesSchema = { floorTimeMarks, lockedSnapshots: snapshots, entityPatches: records(entitySchema), eventPatches: records(eventSchema), edgePatches: records(edgeSchema), deletedEntityIds: strings, deletedEventIds: strings, deletedEventPaths, deletedEdgeIds: strings, mergedEntities: merged };
-  fields(bundle.manualOverrides, overridesSchema, Object.keys(overridesSchema).filter(key => !['lockedSnapshots', 'floorTimeMarks', 'deletedEventPaths'].includes(key)), 'manualOverrides');
+  const deletedEventRedactions: Validator = value => Array.isArray(value) && value.every(redaction => {
+    fields(redaction, { proseHash: text, atom: text }, [], 'deletedEventRedactions');
+    return Object.hasOwn(redaction, 'proseHash') || Object.hasOwn(redaction, 'atom');
+  });
+  const overridesSchema = { floorTimeMarks, lockedSnapshots: snapshots, entityPatches: records(entitySchema), eventPatches: records(eventSchema), edgePatches: records(edgeSchema), deletedEntityIds: strings, deletedEventIds: strings, deletedEventPaths, deletedEventRedactions, deletedEdgeIds: strings, mergedEntities: merged };
+  fields(bundle.manualOverrides, overridesSchema, Object.keys(overridesSchema).filter(key => !['lockedSnapshots', 'floorTimeMarks', 'deletedEventPaths', 'deletedEventRedactions'].includes(key)), 'manualOverrides');
   return bundle as unknown as GraphExportBundle;
 }
 
@@ -403,6 +408,10 @@ export class GraphStorage {
       for (const key of Object.keys(row.value.floorTimeMarks ?? {})) {
         if (Number(key.split(':')[0]) >= floorId) { delete row.value.floorTimeMarks![key]; changed = true; }
       }
+      if (row.value.deletedEventPaths?.some(key => Number(key.split(':')[0]) >= floorId)) {
+        row.value.deletedEventPaths = row.value.deletedEventPaths.filter(key => Number(key.split(':')[0]) < floorId);
+        changed = true;
+      }
       if (changed) overridesStore.put(row);
     };
     const req = store.index('chatId').openCursor(chatId);
@@ -514,7 +523,7 @@ export class GraphStorage {
   }
   async exportJson(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<string> {
     const [deltas, manualOverrides, chapters] = await Promise.all([this.getDeltas(chatId, { includeEmbeddings: options?.includeEmbeddings === true }), this.getOverrides(chatId), this.getChapters(chatId, { includeEmbeddings: options?.includeEmbeddings === true })]);
-    const { deletedEventPaths, ...exportOverrides } = manualOverrides;
+    const { deletedEventPaths, deletedEventRedactions, ...exportOverrides } = manualOverrides;
     const exportNode = <T extends { embedding?: number[] }>(node: T) => {
       const { storyTime: _storyTime, ...clean } = node as T & { storyTime?: unknown };
       if (options?.includeEmbeddings) return clean;
@@ -535,6 +544,7 @@ export class GraphStorage {
       manualOverrides: {
         ...exportOverrides,
         ...(deletedEventPaths?.length ? { deletedEventPaths } : {}),
+        ...(deletedEventRedactions?.length ? { deletedEventRedactions } : {}),
         entityPatches: exportMap(manualOverrides.entityPatches),
         eventPatches: exportMap(manualOverrides.eventPatches),
         ...(manualOverrides.lockedSnapshots ? { lockedSnapshots: {
@@ -548,6 +558,16 @@ export class GraphStorage {
   }
   async importJson(json: string, targetChatId?: string): Promise<void> {
     const bundle = parseExportBundle(json);
+    const overrides = bundle.manualOverrides;
+    const deletedIds = new Set(overrides.deletedEventIds);
+    for (const delta of bundle.deltas) for (const event of delta.upsertEvents) if (deletedIds.has(event.id)) {
+      overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${delta.floorId}:${delta.swipeId}`])];
+      overrides.deletedEventRedactions ??= [];
+      if (!overrides.deletedEventRedactions.some(redaction => redaction.proseHash === delta.proseHash
+        && normalizeEventAtom(redaction.atom ?? '') === normalizeEventAtom(event.atom))) {
+        overrides.deletedEventRedactions.push({ proseHash: delta.proseHash, atom: event.atom });
+      }
+    }
     const chatId = targetChatId ?? bundle.chatId;
     const db = await this.open();
     const tx = db.transaction(['deltas', 'embeddings', 'overrides', 'recalls', 'chapters'], 'readwrite');

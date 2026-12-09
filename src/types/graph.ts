@@ -168,6 +168,7 @@ export interface ManualGraphOverrides {
   deletedEntityIds: string[];
   deletedEventIds: string[];
   deletedEventPaths?: string[]; // `${floorId}:${swipeId}`
+  deletedEventRedactions?: Array<{ proseHash?: string; atom?: string }>;
   deletedEdgeIds: string[];
   mergedEntities: Record<string, string>; // sourceEntityId -> canonicalEntityId
 }

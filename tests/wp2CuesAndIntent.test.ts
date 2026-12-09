@@ -671,7 +671,9 @@ describe('WP2 local multi-intent classification & recentTexts decay gating', () 
     "From Alice and Bob's together perspective what happened?", 'From Alice and Bob’s perspective what happened?',
     'From Alice and Bob‘s perspective what happened?', 'From Alice and Bob＇s perspective what happened?',
     'From Alice and Bob’s together perspective what happened?', 'From Alice’s and Bob’s perspective what happened?',
-    'From Alice and Bob’s perspectives what happened?', 'From Alice’s and Bob’s povs what happened?'
+    'From Alice and Bob’s perspectives what happened?', 'From Alice’s and Bob’s povs what happened?',
+    'From both Alice’s and Bob’s perspectives what happened?', 'In both Alice’s and Bob’s perspectives what happened?',
+    'From all of Alice’s and Bob’s perspectives what happened?', 'From only the Alice’s and Bob’s perspectives what happened?'
   ])('preserves English word boundaries in coordinated POV: %s', latestUserText => {
     const povGraph = projectGraph('pov', [{ floorId: 0, swipeId: 0 }], [makeDelta('pov', 0, 0, {
       upsertEntities: [makeEntity('alice', 'Alice'), makeEntity('bob', 'Bob')],

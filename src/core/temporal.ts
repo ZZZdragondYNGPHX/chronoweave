@@ -1,6 +1,6 @@
 import { createEmptyManualOverrides } from '../types/graph';
 import type { EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
-import { collectDeletedEventFloors, getProjectionSource, inheritProjectionSource, projectGraph, type PathLocked, type ProjectionOptions } from './ledger';
+import { collectDeletedEventFloors, collectRedactedEventIds, getProjectionSource, inheritProjectionSource, projectGraph, type PathLocked, type ProjectionOptions } from './ledger';
 import { replayTimeline } from './timeline';
 
 function assertFloor(floor: number): void {
@@ -20,6 +20,7 @@ function scopeOverrides(overrides: ManualGraphOverrides, floor: number, historic
     if (!historical || preserveDeletions) scoped.deletedEventPaths = scoped.deletedEventPaths.filter(key => Number(key.split(':')[0]) <= floor);
     else delete scoped.deletedEventPaths;
   }
+  if (historical && !preserveDeletions) delete scoped.deletedEventRedactions;
   const entitySafe = (node: Partial<EntityNode>) => node.firstFloor !== undefined && node.lastFloor !== undefined && node.firstFloor <= floor && node.lastFloor <= floor;
   const eventSafe = (node: Partial<EventNode>) => node.floorId !== undefined && node.floorId <= floor && (node.openLoop?.resolvedAtFloor ?? 0) <= floor;
   const edgeSafe = (node: Partial<GraphEdge>) => node.sourceFloor !== undefined && node.validFromFloor !== undefined
@@ -82,6 +83,9 @@ function sliceNodes(graph: ProjectedGraph, floor: number, options: { historical?
     ...omitted(graph.manualOverrides.edgePatches, overrides.edgePatches),
     ...omitted(graph.manualOverrides.lockedSnapshots?.edges ?? {}, overrides.lockedSnapshots?.edges ?? {})]);
   const deletedEventFloors = collectDeletedEventFloors({ ...graph, manualOverrides: overrides }, getProjectionSource(graph)?.deltas);
+  if (options.preserveDeletions) {
+    for (const id of collectRedactedEventIds({ ...graph, manualOverrides: overrides }, getProjectionSource(graph)?.deltas ?? [], deletedEventFloors)) unsafeEvents.add(id);
+  }
   const entities = new Map([...graph.entities].filter(([id, entity]) => entity.firstFloor <= floor
     && !(options.preserveDeletions && overrides.deletedEntityIds.includes(id))).map(([id, entity]) =>
     [id, entity.lastFloor <= floor && !unsafeEntities.has(id) ? entity : { ...entity, name: id, aliases: [], summary: '', embedding: undefined, lastFloor: Math.min(entity.lastFloor, floor) }] as const));

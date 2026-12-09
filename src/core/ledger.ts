@@ -50,9 +50,10 @@ export function inheritProjectionSource(target: ProjectedGraph, source: Projecte
 export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonly FloorDelta[] = []): Set<number> {
   const paths = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
   const overrides = graph.manualOverrides, deletedIds = new Set(overrides.deletedEventIds), floors = new Set<number>();
+  const redactedHashes = new Set((overrides.deletedEventRedactions ?? []).map(redaction => redaction.proseHash).filter(Boolean));
   for (const delta of deltas) {
     if (delta.chatId === graph.chatId && paths.get(delta.floorId) === delta.swipeId
-      && delta.upsertEvents.some(event => deletedIds.has(event.id))) floors.add(delta.floorId);
+      && (delta.upsertEvents.some(event => deletedIds.has(event.id)) || !!delta.proseHash && redactedHashes.has(delta.proseHash))) floors.add(delta.floorId);
   }
   for (const id of deletedIds) {
     const event = graph.events.get(id);
@@ -65,6 +66,27 @@ export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonl
     if (path && paths.get(Number(path[1])) === Number(path[2])) floors.add(Number(path[1]));
   }
   return floors;
+}
+
+export const normalizeEventAtom = (atom: string): string => atom.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+
+export function collectRedactedEventIds(graph: ProjectedGraph, deltas: readonly FloorDelta[], deletedFloors: ReadonlySet<number>): Set<string> {
+  const redactions = (graph.manualOverrides.deletedEventRedactions ?? [])
+    .filter(redaction => !!redaction.atom?.trim()).map(redaction => ({ ...redaction, atom: normalizeEventAtom(redaction.atom!) }));
+  if (!redactions.length) return new Set();
+  const paths = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
+  const latest = new Map<number, FloorDelta>();
+  for (const delta of deltas) {
+    if (delta.chatId !== graph.chatId || paths.get(delta.floorId) !== delta.swipeId) continue;
+    if (!latest.has(delta.floorId) || latest.get(delta.floorId)!.extractedAt <= delta.extractedAt) latest.set(delta.floorId, delta);
+  }
+  const ids = new Set<string>();
+  for (const event of graph.events.values()) {
+    const atom = normalizeEventAtom(event.atom);
+    if (redactions.some(redaction => (redaction.proseHash ? redaction.proseHash === latest.get(event.floorId)?.proseHash : deletedFloors.has(event.floorId))
+      && redaction.atom === atom)) ids.add(event.id);
+  }
+  return ids;
 }
 
 export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['activeFloorSwipes'], deltas: FloorDelta[], manualOverrides: ManualGraphOverrides = createEmptyManualOverrides(), options: ProjectionOptions = {}): ProjectedGraph {
@@ -209,12 +231,14 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     if (activePaths.get(snapshot.sourceFloor) === snapshot.sourceSwipeId && snapshotValid('edges', snapshot)) restore(graph.edges, snapshot);
   }
 
-  const canonical = (id: string): string => {
-    const originalId = id;
+  const resolveMergedTarget = (id: string): string => {
     const visited: string[] = [];
     while (manualOverrides.mergedEntities[id] && !visited.includes(id)) { visited.push(id); id = manualOverrides.mergedEntities[id]; }
     // A malformed imported cycle has one deterministic representative.
-    const resolved = visited.includes(id) ? [...visited.slice(visited.indexOf(id))].sort()[0] : id;
+    return visited.includes(id) ? [...visited.slice(visited.indexOf(id))].sort()[0] : id;
+  };
+  const canonical = (originalId: string): string => {
+    const resolved = resolveMergedTarget(originalId);
     return graph.entities.has(resolved) ? resolved : originalId;
   };
   for (const [id, entity] of graph.entities) {
@@ -227,9 +251,13 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     target.lastFloor = Math.max(target.lastFloor, entity.lastFloor);
     graph.entities.delete(id);
   }
-  const deletedEntities = new Set(manualOverrides.deletedEntityIds.map(canonical));
+  const deletedEntities = new Set(manualOverrides.deletedEntityIds.flatMap(id => [id, resolveMergedTarget(id)]));
+  for (const sourceId of Object.keys(manualOverrides.mergedEntities)) {
+    if (deletedEntities.has(resolveMergedTarget(sourceId))) deletedEntities.add(sourceId);
+  }
   for (const id of deletedEntities) graph.entities.delete(id);
   for (const id of manualOverrides.deletedEventIds) graph.events.delete(id);
+  for (const id of collectRedactedEventIds(graph, [...newest.values()], deletedEventFloors)) graph.events.delete(id);
   for (const event of graph.events.values()) {
     delete (event as EventNode & { storyTime?: unknown }).storyTime;
     if (deletedEventFloors.has(event.floorId)) event.verbatimQuotes = [];

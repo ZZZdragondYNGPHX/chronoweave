@@ -91,6 +91,65 @@ describe('mixed evidence and normalized secret boundaries', () => {
     }).verbatimQuotes).toEqual([]);
   });
 
+  it('folds Greek final sigma in hidden names followed by possessive letters across Rerank and Wire', () => {
+    const g = graph([event('public', 1, { actorIds: ['viewer'], atom: '公开送信' }),
+      event('copy', 2, { actorIds: ['viewer'], atom: 'Found Νίκος’s letter' })],
+    [edge('hide', 'CONCEALS', 'keeper', 'hidden-item')],
+    [entity('viewer'), entity('keeper'), entity('hidden-item', { kind: 'item', name: 'Νίκος' })]);
+    const req = request('公开送信 letter', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    const prepared = prepareRecallCandidates(g, req);
+    expect([...prepared.events.keys()]).toEqual(['public']);
+    expect(JSON.stringify(selectRerankCandidates(g, req, prepared))).not.toContain('Νίκος');
+    expect(recall(g, req, logger, prepared).wireText).not.toContain('Νίκος');
+  });
+
+  it('keeps a deleted secret floor clock and STATE detail out of restricted Wire', () => {
+    const overrides = createEmptyManualOverrides();
+    overrides.deletedEventIds = ['legacy-date'];
+    overrides.floorTimeMarks = { '1:0': { anchor: '冬历十八日' } };
+    const d = delta(1, { proseHash: 'mixed-floor', upsertEntities: [entity('viewer'), entity('keeper'), entity('box', { kind: 'item' })],
+      upsertEvents: [event('public', 1, { actorIds: ['viewer'], atom: '林辞公开送信' }),
+        event('legacy-date', 1, { actorIds: ['keeper'], atom: '密约日期' })],
+      upsertEdges: [edge('dated-state', 'STATE', 'viewer', 'box', { label: '保管', detail: '冬历十八日' })] });
+    const g = projectGraph('wp6', paths(3), [d], overrides);
+    expect(g.timeline!.currentAnchor).toBe('D1=冬历十八日');
+    expect(g.edges.has('dated-state')).toBe(true);
+    const req = request('公开送信 保管', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    const prepared = prepareRecallCandidates(g, req);
+    expect([...prepared.filtered.edges.keys()]).not.toContain('dated-state');
+    const snapshot = recall(g, req, logger, prepared);
+    expect(snapshot.wireText).toContain('林辞公开送信');
+    expect(snapshot.wireText).not.toMatch(/冬历十八日|dated-state/);
+    const view = filterByPerspective(g, req.nextOptions!.perspective, { events: [...g.events.values()], edges: [...g.edges.values()], timeline: g.timeline });
+    expect(view.timeline!.currentAnchor).toBeUndefined();
+    expect(view.timeline!.floorClocks.get(1)!.mark!.anchor).toBeUndefined();
+  });
+
+  it('scopes redactions by active prose hash and normalized atom while preserving direct historical replay', () => {
+    const overrides = createEmptyManualOverrides();
+    overrides.deletedEventIds = ['legacy-date'];
+    overrides.deletedEventRedactions = [{ proseHash: 'same-prose', atom: '  Secret　DATE ' }];
+    const early = delta(1, { proseHash: 'same-prose', upsertEntities: [entity('viewer')],
+      upsertEvents: [event('new-id', 1, { atom: 'secret date', actorIds: ['viewer'] }), event('public', 1, { atom: '公开送信', actorIds: ['viewer'] })],
+      evidenceSpans: [{ id: 'mixed-span', floorId: 1, swipeId: 0, role: 'assistant', speaker: '', text: 'secret date 公开送信', entityIds: ['viewer'], eventIds: ['public'] }] });
+    const g = projectGraph('wp6', paths(3), [early], overrides);
+    expect([...g.events.keys()]).toEqual(['public']);
+    expect(g.spans.size).toBe(0);
+    const sliced = sliceProjectedGraphAsOfFloor(g, 1, { historical: true, preserveDeletions: true });
+    expect([...sliced.events.keys()]).toEqual(['public']);
+    expect(sliced.manualOverrides.deletedEventRedactions).toEqual(overrides.deletedEventRedactions);
+    const replayed = sliceProjectedGraphAsOfFloor(g, 1);
+    expect(replayed.events.has('new-id')).toBe(true);
+    expect(replayed.manualOverrides).not.toHaveProperty('deletedEventRedactions');
+    const other = projectGraph('wp6', paths(3), [{ ...early, proseHash: 'different-prose' }], overrides);
+    expect(other.events.has('new-id')).toBe(true);
+    expect(other.spans.size).toBe(1);
+    const detached = structuredClone(other);
+    detached.manualOverrides.deletedEventPaths = ['1:0'];
+    detached.manualOverrides.deletedEventRedactions = [{ atom: 'SECRET DATE' }];
+    expect(sliceProjectedGraphAsOfFloor(detached, 1, { preserveDeletions: true }).events.has('new-id')).toBe(false);
+  });
+
   it.each(['source', 'detached', 'detached-deleted'] as const)('preserves manual deletions during historical recall (%s)', mode => {
     const deletedId = 'EV_1_0_deleted';
     const early = delta(1, { upsertEntities: [entity('viewer'), entity('removed')],

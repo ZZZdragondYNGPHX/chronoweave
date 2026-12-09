@@ -1,6 +1,6 @@
 import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorClockInfo, GraphEdge, ProjectedGraph, ProjectedTimeline } from '../types/graph';
 import type { RecallExcludedItem, RecallPerspective, WireEncodeInput } from '../types/recall';
-import { getProjectionSource } from './ledger';
+import { collectDeletedEventFloors, getProjectionSource } from './ledger';
 
 export type KnowledgeStatus = 'KNOWN' | 'BELIEVED' | 'MISBELIEVED' | 'UNAWARE' | 'UNKNOWN' | 'CONFLICTED';
 export interface ActorKnowledge {
@@ -18,14 +18,18 @@ const active = (edge: GraphEdge, floor = Infinity) => edge.sourceFloor <= floor 
 
 export function assessActorKnowledge(graph: ProjectedGraph, actorId: string, targetId: string, options: { asOfFloor?: number } = {}): ActorKnowledge {
   const floor = options.asOfFloor ?? currentFloor(graph);
+  const evidence = [...graph.edges.values()].filter(edge => edge.fromId === actorId && edge.toId === targetId && cognitiveKinds.has(edge.kind) && active(edge, floor));
+  const secret = [...graph.edges.values()].some(edge => edge.kind === 'CONCEALS' && edge.toId === targetId && active(edge, floor));
+  return actorKnowledge(graph, actorId, targetId, floor, evidence, secret);
+}
+
+function actorKnowledge(graph: ProjectedGraph, actorId: string, targetId: string, floor: number, evidence: GraphEdge[], secret: boolean): ActorKnowledge {
   if ((graph.events.get(targetId)?.floorId ?? graph.entities.get(targetId)?.firstFloor ?? 0) > floor) {
     return { status: 'UNKNOWN', evidenceEdgeIds: [], evidenceEventIds: [], rationale: '目标尚未出现在该叙事切面' };
   }
-  const evidence = [...graph.edges.values()].filter(edge => edge.fromId === actorId && edge.toId === targetId && cognitiveKinds.has(edge.kind) && active(edge, floor));
   const kinds = new Set(evidence.map(edge => edge.kind));
   const event = graph.events.get(targetId);
   const eligibleEvent = event && event.floorId <= floor ? event : undefined;
-  const secret = [...graph.edges.values()].some(edge => edge.kind === 'CONCEALS' && edge.toId === targetId && active(edge, floor));
   const directFact = eligibleEvent?.modality === 'FACT' && eligibleEvent.actorIds.includes(actorId) && !secret;
   let status: KnowledgeStatus = 'UNKNOWN';
   // Explicit negative or mistaken evidence suppresses implicit participation.
@@ -72,27 +76,47 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   const floor = input.asOfFloor ?? currentFloor(graph);
   const actors = [...new Set(perspective.entityIds ?? [])];
   const epistemicHighlights: NonNullable<WireEncodeInput['epistemicHighlights']> = [];
-  const targets = new Set([...graph.edges.values()].filter(edge => (cognitiveKinds.has(edge.kind) || edge.kind === 'CONCEALS') && active(edge, floor)).map(edge => edge.toId));
+  const targets = new Set<string>(), cognitiveByPair = new Map<string, GraphEdge[]>(), concealersByTarget = new Map<string, Set<string>>();
+  for (const edge of graph.edges.values()) {
+    if (!active(edge, floor)) continue;
+    if (cognitiveKinds.has(edge.kind)) {
+      const key = `${edge.fromId}\0${edge.toId}`, evidence = cognitiveByPair.get(key) ?? [];
+      evidence.push(edge); cognitiveByPair.set(key, evidence); targets.add(edge.toId);
+    } else if (edge.kind === 'CONCEALS') {
+      const concealers = concealersByTarget.get(edge.toId) ?? new Set<string>();
+      concealers.add(edge.fromId); concealersByTarget.set(edge.toId, concealers); targets.add(edge.toId);
+    }
+  }
+  const knowledgeByPair = new Map<string, ActorKnowledge>();
+  const knowledgeOf = (actor: string, target: string): ActorKnowledge => {
+    const key = `${actor}\0${target}`;
+    let knowledge = knowledgeByPair.get(key);
+    if (!knowledge) {
+      knowledge = actorKnowledge(graph, actor, target, floor, cognitiveByPair.get(key) ?? [], !!concealersByTarget.get(target)?.size);
+      knowledgeByPair.set(key, knowledge);
+    }
+    return knowledge;
+  };
+  const audience = actors.length ? actors : [...graph.entities.values()].filter(entity => entity.kind === 'character').map(entity => entity.id);
   for (const targetId of targets) {
-    const audience = actors.length ? actors : [...graph.entities.values()].filter(entity => entity.kind === 'character').map(entity => entity.id);
     for (const actorId of audience) {
-      const knowledge = assessActorKnowledge(graph, actorId, targetId, { asOfFloor: floor });
+      const knowledge = knowledgeOf(actorId, targetId);
       if (knowledge.status !== 'UNKNOWN') epistemicHighlights.push({ actorId, targetId, status: knowledge.status });
     }
   }
   const excludedItems: RecallExcludedItem[] = [];
   if (perspective.mode === 'omniscient') return { ...input, excludedItems, epistemicHighlights };
   const hidden = new Map<string, string>();
-  const validEdges = [...graph.edges.values()].filter(edge => active(edge, floor));
   const denied = (targetId: string, event?: EventNode): string | undefined => {
     if (!actors.length) return 'character perspective has no audience';
     for (const actor of actors) {
-      const knowledge = assessActorKnowledge(graph, actor, targetId, { asOfFloor: floor });
+      const knowledge = knowledgeOf(actor, targetId);
       // A character may recall their own erroneous belief as BELIEF, never as FACT.
       const ownBelief = event?.modality === 'BELIEF' && event.actorIds.includes(actor);
       if (!ownBelief && ['UNAWARE', 'MISBELIEVED', 'CONFLICTED'].includes(knowledge.status)) return `${actor}: ${knowledge.status}`;
-      const concealed = validEdges.some(edge => edge.kind === 'CONCEALS' && edge.toId === targetId && edge.fromId !== actor);
-      const explicitKnows = validEdges.some(edge => edge.kind === 'KNOWS' && edge.fromId === actor && edge.toId === targetId);
+      const concealers = concealersByTarget.get(targetId);
+      const concealed = !!concealers && (concealers.size > 1 || !concealers.has(actor));
+      const explicitKnows = (cognitiveByPair.get(`${actor}\0${targetId}`) ?? []).some(edge => edge.kind === 'KNOWS');
       const executor = event?.actorIds.includes(actor);
       if (concealed && !explicitKnows && !executor) return `${actor}: concealed source without KNOWS`;
       if (event && knowledge.status === 'UNKNOWN' && !executor) return `${actor}: UNKNOWN without personal evidence`;
@@ -120,7 +144,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     ...(event.mvuDiffNotes ?? []),
     event.mvuDiscrepancy ?? '',
   ].join(' ');
-  const normalizeSecret = (text: string) => text.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase();
+  const normalizeSecret = (text: string) => text.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase().replace(/ς/g, 'σ');
   const secretTexts = new Set<string>();
   const triggerSecrets: Array<{ text: string; floorId: number }> = [];
   const addSecretTexts = (texts: string[]) => {
@@ -143,6 +167,12 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     }
     return [...latest.values()].filter(delta => delta.floorId <= floor).sort((a, b) => a.floorId - b.floorId);
   })();
+  for (const floorId of collectDeletedEventFloors(graph, activeSwipeDeltas)) if (floorId <= floor) secretFloors.add(floorId);
+  addSecretTexts((graph.manualOverrides.deletedEventRedactions ?? []).map(redaction => redaction.atom ?? ''));
+  const deletedIds = new Set(graph.manualOverrides.deletedEventIds);
+  for (const delta of activeSwipeDeltas) {
+    for (const event of delta.upsertEvents) if (deletedIds.has(event.id)) addSecretTexts([event.atom]);
+  }
   const verifiedActiveDeltas = activeSwipeDeltas.filter(delta => delta.status !== 'error' && delta.proseHash
       && (!source!.options.currentProseHashes?.has(delta.floorId) || source!.options.currentProseHashes.get(delta.floorId) === delta.proseHash)
       && (delta.pairedUserProseHash === undefined || !source!.options.currentPairedUserProseHashes?.has(delta.floorId)
