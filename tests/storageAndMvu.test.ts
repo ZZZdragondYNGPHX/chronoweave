@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory, IDBIndex } from 'fake-indexeddb';
+import { MemoryFileTransport } from '../src/core/localFileStore';
 import { GraphStorage, parseExportBundle } from '../src/core/storage';
 import { canonicalJson, hashInput, hashJson, hashText } from '../src/core/hash';
 import { createEmptyManualOverrides, type ChapterSummaryNode, type EventNode, type FloorDelta } from '../src/types/graph';
@@ -14,7 +14,7 @@ const delta = (chatId: string, floorId = 0): FloorDelta => ({ key: `${chatId}::$
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 describe('stable hashes and IndexedDB', () => {
   it('validates every redaction field with a strict whitelist and accepts legacy records', async () => {
-    const storage = new GraphStorage('redaction-schema', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       const overrides = createEmptyManualOverrides();
       const complete = { eventId: 'secret', floorId: 1, swipeId: 2, proseHash: 'hash', atom: '摘要',
@@ -36,7 +36,7 @@ describe('stable hashes and IndexedDB', () => {
   });
 
   it.each([false, true])('imports patched and locked-only deleted events without reviving original atoms or invalid paths (modern=%s)', async modern => {
-    const storage = new GraphStorage('redaction-import', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       const source = delta('a'), invalid = { ...delta('a', 1), proseHash: '' };
       const deleted: EventNode = { id: 'patched', floorId: 0, swipeId: 0, modality: 'FACT',
@@ -71,7 +71,7 @@ describe('stable hashes and IndexedDB', () => {
   });
 
   it('moves deleted-event redactions to their original hashes before invalidating floor coordinates in one transaction', async () => {
-    const storage = new GraphStorage('redaction-invalidation', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       const shifted = delta('a', 1), locked = delta('a', 2);
       const deleted: EventNode = { id: 'legacy', floorId: 1, swipeId: 0, modality: 'FACT',
@@ -110,7 +110,7 @@ describe('stable hashes and IndexedDB', () => {
   });
 
   it('round 9 B1/B2/B3/B6/H1: prioritizes fallback and delta hashes over stale redactions and strips eventId on unpin', async () => {
-    const storage = new GraphStorage('r9-invalidation', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       const d1 = { ...delta('a', 1), proseHash: 'delta-v2' };
       const ev1: EventNode = { id: 'EV_1_0_0', floorId: 1, swipeId: 0, modality: 'FACT',
@@ -156,7 +156,7 @@ describe('stable hashes and IndexedDB', () => {
   });
 
   it('round 9 B6/H1/H2/H3: normalizes legacy imports by priority, cleans stale coordinates, upgrades coarse redactions and strips empty proseHash', async () => {
-    const storage = new GraphStorage('r9-import-normalize', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       const validDelta: FloorDelta = {
         ...delta('a', 0),
@@ -231,7 +231,7 @@ describe('stable hashes and IndexedDB', () => {
   });
 
   it('round-trips optional deleted event paths and redactions, omits empty arrays and preserves legacy override exports', async () => {
-    const storage = new GraphStorage('deleted-event-paths', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       const legacy = createEmptyManualOverrides();
       await storage.saveOverrides('a', legacy);
@@ -263,8 +263,8 @@ describe('stable hashes and IndexedDB', () => {
     } finally { await storage.close(); }
   });
 
-  it('skips embedding reads for zero or metadata-only chapters and reads chapter vectors only through their floor keys', async () => {
-    const storage = new GraphStorage('chapter-vector-reads', new IDBFactory());
+  it('skips embedding reads for zero or metadata-only chapters and reads chapter vectors only from the ch vector chunk', async () => {
+    const transport = new MemoryFileTransport(), storage = new GraphStorage({ transport });
     try {
       const source = delta('a');
       source.upsertEntities = [{ id: 'person', kind: 'character', name: '林', aliases: [], summary: '', firstFloor: 0, lastFloor: 0, embedding: [1, 0] }];
@@ -276,48 +276,41 @@ describe('stable hashes and IndexedDB', () => {
         sourceDeltaHash: '', swipeSignature: '', netStateChanges: [], keyEntityIds: [], milestoneEventIds: [], embedding,
       });
       const chapters = [chapter('later', 2, [0, 1]), chapter('earlier', 1, [1, 0])];
-      const db = await storage['open']();
-      const transactions = vi.spyOn(db, 'transaction'), reads = vi.spyOn(IDBIndex.prototype, 'getAll');
+      const reads = vi.spyOn(transport, 'readBytes');
       try {
         expect(await storage.getChapters('a')).toEqual([]);
-        expect(transactions.mock.calls).toEqual([[['chapters', 'embeddings'], 'readonly']]);
-        expect(reads.mock.contexts.every(index => (index as IDBIndex).objectStore.name !== 'embeddings')).toBe(true);
+        expect(reads.mock.calls.every(([path]) => !path.endsWith('.bin'))).toBe(true);
         for (const value of [...chapters, chapter('earlier', 1, [9, 9], 'b')]) await storage.saveChapter(value);
-        transactions.mockClear(); reads.mockClear();
+        reads.mockClear();
         const light = await storage.getChapters('a', { includeEmbeddings: false });
         expect(light.map(value => value.id)).toEqual(['earlier', 'later']);
         expect(light.every(value => !Object.hasOwn(value, 'embedding'))).toBe(true);
-        expect(transactions.mock.calls).toEqual([[['chapters'], 'readonly']]);
-        transactions.mockClear(); reads.mockClear();
+        expect(reads.mock.calls.every(([path]) => !path.endsWith('.bin'))).toBe(true);
+        reads.mockClear();
         expect(await storage.getChapters('a')).toEqual([chapters[1], chapters[0]]);
-        expect(transactions.mock.calls).toEqual([[['chapters', 'embeddings'], 'readonly']]);
-        expect(reads.mock.calls.map((args, index) => {
-          const context = reads.mock.contexts[index] as IDBIndex;
-          return [context.objectStore.name, context.name, args[0]];
-        }))
-          .toEqual([['chapters', 'chatId', 'a'],
-            ['embeddings', 'floorKey', JSON.stringify(['a', 'chapter', 'earlier'])],
-            ['embeddings', 'floorKey', JSON.stringify(['a', 'chapter', 'later'])]]);
-      } finally { reads.mockRestore(); transactions.mockRestore(); }
+        const binReads = reads.mock.calls.map(([path]) => path).filter(path => path.endsWith('.bin'));
+        expect(binReads).toHaveLength(1);
+        expect(binReads[0]).toContain('_vch_');
+      } finally { reads.mockRestore(); }
     } finally { await storage.close(); }
   });
 
   it('exports an atomic chapter and vector snapshot during a concurrent save with the same createdAt', async () => {
-    const storage = new GraphStorage('chapter-export-snapshot', new IDBFactory());
+    const transport = new MemoryFileTransport(), storage = new GraphStorage({ transport });
     let save: Promise<void> | undefined;
     const original: ChapterSummaryNode = { id: 'CH_1_1', chatId: 'a', floorStart: 1, floorEnd: 1, status: 'ok', createdAt: 1000,
       title: '章节', summary: '旧摘要', sourceDeltaHash: '', swipeSignature: '', netStateChanges: [], keyEntityIds: [],
       milestoneEventIds: [], embedding: [1, 0.5] };
     const updated = { ...original, summary: '新摘要', embedding: [-1, -0.5] };
-    const getAll = IDBIndex.prototype.getAll;
+    const origRead = transport.readBytes.bind(transport);
     try {
       await storage.saveChapter(original);
-      const reads = vi.spyOn(IDBIndex.prototype, 'getAll').mockImplementation(function (this: IDBIndex, ...args) {
-        const request = getAll.apply(this, args);
-        if (this.objectStore.name === 'chapters') request.addEventListener('success', () => {
+      const reads = vi.spyOn(transport, 'readBytes').mockImplementation(async (path, options) => {
+        const result = await origRead(path, options);
+        if (path.includes('_meta_')) {
           save ??= storage.saveChapter(updated);
-        }, { once: true });
-        return request;
+        }
+        return result;
       });
       try {
         const bundle = parseExportBundle(await storage.exportJson('a', { includeEmbeddings: true }));
@@ -330,7 +323,7 @@ describe('stable hashes and IndexedDB', () => {
   });
 
   it('serializes override updates against the latest record and initializes missing records', async () => {
-    const storage = new GraphStorage('atomic-overrides', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       const initial = await storage.updateOverrides('a', overrides => { overrides.floorTimeMarks!['0:0'] = { days: 5 }; });
       expect(initial).toEqual({ ...createEmptyManualOverrides(), floorTimeMarks: { '0:0': { days: 5 } } });
@@ -344,7 +337,7 @@ describe('stable hashes and IndexedDB', () => {
   });
 
   it('aborts an override update if its updater throws', async () => {
-    const storage = new GraphStorage('aborted-overrides', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       const original = createEmptyManualOverrides();
       await storage.saveOverrides('a', original);
@@ -363,7 +356,7 @@ describe('stable hashes and IndexedDB', () => {
     expect(hashText('甲')).not.toBe(hashText('乙'));
   });
   it('persists chat-isolated deltas/overrides/recalls and atomically imports a replacement', async () => {
-    const storage = new GraphStorage('storage-test', new IDBFactory());
+    const storage = new GraphStorage();
     const old = delta('a');
     await storage.saveDelta(old);
     await storage.saveDelta(delta('b'));
@@ -392,7 +385,7 @@ describe('stable hashes and IndexedDB', () => {
   });
 });
 it('redacts imported legacy Delta errors on export without rewriting stored history', async () => {
-  const storage = new GraphStorage('legacy-error-export', new IDBFactory());
+  const storage = new GraphStorage();
   const secret = 'legacy\\"credential/+punctuation';
   const errorMessage = `${secret} ${JSON.stringify(secret).slice(1, -1)} ${encodeURIComponent(secret)} Bearer legacy-auth-value`;
   const deltas = ['error', 'stale_mvu', 'ok'].map((status, floorId) => ({ ...delta('a', floorId), status, errorMessage }));
@@ -933,7 +926,7 @@ it('attributes floorless MVU events by changed hashes and wakes only the matchin
 
 it('rejects malformed optional fields and patches before replacing any stored rows', async () => {
   const { createFloorDelta } = await import('../src/core/extractor');
-  const storage = new GraphStorage('invalid-optional-import', new IDBFactory());
+  const storage = new GraphStorage();
   const saved = createFloorDelta({ chatId: 'a', floorId: 0, swipeId: 0, cleanedProse: '林有钥匙', previousProse: [], mvuSnapshot: null, graph: projectGraph('a', [], []), role: 'assistant', speaker: '林' }, JSON.stringify({ entities: [{ id: 'person', name: '林', kind: 'character', aliases: [], summary: '林' }], events: [{ id: 'event', modality: 'FACT', atom: '林有钥匙', actorIds: ['person'], targetIds: [], verbatimQuotes: [], mvuDiffNotes: ['x: 0 -> 1'] }], edges: [{ id: 'edge', kind: 'KNOWS', fromId: 'person', toId: 'event', label: '知道' }] }));
   await storage.saveDelta(saved);
   const overrides = createEmptyManualOverrides(); overrides.entityPatches.keep = { name: '原修正' }; await storage.saveOverrides('a', overrides);
@@ -991,7 +984,7 @@ it('does not report unchanged recent floors as updates when observing a floorles
 });
 
 it('rejects duplicate floor/swipe deltas atomically, preserving original deltas, overrides and recalls', async () => {
-  const storage = new GraphStorage('duplicate-delta-import', new IDBFactory());
+  const storage = new GraphStorage();
   const original = delta('a'); await storage.saveDelta(original);
   const overrides = createEmptyManualOverrides(); overrides.entityPatches.E = { summary: 'keep' }; await storage.saveOverrides('a', overrides);
   const settings = createDefaultSettings();
@@ -1003,7 +996,7 @@ it('rejects duplicate floor/swipe deltas atomically, preserving original deltas,
 });
 
 it('validates complete locked snapshots and round-trips them without converting them to patches', async () => {
-  const storage = new GraphStorage('snapshot-import', new IDBFactory());
+  const storage = new GraphStorage();
   const overrides = createEmptyManualOverrides();
   overrides.lockedSnapshots!.entities.E = { id: 'E', name: '林', kind: 'character', aliases: [], summary: '锁住当前态', firstFloor: 0, lastFloor: 2, locked: true };
   Object.assign(overrides.lockedSnapshots!.entities.E, { lockPath: [{ floorId: 0, swipeId: 0 }, { floorId: 2, swipeId: 0 }] });
@@ -1027,7 +1020,7 @@ it('validates complete locked snapshots and round-trips them without converting 
 
 
 it.each([false, true])('strips residual event storyTime when exporting with embeddings=%j', async includeEmbeddings => {
-  const storage = new GraphStorage('old-time-export', new IDBFactory());
+  const storage = new GraphStorage();
   try {
     const saved = delta('a');
     const event = { id: 'EV', floorId: 0, swipeId: 0, modality: 'FACT' as const, actorIds: [], targetIds: [], atom: '抵达书房', verbatimQuotes: [], salience: 1, storyTime: '旧时间', embedding: [1, 0] };
@@ -1044,7 +1037,7 @@ it.each([false, true])('strips residual event storyTime when exporting with embe
 });
 
 it('round-trips time marks and manual clears and rejects malformed marks and keys', async () => {
-  const storage = new GraphStorage('time-mark-import', new IDBFactory());
+  const storage = new GraphStorage();
   try {
     const saved = delta('a'); saved.timeMark = { days: 2, slot: '夜', anchor: '1926年秋' };
     const overrides = createEmptyManualOverrides();

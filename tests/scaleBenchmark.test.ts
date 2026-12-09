@@ -15,7 +15,8 @@ import { GraphStorage, parseExportBundle } from '../src/core/storage';
 import { estimateTokens } from '../src/core/wireEncoder';
 import { EmbeddingClient, LlmClient, RerankClient } from '../src/core/llmClient';
 import { DevLogger } from '../src/core/devLogger';
-import { hashText } from '../src/core/hash';
+import { hashChatId, hashText } from '../src/core/hash';
+import { MemoryFileTransport, decodeVectorChunk, manifestServerPath, parseManifest, type ChatMetaPayload } from '../src/core/localFileStore';
 import { MemoGraphRuntimeController } from '../src/runtime/controller';
 import { HostBridge, type StContext } from '../src/st/hostBridge';
 import { createEmptyManualOverrides, type EntityNode, type EventNode, type FloorDelta } from '../src/types/graph';
@@ -60,13 +61,14 @@ async function runtimeFixture(deltas: FloorDelta[], count = 60) {
   const events = new Map<string, (...args: unknown[]) => void>();
   const context: StContext = { eventSource: { on: (name, callback) => { events.set(name, callback); }, off: name => { events.delete(name); } }, currentUser: { handle: 'alice' }, chatId: 'scale', chat: Array.from({ length: count }, () => ({ mes: '正文' })), extensionSettings: { memograph: settings }, chatMetadata: {} };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
-  const storage = new GraphStorage('scale-regressions', new IDBFactory());
+  const transport = new MemoryFileTransport();
+  const storage = new GraphStorage({ transport });
   const host = new HostBridge();
   const controller = new MemoGraphRuntimeController(host, storage);
   await controller.ready;
   await storage.saveDeltas(deltas);
   controller['deltas'] = deltas;
-  return { context, storage, controller, host, events };
+  return { context, storage, transport, controller, host, events };
 }
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -142,7 +144,7 @@ describe('M1 thousand-floor benchmark', () => {
     const settings = createDefaultSettings(); settings.developer.mirrorToConsole = false;
     const context: StContext = { currentUser: { handle: 'alice' }, chatId: 'scale', chat: paths.map(() => ({ mes: '正文' })), extensionSettings: { memograph: settings }, chatMetadata: {} };
     vi.stubGlobal('SillyTavern', { getContext: () => context });
-    const storage = new GraphStorage('scale-runtime', new IDBFactory());
+    const storage = new GraphStorage();
     const controller = new MemoGraphRuntimeController(new HostBridge(), storage);
     try {
       await controller.ready;
@@ -292,7 +294,7 @@ describe('M1 thousand-floor benchmark', () => {
   });
 
   it('retains only three snapshots per chat with at most 60 scores and records the full candidate count', async () => {
-    const factory = new IDBFactory(), storage = new GraphStorage('scale-recalls', factory);
+    const transport = new MemoryFileTransport(), storage = new GraphStorage({ transport });
     try {
       const started = performance.now(), saved = snapshot();
       expect(saved.totalCandidateCount).toBe(7243);
@@ -301,13 +303,13 @@ describe('M1 thousand-floor benchmark', () => {
       await storage.saveRecall({ ...saved, id: 'other', chatId: 'other' });
       // Out-of-order timestamps exercise retention by time rather than insertion.
       for (let i = 9; i >= 0; i--) await storage.saveRecall({ ...saved, id: `r${i}`, timestamp: i, seedScores: scores });
-      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = factory.open('scale-recalls', 2); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
-      try {
-        const rows = await new Promise<RecallSnapshot[]>((resolve, reject) => { const request = db.transaction('recalls').objectStore('recalls').getAll(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
-        expect(rows.filter(row => row.chatId === chatId).map(row => row.id).sort()).toEqual(['r7', 'r8', 'r9']);
-        expect(rows.every(row => row.seedScores.length <= 60)).toBe(true);
-        expect(rows.find(row => row.id === 'other')).toBeDefined();
-      } finally { db.close(); }
+      const chatManifest = parseManifest(transport.files.get(manifestServerPath(hashChatId(chatId)))!, chatId);
+      const chatMeta = JSON.parse(new TextDecoder().decode(transport.files.get(chatManifest.metaFile!)!)) as ChatMetaPayload;
+      const otherManifest = parseManifest(transport.files.get(manifestServerPath(hashChatId('other')))!, 'other');
+      const otherMeta = JSON.parse(new TextDecoder().decode(transport.files.get(otherManifest.metaFile!)!)) as ChatMetaPayload;
+      expect(chatMeta.recalls.map(row => row.id).sort()).toEqual(['r7', 'r8', 'r9']);
+      expect(chatMeta.recalls.every(row => row.seedScores.length <= 60)).toBe(true);
+      expect(otherMeta.recalls.find(row => row.id === 'other')).toBeDefined();
       expect(scores).toHaveLength(120);
       expect((await storage.getLatestRecall(chatId))!.timestamp).toBe(9);
       console.info(`M1 recall + 10 writes: ${(performance.now() - started).toFixed(1)}ms; ${saved.totalCandidateCount} candidates, 60 stored scores, 3 snapshots/chat`);
@@ -315,7 +317,7 @@ describe('M1 thousand-floor benchmark', () => {
   });
 
   it('exports compact lightweight/full backups without mutating stored embeddings and round-trips both', async () => {
-    const storage = new GraphStorage('scale-export', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       const deltas = dataset(), embedding = Array.from({ length: 128 }, (_, i) => Math.fround((i + 1) / 129));
       for (const delta of deltas) for (const node of [...delta.upsertEntities, ...delta.upsertEvents, ...delta.evidenceSpans]) node.embedding = embedding;
@@ -385,23 +387,25 @@ describe('M1 thousand-floor benchmark', () => {
       expect(controller['affectedDownstreamDeltas'](997)).toEqual([]);
       expect(cleanSpy).not.toHaveBeenCalled();
     } finally { controller.dispose(); await storage.close(); }
-    // Legacy oversized recall snapshots are trimmed during cursor cleanup on next save.
-    const factory = new IDBFactory(), legacyStorage = new GraphStorage('legacy-recalls', factory);
+    // Legacy oversized recall snapshots are trimmed during migration and on next save.
+    const transport = new MemoryFileTransport(), legacyStorage = new GraphStorage({ transport });
     try {
       const base = snapshot(), bigScores = Array.from({ length: 120 }, (_, i) => ({ ...base.seedScores[0], nodeId: `n${i}` }));
-      const db = await legacyStorage['open']();
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction('recalls', 'readwrite');
-        for (let i = 1; i <= 4; i++) tx.objectStore('recalls').put({ ...base, id: `old-${i}`, timestamp: i, seedScores: bigScores });
-        tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error);
-      });
+      await legacyStorage.saveOverrides(chatId, createEmptyManualOverrides());
+      const manifest = parseManifest(transport.files.get(manifestServerPath(hashChatId(chatId)))!, chatId);
+      const seededMeta: ChatMetaPayload = {
+        version: 2,
+        chatId,
+        overrides: createEmptyManualOverrides(),
+        chapters: [],
+        recalls: [1, 2, 3, 4].map(i => ({ ...base, id: `old-${i}`, timestamp: i, seedScores: bigScores })),
+      };
+      transport.files.set(manifest.metaFile!, new TextEncoder().encode(JSON.stringify(seededMeta)));
       await legacyStorage.saveRecall({ ...base, id: 'new-5', timestamp: 5, seedScores: bigScores });
-      const rows = await new Promise<RecallSnapshot[]>((resolve, reject) => {
-        const req = db.transaction('recalls').objectStore('recalls').getAll();
-        req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
-      });
-      expect(rows.map(row => row.id).sort()).toEqual(['new-5', 'old-3', 'old-4']);
-      expect(rows.every(row => row.seedScores.length === 60)).toBe(true);
+      const updatedManifest = parseManifest(transport.files.get(manifestServerPath(hashChatId(chatId)))!, chatId);
+      const updatedMeta = JSON.parse(new TextDecoder().decode(transport.files.get(updatedManifest.metaFile!)!)) as ChatMetaPayload;
+      expect(updatedMeta.recalls.map(row => row.id).sort()).toEqual(['new-5', 'old-3', 'old-4']);
+      expect(updatedMeta.recalls.every(row => row.seedScores.length === 60)).toBe(true);
     } finally { await legacyStorage.close(); }
   });
 });
@@ -419,8 +423,8 @@ function deferred<T>() {
 }
 
 describe('M2 storage and thousand-floor benchmarks', () => {
-  it('upgrades v1 atomically, separates Float32 buffers, and never opens embeddings for lightweight reads or export', async () => {
-    const factory = new IDBFactory(), name = 'm2-v1-upgrade';
+  it('migrates legacy v1 IndexedDB atomically, separates Float32 buffers, and never reads vector chunks for lightweight reads or export', async () => {
+    const factory = new IDBFactory(), name = 'memograph-v1';
     const legacy = factory.open(name, 1);
     legacy.onupgradeneeded = () => {
       legacy.result.createObjectStore('deltas', { keyPath: 'key' }).createIndex('chatId', 'chatId');
@@ -433,41 +437,35 @@ describe('M2 storage and thousand-floor benchmarks', () => {
     tx.objectStore('deltas').put(delta);
     tx.objectStore('overrides').put({ chatId, value: createEmptyManualOverrides() });
     await written; oldDb.close();
-    const storage = new GraphStorage(name, factory);
+    const transport = new MemoryFileTransport();
+    const storage = new GraphStorage({ transport, legacyIdbFactory: factory, legacyDbName: name });
     try {
-      const restored = await storage.getDeltas(chatId), db = await storage['open']();
-      expect(db.version).toBe(2);
+      const restored = await storage.getDeltas(chatId);
+      const manifest = parseManifest(transport.files.get(manifestServerPath(hashChatId(chatId)))!, chatId);
+      expect(manifest.version).toBe(2);
       expect(restored[0].upsertEntities[0].embedding).toEqual([Math.fround(1 / 129), 1, 0]);
-      expect(await idbResult(db.transaction('chapters').objectStore('chapters').getAll())).toEqual([]);
-      const stored = await idbResult<FloorDelta[]>(db.transaction('deltas').objectStore('deltas').getAll());
-      expect(JSON.stringify(stored)).not.toContain('"embedding"');
-      const rows = await idbResult<Array<{ key: string; floorKey: string; dim: number; buffer: ArrayBuffer }>>(db.transaction('embeddings').objectStore('embeddings').getAll());
+      expect(await storage.getChapters(chatId)).toEqual([]);
+      const deltaChunkText = new TextDecoder().decode(transport.files.get(manifest.deltaChunks['0'])!);
+      expect(deltaChunkText).not.toContain('"embedding"');
+      const rows = decodeVectorChunk(transport.files.get(manifest.vectorChunks['0'])!);
       expect(rows).toHaveLength(8);
-      expect(rows[0]).toMatchObject({ floorKey: JSON.stringify([chatId, delta.floorId, delta.swipeId]), extractedAt: delta.extractedAt, dim: 3 });
-      expect(rows.every(row => row.buffer instanceof ArrayBuffer && row.buffer.byteLength === 12)).toBe(true);
-      expect(JSON.parse(rows[0].key).slice(0, 3)).toEqual([chatId, 0, 0]);
-      const accesses = vi.spyOn(db, 'transaction');
+      expect(rows[0]).toMatchObject({ floorId: delta.floorId, swipeId: delta.swipeId, extractedAt: delta.extractedAt });
+      expect(rows.every(row => row.vector instanceof Float32Array && row.vector.byteLength === 12)).toBe(true);
+      const reads = vi.spyOn(transport, 'readBytes');
       expect((await storage.getDeltas(chatId, { includeEmbeddings: false }))[0].upsertEntities[0]).not.toHaveProperty('embedding');
       expect(await storage.exportJson(chatId)).not.toContain('"embedding"');
-      expect(accesses.mock.calls.every(([stores]) => ![stores].flat().includes('embeddings'))).toBe(true);
-      // The fallback also handles an inline record written by an old client after upgrade.
-      const inlineTx = db.transaction('deltas', 'readwrite'), inlineDone = idbDone(inlineTx);
-      const inline = { ...deltaAt(9), upsertEvents: [{ ...openLoop('legacy-inline', 9, []), embedding: [0, 1] }] };
-      inlineTx.objectStore('deltas').put(inline); await inlineDone;
-      accesses.mockClear();
-      expect((await storage.getDeltas(chatId, { includeEmbeddings: false })).find(d => d.floorId === 9)!.upsertEvents[0]).not.toHaveProperty('embedding');
-      expect(accesses.mock.calls.every(([stores]) => ![stores].flat().includes('embeddings'))).toBe(true);
-      expect((await storage.getEmbeddingsForChat(chatId)).get('9::0::event::legacy-inline')).toEqual({ vector: new Float32Array([0, 1]), extractedAt: inline.extractedAt });
-      expect((await storage.getDeltas(chatId)).find(d => d.floorId === 9)!.upsertEvents[0].embedding).toEqual([0, 1]);
-      const inlineLight = (await storage.getDeltas(chatId, { includeEmbeddings: false })).find(d => d.floorId === 9)!;
-      await storage.updateDeltaStatuses([{ key: inlineLight.key, expectedExtractedAt: inlineLight.extractedAt, status: 'stale_edit' }]);
-      expect((await storage.getEmbeddingsForChat(chatId)).get('9::0::event::legacy-inline')).toEqual({ vector: new Float32Array([0, 1]), extractedAt: inline.extractedAt });
+      expect(reads.mock.calls.every(([path]) => !path.endsWith('.bin'))).toBe(true);
+      reads.mockClear();
+      const light = (await storage.getDeltas(chatId, { includeEmbeddings: false }))[0];
+      await storage.updateDeltaStatuses([{ key: light.key, expectedExtractedAt: light.extractedAt, status: 'stale_edit' }]);
+      expect(reads.mock.calls.every(([path]) => !path.endsWith('.bin'))).toBe(true);
+      expect((await storage.getEmbeddingsForChat(chatId)).size).toBe(8);
       expect(delta.upsertEntities[0].embedding).toEqual([1 / 129, 1, 0]);
     } finally { await storage.close(); }
   });
 
   it('replaces floor vectors without orphans, preserves them on status writes, and clears all target-chat data on import', async () => {
-    const storage = new GraphStorage('m2-replacement', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       const original = dataset()[0], otherSwipe = deltaAt(0, 1);
       original.upsertEvents[0].embedding = [1, 0]; original.evidenceSpans[0].embedding = [0, 1];
@@ -742,14 +740,18 @@ describe('M2 storage and thousand-floor benchmarks', () => {
     try {
       const current = { ...original, extractedAt: 100, proseHash: hashText('新版正文'), upsertEntities: [{ ...entity(0), summary: '新版摘要', embedding: [0, 1] }], upsertEvents: [{ ...openLoop('new-event', 1, ['p0'], '新版正文'), embedding: [0, 1] }] };
       await f.storage.saveDelta(current);
-      const db = await f.storage['open'](), transactions = vi.spyOn(db, 'transaction');
+      const reads = vi.spyOn(f.transport, 'readBytes'), writes = vi.spyOn(f.transport, 'writeBytes');
       await f.controller['markDownstreamStale'](0, undefined, [original], true);
       expect(original.status).toBe('ok');
       expect(await f.storage.updateDeltaStatuses([{ key: deltaAt(2).key, status: 'error' }, { key: original.key, expectedExtractedAt: original.extractedAt, status: 'stale_mvu' }])).toEqual([]);
-      expect(transactions.mock.calls).toEqual([['deltas', 'readwrite'], ['deltas', 'readwrite']]);
+      expect(reads.mock.calls.every(([path]) => !path.endsWith('.bin'))).toBe(true);
+      expect(writes).not.toHaveBeenCalled();
       expect(await f.storage.getDeltas(chatId)).toEqual([current]);
       expect([...(await f.storage.getEmbeddingsForChat(chatId)).keys()].sort()).toEqual(['1::0::entity::p0', '1::0::event::new-event']);
+      reads.mockClear(); writes.mockClear();
       await f.storage.updateDeltaStatuses([{ key: original.key, status: 'stale_mvu' }]);
+      expect(reads.mock.calls.every(([path]) => !path.endsWith('.bin'))).toBe(true);
+      expect(writes.mock.calls.every(([fileName]) => !fileName.endsWith('.bin'))).toBe(true);
       expect(await f.storage.getDeltas(chatId)).toEqual([{ ...current, status: 'stale_mvu' }]);
       await f.storage.updateDeltaStatuses([{ key: original.key, expectedExtractedAt: current.extractedAt, status: 'stale_edit', invalidateProseHash: true }]);
       expect(await f.storage.getDeltas(chatId)).toEqual([{ ...current, status: 'stale_edit', proseHash: '' }]);
@@ -877,8 +879,8 @@ describe('M2 storage and thousand-floor benchmarks', () => {
     } finally { f.controller.dispose(); await f.storage.close(); }
   });
 
-  it('uses unambiguous embedding and floor tuples for chat and node IDs containing double colons', async () => {
-    const storage = new GraphStorage('m2-tuple-collision', new IDBFactory());
+  it('uses unambiguous chat hashes, delta keys and vector chunks for chat and node IDs containing double colons', async () => {
+    const transport = new MemoryFileTransport(), storage = new GraphStorage({ transport });
     try {
       const a = { ...deltaAt(1), chatId: 'room', key: 'room::1::0' };
       const b = { ...deltaAt(2), chatId: 'room::1::0::event::x', key: 'room::1::0::event::x::2::0' };
@@ -886,15 +888,20 @@ describe('M2 storage and thousand-floor benchmarks', () => {
       b.upsertEvents = [{ ...openLoop('y', 2, []), embedding: [0, 1] }];
       await storage.saveDeltas([a, b]);
       expect(await storage.getDeltas(a.chatId)).toEqual([a]); expect(await storage.getDeltas(b.chatId)).toEqual([b]);
-      const db = await storage['open']();
-      const rows = await idbResult<Array<{ key: string; floorKey: string }>>(db.transaction('embeddings').objectStore('embeddings').getAll());
-      expect(rows).toHaveLength(2);
-      expect(rows.map(row => row.key).sort()).toEqual([a, b].map(delta => JSON.stringify([delta.chatId, delta.floorId, delta.swipeId, 'event', delta.upsertEvents[0].id])).sort());
-      expect(rows.map(row => row.floorKey).sort()).toEqual([a, b].map(delta => JSON.stringify([delta.chatId, delta.floorId, delta.swipeId])).sort());
+      expect(hashChatId(a.chatId)).not.toBe(hashChatId(b.chatId));
+      const mA = parseManifest(transport.files.get(manifestServerPath(hashChatId(a.chatId)))!, a.chatId);
+      const mB = parseManifest(transport.files.get(manifestServerPath(hashChatId(b.chatId)))!, b.chatId);
+      expect(decodeVectorChunk(transport.files.get(mA.vectorChunks['0'])!)).toHaveLength(1);
+      expect(decodeVectorChunk(transport.files.get(mB.vectorChunks['0'])!)).toHaveLength(1);
+      expect(await storage.updateDeltaStatuses([{ key: b.key, expectedExtractedAt: b.extractedAt, status: 'stale_edit' }])).toEqual([b.key]);
+      expect((await storage.getDeltas(b.chatId, { includeEmbeddings: false }))[0].status).toBe('stale_edit');
+      expect((await storage.getDeltas(a.chatId, { includeEmbeddings: false }))[0].status).toBe('ok');
       await storage.saveDelta({ ...a, upsertEvents: [{ ...a.upsertEvents[0], id: 'replacement::node', embedding: [1, 1] }] });
-      expect((await storage.getEmbeddingsForChat(a.chatId)).size).toBe(1); expect(await storage.getDeltas(b.chatId)).toEqual([b]);
+      expect((await storage.getEmbeddingsForChat(a.chatId)).size).toBe(1);
+      expect((await storage.getDeltas(b.chatId))[0].upsertEvents[0].embedding).toEqual([0, 1]);
       await storage.importJson(JSON.stringify({ version: 1, chatId: a.chatId, exportedAt: 0, deltas: [], manualOverrides: createEmptyManualOverrides() }));
-      expect((await storage.getEmbeddingsForChat(a.chatId)).size).toBe(0); expect(await storage.getDeltas(b.chatId)).toEqual([b]);
+      expect((await storage.getEmbeddingsForChat(a.chatId)).size).toBe(0);
+      expect((await storage.getDeltas(b.chatId))[0].upsertEvents[0].embedding).toEqual([0, 1]);
     } finally { await storage.close(); }
   });
 

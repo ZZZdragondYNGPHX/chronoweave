@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import { hashChatId } from '../src/core/hash';
+import { MemoryFileTransport, manifestServerPath, parseManifest, type ChatMetaPayload } from '../src/core/localFileStore';
 import { projectGraph } from '../src/core/ledger';
 import { recall, prepareRecallCandidates } from '../src/core/recall';
 import { decideRecallSelection, selectDecisionCandidates } from '../src/core/recallDecider';
@@ -162,8 +163,8 @@ async function runtimeFixture() {
   const events = new Map<string, (...args: unknown[]) => void>();
   const context: StContext = { chatId: 'room', chat: [0, 1, 2, 3].map(i => ({ mes: '铜钥匙开门', name: '林', is_user: i === 3 })), chatMetadata: {}, extensionSettings: { memograph: saved }, setExtensionPrompt: vi.fn(), saveSettingsDebounced: vi.fn(), eventSource: { on: (event: string, listener: (...args: unknown[]) => void) => { events.set(event, listener); }, removeListener: vi.fn() } };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
-  const idb = new IDBFactory();
-  const host = new HostBridge(), storage = new GraphStorage('decision-runtime', idb), llm = new LlmClient(), extractor = new Extractor(), embeddings = new EmbeddingClient();
+  const transport = new MemoryFileTransport();
+  const host = new HostBridge(), storage = new GraphStorage({ transport }), llm = new LlmClient(), extractor = new Extractor(), embeddings = new EmbeddingClient();
   vi.spyOn(extractor, 'extract').mockImplementation(async input => createFloorDelta(input, JSON.stringify({ entities: [], events: [{ id: 'ev', modality: 'FACT', atom: '铜钥匙开门', actorIds: [], targetIds: [], verbatimQuotes: [], salience: 1 }], edges: [] }), undefined, logger));
   const complete = vi.spyOn(llm, 'complete').mockImplementation(async (_preset, messages) => {
     const input = JSON.parse(messages[1].content);
@@ -171,7 +172,7 @@ async function runtimeFixture() {
   });
   const controller = new MemoGraphRuntimeController(host, storage, { llm, extractor, embeddings });
   await controller.ready; for (const floor of [0, 1, 2]) await controller.extractFloor(floor);
-  return { controller, complete, embeddings, context, events, host, idb, storage, finish: async () => { controller.dispose(); await storage.close(); } };
+  return { controller, complete, embeddings, context, events, host, transport, storage, finish: async () => { controller.dispose(); await storage.close(); } };
 }
 async function pendingGeneration(stage: 'embedding' | 'decision') {
   const f = await runtimeFixture();
@@ -500,19 +501,9 @@ describe('Decision controller integration', () => {
       const latest = await f.storage.getLatestRecall(chatId);
       expect(latest?.id).toBe('r3');
       // Verify r1 was also restored (all 3 prior snapshots intact).
-      const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const req = f.idb.open('decision-runtime');
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      const tx = db.transaction('recalls', 'readonly');
-      const all = await new Promise<Array<{ id: string }>>((resolve, reject) => {
-        const req = tx.objectStore('recalls').index('chatId').getAll(chatId);
-        req.onsuccess = () => resolve(req.result as Array<{ id: string }>);
-        req.onerror = () => reject(req.error);
-      });
-      db.close();
-      expect(all.map(r => r.id).sort()).toEqual(['r1', 'r2', 'r3']);
+      const manifest = parseManifest(f.transport.files.get(manifestServerPath(hashChatId(chatId)))!, chatId);
+      const meta = JSON.parse(new TextDecoder().decode(f.transport.files.get(manifest.metaFile!)!)) as ChatMetaPayload;
+      expect(meta.recalls.map(r => r.id).sort()).toEqual(['r1', 'r2', 'r3']);
     } finally { await f.finish(); }
   });
   it('treats string "false" in persisted retrieval flags as false', async () => {

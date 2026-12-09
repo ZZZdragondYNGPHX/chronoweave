@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import { MemoryFileTransport } from '../src/core/localFileStore';
 import { HostBridge, type StContext } from '../src/st/hostBridge';
 import { MemoGraphRuntimeController } from '../src/runtime/controller';
 import { GraphStorage, parseExportBundle } from '../src/core/storage';
@@ -20,7 +20,7 @@ import { buildLocalRecallContext } from '../src/core/queryPlanner';
 const model = (atom = '林保管铜钥匙', summary = '旧摘要') => JSON.stringify({ entities: [{ id: 'lin', name: '林', kind: 'character', aliases: [], summary }], events: [{ id: 'ev', modality: 'FACT', atom, actorIds: ['lin'], targetIds: [], verbatimQuotes: [], salience: 1, openLoop: { description: '交还钥匙', triggerCondition: '见面', status: 'open' } }], edges: [] });
 const empty = '{"entities":[],"events":[],"edges":[]}';
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(success => { resolve = success; }); return { promise, resolve }; }
-function setup(count = 3, legacyDeveloper = false, factory = new IDBFactory()) {
+function setup(count = 3, legacyDeveloper = false, transport = new MemoryFileTransport()) {
   const settings = createDefaultSettings(); settings.developer.mirrorToConsole = false;
   settings.truncation.mode = 'interceptor'; settings.truncation.keepRecentFloors = 1; settings.truncation.alwaysKeepFloor0 = false;
   settings.llmPresets = [createDefaultLlmPreset()]; settings.activeExtractPresetId = settings.llmPresets[0].id;
@@ -28,7 +28,7 @@ function setup(count = 3, legacyDeveloper = false, factory = new IDBFactory()) {
   const events = new Map<string, (...args: unknown[]) => void>();
   const context: StContext = { currentUser: { handle: 'alice' }, chatId: 'room', chat: Array.from({ length: count }, (_, id) => ({ mes: `第${id}楼：林保管铜钥匙`, variables: { x: 1 } })), extensionSettings: { memograph: settings }, setExtensionPrompt: vi.fn(), saveSettingsDebounced: vi.fn(), chatMetadata: {}, eventSource: { on: (name, fn) => { events.set(name, fn); }, off: name => { events.delete(name); } } };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
-  const host = new HostBridge(), storage = new GraphStorage('runtime-regressions', factory);
+  const host = new HostBridge(), storage = new GraphStorage({ transport });
   const extractor = new Extractor(); extractor.extract = vi.fn(async input => createFloorDelta(input, model()));
   const embeddings = new EmbeddingClient();
   const controller = new MemoGraphRuntimeController(host, storage, { extractor, embeddings });
@@ -1867,7 +1867,7 @@ it('fills runtime Dev Logs from the real LLM/extractor/MVU/recall pipeline and l
   settings.llmPresets = [{ ...createDefaultLlmPreset(), stream: false }]; settings.activeExtractPresetId = settings.llmPresets[0].id;
   f.context.extensionSettings = { memograph: settings }; f.context.getTokenCountAsync = async text => text.length * 10;
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ choices: [{ message: { content: model() } }] })));
-  const storage = new GraphStorage('real-dev-log-pipeline', new IDBFactory()), controller = new MemoGraphRuntimeController(f.host, storage); await controller.ready; await controller.extractFloor(0);
+  const storage = new GraphStorage(), controller = new MemoGraphRuntimeController(f.host, storage); await controller.ready; await controller.extractFloor(0);
   await controller.updateSettings(s => ({ ...s, budget: { ...s.budget, totalTokens: 500 } }));
   await controller.generateInterceptor(structuredClone(f.context.chat!), 'normal');
   const logs = controller.getState().devLogs; expect(new Set(logs.map(log => log.scope))).toEqual(new Set(['truncator', 'mvu', 'runtime', 'extract', 'llm', 'recall']));
@@ -2598,8 +2598,8 @@ describe('keep memory atomicity regressions', () => {
   });
 
   it('serializes concurrent confirmations from two controllers sharing a database and chapter', async () => {
-    const factory = new IDBFactory(), f = setup(2, false, factory);
-    const otherStorage = new GraphStorage('runtime-regressions', factory);
+    const transport = new MemoryFileTransport(), f = setup(2, false, transport);
+    const otherStorage = new GraphStorage({ transport });
     let other: MemoGraphRuntimeController | undefined;
     try {
       await f.controller.ready; await f.controller.extractFloor(0); await f.controller.extractFloor(1);
@@ -2673,8 +2673,8 @@ describe('keep memory atomicity regressions', () => {
   });
 
   it('aborts a cascade transaction when another controller turns an upstream floor into error before commit', async () => {
-    const factory = new IDBFactory(), f = setup(3, false, factory);
-    const otherStorage = new GraphStorage('runtime-regressions', factory);
+    const transport = new MemoryFileTransport(), f = setup(3, false, transport);
+    const otherStorage = new GraphStorage({ transport });
     try {
       await f.controller.ready; await f.controller.extractFloor(0); await f.controller.extractFloor(1); await f.controller.extractFloor(2);
       f.context.chat![1].mes += '小改'; f.events.get('MESSAGE_EDITED')!(1);

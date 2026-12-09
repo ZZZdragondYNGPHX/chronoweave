@@ -253,7 +253,7 @@ export function GraphSearchModal({
       class="mg-search-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="检索记忆手稿"
+      aria-label="检索记忆图谱"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();

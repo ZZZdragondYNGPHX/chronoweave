@@ -36,6 +36,7 @@ export interface StContext {
   groupId?: string;
   chatId?: string;
   getCurrentChatId?: () => string;
+  getRequestHeaders?: () => Record<string, string>;
   ConnectionManagerRequestService?: ConnectionService;
   SlashCommandParser?: { addCommandObject(command: unknown): void; commands?: Record<string, unknown> };
   currentUser?: { handle?: string } | null;
@@ -62,6 +63,8 @@ export class HostBridge {
   private accountModule?: { currentUser?: { handle?: string } | null; accountsEnabled?: boolean };
   private accountResolution?: Promise<void>;
   private accountResolved = false;
+  private scriptHeadersLoad?: Promise<void>;
+  private scriptGetRequestHeaders?: () => Record<string, string>;
   ensureAccountResolved(): Promise<void> {
     return this.accountResolution ??= this.initializeAccount();
   }
@@ -88,6 +91,30 @@ export class HostBridge {
   get accountHandle(): string | null { return this.accountId; }
   get accountError(): string | null { return this.accountsEnabled && !this.accountId ? '多账号身份未就绪，已暂停读写以防跨账号串数据' : null; }
   getContext(): StContext | null { return getHostContext(); }
+  get hasStHost(): boolean { return Boolean(this.getContext()); }
+  async getRequestHeaders(): Promise<Record<string, string>> {
+    const ctx = this.getContext();
+    if (typeof ctx?.getRequestHeaders === 'function') {
+      return { ...ctx.getRequestHeaders() };
+    }
+    if (!ctx) return {};
+    if (!this.scriptHeadersLoad) {
+      this.scriptHeadersLoad = (async () => {
+        if (typeof window === 'undefined') return;
+        try {
+          const path = '/script.js';
+          const mod = await import(/* @vite-ignore */ path) as { getRequestHeaders?: () => Record<string, string> };
+          if (typeof mod.getRequestHeaders === 'function') {
+            this.scriptGetRequestHeaders = mod.getRequestHeaders;
+          }
+        } catch (error) {
+          devLogger.log('warn', 'host', '无法从 /script.js 加载 getRequestHeaders', error);
+        }
+      })();
+    }
+    await this.scriptHeadersLoad;
+    return typeof this.scriptGetRequestHeaders === 'function' ? { ...this.scriptGetRequestHeaders() } : {};
+  }
   get chat(): ChatMessage[] { return this.getContext()?.chat ?? []; }
   get extensionSettings(): Record<string, unknown> { return this.getContext()?.extensionSettings ?? this.standaloneSettings; }
   get chatMetadata(): Record<string, unknown> { return this.getContext()?.chatMetadata ?? {}; }

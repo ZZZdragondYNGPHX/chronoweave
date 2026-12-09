@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
 import { buildLlmPayload, LlmClient, readSse, type LlmMessage } from '../src/core/llmClient';
 import {
   applyLlmGuardPreset, detectExternalGuardPlugins, detectLlmGuardPreset, detectRefusal, LLM_GUARD_PRESETS,
@@ -106,7 +105,7 @@ describe('guard settings and external plugins', () => {
     const saved = createDefaultSettings(); delete (saved as Partial<typeof saved>).llmGuard; saved.developer.mirrorToConsole = false;
     const context: StContext = { extensionSettings: fresh ? {} : { memograph: saved }, chat: [], chatMetadata: {} };
     vi.stubGlobal('SillyTavern', { getContext: () => context });
-    const storage = new GraphStorage('guard-legacy', new IDBFactory());
+    const storage = new GraphStorage();
     const controller = new MemoGraphRuntimeController(new HostBridge(), storage);
     try {
       await controller.ready;
@@ -128,7 +127,7 @@ describe('guard settings and external plugins', () => {
     vi.stubGlobal('__AR6__', true);
     const settings = createDefaultSettings(); settings.developer.mirrorToConsole = false; settings.llmGuard = applyLlmGuardPreset(settings.llmGuard, 'light');
     vi.stubGlobal('SillyTavern', { getContext: () => ({ extensionSettings: { memograph: settings }, chat: [], chatMetadata: {} }) });
-    const storage = new GraphStorage('guard-existing', new IDBFactory());
+    const storage = new GraphStorage();
     const llm = client(vi.fn()); const testPreset = vi.spyOn(llm, 'testPreset').mockResolvedValue({ ok: true, latencyMs: 0, detail: 'ok' });
     const controller = new MemoGraphRuntimeController(new HostBridge(), storage, { llm });
     try {
@@ -551,7 +550,7 @@ describe('refusal recognition and bounded retries', () => {
     const fetcher = vi.fn<typeof fetch>(async () => textResponse(output)); vi.stubGlobal('fetch', fetcher);
     const settings = createDefaultSettings(); settings.developer.mirrorToConsole = false;
     vi.stubGlobal('SillyTavern', { getContext: () => ({ extensionSettings: { memograph: settings }, chat: [], chatMetadata: {} }) });
-    const storage = new GraphStorage('guard-live', new IDBFactory());
+    const storage = new GraphStorage();
     const controller = new MemoGraphRuntimeController(new HostBridge(), storage);
     try {
       await controller.ready;

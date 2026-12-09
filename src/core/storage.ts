@@ -1,74 +1,198 @@
 import type { ChapterSummaryNode, DeletedEventRedaction, FloorDelta, GraphExportBundle, ManualGraphOverrides } from '../types/graph';
 import { createEmptyManualOverrides } from '../types/graph';
 import type { RecallSnapshot } from '../types/recall';
-import { redactText } from './devLogger';
+import { devLogger, redactText } from './devLogger';
+import { hashChatId } from './hash';
 import { buildEventRedaction, normalizeEventAtom, resolveSourceEvent } from './ledger';
+import {
+  CHAPTER_VECTOR_BUCKET,
+  DELTA_BUCKET_SIZE,
+  LEGACY_IDB_NAME,
+  MemoryFileTransport,
+  VECTOR_BUCKET_SIZE,
+  decodeVectorChunk,
+  deleteLegacyChatsFromIndexedDb,
+  deltaChunkFileName,
+  encodeVectorChunk,
+  listLegacyChatIdsFromIndexedDb,
+  manifestFileName,
+  manifestServerPath,
+  metaFileName,
+  normalizeServerPath,
+  parseManifest,
+  readLegacyChatFromIndexedDb,
+  toServerPath,
+  vectorChunkFileName,
+  type ChatMetaPayload,
+  type ChatStorageManifest,
+  type ChunkCache,
+  type DeltaChunkPayload,
+  type LegacyMigrationStats,
+  type LocalFileTransport,
+  type VectorRecord,
+} from './localFileStore';
 
-const requestResult = <T>(request: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) => {
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error);
-});
-const transactionDone = (transaction: IDBTransaction): Promise<void> => new Promise((resolve, reject) => {
-  transaction.oncomplete = () => resolve();
-  transaction.onabort = transaction.onerror = () => reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
-});
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
 
-interface EmbeddingRecord {
-  key: string; chatId: string; floorKey: string; floorId: number; swipeId: number;
-  kind: 'entity' | 'event' | 'span' | 'chapter'; nodeId: string; extractedAt: number; dim: number; buffer: ArrayBuffer;
-}
 export interface StoredEmbedding { vector: Float32Array; extractedAt: number }
 export interface DeltaStatusUpdate {
   key: string; expectedExtractedAt?: number; status: FloorDelta['status']; invalidateProseHash?: boolean; errorMessage?: string;
   proseHash?: string; pairedUserProseHash?: string; inputHash?: string;
   expectedProseHash?: string; expectedStatus?: FloorDelta['status'];
 }
-const embeddingGroups = [ ['upsertEntities', 'entity'], ['upsertEvents', 'event'], ['evidenceSpans', 'span'] ] as const;
-const vectorKey = (floorId: number, swipeId: number, kind: string, nodeId: string) => `${floorId}::${swipeId}::${kind}::${nodeId}`;
-const embeddingFloorKey = (delta: FloorDelta) => JSON.stringify([delta.chatId, delta.floorId, delta.swipeId]);
-function splitEmbeddings(delta: FloorDelta): { delta: FloorDelta; embeddings: EmbeddingRecord[] } {
-  const light = { ...delta }, embeddings: EmbeddingRecord[] = [];
-  for (const [group, kind] of embeddingGroups) {
-    const nodes = delta[group].map(node => {
-      const { embedding, ...value } = node;
-      if (embedding !== undefined) {
-        const buffer = new Float32Array(embedding).buffer;
-        embeddings.push({ key: JSON.stringify([delta.chatId, delta.floorId, delta.swipeId, kind, node.id]), chatId: delta.chatId, floorKey: embeddingFloorKey(delta), floorId: delta.floorId, swipeId: delta.swipeId, kind, nodeId: node.id, extractedAt: delta.extractedAt, dim: embedding.length, buffer });
-      }
-      return value;
-    });
-    Object.assign(light, { [group]: nodes });
-  }
-  return { delta: light, embeddings };
+
+export interface GraphStorageOptions {
+  transport?: LocalFileTransport;
+  chunkCache?: ChunkCache | null;
+  legacyIdbFactory?: IDBFactory | null;
+  legacyDbName?: string;
+  onChatMigrated?: (chatId: string, stats: LegacyMigrationStats) => void;
 }
+
+const embeddingGroups = [['upsertEntities', 'entity'], ['upsertEvents', 'event'], ['evidenceSpans', 'span']] as const;
+const vectorKey = (floorId: number, swipeId: number, kind: string, nodeId: string) => `${floorId}::${swipeId}::${kind}::${nodeId}`;
+const deltaBucket = (floorId: number): string => String(Math.floor(floorId / DELTA_BUCKET_SIZE));
+const vectorBucket = (floorId: number): string => String(Math.floor(floorId / VECTOR_BUCKET_SIZE));
+const compareDeltas = (a: FloorDelta, b: FloorDelta): number => a.floorId - b.floorId || a.swipeId - b.swipeId || a.key.localeCompare(b.key);
+const compareChapters = (a: { floorStart: number; floorEnd: number; id: string }, b: { floorStart: number; floorEnd: number; id: string }): number =>
+  a.floorStart - b.floorStart || a.floorEnd - b.floorEnd || a.id.localeCompare(b.id);
+const compareNumericBuckets = (a: string, b: string): number => Number(a) - Number(b);
+
+export function parseDeltaKey(key: string): { chatId: string; floorId: number; swipeId: number } | null {
+  const match = /^([\s\S]*)::(\d+)::(\d+)$/.exec(key);
+  if (!match) return null;
+  const chatId = match[1];
+  const floorId = Number(match[2]);
+  const swipeId = Number(match[3]);
+  if (!chatId || !Number.isSafeInteger(floorId) || !Number.isSafeInteger(swipeId)) return null;
+  return { chatId, floorId, swipeId };
+}
+
+function splitEmbeddings(delta: FloorDelta): { delta: FloorDelta; embeddings: VectorRecord[] } {
+  const cloned = structuredClone(delta);
+  const embeddings: VectorRecord[] = [];
+  for (const [group, kind] of embeddingGroups) {
+    for (const node of cloned[group]) {
+      if (node.embedding !== undefined) {
+        embeddings.push({
+          floorId: cloned.floorId,
+          swipeId: cloned.swipeId,
+          kind,
+          nodeId: node.id,
+          extractedAt: cloned.extractedAt,
+          vector: new Float32Array(node.embedding),
+        });
+        delete node.embedding;
+      }
+    }
+  }
+  return { delta: cloned, embeddings };
+}
+
 function mergeEmbeddings(deltas: FloorDelta[], vectors: ReadonlyMap<string, StoredEmbedding>): FloorDelta[] {
-  for (const delta of deltas) for (const [group, kind] of embeddingGroups) for (const node of delta[group]) {
-    const record = vectors.get(vectorKey(delta.floorId, delta.swipeId, kind, node.id));
-    if (record?.extractedAt === delta.extractedAt) node.embedding = Array.from(record.vector);
+  for (const delta of deltas) {
+    for (const [group, kind] of embeddingGroups) {
+      for (const node of delta[group]) {
+        const record = vectors.get(vectorKey(delta.floorId, delta.swipeId, kind, node.id));
+        if (record?.extractedAt === delta.extractedAt) node.embedding = Array.from(record.vector);
+      }
+    }
   }
   return deltas;
 }
-function collectEmbeddings(deltas: FloorDelta[], rows: EmbeddingRecord[]): Map<string, StoredEmbedding> {
-  const result = new Map<string, StoredEmbedding>();
-  // Legacy inline vectors are a fallback; v2 rows take precedence.
-  for (const delta of deltas) for (const [group, kind] of embeddingGroups) for (const node of delta[group]) {
-    if (node.embedding) result.set(vectorKey(delta.floorId, delta.swipeId, kind, node.id), { vector: new Float32Array(node.embedding), extractedAt: delta.extractedAt });
-  }
-  for (const row of rows) result.set(row.kind === 'chapter' ? row.nodeId : vectorKey(row.floorId, row.swipeId, row.kind, row.nodeId), { vector: new Float32Array(row.buffer, 0, row.dim), extractedAt: row.extractedAt });
-  return result;
+
+function splitChapter(chapter: ChapterSummaryNode): {
+  meta: Omit<ChapterSummaryNode, 'embedding'>;
+  vector?: VectorRecord;
+} {
+  const cloned = structuredClone(chapter);
+  const { embedding, ...meta } = cloned;
+  return {
+    meta,
+    ...(embedding !== undefined
+      ? {
+          vector: {
+            floorId: meta.floorStart,
+            swipeId: meta.floorEnd,
+            kind: 'chapter' as const,
+            nodeId: meta.id,
+            extractedAt: meta.createdAt,
+            vector: new Float32Array(embedding),
+          },
+        }
+      : {}),
+  };
 }
 
-// The existing v2 store uses id as its key; namespace physical keys across chats.
-interface StoredChapter { id: string; chatId: string; value: Omit<ChapterSummaryNode, 'embedding'> }
-const chapterKey = (chatId: string, id: string) => JSON.stringify([chatId, id]);
-const chapterFloorKey = (chatId: string, id: string) => JSON.stringify([chatId, 'chapter', id]);
-function splitChapter(chapter: ChapterSummaryNode): { row: StoredChapter; vector?: EmbeddingRecord } {
-  const { embedding, ...value } = chapter;
-  return { row: { id: chapterKey(chapter.chatId, chapter.id), chatId: chapter.chatId, value },
-    ...(embedding ? { vector: { key: JSON.stringify([chapter.chatId, chapter.floorStart, chapter.floorEnd, 'chapter', chapter.id]), chatId: chapter.chatId,
-      floorKey: chapterFloorKey(chapter.chatId, chapter.id), floorId: chapter.floorStart, swipeId: chapter.floorEnd,
-      kind: 'chapter' as const, nodeId: chapter.id, extractedAt: chapter.createdAt, dim: embedding.length, buffer: new Float32Array(embedding).buffer } } : {}),
+function createAbortError(reason?: unknown): Error {
+  if (reason instanceof Error) return reason;
+  return new DOMException(typeof reason === 'string' && reason ? reason : '已取消', 'AbortError');
+}
+
+function createNonce(): string {
+  return Math.random().toString(36).slice(2, 8).padEnd(6, '0');
+}
+
+function encodeJsonBytes(value: unknown): Uint8Array {
+  return TEXT_ENCODER.encode(JSON.stringify(value));
+}
+
+function createEmptyMeta(chatId: string): ChatMetaPayload {
+  return {
+    version: 2,
+    chatId,
+    overrides: createEmptyManualOverrides(),
+    chapters: [],
+    recalls: [],
   };
+}
+
+function parseMetaChunk(bytes: Uint8Array, expectedChatId: string): ChatMetaPayload {
+  const parsed = JSON.parse(TEXT_DECODER.decode(bytes)) as Partial<ChatMetaPayload>;
+  if (!parsed || typeof parsed !== 'object' || parsed.version !== 2 || parsed.chatId !== expectedChatId) {
+    throw new Error('本地记忆元数据分片无效');
+  }
+  return {
+    version: 2,
+    chatId: parsed.chatId,
+    overrides: parsed.overrides ?? createEmptyManualOverrides(),
+    chapters: Array.isArray(parsed.chapters) ? parsed.chapters : [],
+    recalls: Array.isArray(parsed.recalls) ? parsed.recalls : [],
+  };
+}
+
+function parseDeltaChunk(bytes: Uint8Array, expectedChatId: string): FloorDelta[] {
+  const parsed = JSON.parse(TEXT_DECODER.decode(bytes)) as Partial<DeltaChunkPayload>;
+  if (!parsed || typeof parsed !== 'object' || parsed.version !== 2 || parsed.chatId !== expectedChatId || !Array.isArray(parsed.deltas)) {
+    throw new Error('本地记忆楼层分片无效');
+  }
+  return parsed.deltas;
+}
+
+// FIFO per-chat mutex keyed by transport so concurrent operations (including multiple GraphStorage
+// instances sharing one transport) never race on the same chat.
+const transportChatLocks = new WeakMap<LocalFileTransport, Map<string, Promise<void>>>();
+
+function withChatLock<T>(transport: LocalFileTransport, chatId: string, fn: () => Promise<T>): Promise<T> {
+  let locks = transportChatLocks.get(transport);
+  if (!locks) {
+    locks = new Map();
+    transportChatLocks.set(transport, locks);
+  }
+  const previous = locks.get(chatId) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>(resolve => { release = resolve; });
+  const tail = previous.then(() => current);
+  locks.set(chatId, tail);
+
+  return previous.then(
+    () => fn(),
+    () => fn(),
+  ).finally(() => {
+    release();
+    if (locks!.get(chatId) === tail) locks!.delete(chatId);
+  });
 }
 
 type Validator = (value: unknown) => boolean;
@@ -191,162 +315,575 @@ export function parseExportBundle(json: string): GraphExportBundle {
   return bundle as unknown as GraphExportBundle;
 }
 
+interface CommitPlan {
+  chatId: string;
+  baseManifest: ChatStorageManifest | null;
+  nextMeta?: ChatMetaPayload;
+  dirtyDeltaBuckets?: Map<string, FloorDelta[] | null>;
+  dirtyVectorBuckets?: Map<string, VectorRecord[] | null>;
+  replaceAll?: boolean;
+  signal?: AbortSignal;
+  shouldAbort?: () => boolean;
+  shouldProceed?: () => boolean;
+}
+
 export class GraphStorage {
-  private database?: Promise<IDBDatabase>;
-  constructor(private readonly name = 'memograph-v1', private readonly factory: IDBFactory = globalThis.indexedDB) {}
-  private open(): Promise<IDBDatabase> {
-    if (!this.database) this.database = new Promise((resolve, reject) => {
-      if (!this.factory) { reject(new Error('当前环境不支持 IndexedDB')); return; }
-      const request = this.factory.open(this.name, 2);
-      request.onupgradeneeded = () => {
-        const db = request.result;
-        const existingDeltas = db.objectStoreNames.contains('deltas');
-        if (!existingDeltas) db.createObjectStore('deltas', { keyPath: 'key' }).createIndex('chatId', 'chatId');
-        if (!db.objectStoreNames.contains('overrides')) db.createObjectStore('overrides', { keyPath: 'chatId' });
-        if (!db.objectStoreNames.contains('recalls')) db.createObjectStore('recalls', { keyPath: 'id' }).createIndex('chatId', 'chatId');
-        if (!db.objectStoreNames.contains('embeddings')) {
-          const store = db.createObjectStore('embeddings', { keyPath: 'key' });
-          store.createIndex('chatId', 'chatId'); store.createIndex('floorKey', 'floorKey');
-        }
-        if (!db.objectStoreNames.contains('chapters')) db.createObjectStore('chapters', { keyPath: 'id' }).createIndex('chatId', 'chatId');
-        if (existingDeltas) {
-          const tx = request.transaction!;
-          const cursor = tx.objectStore('deltas').openCursor();
-          cursor.onsuccess = () => {
-            if (!cursor.result) return;
-            const split = splitEmbeddings(cursor.result.value as FloorDelta);
-            cursor.result.update(split.delta);
-            for (const row of split.embeddings) tx.objectStore('embeddings').put(row);
-            cursor.result.continue();
-          };
-        }
-      };
-      request.onsuccess = () => { request.result.onversionchange = () => request.result.close(); resolve(request.result); };
-      request.onerror = () => reject(request.error);
-      request.onblocked = () => reject(new Error('MemoGraph 数据库升级被其他窗口占用'));
+  readonly transport: LocalFileTransport;
+  private readonly chunkCache: ChunkCache | null;
+  private readonly legacyIdbFactory: IDBFactory | null;
+  private readonly legacyDbName: string;
+  private readonly onChatMigrated?: (chatId: string, stats: LegacyMigrationStats) => void;
+  private readonly migrationChecked = new Set<string>();
+  private readonly recallChatMap = new Map<string, string>();
+
+  constructor(options: GraphStorageOptions = {}) {
+    this.transport = options.transport ?? new MemoryFileTransport();
+    this.chunkCache = options.chunkCache ?? null;
+    this.legacyIdbFactory = options.legacyIdbFactory ?? null;
+    this.legacyDbName = options.legacyDbName ?? LEGACY_IDB_NAME;
+    this.onChatMigrated = options.onChatMigrated;
+  }
+
+  private async readManifestUnlocked(chatId: string, signal?: AbortSignal): Promise<ChatStorageManifest | null> {
+    const path = manifestServerPath(hashChatId(chatId));
+    // Manifest is mutable and MUST NEVER be read from or stored in IndexedDbChunkCache.
+    const bytes = await this.transport.readBytes(path, { noCache: true, signal });
+    if (!bytes) return null;
+    return parseManifest(bytes, chatId);
+  }
+
+  private async ensureManifestUnlocked(chatId: string, signal?: AbortSignal): Promise<ChatStorageManifest | null> {
+    const existing = await this.readManifestUnlocked(chatId, signal);
+    if (existing) {
+      this.migrationChecked.add(chatId);
+      return existing;
+    }
+    if (this.migrationChecked.has(chatId) || !this.legacyIdbFactory) {
+      return null;
+    }
+    const legacyResult = await readLegacyChatFromIndexedDb(chatId, this.legacyIdbFactory, this.legacyDbName);
+    if (legacyResult.status === 'error') {
+      // Transient IDB error: do NOT mark migrationChecked so next access can retry cleanly.
+      return null;
+    }
+    if (legacyResult.status === 'empty') {
+      this.migrationChecked.add(chatId);
+      return null;
+    }
+    const legacy = legacyResult.data;
+    const dirtyDeltaBuckets = new Map<string, FloorDelta[] | null>();
+    for (const delta of legacy.deltas) {
+      const bucket = deltaBucket(delta.floorId);
+      const list = dirtyDeltaBuckets.get(bucket) ?? [];
+      list.push(delta);
+      dirtyDeltaBuckets.set(bucket, list);
+    }
+    for (const list of dirtyDeltaBuckets.values()) list?.sort(compareDeltas);
+
+    const dirtyVectorBuckets = new Map<string, VectorRecord[] | null>();
+    for (const vec of legacy.vectors) {
+      const bucket = vec.kind === 'chapter' ? CHAPTER_VECTOR_BUCKET : vectorBucket(vec.floorId);
+      const list = dirtyVectorBuckets.get(bucket) ?? [];
+      list.push(vec);
+      dirtyVectorBuckets.set(bucket, list);
+    }
+    const hasMeta = legacy.stats.hasOverrides || legacy.chapters.length > 0 || legacy.recalls.length > 0;
+    const committed = await this.commitChatChangesUnlocked({
+      chatId,
+      baseManifest: null,
+      replaceAll: true,
+      ...(hasMeta
+        ? {
+            nextMeta: {
+              version: 2,
+              chatId,
+              overrides: legacy.overrides,
+              chapters: legacy.chapters,
+              recalls: legacy.recalls,
+            },
+          }
+        : {}),
+      dirtyDeltaBuckets,
+      dirtyVectorBuckets,
+      signal,
     });
-    return this.database;
+    if (committed) {
+      for (const recall of legacy.recalls) this.recallChatMap.set(recall.id, chatId);
+      try {
+        this.onChatMigrated?.(chatId, legacy.stats);
+      } catch (error) {
+        devLogger.log('warn', 'storage', '迁移通知回调失败', error);
+      }
+    }
+    return committed;
   }
-  private async readAll<T>(store: string, chatId: string): Promise<T[]> {
-    const tx = (await this.open()).transaction(store, 'readonly');
-    return requestResult(tx.objectStore(store).index('chatId').getAll(chatId)) as Promise<T[]>;
+
+  private async readChunkParsedUnlocked<T>(
+    path: string,
+    parse: (bytes: Uint8Array) => T,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const normalized = normalizeServerPath(path);
+    signal?.throwIfAborted();
+    if (this.chunkCache) {
+      const cached = await this.chunkCache.get(normalized);
+      if (cached) {
+        try {
+          return parse(cached);
+        } catch {
+          await this.chunkCache.delete(normalized);
+        }
+      }
+    }
+    const bytes = await this.transport.readBytes(normalized, { signal });
+    if (!bytes) {
+      throw new Error(`本地记忆分片丢失: ${normalized}`);
+    }
+    const parsed = parse(bytes);
+    if (this.chunkCache) {
+      await this.chunkCache.set(normalized, bytes);
+    }
+    return parsed;
   }
-  private async put(store: string, value: unknown, signal?: AbortSignal): Promise<void> {
-    signal?.throwIfAborted();
-    const db = await this.open();
-    signal?.throwIfAborted();
-    const tx = db.transaction(store, 'readwrite');
-    const done = transactionDone(tx);
-    const abort = () => { try { tx.abort(); } catch { /* The transaction may already have committed. */ } };
-    signal?.addEventListener('abort', abort);
+
+  private async readMetaUnlocked(chatId: string, manifest: ChatStorageManifest | null, signal?: AbortSignal): Promise<ChatMetaPayload> {
+    if (!manifest?.metaFile) return createEmptyMeta(chatId);
+    return this.readChunkParsedUnlocked(manifest.metaFile, bytes => parseMetaChunk(bytes, chatId), signal);
+  }
+
+  private async readDeltaBucketUnlocked(
+    chatId: string,
+    manifest: ChatStorageManifest | null,
+    bucket: string,
+    signal?: AbortSignal,
+  ): Promise<FloorDelta[]> {
+    const path = manifest?.deltaChunks[bucket];
+    if (!path) return [];
+    return this.readChunkParsedUnlocked(path, bytes => parseDeltaChunk(bytes, chatId), signal);
+  }
+
+  private async readAllDeltasUnlocked(
+    chatId: string,
+    manifest: ChatStorageManifest | null,
+    signal?: AbortSignal,
+  ): Promise<FloorDelta[]> {
+    if (!manifest) return [];
+    const buckets = Object.keys(manifest.deltaChunks).sort(compareNumericBuckets);
+    if (!buckets.length) return [];
+    const chunks = await Promise.all(
+      buckets.map(bucket => this.readDeltaBucketUnlocked(chatId, manifest, bucket, signal)),
+    );
+    return chunks.flat().sort(compareDeltas);
+  }
+
+  private async readVectorBucketUnlocked(
+    manifest: ChatStorageManifest | null,
+    bucket: string,
+    signal?: AbortSignal,
+  ): Promise<VectorRecord[]> {
+    const path = manifest?.vectorChunks[bucket];
+    if (!path) return [];
+    return this.readChunkParsedUnlocked(path, decodeVectorChunk, signal);
+  }
+
+  private async bestEffortDeleteFile(path: string, evictCache: boolean): Promise<void> {
+    if (evictCache && this.chunkCache) {
+      await this.chunkCache.delete(path);
+    }
     try {
-      tx.objectStore(store).put(value);
-      await done;
-    } finally { signal?.removeEventListener('abort', abort); }
+      await this.transport.deleteFile(path);
+    } catch (error) {
+      devLogger.log('warn', 'storage', `清理旧本地分片失败: ${path}`, error);
+    }
   }
+
+  private async commitChatChangesUnlocked(plan: CommitPlan): Promise<ChatStorageManifest | null> {
+    plan.signal?.throwIfAborted();
+    if (plan.shouldAbort?.()) throw createAbortError();
+    if (plan.shouldProceed && !plan.shouldProceed()) return null;
+
+    const chatHash = hashChatId(plan.chatId);
+    const nextRevision = (plan.baseManifest?.revision ?? 0) + 1;
+    const nonce = createNonce();
+
+    const nextManifest: ChatStorageManifest = {
+      version: 2,
+      chatId: plan.chatId,
+      revision: nextRevision,
+      updatedAt: Date.now(),
+      metaFile: plan.replaceAll ? null : (plan.baseManifest?.metaFile ?? null),
+      deltaChunks: plan.replaceAll ? {} : { ...(plan.baseManifest?.deltaChunks ?? {}) },
+      vectorChunks: plan.replaceAll ? {} : { ...(plan.baseManifest?.vectorChunks ?? {}) },
+    };
+
+    const stagedUploads: Array<{
+      fileName: string;
+      bytes: Uint8Array;
+      apply: (serverPath: string) => void;
+    }> = [];
+
+    if (plan.nextMeta !== undefined) {
+      stagedUploads.push({
+        fileName: metaFileName(chatHash, nextRevision, nonce),
+        bytes: encodeJsonBytes(plan.nextMeta),
+        apply: serverPath => { nextManifest.metaFile = serverPath; },
+      });
+    }
+
+    if (plan.dirtyDeltaBuckets) {
+      for (const [bucket, deltas] of plan.dirtyDeltaBuckets) {
+        if (!deltas || deltas.length === 0) {
+          delete nextManifest.deltaChunks[bucket];
+        } else {
+          const payload: DeltaChunkPayload = {
+            version: 2,
+            chatId: plan.chatId,
+            bucket: Number(bucket),
+            deltas,
+          };
+          stagedUploads.push({
+            fileName: deltaChunkFileName(chatHash, bucket, nextRevision, nonce),
+            bytes: encodeJsonBytes(payload),
+            apply: serverPath => { nextManifest.deltaChunks[bucket] = serverPath; },
+          });
+        }
+      }
+    }
+
+    if (plan.dirtyVectorBuckets) {
+      for (const [bucket, records] of plan.dirtyVectorBuckets) {
+        if (!records || records.length === 0) {
+          delete nextManifest.vectorChunks[bucket];
+        } else {
+          stagedUploads.push({
+            fileName: vectorChunkFileName(chatHash, bucket, nextRevision, nonce),
+            bytes: encodeVectorChunk(records),
+            apply: serverPath => { nextManifest.vectorChunks[bucket] = serverPath; },
+          });
+        }
+      }
+    }
+
+    const attemptedPaths = new Set<string>();
+    const uploadedForCache: Array<{ path: string; bytes: Uint8Array }> = [];
+    const cleanupStaged = async () => {
+      if (!attemptedPaths.size) return;
+      await Promise.all([...attemptedPaths].map(path => this.bestEffortDeleteFile(path, false)));
+    };
+
+    let committed = false;
+    try {
+      if (stagedUploads.length) {
+        const results = await Promise.allSettled(stagedUploads.map(async item => {
+          const expectedPath = toServerPath(item.fileName);
+          attemptedPaths.add(expectedPath);
+          const serverPath = await this.transport.writeBytes(item.fileName, item.bytes, plan.signal);
+          attemptedPaths.add(serverPath);
+          item.apply(serverPath);
+          uploadedForCache.push({ path: serverPath, bytes: item.bytes });
+        }));
+        const firstRejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+        if (firstRejected) throw firstRejected.reason;
+      }
+
+      if (plan.signal?.aborted) throw createAbortError(plan.signal.reason);
+      if (plan.shouldAbort?.()) throw createAbortError();
+      if (plan.shouldProceed && !plan.shouldProceed()) {
+        await cleanupStaged();
+        return null;
+      }
+
+      // Single atomic commit point: overwrite manifest without abort signal so a server-committed
+      // manifest can never have its newly referenced chunks deleted by a client-side race.
+      await this.transport.writeBytes(manifestFileName(chatHash), encodeJsonBytes(nextManifest));
+      committed = true;
+    } catch (error) {
+      if (!committed) await cleanupStaged();
+      throw error;
+    }
+
+    this.migrationChecked.add(plan.chatId);
+
+    if (this.chunkCache && uploadedForCache.length) {
+      await Promise.all(uploadedForCache.map(({ path, bytes }) => this.chunkCache!.set(path, bytes)));
+    }
+
+    if (plan.baseManifest) {
+      const referenced = new Set<string>([
+        ...(nextManifest.metaFile ? [nextManifest.metaFile] : []),
+        ...Object.values(nextManifest.deltaChunks),
+        ...Object.values(nextManifest.vectorChunks),
+      ]);
+      const previous = [
+        ...(plan.baseManifest.metaFile ? [plan.baseManifest.metaFile] : []),
+        ...Object.values(plan.baseManifest.deltaChunks),
+        ...Object.values(plan.baseManifest.vectorChunks),
+      ];
+      const obsolete = previous.filter(path => !referenced.has(path));
+      if (obsolete.length) {
+        await Promise.all(obsolete.map(path => this.bestEffortDeleteFile(path, true)));
+      }
+    }
+
+    return nextManifest;
+  }
+
   async getDeltas(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<FloorDelta[]> {
-    if (options?.includeEmbeddings === false) {
-      const deltas = await this.readAll<FloorDelta>('deltas', chatId);
-      for (const delta of deltas) for (const [group] of embeddingGroups) for (const node of delta[group]) delete node.embedding;
-      return deltas;
-    }
-    const tx = (await this.open()).transaction(['deltas', 'embeddings'], 'readonly');
-    const [deltas, rows] = await Promise.all([
-      requestResult<FloorDelta[]>(tx.objectStore('deltas').index('chatId').getAll(chatId)),
-      requestResult<EmbeddingRecord[]>(tx.objectStore('embeddings').index('chatId').getAll(chatId)),
-    ]);
-    return mergeEmbeddings(deltas, collectEmbeddings(deltas, rows));
-  }
-  async getEmbeddingsForChat(chatId: string): Promise<Map<string, StoredEmbedding>> {
-    const tx = (await this.open()).transaction(['deltas', 'embeddings'], 'readonly');
-    const [deltas, rows] = await Promise.all([
-      requestResult<FloorDelta[]>(tx.objectStore('deltas').index('chatId').getAll(chatId)),
-      requestResult<EmbeddingRecord[]>(tx.objectStore('embeddings').index('chatId').getAll(chatId)),
-    ]);
-    return collectEmbeddings(deltas, rows);
-  }
-  async getChapters(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<ChapterSummaryNode[]> {
-    const withVectors = options?.includeEmbeddings !== false;
-    const tx = (await this.open()).transaction(withVectors ? ['chapters', 'embeddings'] : ['chapters'], 'readonly');
-    const { chapters, requests } = await new Promise<{ chapters: ChapterSummaryNode[]; requests: Promise<EmbeddingRecord[]>[] }>((resolve, reject) => {
-      const request = tx.objectStore('chapters').index('chatId').getAll(chatId);
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const rows = request.result as StoredChapter[];
-        const chapters = rows.map(row => ({ ...row.value })).sort((a, b) => a.floorStart - b.floorStart || a.floorEnd - b.floorEnd);
-        const requests = withVectors && rows.length ? rows.map(row => requestResult<EmbeddingRecord[]>(
-          tx.objectStore('embeddings').index('floorKey').getAll(chapterFloorKey(chatId, row.value.id)),
-        )) : [];
-        resolve({ chapters, requests });
-      };
+    return withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      if (!manifest) return [];
+      const deltas = await this.readAllDeltasUnlocked(chatId, manifest);
+      if (options?.includeEmbeddings === false || deltas.length === 0) {
+        return deltas;
+      }
+      const neededBuckets = [...new Set(deltas.map(delta => vectorBucket(delta.floorId)))]
+        .filter(bucket => Object.hasOwn(manifest.vectorChunks, bucket));
+      if (!neededBuckets.length) return deltas;
+      const chunks = await Promise.all(
+        neededBuckets.map(bucket => this.readVectorBucketUnlocked(manifest, bucket)),
+      );
+      const vectors = new Map<string, StoredEmbedding>();
+      for (const record of chunks.flat()) {
+        if (record.kind !== 'chapter') {
+          vectors.set(vectorKey(record.floorId, record.swipeId, record.kind, record.nodeId), {
+            vector: record.vector,
+            extractedAt: record.extractedAt,
+          });
+        }
+      }
+      return mergeEmbeddings(deltas, vectors);
     });
-    const vectors = (await Promise.all(requests)).flat();
-    const byId = new Map(vectors.filter(row => row.kind === 'chapter').map(row => [row.nodeId, row]));
-    for (const chapter of chapters) {
-      const vector = byId.get(chapter.id);
-      if (vector?.extractedAt === chapter.createdAt) chapter.embedding = Array.from(new Float32Array(vector.buffer, 0, vector.dim));
-    }
-    return chapters;
   }
+
+  async getEmbeddingsForChat(chatId: string): Promise<Map<string, StoredEmbedding>> {
+    return withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      const result = new Map<string, StoredEmbedding>();
+      if (!manifest) return result;
+      const buckets = Object.keys(manifest.vectorChunks);
+      if (!buckets.length) return result;
+      const chunks = await Promise.all(
+        buckets.map(bucket => this.readVectorBucketUnlocked(manifest, bucket)),
+      );
+      for (const record of chunks.flat()) {
+        const key = record.kind === 'chapter'
+          ? record.nodeId
+          : vectorKey(record.floorId, record.swipeId, record.kind, record.nodeId);
+        result.set(key, { vector: record.vector, extractedAt: record.extractedAt });
+      }
+      return result;
+    });
+  }
+
+  async getChapters(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<ChapterSummaryNode[]> {
+    return withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      if (!manifest?.metaFile) return [];
+      const meta = await this.readMetaUnlocked(chatId, manifest);
+      const chapters: ChapterSummaryNode[] = meta.chapters
+        .map(chapter => structuredClone(chapter))
+        .sort(compareChapters);
+      if (
+        options?.includeEmbeddings === false
+        || chapters.length === 0
+        || !Object.hasOwn(manifest.vectorChunks, CHAPTER_VECTOR_BUCKET)
+      ) {
+        return chapters;
+      }
+      const records = await this.readVectorBucketUnlocked(manifest, CHAPTER_VECTOR_BUCKET);
+      const byId = new Map(
+        records
+          .filter(record => record.kind === 'chapter')
+          .map(record => [record.nodeId, record]),
+      );
+      for (const chapter of chapters) {
+        const record = byId.get(chapter.id);
+        if (record?.extractedAt === chapter.createdAt) {
+          chapter.embedding = Array.from(record.vector);
+        }
+      }
+      return chapters;
+    });
+  }
+
   async saveChapter(chapter: ChapterSummaryNode, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
-    const db = await this.open();
-    signal?.throwIfAborted();
-    const tx = db.transaction(['chapters', 'embeddings'], 'readwrite'), done = transactionDone(tx);
-    const abort = () => { try { tx.abort(); } catch { /* Already committed. */ } };
-    signal?.addEventListener('abort', abort);
-    try {
-      const split = splitChapter(chapter), vectors = tx.objectStore('embeddings');
-      tx.objectStore('chapters').put(split.row);
-      const keys = vectors.index('floorKey').getAllKeys(chapterFloorKey(chapter.chatId, chapter.id));
-      keys.onsuccess = () => { for (const key of keys.result) vectors.delete(key); if (split.vector) vectors.put(split.vector); };
-      await done;
-    } finally { signal?.removeEventListener('abort', abort); }
+    await withChatLock(this.transport, chapter.chatId, async () => {
+      signal?.throwIfAborted();
+      const manifest = await this.ensureManifestUnlocked(chapter.chatId, signal);
+      signal?.throwIfAborted();
+      const meta = await this.readMetaUnlocked(chapter.chatId, manifest, signal);
+      const split = splitChapter(chapter);
+      const nextChapters = [...meta.chapters.filter(item => item.id !== chapter.id), split.meta].sort(compareChapters);
+
+      const hasExistingChapterVectors = Boolean(manifest && Object.hasOwn(manifest.vectorChunks, CHAPTER_VECTOR_BUCKET));
+      const existingVectors = hasExistingChapterVectors
+        ? await this.readVectorBucketUnlocked(manifest, CHAPTER_VECTOR_BUCKET, signal)
+        : [];
+      const remainingVectors = existingVectors.filter(record => !(record.kind === 'chapter' && record.nodeId === chapter.id));
+      if (split.vector) remainingVectors.push(split.vector);
+
+      const dirtyVectorBuckets = new Map<string, VectorRecord[] | null>();
+      if (remainingVectors.length > 0) {
+        dirtyVectorBuckets.set(CHAPTER_VECTOR_BUCKET, remainingVectors);
+      } else if (hasExistingChapterVectors) {
+        dirtyVectorBuckets.set(CHAPTER_VECTOR_BUCKET, null);
+      }
+
+      await this.commitChatChangesUnlocked({
+        chatId: chapter.chatId,
+        baseManifest: manifest,
+        nextMeta: { ...meta, chapters: nextChapters },
+        dirtyVectorBuckets,
+        signal,
+      });
+    });
   }
+
   async deleteChapter(chatId: string, chapterId: string): Promise<void> {
-    const tx = (await this.open()).transaction(['chapters', 'embeddings'], 'readwrite'), done = transactionDone(tx);
-    tx.objectStore('chapters').delete(chapterKey(chatId, chapterId));
-    const vectors = tx.objectStore('embeddings'), keys = vectors.index('floorKey').getAllKeys(chapterFloorKey(chatId, chapterId));
-    keys.onsuccess = () => { for (const key of keys.result) vectors.delete(key); };
-    await done;
+    await withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      if (!manifest?.metaFile && !manifest?.vectorChunks[CHAPTER_VECTOR_BUCKET]) return;
+      const meta = await this.readMetaUnlocked(chatId, manifest);
+      const nextChapters = meta.chapters.filter(item => item.id !== chapterId);
+      const chapterRemoved = nextChapters.length !== meta.chapters.length;
+
+      const hasExistingVectors = Boolean(manifest && Object.hasOwn(manifest.vectorChunks, CHAPTER_VECTOR_BUCKET));
+      const existingVectors = hasExistingVectors
+        ? await this.readVectorBucketUnlocked(manifest, CHAPTER_VECTOR_BUCKET)
+        : [];
+      const nextVectors = existingVectors.filter(record => !(record.kind === 'chapter' && record.nodeId === chapterId));
+      const vectorRemoved = nextVectors.length !== existingVectors.length;
+
+      if (!chapterRemoved && !vectorRemoved) return;
+
+      const dirtyVectorBuckets = new Map<string, VectorRecord[] | null>();
+      if (vectorRemoved) {
+        dirtyVectorBuckets.set(CHAPTER_VECTOR_BUCKET, nextVectors.length ? nextVectors : null);
+      }
+
+      await this.commitChatChangesUnlocked({
+        chatId,
+        baseManifest: manifest,
+        ...(chapterRemoved ? { nextMeta: { ...meta, chapters: nextChapters } } : {}),
+        dirtyVectorBuckets,
+      });
+    });
   }
+
   async deleteSpanEmbeddingsBefore(chatId: string, beforeFloorId: number): Promise<number> {
-    const tx = (await this.open()).transaction('embeddings', 'readwrite'), done = transactionDone(tx);
-    let count = 0;
-    const request = tx.objectStore('embeddings').index('chatId').openCursor(chatId);
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      const row = cursor.value as EmbeddingRecord;
-      if (row.kind === 'span' && row.floorId < beforeFloorId) { cursor.delete(); count++; }
-      cursor.continue();
-    };
-    await done;
-    return count;
+    if (beforeFloorId <= 0) return 0;
+    return withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      if (!manifest) return 0;
+      const targetBuckets = Object.keys(manifest.vectorChunks)
+        .filter(bucket => bucket !== CHAPTER_VECTOR_BUCKET)
+        .filter(bucket => {
+          const num = Number(bucket);
+          return Number.isInteger(num) && num >= 0 && num * VECTOR_BUCKET_SIZE < beforeFloorId;
+        })
+        .sort(compareNumericBuckets);
+      if (!targetBuckets.length) return 0;
+
+      const loaded = await Promise.all(
+        targetBuckets.map(async bucket => ({
+          bucket,
+          records: await this.readVectorBucketUnlocked(manifest, bucket),
+        })),
+      );
+
+      let deletedCount = 0;
+      const dirtyVectorBuckets = new Map<string, VectorRecord[] | null>();
+      for (const { bucket, records } of loaded) {
+        const remaining: VectorRecord[] = [];
+        let bucketDeleted = 0;
+        for (const record of records) {
+          if (record.kind === 'span' && record.floorId < beforeFloorId) {
+            bucketDeleted++;
+          } else {
+            remaining.push(record);
+          }
+        }
+        if (bucketDeleted > 0) {
+          deletedCount += bucketDeleted;
+          dirtyVectorBuckets.set(bucket, remaining.length ? remaining : null);
+        }
+      }
+
+      if (deletedCount === 0) return 0;
+      await this.commitChatChangesUnlocked({
+        chatId,
+        baseManifest: manifest,
+        dirtyVectorBuckets,
+      });
+      return deletedCount;
+    });
   }
+
   async updateDeltaStatuses(updates: DeltaStatusUpdate[]): Promise<string[]> {
     if (!updates.length) return [];
-    const tx = (await this.open()).transaction('deltas', 'readwrite');
-    const done = transactionDone(tx), store = tx.objectStore('deltas'), updated: string[] = [];
+    const grouped = new Map<string, Array<{ update: DeltaStatusUpdate; floorId: number }>>();
     for (const update of updates) {
-      const request = store.get(update.key);
-      request.onsuccess = () => {
-        const existing = request.result as FloorDelta | undefined;
-        if (!existing || (update.expectedExtractedAt !== undefined && update.expectedExtractedAt !== existing.extractedAt)) return;
-        if (update.expectedProseHash !== undefined && existing.proseHash !== update.expectedProseHash) return;
-        if (update.expectedStatus !== undefined && existing.status !== update.expectedStatus) return;
-        existing.status = update.status;
-        if (update.invalidateProseHash) existing.proseHash = '';
-        else if (update.proseHash !== undefined) existing.proseHash = update.proseHash;
-        if (update.pairedUserProseHash !== undefined) existing.pairedUserProseHash = update.pairedUserProseHash;
-        if (update.inputHash !== undefined) existing.inputHash = update.inputHash;
-        if (update.errorMessage !== undefined) existing.errorMessage = update.errorMessage;
-        store.put(existing); updated.push(update.key);
-      };
+      const parsed = parseDeltaKey(update.key);
+      if (!parsed) continue;
+      const list = grouped.get(parsed.chatId) ?? [];
+      list.push({ update, floorId: parsed.floorId });
+      grouped.set(parsed.chatId, list);
     }
-    await done;
+
+    const updated: string[] = [];
+    for (const [chatId, items] of grouped) {
+      const chatUpdated = await withChatLock(this.transport, chatId, async () => {
+        const manifest = await this.ensureManifestUnlocked(chatId);
+        if (!manifest) return [];
+        const neededBuckets = [...new Set(items.map(item => deltaBucket(item.floorId)))]
+          .filter(bucket => Object.hasOwn(manifest.deltaChunks, bucket));
+        if (!neededBuckets.length) return [];
+
+        const bucketMaps = new Map<string, Map<string, FloorDelta>>();
+        await Promise.all(neededBuckets.map(async bucket => {
+          const deltas = await this.readDeltaBucketUnlocked(chatId, manifest, bucket);
+          bucketMaps.set(bucket, new Map(deltas.map(delta => [delta.key, delta])));
+        }));
+
+        const dirtyBuckets = new Set<string>();
+        const localUpdated: string[] = [];
+        for (const { update, floorId } of items) {
+          const bucket = deltaBucket(floorId);
+          const map = bucketMaps.get(bucket);
+          const existing = map?.get(update.key);
+          if (!existing) continue;
+          if (update.expectedExtractedAt !== undefined && update.expectedExtractedAt !== existing.extractedAt) continue;
+          if (update.expectedProseHash !== undefined && existing.proseHash !== update.expectedProseHash) continue;
+          if (update.expectedStatus !== undefined && existing.status !== update.expectedStatus) continue;
+          existing.status = update.status;
+          if (update.invalidateProseHash) existing.proseHash = '';
+          else if (update.proseHash !== undefined) existing.proseHash = update.proseHash;
+          if (update.pairedUserProseHash !== undefined) existing.pairedUserProseHash = update.pairedUserProseHash;
+          if (update.inputHash !== undefined) existing.inputHash = update.inputHash;
+          if (update.errorMessage !== undefined) existing.errorMessage = update.errorMessage;
+          dirtyBuckets.add(bucket);
+          localUpdated.push(update.key);
+        }
+
+        if (!dirtyBuckets.size) return [];
+        const dirtyDeltaBuckets = new Map<string, FloorDelta[] | null>();
+        for (const bucket of dirtyBuckets) {
+          const list = [...bucketMaps.get(bucket)!.values()].sort(compareDeltas);
+          dirtyDeltaBuckets.set(bucket, list);
+        }
+        await this.commitChatChangesUnlocked({
+          chatId,
+          baseManifest: manifest,
+          dirtyDeltaBuckets,
+        });
+        return localUpdated;
+      });
+      updated.push(...chatUpdated);
+    }
     return updated;
   }
+
   async applyKeepAsIsTransaction(chatId: string, updates: DeltaStatusUpdate[], options: {
     allOrNothing: boolean;
     isCurrent: () => boolean;
@@ -354,58 +891,145 @@ export class GraphStorage {
     rebaseChapters: (persistedDeltas: FloorDelta[], chapters: ChapterSummaryNode[], accepted: DeltaStatusUpdate[]) => ChapterSummaryNode[];
   }): Promise<string[]> {
     if (!updates.length) return [];
-    const tx = (await this.open()).transaction(['deltas', 'chapters'], 'readwrite');
-    const done = transactionDone(tx), deltaStore = tx.objectStore('deltas'), chapterStore = tx.objectStore('chapters');
-    const deltaRequest = deltaStore.index('chatId').getAll(chatId), chapterRequest = chapterStore.index('chatId').getAll(chatId);
-    let persistedDeltas: FloorDelta[] | undefined, chapters: StoredChapter[] | undefined;
-    const updated: string[] = [];
-    const apply = () => {
-      if (!persistedDeltas || !chapters || !options.isCurrent()) return;
-      if (options.validateSnapshot && !options.validateSnapshot(persistedDeltas)) return;
+    return withChatLock(this.transport, chatId, async () => {
+      if (!options.isCurrent()) return [];
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      if (!manifest || !options.isCurrent()) return [];
+
+      // Cold/hot invariant: never reads vectorChunks!
+      const [persistedDeltas, meta] = await Promise.all([
+        this.readAllDeltasUnlocked(chatId, manifest),
+        this.readMetaUnlocked(chatId, manifest),
+      ]);
+      if (!options.isCurrent()) return [];
+      if (options.validateSnapshot && !options.validateSnapshot(structuredClone(persistedDeltas))) return [];
+
       const byKey = new Map(persistedDeltas.map(delta => [delta.key, delta]));
       const accepted = updates.filter(update => {
         const existing = byKey.get(update.key);
-        return existing && existing.proseHash !== '' && existing.inputHash !== '' && existing.status !== 'error' && existing.status !== 'pending'
-          && (update.expectedExtractedAt === undefined || update.expectedExtractedAt === existing.extractedAt)
-          && (update.expectedProseHash === undefined || update.expectedProseHash === existing.proseHash)
-          && (update.expectedStatus === undefined || update.expectedStatus === existing.status);
+        return Boolean(existing)
+          && existing!.proseHash !== ''
+          && existing!.inputHash !== ''
+          && existing!.status !== 'error'
+          && existing!.status !== 'pending'
+          && (update.expectedExtractedAt === undefined || update.expectedExtractedAt === existing!.extractedAt)
+          && (update.expectedProseHash === undefined || update.expectedProseHash === existing!.proseHash)
+          && (update.expectedStatus === undefined || update.expectedStatus === existing!.status);
       });
-      if (!accepted.length || options.allOrNothing && accepted.length !== updates.length) return;
-      const rebased = options.rebaseChapters(persistedDeltas, chapters.map(row => row.value), accepted);
+      if (!accepted.length || (options.allOrNothing && accepted.length !== updates.length)) return [];
+
+      const rebased = options.rebaseChapters(
+        structuredClone(persistedDeltas),
+        meta.chapters.map(chapter => structuredClone(chapter)),
+        accepted,
+      );
+      if (!options.isCurrent()) return [];
+
+      const deltasByBucket = new Map<string, Map<string, FloorDelta>>();
+      for (const delta of persistedDeltas) {
+        const bucket = deltaBucket(delta.floorId);
+        let map = deltasByBucket.get(bucket);
+        if (!map) {
+          map = new Map();
+          deltasByBucket.set(bucket, map);
+        }
+        map.set(delta.key, delta);
+      }
+
+      const dirtyBucketKeys = new Set<string>();
+      const updated: string[] = [];
       for (const update of accepted) {
         const existing = byKey.get(update.key)!;
-        deltaStore.put({ ...existing, status: update.status,
+        const bucket = deltaBucket(existing.floorId);
+        deltasByBucket.get(bucket)!.set(update.key, {
+          ...existing,
+          status: update.status,
           ...(update.proseHash !== undefined ? { proseHash: update.proseHash } : {}),
           ...(update.pairedUserProseHash !== undefined ? { pairedUserProseHash: update.pairedUserProseHash } : {}),
           ...(update.inputHash !== undefined ? { inputHash: update.inputHash } : {}),
         });
+        dirtyBucketKeys.add(bucket);
         updated.push(update.key);
       }
-      // Only chapter metadata changes; its separately stored vector remains untouched.
-      for (const chapter of rebased) chapterStore.put(splitChapter(chapter).row);
-    };
-    deltaRequest.onsuccess = () => { persistedDeltas = deltaRequest.result as FloorDelta[]; apply(); };
-    chapterRequest.onsuccess = () => { chapters = chapterRequest.result as StoredChapter[]; apply(); };
-    await done;
-    return updated;
+
+      const dirtyDeltaBuckets = new Map<string, FloorDelta[] | null>();
+      for (const bucket of dirtyBucketKeys) {
+        dirtyDeltaBuckets.set(bucket, [...deltasByBucket.get(bucket)!.values()].sort(compareDeltas));
+      }
+
+      let nextMeta: ChatMetaPayload | undefined;
+      if (rebased.length > 0) {
+        const chapterMap = new Map(meta.chapters.map(chapter => [chapter.id, chapter]));
+        // Only chapter metadata changes; its separately stored vector remains untouched.
+        for (const chapter of rebased) chapterMap.set(chapter.id, splitChapter(chapter).meta);
+        nextMeta = {
+          ...meta,
+          chapters: [...chapterMap.values()].sort(compareChapters),
+        };
+      }
+
+      const committed = await this.commitChatChangesUnlocked({
+        chatId,
+        baseManifest: manifest,
+        nextMeta,
+        dirtyDeltaBuckets,
+        shouldProceed: options.isCurrent,
+      });
+      return committed ? updated : [];
+    });
   }
+
   async saveDeltaIfAbsent(delta: FloorDelta): Promise<boolean> {
-    const tx = (await this.open()).transaction('deltas', 'readwrite');
-    const done = transactionDone(tx), store = tx.objectStore('deltas');
-    let inserted = false;
-    const req = store.get(delta.key);
-    req.onsuccess = () => { if (!req.result) { store.put(splitEmbeddings(delta).delta); inserted = true; } };
-    await done;
-    return inserted;
+    return withChatLock(this.transport, delta.chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(delta.chatId);
+      const dBucket = deltaBucket(delta.floorId);
+      const existing = await this.readDeltaBucketUnlocked(delta.chatId, manifest, dBucket);
+      if (existing.some(item => item.key === delta.key)) return false;
+
+      const split = splitEmbeddings(delta);
+      const nextDeltas = [...existing, split.delta].sort(compareDeltas);
+      const dirtyDeltaBuckets = new Map<string, FloorDelta[] | null>([[dBucket, nextDeltas]]);
+
+      const dirtyVectorBuckets = new Map<string, VectorRecord[] | null>();
+      if (split.embeddings.length > 0) {
+        const vBucket = vectorBucket(delta.floorId);
+        const existingVectors = await this.readVectorBucketUnlocked(manifest, vBucket);
+        const filtered = existingVectors.filter(
+          record => !(record.kind !== 'chapter' && record.floorId === delta.floorId && record.swipeId === delta.swipeId),
+        );
+        dirtyVectorBuckets.set(vBucket, [...filtered, ...split.embeddings]);
+      }
+
+      await this.commitChatChangesUnlocked({
+        chatId: delta.chatId,
+        baseManifest: manifest,
+        dirtyDeltaBuckets,
+        dirtyVectorBuckets,
+      });
+      return true;
+    });
   }
-  async invalidateDeltasFromFloor(chatId: string, floorId: number, fallbackProseHashes?: ReadonlyMap<string, string>): Promise<string[]> {
-    const tx = (await this.open()).transaction(['deltas', 'overrides'], 'readwrite');
-    const done = transactionDone(tx), store = tx.objectStore('deltas'), updated: string[] = [];
-    const overridesStore = tx.objectStore('overrides'), overridesRequest = overridesStore.get(chatId);
-    overridesRequest.onsuccess = () => {
-      const row = overridesRequest.result as { chatId: string; value: ManualGraphOverrides } | undefined;
-      const overrides = row?.value;
-      const deletedIds = new Set(overrides?.deletedEventIds), shiftedIds = new Set<string>();
+
+  async invalidateDeltasFromFloor(
+    chatId: string,
+    floorId: number,
+    fallbackProseHashes?: ReadonlyMap<string, string>,
+  ): Promise<string[]> {
+    return withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      if (!manifest) return [];
+
+      // Cold/hot invariant: never reads vectorChunks.
+      const hasMeta = manifest.metaFile !== null;
+      const [allDeltas, meta] = await Promise.all([
+        this.readAllDeltasUnlocked(chatId, manifest),
+        hasMeta ? this.readMetaUnlocked(chatId, manifest) : Promise.resolve(null),
+      ]);
+
+      const overrides = meta?.overrides;
+      const overridesBefore = overrides ? JSON.stringify(overrides) : undefined;
+      const deletedIds = new Set(overrides?.deletedEventIds);
+      const shiftedIds = new Set<string>();
       const originalHashes = new Map<string, string>();
       if (fallbackProseHashes) {
         for (const [key, hash] of fallbackProseHashes) {
@@ -414,41 +1038,66 @@ export class GraphStorage {
       }
       const coveredEventIds = new Set<string>();
       for (const redaction of overrides?.deletedEventRedactions ?? []) {
-        if (redaction.eventId && redaction.floorId !== undefined && redaction.floorId >= floorId) coveredEventIds.add(redaction.eventId);
+        if (redaction.eventId && redaction.floorId !== undefined && redaction.floorId >= floorId) {
+          coveredEventIds.add(redaction.eventId);
+        }
       }
+
       const preInvalidationDeltas: FloorDelta[] = [];
-      const req = store.index('chatId').openCursor(chatId);
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (!cursor) {
-          if (!overrides || !row) return;
-          for (const key of Object.keys(overrides.floorTimeMarks ?? {})) {
-            if (Number(key.split(':')[0]) >= floorId) delete overrides.floorTimeMarks![key];
+      const byBucket = new Map<string, FloorDelta[]>();
+      const dirtyBucketKeys = new Set<string>();
+      const updated: string[] = [];
+
+      for (const existing of allDeltas) {
+        preInvalidationDeltas.push({ ...existing });
+        const bucket = deltaBucket(existing.floorId);
+        let list = byBucket.get(bucket);
+        if (!list) {
+          list = [];
+          byBucket.set(bucket, list);
+        }
+        if (existing.floorId >= floorId) {
+          const key = `${existing.floorId}:${existing.swipeId}`;
+          if (existing.proseHash && !originalHashes.has(key)) originalHashes.set(key, existing.proseHash);
+          existing.status = 'stale_edit';
+          existing.proseHash = '';
+          dirtyBucketKeys.add(bucket);
+          updated.push(existing.key);
+        }
+        list.push(existing);
+      }
+
+      if (overrides) {
+        for (const key of Object.keys(overrides.floorTimeMarks ?? {})) {
+          if (Number(key.split(':')[0]) >= floorId) delete overrides.floorTimeMarks![key];
+        }
+        if (overrides.deletedEventPaths) {
+          overrides.deletedEventPaths = overrides.deletedEventPaths.filter(key => Number(key.split(':')[0]) < floorId);
+        }
+        for (const delta of preInvalidationDeltas) {
+          if (delta.floorId < floorId) continue;
+          for (const event of delta.upsertEvents) if (deletedIds.has(event.id)) shiftedIds.add(event.id);
+        }
+        for (const snapshot of Object.values(overrides.lockedSnapshots?.events ?? {})) {
+          if (snapshot.floorId >= floorId && deletedIds.has(snapshot.id)) shiftedIds.add(snapshot.id);
+        }
+        for (const [id, patch] of Object.entries(overrides.eventPatches)) {
+          if (patch.floorId !== undefined && patch.floorId >= floorId && deletedIds.has(id)) shiftedIds.add(id);
+        }
+        for (const id of deletedIds) {
+          const resolved = resolveSourceEvent(id, preInvalidationDeltas, overrides);
+          if (!resolved || resolved.event.floorId < floorId) continue;
+          shiftedIds.add(id);
+          if (coveredEventIds.has(id)) continue;
+          const proseHash = originalHashes.get(`${resolved.event.floorId}:${resolved.event.swipeId}`) || resolved.proseHash;
+          if (proseHash) {
+            const { floorId: _floor, swipeId: _swipe, eventId: _eventId, ...unanchored } = buildEventRedaction(resolved.event, proseHash);
+            (overrides.deletedEventRedactions ??= []).push(unanchored);
+            coveredEventIds.add(id);
           }
-          if (overrides.deletedEventPaths) overrides.deletedEventPaths = overrides.deletedEventPaths.filter(key => Number(key.split(':')[0]) < floorId);
-          for (const delta of preInvalidationDeltas) {
-            if (delta.floorId < floorId) continue;
-            for (const event of delta.upsertEvents) if (deletedIds.has(event.id)) shiftedIds.add(event.id);
-          }
-          for (const snapshot of Object.values(overrides.lockedSnapshots?.events ?? {})) {
-            if (snapshot.floorId >= floorId && deletedIds.has(snapshot.id)) shiftedIds.add(snapshot.id);
-          }
-          for (const [id, patch] of Object.entries(overrides.eventPatches)) {
-            if (patch.floorId !== undefined && patch.floorId >= floorId && deletedIds.has(id)) shiftedIds.add(id);
-          }
-          for (const id of deletedIds) {
-            const resolved = resolveSourceEvent(id, preInvalidationDeltas, overrides);
-            if (!resolved || resolved.event.floorId < floorId) continue;
-            shiftedIds.add(id);
-            if (coveredEventIds.has(id)) continue;
-            const proseHash = originalHashes.get(`${resolved.event.floorId}:${resolved.event.swipeId}`) || resolved.proseHash;
-            if (proseHash) {
-              const { floorId: _floor, swipeId: _swipe, eventId: _eventId, ...unanchored } = buildEventRedaction(resolved.event, proseHash);
-              (overrides.deletedEventRedactions ??= []).push(unanchored);
-              coveredEventIds.add(id);
-            }
-          }
-          if (overrides.deletedEventRedactions) overrides.deletedEventRedactions = overrides.deletedEventRedactions.flatMap(redaction => {
+        }
+        if (overrides.deletedEventRedactions) {
+          overrides.deletedEventRedactions = overrides.deletedEventRedactions.flatMap(redaction => {
             if (redaction.floorId === undefined || redaction.floorId < floorId) return [redaction];
             if (redaction.eventId) shiftedIds.add(redaction.eventId);
             const proseHash = originalHashes.get(`${redaction.floorId}:${redaction.swipeId ?? 0}`) || redaction.proseHash;
@@ -456,162 +1105,318 @@ export class GraphStorage {
             const { floorId: _floor, swipeId: _swipe, eventId: _eventId, ...unanchored } = redaction;
             return [{ ...unanchored, proseHash }];
           });
-          const removedDeletedIds = new Set<string>();
-          overrides.deletedEventIds = overrides.deletedEventIds.filter(id => {
-            const path = id.match(/^EV_(\d+)_(\d+)_/);
-            const drop = shiftedIds.has(id) || !!(path && Number(path[1]) >= floorId);
-            if (drop) removedDeletedIds.add(id);
-            return !drop;
-          });
-          for (const id of removedDeletedIds) {
-            if (overrides.lockedSnapshots?.events) delete overrides.lockedSnapshots.events[id];
-            delete overrides.eventPatches[id];
-          }
-          overridesStore.put(row);
-          return;
         }
-        const existing = cursor.value as FloorDelta;
-        preInvalidationDeltas.push({ ...existing });
-        if (existing.floorId >= floorId) {
-          const key = `${existing.floorId}:${existing.swipeId}`;
-          if (existing.proseHash && !originalHashes.has(key)) originalHashes.set(key, existing.proseHash);
-          existing.status = 'stale_edit';
-          existing.proseHash = '';
-          cursor.update(existing);
-          updated.push(existing.key);
+        const removedDeletedIds = new Set<string>();
+        overrides.deletedEventIds = overrides.deletedEventIds.filter(id => {
+          const path = id.match(/^EV_(\d+)_(\d+)_/);
+          const drop = shiftedIds.has(id) || Boolean(path && Number(path[1]) >= floorId);
+          if (drop) removedDeletedIds.add(id);
+          return !drop;
+        });
+        for (const id of removedDeletedIds) {
+          if (overrides.lockedSnapshots?.events) delete overrides.lockedSnapshots.events[id];
+          delete overrides.eventPatches[id];
         }
-        cursor.continue();
-      };
-    };
-    await done;
-    return updated;
-  }
-  saveDelta(delta: FloorDelta): Promise<void> { return this.saveDeltas([delta]); }
-  async saveDeltas(deltas: FloorDelta[]): Promise<void> {
-    if (!deltas.length) return;
-    const tx = (await this.open()).transaction(['deltas', 'embeddings'], 'readwrite');
-    const done = transactionDone(tx);
-    const vectors = tx.objectStore('embeddings');
-    for (const delta of new Map(deltas.map(delta => [delta.key, delta])).values()) {
-      const split = splitEmbeddings(delta);
-      const write = () => { for (const row of split.embeddings) vectors.put(row); };
-      tx.objectStore('deltas').put(split.delta);
-      const keys = vectors.index('floorKey').getAllKeys(embeddingFloorKey(delta));
-      keys.onsuccess = () => { for (const key of keys.result) vectors.delete(key); write(); };
-    }
-    await done;
-  }
-  async getOverrides(chatId: string): Promise<ManualGraphOverrides> {
-    const tx = (await this.open()).transaction('overrides', 'readonly');
-    const row = await requestResult(tx.objectStore('overrides').get(chatId)) as { value: ManualGraphOverrides } | undefined;
-    return row?.value ?? createEmptyManualOverrides();
-  }
-  saveOverrides(chatId: string, value: ManualGraphOverrides): Promise<void> { return this.put('overrides', { chatId, value }); }
-  async updateOverrides(chatId: string, updater: (current: ManualGraphOverrides) => void): Promise<ManualGraphOverrides> {
-    const db = await this.open();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction('overrides', 'readwrite'), store = tx.objectStore('overrides');
-      let current: ManualGraphOverrides;
-      tx.oncomplete = () => resolve(current);
-      tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
-      const request = store.get(chatId);
-      request.onsuccess = () => {
-        current = (request.result as { value: ManualGraphOverrides } | undefined)?.value ?? createEmptyManualOverrides();
-        try {
-          updater(current);
-          store.put({ chatId, value: current });
-        } catch (error) { tx.abort(); reject(error); }
-      };
+      }
+
+      const overridesChanged = Boolean(meta && overrides && JSON.stringify(overrides) !== overridesBefore);
+      if (!dirtyBucketKeys.size && !overridesChanged) return updated;
+
+      const dirtyDeltaBuckets = new Map<string, FloorDelta[] | null>();
+      for (const bucket of dirtyBucketKeys) {
+        dirtyDeltaBuckets.set(bucket, byBucket.get(bucket)!.sort(compareDeltas));
+      }
+
+      await this.commitChatChangesUnlocked({
+        chatId,
+        baseManifest: manifest,
+        ...(overridesChanged && meta ? { nextMeta: meta } : {}),
+        dirtyDeltaBuckets,
+      });
+      return updated;
     });
   }
+
+  saveDelta(delta: FloorDelta): Promise<void> {
+    return this.saveDeltas([delta]);
+  }
+
+  async saveDeltas(deltas: FloorDelta[]): Promise<void> {
+    if (!deltas.length) return;
+    const deduped = [...new Map(deltas.map(delta => [delta.key, delta])).values()];
+    const byChat = new Map<string, FloorDelta[]>();
+    for (const delta of deduped) {
+      const list = byChat.get(delta.chatId) ?? [];
+      list.push(delta);
+      byChat.set(delta.chatId, list);
+    }
+
+    for (const [chatId, chatDeltas] of byChat) {
+      await withChatLock(this.transport, chatId, async () => {
+        const manifest = await this.ensureManifestUnlocked(chatId);
+        const splitItems = chatDeltas.map(splitEmbeddings);
+
+        const incomingByDeltaBucket = new Map<string, FloorDelta[]>();
+        const incomingVectorsByBucket = new Map<string, { replacedFloors: Set<string>; vectors: VectorRecord[] }>();
+
+        for (const { delta, embeddings } of splitItems) {
+          const dBucket = deltaBucket(delta.floorId);
+          const dList = incomingByDeltaBucket.get(dBucket) ?? [];
+          dList.push(delta);
+          incomingByDeltaBucket.set(dBucket, dList);
+
+          const vBucket = vectorBucket(delta.floorId);
+          let vEntry = incomingVectorsByBucket.get(vBucket);
+          if (!vEntry) {
+            vEntry = { replacedFloors: new Set(), vectors: [] };
+            incomingVectorsByBucket.set(vBucket, vEntry);
+          }
+          vEntry.replacedFloors.add(`${delta.floorId}::${delta.swipeId}`);
+          vEntry.vectors.push(...embeddings);
+        }
+
+        const dirtyDeltaBuckets = new Map<string, FloorDelta[] | null>();
+        await Promise.all([...incomingByDeltaBucket.entries()].map(async ([bucket, incoming]) => {
+          const existing = await this.readDeltaBucketUnlocked(chatId, manifest, bucket);
+          const map = new Map(existing.map(item => [item.key, item]));
+          for (const item of incoming) map.set(item.key, item);
+          dirtyDeltaBuckets.set(bucket, [...map.values()].sort(compareDeltas));
+        }));
+
+        const dirtyVectorBuckets = new Map<string, VectorRecord[] | null>();
+        await Promise.all([...incomingVectorsByBucket.entries()].map(async ([bucket, { replacedFloors, vectors }]) => {
+          const hasExistingChunk = Boolean(manifest && Object.hasOwn(manifest.vectorChunks, bucket));
+          if (!hasExistingChunk && vectors.length === 0) return;
+          const existing = hasExistingChunk
+            ? await this.readVectorBucketUnlocked(manifest, bucket)
+            : [];
+          const kept = existing.filter(
+            record => record.kind === 'chapter' || !replacedFloors.has(`${record.floorId}::${record.swipeId}`),
+          );
+          const merged = [...kept, ...vectors];
+          if (merged.length > 0) {
+            dirtyVectorBuckets.set(bucket, merged);
+          } else if (hasExistingChunk) {
+            dirtyVectorBuckets.set(bucket, null);
+          }
+        }));
+
+        await this.commitChatChangesUnlocked({
+          chatId,
+          baseManifest: manifest,
+          dirtyDeltaBuckets,
+          dirtyVectorBuckets,
+        });
+      });
+    }
+  }
+
+  async getOverrides(chatId: string): Promise<ManualGraphOverrides> {
+    return withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      if (!manifest?.metaFile) return createEmptyManualOverrides();
+      const meta = await this.readMetaUnlocked(chatId, manifest);
+      return structuredClone(meta.overrides);
+    });
+  }
+
+  async saveOverrides(chatId: string, value: ManualGraphOverrides): Promise<void> {
+    await withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      const meta = await this.readMetaUnlocked(chatId, manifest);
+      await this.commitChatChangesUnlocked({
+        chatId,
+        baseManifest: manifest,
+        nextMeta: { ...meta, overrides: structuredClone(value) },
+      });
+    });
+  }
+
+  async updateOverrides(chatId: string, updater: (current: ManualGraphOverrides) => void): Promise<ManualGraphOverrides> {
+    return withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      const meta = await this.readMetaUnlocked(chatId, manifest);
+      const current = structuredClone(meta.overrides);
+      updater(current);
+      await this.commitChatChangesUnlocked({
+        chatId,
+        baseManifest: manifest,
+        nextMeta: { ...meta, overrides: current },
+      });
+      return structuredClone(current);
+    });
+  }
+
   async saveRecall(snapshot: RecallSnapshot, signal?: AbortSignal, shouldAbort?: () => boolean): Promise<RecallSnapshot[]> {
     signal?.throwIfAborted();
-    if (shouldAbort?.()) throw new DOMException('已取消', 'AbortError');
-    const db = await this.open();
-    signal?.throwIfAborted();
-    if (shouldAbort?.()) throw new DOMException('已取消', 'AbortError');
-    const tx = db.transaction('recalls', 'readwrite');
-    const done = transactionDone(tx);
-    const abort = () => { try { tx.abort(); } catch { /* Already committed. */ } };
-    signal?.addEventListener('abort', abort);
-    const evictedRows: RecallSnapshot[] = [];
-    try {
-      const store = tx.objectStore('recalls');
-      store.put({ ...snapshot, seedScores: snapshot.seedScores.slice(0, 60) });
-      const kept: RecallSnapshot[] = [];
-      const cursorRequest = store.index('chatId').openCursor(snapshot.chatId);
-      cursorRequest.onsuccess = () => {
-        if (shouldAbort?.()) { abort(); return; }
-        const cursor = cursorRequest.result;
-        if (!cursor) return;
-        const row = cursor.value as RecallSnapshot;
-        if (kept.length < 3) {
-          if (row.seedScores.length > 60) cursor.update({ ...row, seedScores: row.seedScores.slice(0, 60) });
-          kept.push(row);
-          kept.sort((a, b) => b.timestamp - a.timestamp);
-        } else if (row.timestamp > kept[2].timestamp) {
-          if (row.seedScores.length > 60) cursor.update({ ...row, seedScores: row.seedScores.slice(0, 60) });
-          const evicted = kept.pop()!;
-          store.delete(evicted.id);
-          if (evicted.id !== snapshot.id) evictedRows.push(evicted);
-          kept.push(row);
-          kept.sort((a, b) => b.timestamp - a.timestamp);
-        } else {
-          if (row.id !== snapshot.id) evictedRows.push(row);
-          cursor.delete();
-        }
-        cursor.continue();
+    if (shouldAbort?.()) throw createAbortError();
+    return withChatLock(this.transport, snapshot.chatId, async () => {
+      signal?.throwIfAborted();
+      if (shouldAbort?.()) throw createAbortError();
+      const manifest = await this.ensureManifestUnlocked(snapshot.chatId, signal);
+      signal?.throwIfAborted();
+      if (shouldAbort?.()) throw createAbortError();
+
+      const meta = await this.readMetaUnlocked(snapshot.chatId, manifest, signal);
+      const incoming: RecallSnapshot = {
+        ...structuredClone(snapshot),
+        seedScores: snapshot.seedScores.slice(0, 60),
       };
-      await done;
-      return evictedRows;
-    } finally { signal?.removeEventListener('abort', abort); }
+      const existingRows = meta.recalls.filter(row => row.id !== snapshot.id);
+      const combined = [...existingRows, incoming].sort((a, b) => b.timestamp - a.timestamp);
+      const kept = combined.slice(0, 3).map(row => (
+        row.seedScores.length > 60 ? { ...row, seedScores: row.seedScores.slice(0, 60) } : row
+      ));
+      const evictedRows = combined.slice(3).filter(row => row.id !== snapshot.id);
+
+      await this.commitChatChangesUnlocked({
+        chatId: snapshot.chatId,
+        baseManifest: manifest,
+        nextMeta: { ...meta, recalls: kept },
+        signal,
+        shouldAbort,
+      });
+
+      this.recallChatMap.set(snapshot.id, snapshot.chatId);
+      if (this.recallChatMap.size > 256) {
+        const oldestKey = this.recallChatMap.keys().next().value;
+        if (oldestKey !== undefined) this.recallChatMap.delete(oldestKey);
+      }
+      return structuredClone(evictedRows);
+    });
   }
+
   async rollbackRecall(id: string, restored: ReadonlyArray<RecallSnapshot> = []): Promise<void> {
-    const tx = (await this.open()).transaction('recalls', 'readwrite');
-    const done = transactionDone(tx);
-    const store = tx.objectStore('recalls');
-    store.delete(id);
-    for (const row of restored) store.put(row);
-    await done;
+    const chatId = this.recallChatMap.get(id) ?? restored[0]?.chatId;
+    if (!chatId) return;
+    await withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.readManifestUnlocked(chatId);
+      if (!manifest?.metaFile && restored.length === 0) return;
+      const meta = await this.readMetaUnlocked(chatId, manifest);
+      const filtered = meta.recalls.filter(row => row.id !== id);
+      const hasMatchingRestored = restored.some(row => row.chatId === chatId);
+      if (filtered.length === meta.recalls.length && !hasMatchingRestored) {
+        this.recallChatMap.delete(id);
+        return;
+      }
+      const byId = new Map(filtered.map(row => [row.id, row]));
+      for (const row of restored) {
+        if (row.chatId === chatId) {
+          byId.set(row.id, structuredClone(row));
+          this.recallChatMap.set(row.id, chatId);
+        }
+      }
+      const nextRecalls = [...byId.values()].sort((a, b) => b.timestamp - a.timestamp);
+      await this.commitChatChangesUnlocked({
+        chatId,
+        baseManifest: manifest,
+        nextMeta: { ...meta, recalls: nextRecalls },
+      });
+      this.recallChatMap.delete(id);
+    });
   }
+
   async getLatestRecall(chatId: string): Promise<RecallSnapshot | null> {
-    return (await this.readAll<RecallSnapshot>('recalls', chatId)).sort((a, b) => b.timestamp - a.timestamp)[0] ?? null;
+    return withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      if (!manifest?.metaFile) return null;
+      const meta = await this.readMetaUnlocked(chatId, manifest);
+      if (!meta.recalls.length) return null;
+      const latest = [...meta.recalls].sort((a, b) => b.timestamp - a.timestamp)[0];
+      return structuredClone(latest);
+    });
   }
+
   async exportJson(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<string> {
-    const [deltas, manualOverrides, chapters] = await Promise.all([this.getDeltas(chatId, { includeEmbeddings: options?.includeEmbeddings === true }), this.getOverrides(chatId), this.getChapters(chatId, { includeEmbeddings: options?.includeEmbeddings === true })]);
-    const { deletedEventPaths, deletedEventRedactions, ...exportOverrides } = manualOverrides;
-    const exportNode = <T extends { embedding?: number[] }>(node: T) => {
-      const { storyTime: _storyTime, ...clean } = node as T & { storyTime?: unknown };
-      if (options?.includeEmbeddings) return clean;
-      const { embedding: _embedding, ...value } = clean;
-      return value;
-    };
-    const exportMap = <T extends { embedding?: number[] }>(nodes: Record<string, T>) => Object.fromEntries(Object.entries(nodes).map(([id, node]) => [id, exportNode(node)]));
-    const bundle: GraphExportBundle = {
-      version: 1, exportedAt: Date.now(), chatId,
-      ...(chapters.length ? { chapters } : {}),
-      deltas: deltas.map(delta => ({
-        ...delta,
-        ...(delta.errorMessage !== undefined ? { errorMessage: redactText(delta.errorMessage) } : {}),
-        upsertEntities: delta.upsertEntities.map(exportNode),
-        upsertEvents: delta.upsertEvents.map(exportNode),
-        evidenceSpans: delta.evidenceSpans.map(exportNode),
-      })),
-      manualOverrides: {
-        ...exportOverrides,
-        ...(deletedEventPaths?.length ? { deletedEventPaths } : {}),
-        ...(deletedEventRedactions?.length ? { deletedEventRedactions } : {}),
-        entityPatches: exportMap(manualOverrides.entityPatches),
-        eventPatches: exportMap(manualOverrides.eventPatches),
-        ...(manualOverrides.lockedSnapshots ? { lockedSnapshots: {
-          ...manualOverrides.lockedSnapshots,
-          entities: exportMap(manualOverrides.lockedSnapshots.entities),
-          events: exportMap(manualOverrides.lockedSnapshots.events),
-        } } : {}),
-      },
-    };
-    return JSON.stringify(bundle);
+    return withChatLock(this.transport, chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      const includeEmbeddings = options?.includeEmbeddings === true;
+      const [deltas, meta] = await Promise.all([
+        this.readAllDeltasUnlocked(chatId, manifest),
+        this.readMetaUnlocked(chatId, manifest),
+      ]);
+      const chapters: ChapterSummaryNode[] = meta.chapters
+        .map(chapter => structuredClone(chapter))
+        .sort(compareChapters);
+
+      if (includeEmbeddings && manifest) {
+        const neededFloorBuckets = [...new Set(deltas.map(delta => vectorBucket(delta.floorId)))]
+          .filter(bucket => Object.hasOwn(manifest.vectorChunks, bucket));
+        const needChapterVectors = chapters.length > 0 && Object.hasOwn(manifest.vectorChunks, CHAPTER_VECTOR_BUCKET);
+        const [floorChunks, chapterRecords] = await Promise.all([
+          Promise.all(neededFloorBuckets.map(bucket => this.readVectorBucketUnlocked(manifest, bucket))),
+          needChapterVectors ? this.readVectorBucketUnlocked(manifest, CHAPTER_VECTOR_BUCKET) : Promise.resolve<VectorRecord[]>([]),
+        ]);
+        if (floorChunks.length) {
+          const vectors = new Map<string, StoredEmbedding>();
+          for (const record of floorChunks.flat()) {
+            if (record.kind !== 'chapter') {
+              vectors.set(vectorKey(record.floorId, record.swipeId, record.kind, record.nodeId), {
+                vector: record.vector,
+                extractedAt: record.extractedAt,
+              });
+            }
+          }
+          mergeEmbeddings(deltas, vectors);
+        }
+        if (chapterRecords.length) {
+          const byId = new Map(
+            chapterRecords
+              .filter(record => record.kind === 'chapter')
+              .map(record => [record.nodeId, record]),
+          );
+          for (const chapter of chapters) {
+            const record = byId.get(chapter.id);
+            if (record?.extractedAt === chapter.createdAt) {
+              chapter.embedding = Array.from(record.vector);
+            }
+          }
+        }
+      }
+
+      const manualOverrides = meta.overrides;
+      const { deletedEventPaths, deletedEventRedactions, ...exportOverrides } = manualOverrides;
+      const exportNode = <T extends { embedding?: number[] }>(node: T) => {
+        const { storyTime: _storyTime, ...clean } = node as T & { storyTime?: unknown };
+        if (includeEmbeddings) return clean;
+        const { embedding: _embedding, ...value } = clean;
+        return value;
+      };
+      const exportMap = <T extends { embedding?: number[] }>(nodes: Record<string, T>) =>
+        Object.fromEntries(Object.entries(nodes).map(([id, node]) => [id, exportNode(node)]));
+      const bundle: GraphExportBundle = {
+        version: 1,
+        exportedAt: Date.now(),
+        chatId,
+        ...(chapters.length ? { chapters } : {}),
+        deltas: deltas.map(delta => ({
+          ...delta,
+          ...(delta.errorMessage !== undefined ? { errorMessage: redactText(delta.errorMessage) } : {}),
+          upsertEntities: delta.upsertEntities.map(exportNode),
+          upsertEvents: delta.upsertEvents.map(exportNode),
+          evidenceSpans: delta.evidenceSpans.map(exportNode),
+        })),
+        manualOverrides: {
+          ...exportOverrides,
+          ...(deletedEventPaths?.length ? { deletedEventPaths } : {}),
+          ...(deletedEventRedactions?.length ? { deletedEventRedactions } : {}),
+          entityPatches: exportMap(manualOverrides.entityPatches),
+          eventPatches: exportMap(manualOverrides.eventPatches),
+          ...(manualOverrides.lockedSnapshots
+            ? {
+                lockedSnapshots: {
+                  ...manualOverrides.lockedSnapshots,
+                  entities: exportMap(manualOverrides.lockedSnapshots.entities),
+                  events: exportMap(manualOverrides.lockedSnapshots.events),
+                },
+              }
+            : {}),
+        },
+      };
+      return JSON.stringify(bundle);
+    });
   }
+
   async importJson(json: string, targetChatId?: string): Promise<void> {
     const bundle = parseExportBundle(json);
     const overrides = bundle.manualOverrides;
@@ -633,9 +1438,9 @@ export class GraphStorage {
         const snapshot = overrides.lockedSnapshots?.events?.[id];
         const patch = overrides.eventPatches[id];
         const stale = staleEventIds.has(id)
-          || !!(match && stalePaths.has(`${match[1]}:${match[2]}`))
-          || !!(snapshot && stalePaths.has(`${snapshot.floorId}:${snapshot.swipeId}`))
-          || !!(patch?.floorId !== undefined && patch.swipeId !== undefined && stalePaths.has(`${patch.floorId}:${patch.swipeId}`));
+          || Boolean(match && stalePaths.has(`${match[1]}:${match[2]}`))
+          || Boolean(snapshot && stalePaths.has(`${snapshot.floorId}:${snapshot.swipeId}`))
+          || Boolean(patch?.floorId !== undefined && patch.swipeId !== undefined && stalePaths.has(`${patch.floorId}:${patch.swipeId}`));
         if (stale) removedIds.add(id);
         return !stale;
       });
@@ -681,31 +1486,122 @@ export class GraphStorage {
       });
       if (!overrides.deletedEventRedactions.length) delete overrides.deletedEventRedactions;
     }
+
     const chatId = targetChatId ?? bundle.chatId;
-    const db = await this.open();
-    const tx = db.transaction(['deltas', 'embeddings', 'overrides', 'recalls', 'chapters'], 'readwrite');
-    const done = transactionDone(tx);
-    let cleared = 0;
-    for (const storeName of ['deltas', 'embeddings', 'recalls', 'chapters']) {
-      const store = tx.objectStore(storeName);
-      const cursor = store.index('chatId').openKeyCursor(chatId);
-      cursor.onsuccess = () => {
-        if (cursor.result) { store.delete(cursor.result.primaryKey); cursor.result.continue(); return; }
-        if (++cleared !== 4) return;
-        for (const chapter of bundle.chapters ?? []) {
-          const split = splitChapter({ ...chapter, chatId });
-          tx.objectStore('chapters').put(split.row);
-          if (split.vector) tx.objectStore('embeddings').put(split.vector);
+    await withChatLock(this.transport, chatId, async () => {
+      // Do NOT trigger legacy migration before a full replacement import.
+      const existingManifest = await this.readManifestUnlocked(chatId);
+
+      const dirtyDeltaBuckets = new Map<string, FloorDelta[] | null>();
+      const dirtyVectorBuckets = new Map<string, VectorRecord[] | null>();
+
+      const chapterMetas: Array<Omit<ChapterSummaryNode, 'embedding'>> = [];
+      const chapterVectors: VectorRecord[] = [];
+      for (const chapter of bundle.chapters ?? []) {
+        const split = splitChapter({ ...chapter, chatId });
+        chapterMetas.push(split.meta);
+        if (split.vector) chapterVectors.push(split.vector);
+      }
+      chapterMetas.sort(compareChapters);
+      if (chapterVectors.length) {
+        dirtyVectorBuckets.set(CHAPTER_VECTOR_BUCKET, chapterVectors);
+      }
+
+      for (const imported of bundle.deltas) {
+        const split = splitEmbeddings({
+          ...imported,
+          chatId,
+          key: `${chatId}::${imported.floorId}::${imported.swipeId}`,
+        });
+        const dBucket = deltaBucket(split.delta.floorId);
+        const dList = dirtyDeltaBuckets.get(dBucket) ?? [];
+        dList.push(split.delta);
+        dirtyDeltaBuckets.set(dBucket, dList);
+
+        if (split.embeddings.length) {
+          const vBucket = vectorBucket(split.delta.floorId);
+          const vList = dirtyVectorBuckets.get(vBucket) ?? [];
+          vList.push(...split.embeddings);
+          dirtyVectorBuckets.set(vBucket, vList);
         }
-        for (const imported of bundle.deltas) {
-          const split = splitEmbeddings({ ...imported, chatId, key: `${chatId}::${imported.floorId}::${imported.swipeId}` });
-          tx.objectStore('deltas').put(split.delta);
-          for (const row of split.embeddings) tx.objectStore('embeddings').put(row);
-        }
-      };
-    }
-    tx.objectStore('overrides').put({ chatId, value: bundle.manualOverrides });
-    await done;
+      }
+      for (const list of dirtyDeltaBuckets.values()) list?.sort(compareDeltas);
+
+      await this.commitChatChangesUnlocked({
+        chatId,
+        baseManifest: existingManifest,
+        replaceAll: true,
+        nextMeta: {
+          version: 2,
+          chatId,
+          overrides: bundle.manualOverrides,
+          chapters: chapterMetas,
+          recalls: [],
+        },
+        dirtyDeltaBuckets,
+        dirtyVectorBuckets,
+      });
+
+      for (const [recallId, ownerChatId] of this.recallChatMap) {
+        if (ownerChatId === chatId) this.recallChatMap.delete(recallId);
+      }
+    });
   }
-  async close(): Promise<void> { if (this.database) (await this.database).close(); this.database = undefined; }
+
+  async clearLegacyIndexedDb(options?: {
+    accountPrefix?: string;
+    clearChunkCache?: boolean;
+  }): Promise<{ cleared: boolean; migratedChats: number; removedLegacyChats: number; databaseDeleted: boolean }> {
+    let migratedChats = 0;
+    let removedLegacyChats = 0;
+    let databaseDeleted = false;
+
+    if (this.legacyIdbFactory) {
+      const { exists, chatIds } = await listLegacyChatIdsFromIndexedDb(this.legacyIdbFactory, this.legacyDbName);
+      if (exists) {
+        const targetChatIds = options?.accountPrefix
+          ? chatIds.filter(id => id.startsWith(options.accountPrefix!))
+          : chatIds;
+        const confirmedMigrated: string[] = [];
+        for (const chatId of targetChatIds) {
+          await withChatLock(this.transport, chatId, async () => {
+            const existedBefore = await this.readManifestUnlocked(chatId);
+            if (!existedBefore) this.migrationChecked.delete(chatId);
+            const ensured = existedBefore ?? await this.ensureManifestUnlocked(chatId);
+            if (!existedBefore && ensured) migratedChats++;
+            if (!ensured) {
+              throw new Error(`旧聊天 ${chatId} 迁移至本地文件未完成，已中止清理以防数据丢失`);
+            }
+          });
+          confirmedMigrated.push(chatId);
+        }
+        const deletion = await deleteLegacyChatsFromIndexedDb(confirmedMigrated, this.legacyIdbFactory, this.legacyDbName);
+        removedLegacyChats = deletion.removedChats;
+        databaseDeleted = deletion.databaseDeleted;
+      }
+    }
+
+    if (options?.clearChunkCache && this.chunkCache?.clear) {
+      await this.chunkCache.clear();
+    }
+    return {
+      cleared: removedLegacyChats > 0 || databaseDeleted,
+      migratedChats,
+      removedLegacyChats,
+      databaseDeleted,
+    };
+  }
+
+  async close(): Promise<void> {
+    await this.chunkCache?.close();
+  }
+}
+
+export function createMemoryGraphStorage(
+  options: Omit<GraphStorageOptions, 'transport'> & { transport?: MemoryFileTransport } = {},
+): GraphStorage {
+  return new GraphStorage({
+    ...options,
+    transport: options.transport ?? new MemoryFileTransport(),
+  });
 }

@@ -415,7 +415,7 @@ export function NodeInspector({
         dragHeightPx !== null ? 'mg-inspector--sheet-dragging' : ''
       }`}
       style={dragHeightPx !== null ? { height: `${Math.round(dragHeightPx)}px` } : undefined}
-      aria-label="手稿档案检查抽屉"
+      aria-label="节点详情面板"
     >
       {/* Mobile Warm Parchment Grab Handle (<= 768px) */}
       <div
@@ -424,8 +424,8 @@ export function NodeInspector({
         tabIndex={0}
         aria-label={
           sheetState === 'half'
-            ? '点击展开全屏编辑，下滑关闭档案检查器'
-            : '点击收起为半屏浏览，下滑折叠'
+            ? '点击展开全屏编辑，下滑关闭'
+            : '点击收起为半屏，下滑折叠'
         }
         onPointerDown={handleSheetPointerDown}
         onPointerMove={handleSheetPointerMove}
@@ -500,7 +500,7 @@ export function NodeInspector({
             {entity ? entity.name : event ? event.atom : edge ? edge.label : ''}
           </h3>
         </div>
-        <button type="button" class="mg-icon-btn" title="关闭档案抽屉" onClick={onClose}>
+        <button type="button" class="mg-icon-btn" title="关闭详情" onClick={onClose}>
           <X size={15} />
         </button>
       </div>
@@ -536,7 +536,7 @@ export function NodeInspector({
             </div>
 
             <div class="mg-field">
-              <label class="mg-label">核心特征摘要</label>
+              <label class="mg-label">摘要</label>
               <textarea
                 class="mg-textarea"
                 rows={3}
@@ -546,7 +546,7 @@ export function NodeInspector({
             </div>
 
             <div class="mg-field">
-              <label class="mg-label">别名归一（Aliases）</label>
+              <label class="mg-label">别名</label>
               <div class="mg-tag-list">
                 {entAliases.map((alias, idx) => (
                   <span key={`${alias}-${idx}`} class="mg-tag-pill">
@@ -599,8 +599,8 @@ export function NodeInspector({
             {/* Merge Entity */}
             <div class="mg-field">
               <label class="mg-label">
-                <span>合并到另一规范实体</span>
-                <span class="mg-hint">解决同一人物重名分裂</span>
+                <span>合并到其他实体</span>
+                <span class="mg-hint">合并重复的人物或物品</span>
               </label>
               <div class="mg-row">
                 <select
@@ -639,8 +639,8 @@ export function NodeInspector({
                 <div class="mg-col" style={{ gap: '6px' }}>
                   <span class="mg-label">
                     {validCount < totalCount
-                      ? `心智与认知差关系 (有效 ${validCount} / 共 ${totalCount})`
-                      : `心智与认知差关系 (${totalCount})`}
+                      ? `认知关系 (有效 ${validCount} / 共 ${totalCount})`
+                      : `认知关系 (${totalCount})`}
                   </span>
                   {relatedForEntity.tomEdges.map((e) => {
                     const otherId = e.fromId === entity.id ? e.toId : e.fromId;
@@ -680,9 +680,9 @@ export function NodeInspector({
 
             {/* Related Events */}
             <div class="mg-col" style={{ gap: '6px' }}>
-              <span class="mg-label">关联事件记录 ({relatedForEntity.events.length})</span>
+              <span class="mg-label">关联事件 ({relatedForEntity.events.length})</span>
               {relatedForEntity.events.length === 0 ? (
-                <span class="mg-hint">暂无直接关联的事件节点</span>
+                <span class="mg-hint">暂无关联事件</span>
               ) : (
                 relatedForEntity.events.map((ev) => (
                   <button
@@ -817,7 +817,7 @@ export function NodeInspector({
             </div>
 
             <div class="mg-field">
-              <label class="mg-label">高密度原子陈述（指代消解后）</label>
+              <label class="mg-label">事件内容</label>
               <textarea
                 class="mg-textarea"
                 rows={3}
@@ -827,7 +827,7 @@ export function NodeInspector({
             </div>
 
             <div class="mg-field">
-              <label class="mg-label">因果注释（动机 / 条件 / 后果）</label>
+              <label class="mg-label">因果说明</label>
               <textarea
                 class="mg-textarea"
                 rows={2}
@@ -855,7 +855,7 @@ export function NodeInspector({
               <label class="mg-label">
                 <span class="mg-row" style={{ gap: '5px' }}>
                   <Quote size={13} />
-                  原文精确引文锚点
+                  原文引文
                 </span>
                 <span class="mg-mono mg-hint">{evQuotes.length} 句</span>
               </label>
@@ -873,7 +873,7 @@ export function NodeInspector({
                     </button>
                   </div>
                 ))}
-                {evQuotes.length === 0 && <span class="mg-hint">尚未记录原文引文锚点</span>}
+                {evQuotes.length === 0 && <span class="mg-hint">暂无原文引文</span>}
               </div>
               <div class="mg-row" style={{ marginTop: '4px' }}>
                 <input
@@ -905,7 +905,7 @@ export function NodeInspector({
           <>
             <div class="mg-card" style={{ padding: '10px 12px' }}>
               <div class="mg-hint" style={{ marginBottom: '6px' }}>
-                起止连接节点（点击跳转档案）
+                连接节点（点击查看）
               </div>
               <div class="mg-row" style={{ flexWrap: 'wrap', gap: '6px' }}>
                 {(() => {
@@ -962,7 +962,7 @@ export function NodeInspector({
             </div>
 
             <div class="mg-field">
-              <label class="mg-label">紧凑语义标签</label>
+              <label class="mg-label">关系标签</label>
               <input
                 type="text"
                 class="mg-input"
@@ -976,7 +976,7 @@ export function NodeInspector({
               <textarea
                 class="mg-textarea"
                 rows={3}
-                placeholder="可选：补充该状态/心智差的详细背景…"
+                placeholder="可选：补充该关系的详细背景…"
                 value={edgeDetail}
                 onInput={(e) => setEdgeDetail((e.target as HTMLTextAreaElement).value)}
               />

@@ -919,8 +919,8 @@ export function ChronicleView({
             {batchRunning
               ? '补抽运行中…'
               : hasBatchRangeInput
-                ? '按区间补抽未同步楼层'
-                : `批量补抽未提取楼层 (${metrics.pendingNeedsWork})`}
+                ? '按区间补抽'
+                : `批量补抽 (${metrics.pendingNeedsWork})`}
           </button>
 
           {metrics.keepableStaleEdit > 0 && (
@@ -992,7 +992,7 @@ export function ChronicleView({
 
         <div class="mg-toolbar-note">
           <div class="mg-hint">
-            留空补抽全部未同步楼层；填起止楼层可按区间分批补抽，中止后再次点击同区间自动跳过已同步楼层实现断点续抽
+            留空补抽全部未同步楼层；填起止楼层可分批处理，中止后再次点击会自动跳过已完成楼层。
           </div>
           {batchFeedback && (
             <div
@@ -1024,7 +1024,7 @@ export function ChronicleView({
           <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
             <BookOpen size={15} style={{ color: 'var(--mg-loop)', flexShrink: 0 }} />
             <span class="mg-serif" style={{ fontSize: '14.5px', fontWeight: 700 }}>
-              章节弧汇总（只增不毁）
+              章节弧汇总
             </span>
             <span class="mg-badge mg-mono">{sortedChapters.length} 章</span>
             {sortedChapters.some((ch) => ch.status === 'stale') && (
@@ -1125,7 +1125,7 @@ export function ChronicleView({
             {/* Chapter List */}
             {sortedChapters.length === 0 ? (
               <div class="mg-hint" style={{ padding: '4px 2px' }}>
-                暂未生成章节弧归档；章节弧仅作为远期宏观索引增量写入，不会删除任何原始楼层或事件。
+                暂未生成章节弧；生成后作为远期宏观索引参与召回，不会删除原始楼层或事件。
               </div>
             ) : (
               <div class="mg-chapter-list">
@@ -1226,7 +1226,7 @@ export function ChronicleView({
           </div>
           <div class="mg-hint">
             {chronicle.length === 0
-              ? '在 SillyTavern 打开任意对话后，楼层手记与截断区间将自动在此呈现。'
+              ? '在 SillyTavern 打开对话后，楼层列表与截断分区会显示在这里。'
               : '可切换上方分区筛选或取消「仅看待处理」。'}
           </div>
         </div>

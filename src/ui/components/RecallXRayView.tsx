@@ -46,7 +46,7 @@ const CHANNEL_LABELS: Record<RecallChannelId, string> = {
   concept: '线索',
   openLoop: '伏笔',
   vector: '向量',
-  ppr: '图谱PPR',
+  ppr: '图谱扩散',
   pmi: 'PMI',
   prf: 'PRF',
 };
@@ -237,7 +237,7 @@ export function RecallXRayView({
           <input
             type="text"
             class="mg-input"
-            placeholder="输入自定义测试查询（留空则自动使用当前对话最新语境）…"
+            placeholder="输入测试查询（留空则使用当前对话语境）…"
             value={queryInput}
             onInput={(e) => setQueryInput((e.target as HTMLInputElement).value)}
             onKeyDown={(e) => {
@@ -254,7 +254,7 @@ export function RecallXRayView({
             onClick={handleRunPreview}
           >
             {running ? <Loader2 size={14} class="mg-spin" /> : <Radar size={14} />}
-            {running ? '检索推演中…' : '执行召回透视'}
+            {running ? '检索中…' : '执行召回透视'}
           </button>
         </div>
 
@@ -296,8 +296,7 @@ export function RecallXRayView({
             尚无召回透视快照
           </h3>
           <p class="mg-empty-desc" style={{ maxWidth: '440px', margin: '0 auto 18px' }}>
-            点击上方「执行召回透视」即可在不发送正文请求的前提下，实时演练截断连续桥、BM25 /
-            向量混合检索与异构图 PPR 多跳扩散结果，并预览实际送给正文 AI 的 Wire Format 编码。
+            点击上方「执行召回透视」，可在不发送正文的情况下预览连续桥、本地多通道检索与图谱关联扩散结果，并查看将注入给模型的 Wire 文本。
           </p>
           <button
             type="button"
@@ -379,7 +378,7 @@ export function RecallXRayView({
                     </span>
                   )}
                   {!hasAnyEnhancement && !isNoTruncated && !lastRecall.diagnostics && (
-                    <span class="mg-badge">BM25 + PPR 词法图谱</span>
+                    <span class="mg-badge">本地多通道 + 图谱扩散</span>
                   )}
                   {isNoTruncated && (
                     <span class="mg-badge mg-badge--loop">未触发截断 · 跳过注入</span>
@@ -405,7 +404,7 @@ export function RecallXRayView({
                 <div
                   class="mg-seg--graph"
                   style={{ width: `${Math.min(100, graphPct)}%` }}
-                  title={`多跳图谱 Graph: ${usage.graphUsed} tokens`}
+                  title={`远期图谱 Graph: ${usage.graphUsed} tokens`}
                 />
                 <div
                   class="mg-seg--quote"
@@ -425,7 +424,7 @@ export function RecallXRayView({
                 </span>
                 <span class="mg-legend-item">
                   <span class="mg-legend-dot" style={{ background: 'var(--mg-entity)' }} />
-                  多跳图谱 <strong class="mg-mono">{usage.graphUsed}</strong>
+                  远期图谱 <strong class="mg-mono">{usage.graphUsed}</strong>
                 </span>
                 <span class="mg-legend-item">
                   <span class="mg-legend-dot" style={{ background: 'var(--mg-event)' }} />
@@ -469,7 +468,7 @@ export function RecallXRayView({
               <div class="mg-panel-header">
                 <h3 class="mg-panel-title">
                   <GitBranch size={15} />
-                  种子激活分、多跳扩散路径与人话解读
+                  召回评分、关联路径与解读
                 </h3>
                 <span class="mg-hint mg-mono">
                   {new Date(lastRecall.timestamp).toLocaleTimeString()}
@@ -486,7 +485,7 @@ export function RecallXRayView({
                     <div>
                       当前共{' '}
                       <strong class="mg-mono">{lastRecall.truncationPlan.totalFloors}</strong>{' '}
-                      楼全部位于活跃发送窗内，尚未触发截断，无需向正文注入历史记忆（可在预设页调整保留最近楼层数）。
+                      楼均在活跃发送窗内，未触发截断，无需注入历史记忆（可在预设页调整保留楼层数）。
                     </div>
                   </div>
                 )}
@@ -498,8 +497,7 @@ export function RecallXRayView({
                       style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-entity)' }}
                     />
                     <div>
-                      已截断楼层全部位于连续桥范围内，已无损注入连续桥并自动跳过远期 Query 重写、
-                      Rerank 与 Decision。
+                      已截断楼层均在连续桥范围内，仅注入连续桥并自动跳过远期增强。
                     </div>
                   </div>
                 )}
@@ -734,7 +732,7 @@ export function RecallXRayView({
                   <div>
                     <div class="mg-label" style={{ marginBottom: '6px' }}>
                       <span>
-                        激活种子节点评分（Top {Math.min(14, lastRecall.seedScores.length)}）
+                        候选节点评分（Top {Math.min(14, lastRecall.seedScores.length)}）
                       </span>
                       <span class="mg-hint mg-mono">
                         BM25 / 向量{showAnchorCol ? ' / 锚点' : ''} / 融合 / PPR
@@ -746,8 +744,8 @@ export function RecallXRayView({
                     {lastRecall.seedScores.length === 0 ? (
                       <div class="mg-hint">
                         {isBridgeOnly
-                          ? '已截断楼层均由连续桥直接覆盖，未触发远期多跳种子检索'
-                          : '暂无高于阈值的激活种子节点'}
+                          ? '已截断楼层均由连续桥覆盖，未触发远期检索'
+                          : '暂无高于阈值的候选节点'}
                       </div>
                     ) : (
                       <div class="mg-xray-table-wrap">
@@ -864,10 +862,10 @@ export function RecallXRayView({
                 {!isNoTruncated && (
                   <div>
                     <div class="mg-label" style={{ marginBottom: '6px' }}>
-                      <span>多跳扩散与认识论补齐路径 ({lastRecall.highlightedPaths.length})</span>
+                      <span>图谱关联与认知关联路径 ({lastRecall.highlightedPaths.length})</span>
                     </div>
                     {lastRecall.highlightedPaths.length === 0 ? (
-                      <div class="mg-hint">本次召回未展开多跳扩散边</div>
+                      <div class="mg-hint">本次召回未展开关联边</div>
                     ) : (
                       <div class="mg-col" style={{ gap: '6px' }}>
                         {lastRecall.highlightedPaths.slice(0, 16).map((p) => (
@@ -908,7 +906,7 @@ export function RecallXRayView({
                 {(!isNoTruncated || lastRecall.humanReadableSummary) && (
                   <div>
                     <div class="mg-label" style={{ marginBottom: '6px' }}>
-                      <span>人类可读手稿解读</span>
+                      <span>可读摘要</span>
                     </div>
                     <div
                       class="mg-quote-block"
@@ -930,7 +928,7 @@ export function RecallXRayView({
               <div class="mg-panel-header">
                 <h3 class="mg-panel-title">
                   <FileCode2 size={15} />
-                  MemoGraph Wire Format v1（送入正文 AI 原文）
+                  Wire Format v1（注入正文 AI 的文本）
                 </h3>
                 <button
                   type="button"
@@ -952,7 +950,7 @@ export function RecallXRayView({
                     <div>
                       当前共{' '}
                       <strong class="mg-mono">{lastRecall.truncationPlan.totalFloors}</strong>{' '}
-                      楼全部位于活跃发送窗内，尚未触发截断，无需向正文注入历史记忆（可在预设页调整保留最近楼层数）。
+                      楼均在活跃发送窗内，未触发截断，无需注入历史记忆（可在预设页调整保留楼层数）。
                     </div>
                   </div>
                 ) : (

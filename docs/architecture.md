@@ -1,152 +1,141 @@
 # MemoGraph 架构与接口
 
-本文描述清单版本 0.1.0 的现行实现。安装、默认配置、用户操作和排查入口见 [README](../README.md)；字段定义以 `src/types/` 为准，本文不复制完整 TypeScript 类型。
+本文描述清单版本 **0.3.0** 的现行实现。安装、使用与排查见 [README](../README.md)；完整类型定义以 `src/types/` 为准。
 
 ## 运行边界
 
-MemoGraph 是 SillyTavern 页面内的第三方扩展，由 `manifest.json` 加载 `dist/index.js` 和 `dist/style.css`。无需插件专属后端。外部模型请求通过浏览器直连或宿主 Connection Manager 发出；图谱持久化与本地检索在浏览器执行。
+MemoGraph 是 SillyTavern 页面内的第三方扩展，由 `manifest.json` 加载 `dist/index.js` 和 `dist/style.css`，无需独立插件后端。模型请求通过浏览器直连或宿主 Connection Manager 发出；图谱与向量通过宿主 `/api/files/*` 持久化保存在 SillyTavern 本地目录 `data/<账号>/user/files/`，检索与图谱投影在浏览器本地执行，浏览器 IndexedDB 仅作为不可变分片的极薄只读缓存。
 
-生成时只操作宿主提供的聊天副本和独立扩展 Prompt，不改写原聊天正文。MVU 为只读来源。记忆召回是向正文模型提供历史信息，不是执行故事行动或更新角色卡变量。
+生成时仅操作宿主提供的聊天副本与独立扩展 Prompt，不改写原聊天正文；MVU 仅为只读输入，插件不替角色卡写回变量。
 
 ## 模块职责
 
 | 模块 | 职责 |
 | --- | --- |
-| `src/index.ts` | 创建并导出控制器，挂载 UI，暴露 `memographGenerateInterceptor`，处理停用与卸载 |
-| `src/runtime/controller.ts` | 设置、事件、抽取队列、取消、输入指纹、聊天身份、投影刷新、召回编排、人工修正和备份接口 |
-| `src/st/hostBridge.ts` | 宿主上下文、账号身份、聊天标识、事件、扩展 Prompt、Token 计数、连接档案 |
-| `src/st/truncator.ts` | 生成类型感知的发送计划、受管正则与聊天副本裁剪 |
-| `src/st/mvuObserver.ts` | 变量读取、差异、事件归属、延迟复扫、更新等待和防抖通知 |
-| `src/st/commands.ts` | 注册 `/mg-*` 命令 |
-| `src/core/tagCleaner.ts` | 顺序执行标签/正则规则，产生正文、分流通道、移除片段及警告 |
-| `src/core/hash.ts` | 正文、变量、联读用户输入与结构化数据的稳定指纹 |
-| `src/core/llmClient.ts` | LLM、Embedding、Rerank 客户端及请求兼容传输 |
-| `src/core/extractor.ts` | 构造抽取输入、解析模型 JSON、验证引用、归一实体与来源、生成 Delta 和向量 |
-| `src/core/storage.ts` | IndexedDB、备份格式验证、原子导入与召回快照持久化 |
-| `src/core/ledger.ts` | 按当前聊天路径投影 Delta，应用人工修正、合并、锁定和删除 |
-| `src/core/queryPlanner.ts` | 本地查询与活跃实体锚点、短续写识别、可选 LLM 查询规划 |
-| `src/core/recallDecider.ts` | 可选 LLM 列表式远期记忆决策裁判（紧凑候选池构造、白名单 ID 校验与伏笔触发判定） |
-| `src/core/bm25.ts` / `ppr.ts` | 中英文词法/别名匹配、余弦相似度及 Personalized PageRank 图扩散 |
-| `src/core/recall.ts` | 受发送边界约束的混合召回、精排与决策融合、结构补齐和透视快照 |
-| `src/core/wireEncoder.ts` | Wire v1、依赖完整的记忆分组、预算分桶与剩余额度分配 |
-| `src/core/devLogger.ts` | 有界运行日志、密钥脱敏和日志导出 |
-| `src/ui/` | Preact 工作台、Canvas 星图、时间轴、检查器、楼层、透视和配置视图 |
+| `src/index.ts` | 初始化并导出控制器，挂载 UI，暴露 `memographGenerateInterceptor`，处理停用与卸载 |
+| `src/runtime/controller.ts` | 设置、宿主事件监听、抽取队列与取消、指纹校验、投影刷新、召回编排、章节压缩、人工修正、备份与旧缓存清理 |
+| `src/st/hostBridge.ts` | 宿主上下文、账号身份解析、聊天标识、事件、扩展 Prompt、Token 计数、请求头与连接档案 |
+| `src/st/truncator.ts` | 生成类型感知的发送/截断计划、受管正则维护与聊天副本裁剪 |
+| `src/st/mvuObserver.ts` | MVU 变量读取、差异对比、事件归属、延迟复扫、更新等待与防抖通知 |
+| `src/st/commands.ts` | 注册 `/mg-*` 斜杠命令 |
+| `src/core/tagCleaner.ts` | 按序执行标签与正则清洗规则，输出清洗正文、分流通道、移除片段及警告 |
+| `src/core/hash.ts` | 正文、变量、联读用户输入、聊天标识及结构化数据的稳定哈希指纹 |
+| `src/core/llmClient.ts` | LLM、Embedding、Rerank 协议客户端、流式解析、超时/取消与兼容旁路传输 |
+| `src/core/llmGuard.ts` | 副模型请求防护模板（提示词、工具封装、垫片、随机盐、Wire 转义、拒答重试）与外部防护插件检测 |
+| `src/core/contextSelector.ts` | 长对话抽取上下文预算裁剪（按相关性筛选实体、事件、边与未闭伏笔） |
+| `src/core/extractor.ts` | 构造抽取输入、解析模型 JSON、校验引用、归一实体与来源、生成 `FloorDelta` 与向量 |
+| `src/core/timeline.ts` | 楼层时间标桩解析与相对时钟重放（天/时段/大跨度/历法注脚） |
+| `src/core/localFileStore.ts` | SillyTavern `/api/files/*` 传输层、per-chat `manifest` 原子提交、Delta/Meta JSON 与 `MGV2` Float32 二进制向量分片编解码，以及只读分片缓存接口 |
+| `src/core/storage.ts` | 基于 `localFileStore` 的统一存储门面、按聊天的并发锁、旧浏览器 `memograph-v1` 自动无损迁移、按账号清理旧缓存、JSON 导入导出与快照管理 |
+| `src/core/ledger.ts` | 按当前聊天楼层/Swipe 路径投影 Delta，叠加人工修正、实体合并、锁定、删除与时间线 |
+| `src/core/tokenizer.ts` | 中英文分词、否定词处理与实体 Token 归一化 |
+| `src/core/bm25.ts` / `bm25f.ts` | 基础词法打分与多字段加权 BM25F 倒排检索 |
+| `src/core/retrievalIndex.ts` | 面向事件、实体、原文片段与章节弧的统一内存检索索引与指纹缓存 |
+| `src/core/associativeIndex.ts` | 基于共现 PMI 的实体/概念联想扩展索引 |
+| `src/core/relationGraph.ts` / `ppr.ts` | 有向关系转移图构造与 Personalized PageRank 图谱关联扩散 |
+| `src/core/queryPlanner.ts` | 意图分类、本地语境/活跃实体锚点构造、短续写识别与可选 LLM Query 重写 |
+| `src/core/rankFusion.ts` | 多通道排序融合（BM25F / 实体 / 线索 / 伏笔 / 向量 / 扩散 / PMI / PRF 的 RRF 融合） |
+| `src/core/reconstruct.ts` | 候选证据重构、参与者桥接与有界伪相关反馈（PRF）扩展 |
+| `src/core/temporal.ts` | 历史时点投影切片、状态槽位索引与事件时序元数据判定 |
+| `src/core/epistemic.ts` | 角色认知状态评估（知情/误解/不知情/隐瞒）与视角过滤 |
+| `src/core/prospective.ts` | 未决伏笔前瞻触发索引与触发条件匹配打分 |
+| `src/core/mmr.ts` | 最大边际相关性（MMR）去冗余多样性筛选 |
+| `src/core/hierarchy.ts` | 场景分组与章节弧/原子事件分层协调 |
+| `src/core/budgetSelector.ts` | Wire 记录分组、分桶 Token 估算与依赖完整性的预算选择 |
+| `src/core/memoryMode.ts` | 四档一键记忆模式（极速本地 / 智能裁判 / 深度全景 / 经典重排）检测与切换 |
+| `src/core/recallDecider.ts` | 可选 LLM 列表式远期记忆决策裁判（紧凑候选池、白名单 ID 校验与伏笔触发判定） |
+| `src/core/recall.ts` | 召回主编排：截断边界投影、多通道检索、图谱扩散、精排/裁判融合、结构补齐与透视快照 |
+| `src/core/wireEncoder.ts` | Wire v1 序列化、依赖分组与分桶预算裁剪 |
+| `src/core/chapterCompactor.ts` | 章节弧摘要生成、来源指纹追踪与单章过期状态刷新 |
+| `src/core/entityDedupe.ts` | 按名称、别名重合与向量相似度扫描疑似重复实体并推荐合并目标 |
+| `src/core/seasonExport.ts` | 导出面向新聊天续写的新季总览 Markdown 与 SillyTavern World Info JSON |
+| `src/core/devLogger.ts` | 有界运行日志、密钥脱敏与文本/JSON 导出 |
+| `src/ui/` | Preact 工作台、Canvas 2D 星图、`graph3d.ts` 轻量 3D 透视引擎、时间轴、节点详情、楼层视图、召回透视与设置页 |
 
 ## 数据模型与身份
 
-聊天标识由账号、角色头像标识或群聊标识、宿主当前聊天 ID 组合。多账号模式下，账号身份未解析成功时暂停图谱读写，避免跨账号混用。
+聊天标识由账号、角色头像标识或群聊标识、宿主当前聊天 ID 组合。多账号模式下，账号身份未解析完成时暂停图谱读写，避免跨账号混用。
 
-`FloorDelta.key` 为 `${chatId}::${floorId}::${swipeId}`。楼层是宿主消息索引，从 0 开始。一个楼层可产生多个节点与边，同键保存替换该楼层版本，不是持续追加重复副本。
+`FloorDelta.key` 为 `${chatId}::${floorId}::${swipeId}`（楼层从 0 开始）。同键保存替换该楼层版本，不持续追加重复副本。
 
 | 类型 | 核心语义 |
 | --- | --- |
-| `EntityNode` | 人物、物品、地点、阵营或概念；含规范名、别名、摘要、首次/最近楼层及可选向量 |
-| `EventNode` | 原子陈述、参与实体、来源楼层/Swipe、原话、重要度，以及可选因果备注、场景、伏笔与 MVU 差异 |
-| `GraphEdge` | 有向关系、标签、来源、权重、有效起点及可选失效楼层 |
-| `EvidenceSpan` | 可回查的清洗后正文片段，关联实体/事件与楼层/Swipe；不是独立的字符区间锚点类型 |
-| `FloorDelta` | 节点/边/片段增量、旧状态失效、伏笔解决、状态和输入指纹；可附 `nextTurnHooks` |
-| `ManualGraphOverrides` | 人工补丁、删除 ID、实体合并映射及锁定快照 |
-| `ProjectedGraph` | 当前有效楼层与 Swipe 路径投影出的实体、事件、边、片段 Map 和楼层状态 |
-| `RecallSnapshot` | 查询及规划元数据、种子评分、激活集合、路径、Wire、人类解读与预算统计 |
+| `EntityNode` | 人物、物品、地点、阵营或概念；含规范名、别名、摘要、起止楼层及可选向量 |
+| `EventNode` | 原子事件、参与实体、来源楼层/Swipe、原话、重要度，以及可选因果备注、场景、伏笔与 MVU 差异 |
+| `GraphEdge` | 有向关系、标签、来源、权重、生效起点及可选失效楼层 |
+| `EvidenceSpan` | 可回查的清洗后正文片段，关联实体/事件与楼层/Swipe |
+| `FloorDelta` | 节点/边/片段增量、旧状态失效、伏笔解决、可选时间标桩 `timeMark`、状态、输入指纹与 `nextTurnHooks` |
+| `ChapterSummaryNode` | 只增不毁的章节弧汇总节点，记录起止楼层、摘要、净状态变化、来源指纹与过期状态 |
+| `ManualGraphOverrides` | 人工补丁、删除 ID、实体合并映射、楼层时间标桩覆盖与锁定快照 |
+| `ProjectedGraph` | 按当前活跃楼层与 Swipe 路径投影出的实体、事件、边、片段、时间线与楼层状态 |
+| `RecallSnapshot` | 查询语境、意图、多通道诊断、种子评分、激活集合、路径、Wire、可读摘要与预算统计 |
 
-事件模态为 `FACT`、`CLAIM`、`BELIEF`、`PLAN`。关系类型包括状态 `STATE`，因果/条件/兑现/矛盾 `CAUSES`、`ENABLES`、`FULFILLS`、`CONTRADICTS`，人物认知 `KNOWS`、`UNAWARE_OF`、`MISBELIEVES`、`CONCEALS`，以及 `SYNONYM`。
-
-状态边通过 `invalidAtFloor` 表达历史失效，而不是删除旧状态。伏笔状态为 `open`、`resolved`、`broken`。这些表达依赖模型抽取与用户校正，类型存在本身不保证语义正确。
+事件模态为 `FACT`、`CLAIM`、`BELIEF`、`PLAN`；关系类型涵盖状态 `STATE`、因果/兑现/矛盾 `CAUSES` / `ENABLES` / `FULFILLS` / `CONTRADICTS`、认知关系 `KNOWS` / `UNAWARE_OF` / `MISBELIEVES` / `CONCEALS` 及 `SYNONYM`。状态边通过 `invalidAtFloor` 保留历史失效记录；伏笔状态为 `open` / `resolved` / `broken`。
 
 ## 抽取链路
 
-1. 控制器按聊天、楼层、Swipe 排队，串行处理。自动触发先等待消息沉降；自动模式下检测到变量来源时，可等待更新事件或超时。
-2. 取得消息并运行有效标签规则。规则输出中的 `cleanedProse` 参与抽取；状态/变量分流文本用于隔离与预览，变量差异另从 MVU 快照计算。
-3. 在默认不独立抽取用户楼层时，将 AI 楼紧邻的有效用户消息作为 `pairedUserMessage`。其说话者与清洗正文参与指纹，避免用户行动被漏抽或被编辑后继续使用旧记忆。
-4. 构造输入：当前正文、最多前两条邻近清洗正文、此前有效图谱中的实体/事件/边名录、MVU 差异及可选联读用户输入。
-5. LLM 输出解析为结构化 JSON。抽取器验证字段、实体/事件引用、原文片段与来源，归一实体并生成 Delta。`nextTurnHooks` 保存后续活跃实体及最多六条检索线索。
-6. 如绑定 Embedding，为实体、事件和原文片段生成向量。保存前再次检查取消信号、聊天、消息对象、Swipe 以及正文/变量/联读输入指纹。
-7. 保存 Delta，标记受影响的下游记忆，更新 `chat_metadata.memograph` 轻锚点并刷新投影。变量在请求期间改变时可保存为 `stale_mvu`，不会直接宣称已同步。
+1. 控制器按聊天、楼层、Swipe 串行排队处理；自动模式先等待沉降延迟，检测到 MVU 且开启等待时等待变量更新或超时。
+2. 对消息执行有效标签清洗规则，提取 `cleanedProse` 与分流通道；变量差异由 MVU 快照计算。
+3. 默认不单独抽取用户楼时，将 AI 楼紧邻的有效用户消息作为 `pairedUserMessage` 参与联读与指纹计算。
+4. 通过 `contextSelector` 裁剪相关历史实体、事件、边与未决伏笔，结合邻近正文与 MVU 差异构造抽取输入。
+5. 通过 `llmClient`（叠加 `llmGuard` 防护策略）请求副模型并解析结构化 JSON，校验引用、归一实体与时间标桩，生成 `FloorDelta` 与 `nextTurnHooks`。
+6. 若激活 Embedding，为实体、事件与原文片段生成向量；写盘前复核取消信号、聊天、Swipe 与输入指纹。
+7. 原子提交至本地文件存储，标记受影响的下游楼层及章节弧过期，更新 `chat_metadata.memograph` 轻锚点并刷新投影。
 
-抽取状态包含 `pending`、`ok`、`stale_mvu`、`stale_edit`、`error`；`unextracted` 是界面/运行时的无记录状态。输入相同且已有成功 Delta 时跳过重复抽取，强制重抽除外。
+抽取状态包含 `pending`、`ok`、`stale_mvu`、`stale_edit`、`error`（界面另显示无记录状态 `unextracted`）。输入未变且已有成功记录时默认跳过重复抽取。
 
 ## 生命周期、投影与人工修正
 
-控制器监听聊天切换/删除、消息编辑/删除/Swipe、消息收发与生成开始/结束事件。它清除旧记忆注入，取消受影响任务，并对当前路径刷新图谱。生成类型分别处理 Swipe、重生成和继续时的宿主消息边界。
+控制器监听聊天切换/删除、消息编辑/删除/Swipe、消息收发与生成事件，及时清理旧注入、取消受影响任务并重新投影当前路径。
 
-`projectGraph` 只读取给定聊天和活跃楼层/Swipe 的 Delta，并核对当前正文与联读输入指纹。失效正文或不可用状态不会作为当前有效事件直接进入图谱；`stale_mvu` 允许保留已有记忆并在界面提示需更新。变更导致依赖不再可靠时，控制器沿关联标记下游楼层过期。
+`projectGraph` 只读取当前活跃楼层/Swipe 且指纹有效的 Delta；`stale_mvu` 保留已有记忆并提示更新。正文小改不需重抽时，可通过 `keepFloorAsIs` / `keepStaleFloorsAsIs` 更新指纹并联动恢复受波及下游。
 
-人工编辑叠加在投影之上。实体合并归一引用和别名，删除记录从投影中移除对象并清理无效引用；楼层时间标桩 `FloorDelta.timeMark` 按活跃楼层/Swipe 重放为相对天数、晨午暮夜时段和模糊跳转阶段；人工覆盖按 `${floorId}:${swipeId}` 隔离，`null` 清空标桩，删除覆盖恢复抽取值。历法注脚保留原文，不自动换算。锁定快照带有来源路径约束，只有来源仍属于当前有效路径时才能恢复；锁定不会绕过删楼、正文失效或 Swipe 切换。该机制不是跨聊天自动继承或合并服务。
+人工编辑、实体合并、删除、锁定快照与楼层时间标桩覆盖均叠加在投影之上。时间标桩按活跃路径重放为相对天数、时段与跳转阶段；锁定快照受来源楼层与 Swipe 路径约束，不会绕过删楼或切换分支。
 
 ## MVU 读取与时序
 
-快照优先读取 `Mvu.getMvuData({ type: 'message', message_id })`，为空时尝试楼层 `variables`，数组按当前 Swipe 选取；存在 `stat_data` 时读取其中对象。空对象、非法结构或读取异常被标为无效并提供警告。
+快照优先读取 `Mvu.getMvuData({ type: 'message', message_id })`，为空时回退楼层 `variables`（数组按当前 Swipe 选取）；存在 `stat_data` 时取其中对象。空对象、非法结构或异常均标为无效并告警。
 
-观察器监听通用变量更新名及 MVU 暴露的更新/初始化事件。事件本身不保证准确附带楼层，因此对已跟踪楼层与近期消息读取、比较指纹，并进行有界延迟复扫。用聊天、消息对象、Swipe、观察版本与楼层代数隔离迟到结果，统一确认未变化楼层，避免把其他楼层的更新误归属为当前楼层已完成。
-
-变量变化可仅标记过期，或按配置防抖重抽；抽取等待超时后仍会读取当时可用快照。插件只将差异作为记忆抽取输入，不写入 MVU，不以正文记忆覆盖角色卡变量。
+观察器监听变量更新/初始化事件，结合有界延迟复扫与聊天/消息/Swipe/代数隔离，避免将迟到事件误归属至错误楼层。变量变更可配置为仅标记过期或防抖重抽。
 
 ## 截断与生成拦截
 
-`computeTruncationPlan` 计算发送、隐藏、截断、连续桥及远期楼层集合。普通消息、系统消息和工具消息按宿主工具支持能力区分；Swipe、重生成及继续请求会调整末楼/深度边界。
+`computeTruncationPlan` 按生成类型（正常、Swipe、重生成、继续）与消息角色计算发送窗、连续桥、远期截断区与隐藏楼层。
 
-正则模式管理固定 ID `memograph-managed-truncate-regex`，设置为 Prompt-only。宿主禁用 Regex 扩展或禁用该规则时，计划按相应状态处理；显式同步操作可以重新启用受管规则。拦截器模式根据消息索引/内容映射原楼层，再过滤副本；映射与计划不一致时拒绝注入。两种方式都不删除宿主原始记录。
+- **正则模式**：维护固定 ID `memograph-managed-truncate-regex` 的 Prompt-only 正则；停用时禁用，卸载时移除。
+- **拦截器模式**：按消息映射过滤请求副本；映射不一致或收到原始聊天数组时拒绝修改。
 
-生成拦截开始先清空扩展记忆 Prompt，等待初始化并重新读取聊天。身份、设置引用、召回版本或聊天在等待中变化时，结果作废。`src/index.ts` 捕获拦截错误并清空记忆，避免沿用上次生成的注入文本；这不意味着外部截断机制能自动恢复上下文。
+生成拦截开始先清空旧扩展 Prompt，等待初始化并复核聊天、身份、设置与召回版本；任意环节异常时清空记忆注入，避免残留脏上下文。
 
 ## 召回链路
 
-1. 按截断计划构建历史投影，排除已发送楼层的事件重复注入。保留的早期开场楼层可只提供实体名录，避免重放其完整事件。
-2. `buildLocalRecallContext` 从近期有效 Delta、活跃人物和 `nextTurnHooks` 构造查询与锚点。短续写指令结合上一楼正文和线索检索，而非只搜索“继续”。
-3. 存在远期截断区且开启 Query 重写时，LLM 从限定实体/未决伏笔名录选择合法 ID，并生成最多四条检索短语。失败提示后使用本地查询。
-4. 绑定 Embedding 且历史有向量时向量化查询。只有维度匹配的向量参与相似度；失败降级至词法/图召回。
-5. BM25 与别名匹配、可选向量得分形成实体/事件/片段种子；各组归一化后叠加独立归一化的活跃锚点，运行 PPR 多跳扩散。
-6. 连续桥按楼序补足截断线附近事件。远期候选结合扩散与重要度排序；活跃人物相关的状态、认知差和开放伏笔纳入保护，补齐关联端点与必要结构。
-7. 可选 Rerank 仅由 `activeRerankPresetId` 控制激活（旧配置若显式保存 `rerankEnabled: false` 则迁移为未激活），对预算裁剪前的远期候选调用 `/rerank`，使用返回分数与阈值排序/筛选，保护项仍受最终 Token 预算约束。失败保留本地排序。
-8. 可选 Decision 记忆决策裁判（`retrieval.decisionEnabled`，默认关闭）复用 `llmPresets`（未指定时回退抽取预设），对远期事件与章节弧候选池（上限 10~48，默认 30）做列表式 JSON-ID 精选与伏笔触发判定，严禁改写原文；严格校验顶层 JSON 对象、布尔类型与候选白名单，失败或消息变更/取消时无缝降级或作废。开启 `decisionAllowSkipRecall` 且模型判定无需远期记忆时，仅跳过远期区，连续桥 `@BRIDGE` 仍完整保留。
-9. 编码 Wire，核对预算并保存快照；聊天、消息内容、配置或召回版本变化时中止。快照写盘失败会提示，但仍可继续使用当前有效结果。
+1. 按截断计划构建历史投影，避免重复注入活跃发送窗已有事件；保留的第 0 楼仅提供实体名录。
+2. `queryPlanner` 分类意图并从近期 Delta、活跃实体与 `nextTurnHooks` 构造本地查询与锚点（自动处理短续写指令）；开启 Query 重写且存在远期区时调用副模型扩展子查询与目标实体/伏笔。
+3. 命中或构建 `retrievalIndex` 内存索引，运行本地多通道检索（`bm25f`、实体、线索、前瞻伏笔 `prospective`、可选 Embedding 向量、共现 PMI `associativeIndex` 与有界 PRF `reconstruct`），经 `rankFusion`（RRF）融合。
+4. 基于 `relationGraph` 运行有向图谱扩散（`ppr`），结合 `temporal` 时序槽位与 `epistemic` 认知视角过滤，并通过 `mmr` 去冗余与 `hierarchy` 协调章节弧和原子事件。
+5. 连续桥按楼序覆盖截断线附近事件；远期候选在保护活跃人物状态、认知关系与开放伏笔后，可选经独立 `/rerank` 精排或 `recallDecider`（Decision 裁判）做白名单 ID 精选与伏笔触发判定（支持仅保留连续桥而跳过远期）。
+6. 经 `budgetSelector` 与 `wireEncoder` 编码为 Wire v1（`@ENT`、`@ARCS`、`@BRIDGE`、`@STATE_EVO`、`@RECALLED_CHAIN`、`@EPISTEMIC`、`@OPEN_LOOPS`、`@VERBATIM`），结合本地估算与宿主 Token 计数严控预算，最后持久化召回快照。
 
-没有截断历史时返回空 Wire。只有连续桥而没有远期区时，不执行 Query 重写、Rerank 与 Decision。可选网络阶段不是零延迟，`/mg-xray` 的预览也可能触发这些请求。
+没有截断历史时返回空 Wire；只有连续桥时跳过 Query 重写、Rerank 与 Decision。
 
-## Wire v1 与预算
+## 持久化、缓存与导入导出
 
-输出分段为 `@ENT`、`@ARCS`（命中远期有效章节弧时可选输出）、`@BRIDGE`、`@STATE_EVO`、`@RECALLED_CHAIN`、`@EPISTEMIC`、`@OPEN_LOOPS`、`@VERBATIM`，头部说明模态与历史状态区间语义，并在存在已发送楼层时附加当前楼层与发送范围锚点（`Now: f... (sent ...)`）；时间线激活时头部附带当前故事时钟与历法注脚，事件按来源楼层输出 `t="..."`；章节时间跨度由投影时钟确定性计算。
+记忆数据通过 `StFileTransport` 调用 SillyTavern `/api/files/upload`、`/user/files/<name>` 与 `/api/files/delete`，持久化保存在宿主 `data/<账号>/user/files/`：
 
-编码按事件及其必需实体/状态/认知结构成组尝试，防止只输出引用而缺少端点；相同记录去重，`@BRIDGE` 与 `@RECALLED_CHAIN` 在最终序列化时按楼层升序排列（预算筛选仍按相关性优先级）。桥接、图谱、原句三桶先按非负比例归一分配，再按图谱、桥接、原句顺序复用余量。预算不足时可能丢弃整个候选组，不能保证每条关键记忆都会输出。
+| 文件命名 | 内容与机制 |
+| --- | --- |
+| `mg_<chatHash>_manifest.json` | 每聊天单一入口清单（v2），记录 `revision`、`metaFile`、各 `deltaChunks` 与 `vectorChunks` 映射；写完新分片后覆盖 `manifest` 实现原子提交，再清理旧分片 |
+| `mg_<chatHash>_meta_r<rev>_<nonce>.json` | 人工修正 `overrides`、章节弧列表（不含向量）及最新 3 条召回快照（单条评分 ≤ 60） |
+| `mg_<chatHash>_d<bucket>_r<rev>_<nonce>.json` | 按每 100 楼（`DELTA_BUCKET_SIZE = 100`）分桶的轻量 `FloorDelta` 文本分片 |
+| `mg_<chatHash>_v<bucket>_r<rev>_<nonce>.bin` | 按每 50 楼（`VECTOR_BUCKET_SIZE = 50`）与章节桶（`ch`）分桶的 `MGV2` 二进制 Float32 向量分片 |
 
-`estimateTokens` 使用保守字符估算。控制器再取本地估算与宿主计数的较大值，超过总预算则缩小编码预算并重算；宿主计数不可用时采用本地估算。可选 Wire 围栏的开销也参与预算。透视统计是编码层记忆用量，不代表完整 Prompt 或服务端计费。
+- **只读分片缓存**：浏览器 IndexedDB `memograph-chunk-cache-v1` 仅缓存不可变的带版本号分片文件；`manifest` 始终直读服务端（`no-store`）以保证跨浏览器与多标签一致性。
+- **旧版自动迁移与清理**：首次打开尚未建立本地 `manifest` 的旧聊天时，自动从旧浏览器 IndexedDB `memograph-v1` 无损迁移 Delta、章节、修正、快照与向量至本地文件。调用 `clearLegacyBrowserStorage()` 会先将当前账号其余未打开的旧聊天全部迁移到本地文件，确认成功后再删除当前账号旧记录并清空只读分片缓存，绝不误删其他账号数据。
+- **宿主设置与锚点**：插件配置与渠道密钥保存在宿主扩展设置；`chat_metadata.memograph` 仅记录版本、聊天标识、最近抽取楼层与时间锚点。
+- **备份与继承包**：`GraphExportBundle` v1 导出当前聊天 Delta、章节弧与人工修正（默认不含向量，可选含向量完整版；不含渠道设置与召回快照），导入时校验并整体替换目标聊天数据且清空其召回快照；`seasonExport` 另支持导出新季总览 Markdown 与 World Info JSON。
 
-## API 与兼容传输
+## 界面与验证
 
-LLM 客户端支持 OpenAI 兼容 Chat Completions、Gemini、Anthropic 与宿主连接档案。按协议生成认证头、思考参数、输出上限及流式解析，提供超时、取消、模型列表与连接测试。`excludedParams` 用于剔除渠道不接受的字段。
-
-Embedding 使用 `/embeddings`，Rerank 使用 `/rerank`，分别配置独立预设；普通 LLM 模型不能仅凭名称充当 Rerank 接口。各可选能力由独立职责 ID 绑定。
-
-请求旁路通过既有插件识别的 Symbol 标记、以及需要时的同源空白 iframe 原生 fetch 处理，避免宿主请求钩子改写内部 JSON 调用；不添加专用 HTTP 头。关闭兼容旁路时使用宿主 fetch。该处理不绕过浏览器 CORS、服务认证或宿主权限。
-
-清洗副本可归一零宽字符与盲文空白；Wire 可选代码围栏以保护结构。兼容范围取决于第三方插件行为，不能从这些选项推导所有版本均通过验证。
-
-## 持久化与导入导出
-
-数据库 `memograph-v1`，版本 2（自动从 v1 无损升级）：
-
-| Store | 主键 / 索引 | 内容 |
-| --- | --- | --- |
-| `deltas` | `key` / `chatId` | 按楼层与 Swipe 保存的轻量增量（不含巨型向量数组） |
-| `embeddings` | `key` / `chatId`, `floorKey` | 独立剥离的 Float32 `ArrayBuffer` 向量（实体/事件/切片/章节，带版本时间戳） |
-| `chapters` | `id` / `chatId` | 只增不毁的章节弧汇总节点（附来源指纹与过期状态） |
-| `overrides` | `chatId` | 人工修正及锁定快照 |
-| `recalls` | `id` / `chatId` | 召回快照，每聊天流式定长保留最新 3 条（单条评分 ≤ 60） |
-
-宿主设置保存配置与渠道密钥；聊天 metadata 仅保存版本、聊天标识、最近抽取楼层与时间锚点。IndexedDB 由浏览器来源隔离，不随宿主聊天备份自动迁移。
-
-`GraphExportBundle` v1 包含 `chatId`、导出时间、Delta、可选 `chapters` 和人工修正，不含渠道设置与召回快照。默认导出紧凑轻量版（不含向量），可选导出含向量完整版；另提供面向新聊天续写的 Markdown 与 SillyTavern World Info JSON 继承包导出。导出会对 Delta 错误信息脱敏，但正文与原文片段仍为实际聊天内容。
-
-导入前校验字段、类型、楼层来源、重复键、修正 ID 和锁定快照。导入到当前聊天时重新绑定 Delta 与章节的聊天标识与键，在同一事务中替换目标 Delta、向量、章节、人工修正并清除目标召回快照；不是追加合并。格式检查不推断不同聊天的剧情或楼层映射。
-
-## 界面与交互
-
-`mount.tsx` 在魔法棒菜单挂载入口，并在输入区挂载适配 Quick Reply 布局的 DOM 快捷按钮。`App.tsx` 维护四视图、选中对象、时间切面和召回叠加。`#memograph-root` 隔离主题与样式，关闭工作台时不拦截宿主指针事件。
-
-星图用 Canvas 2D 与 d3-force 布局，默认提供 2D 编辑视图，并可通过零新增依赖的轻量 3D 透视引擎（`src/ui/components/graph3d.ts`）一键切换 3D 视图（支持「2.5D 时间地层（含章节圆环标尺）」与「自由 3D 星云」两种 Z 轴布局、轨道旋转/平移/缩放、前景优先点选、双击聚焦与屏幕 AABB 标签防重叠）；超过 250 节点自动切换聚焦模式（支持聚焦/仅实体/局部邻域/全量视图切换、视口剔除、缩放 LOD、分帧预热与静止零空转）。楼层视图支持每页 50 楼分页直达、区间断点补抽与章节弧管理；设置页提供分层压缩配置、旧切片向量清理、疑似重复实体扫描合并及新季继承包导出。主题支持暖纸与深夜书房，CSS 按 reduced motion 调整动效。性能与触控表现仍需通过实际宿主浏览器验证。
-
-## 开发验证
-
-`npm run typecheck` 进行类型检查，`npm test` 运行 `tests/` 中的 Vitest，`npm run build` 输出单个 ES 模块、source map 与样式。`npm run dev` 仅监听构建。
-
-现有测试覆盖标签清洗、模型协议、存储与投影、截断边界、抽取与运行时竞态、MVU、召回/Wire、Query 规划/Rerank、日志和快捷按钮。测试覆盖不代表所有外部模型、宿主版本和插件组合都已端到端验证；效果判断应核对实际注入文本和后续续写中的事实、因果、人物认知与原话保留。
+- `mount.tsx` 在魔法棒菜单挂载 `MemoGraph`（`Atlas` 徽章）入口，并在输入区挂载适配 Quick Reply 布局的 4 个快捷按钮（`extract`、`reextract`、`atlas`、`xray`）。
+- 星图基于 Canvas 2D 与 d3-force，内置无额外依赖的 `graph3d.ts` 3D 透视引擎（支持 2.5D 时间地层与自由星云模式），超过 250 节点自动切换聚焦模式。
+- 验证命令：`npm run typecheck`、`npm test`、`npm run build`（`npm run dev` 为监听构建）。测试覆盖标签清洗、模型协议、防护模板、本地文件存储与迁移、投影、截断、MVU、多通道召回、Decision 裁判、章节压缩、去重、3D 投影、记忆模式与快捷按钮。

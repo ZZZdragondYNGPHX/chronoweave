@@ -230,6 +230,11 @@ export function SettingsView({
     level: 'success' | 'info' | 'error';
     text: string;
   } | null>(null);
+  const [clearingLegacyStorage, setClearingLegacyStorage] = useState(false);
+  const [legacyCleanupFeedback, setLegacyCleanupFeedback] = useState<{
+    level: 'success' | 'info' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     setAutoChapterIntervalInput(String(settings.compaction.autoChapterInterval));
@@ -800,6 +805,34 @@ export function SettingsView({
     }
   };
 
+  const handleClearLegacyBrowserStorage = async () => {
+    setClearingLegacyStorage(true);
+    setLegacyCleanupFeedback(null);
+    try {
+      const res = await controller.clearLegacyBrowserStorage();
+      if (res.cleared) {
+        const migratedPart =
+          res.migratedChats > 0 ? `，已先迁移 ${res.migratedChats} 个未打开聊天` : '';
+        setLegacyCleanupFeedback({
+          level: 'success',
+          text: `已清理当前账号的旧浏览器缓存${migratedPart}。`,
+        });
+      } else {
+        setLegacyCleanupFeedback({
+          level: 'info',
+          text: '当前无需清理（未检测到当前账号的旧浏览器缓存）。',
+        });
+      }
+    } catch (err) {
+      setLegacyCleanupFeedback({
+        level: 'error',
+        text: `清理失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setClearingLegacyStorage(false);
+    }
+  };
+
   const filteredLlmModels = useMemo(() => {
     const q = llmModelFilter.trim().toLowerCase();
     if (!q) return llmModels;
@@ -933,7 +966,7 @@ export function SettingsView({
             letterSpacing: '0.06em',
           }}
         >
-          ATELIER · 工作间配置
+          工作间配置
         </div>
 
         <button
@@ -990,7 +1023,7 @@ export function SettingsView({
           onClick={() => setSection('truncation')}
         >
           <Scissors size={15} />
-          <span>截断、预算与快捷入口</span>
+          <span>截断、预算与存储</span>
         </button>
 
         <button
@@ -1043,9 +1076,9 @@ export function SettingsView({
           <>
             <div class="mg-row-between" style={{ flexWrap: 'wrap' }}>
               <div>
-                <h2 class="mg-section-heading">独立副 API 预设库</h2>
+                <h2 class="mg-section-heading">副 API 预设库</h2>
                 <p class="mg-hint" style={{ margin: 0 }}>
-                  用于异步抽取记忆图谱，完全独立于 SillyTavern 正文对话模型。
+                  用于抽取记忆图谱，与 SillyTavern 正文模型独立。
                 </p>
               </div>
               <button
@@ -1067,7 +1100,7 @@ export function SettingsView({
                       尚未添加副模型渠道
                     </div>
                     <p class="mg-hint" style={{ margin: '0 0 12px' }}>
-                      建议配置响应快、性价比高的独立模型（如 DeepSeek / Gemini Flash / GPT-4o-mini）。
+                      建议选用响应快、性价比高的模型。
                     </p>
                     <button
                       type="button"
@@ -1172,9 +1205,9 @@ export function SettingsView({
                   </div>
 
                   <div class="mg-form-grid mg-form-grid--mobile-2col">
-                    {/* 1. 渠道名 */}
+                    {/* 渠道名 */}
                     <div class="mg-field mg-mobile-full">
-                      <label class="mg-label">1. 渠道名</label>
+                      <label class="mg-label">渠道名</label>
                       <input
                         type="text"
                         class="mg-input"
@@ -1228,9 +1261,9 @@ export function SettingsView({
                       </div>
                     )}
 
-                    {/* 2. API 地址 */}
+                    {/* API 地址 */}
                     <div class="mg-field mg-form-span-2">
-                      <label class="mg-label">2. API 地址（Base URL）</label>
+                      <label class="mg-label">API 地址（Base URL）</label>
                       <input
                         type="text"
                         class="mg-input mg-mono"
@@ -1245,9 +1278,9 @@ export function SettingsView({
                       />
                     </div>
 
-                    {/* 3. API 密钥 */}
+                    {/* API 密钥 */}
                     <div class="mg-field mg-form-span-2">
-                      <label class="mg-label">3. API 密钥</label>
+                      <label class="mg-label">API 密钥</label>
                       <div class="mg-row">
                         <input
                           type={showLlmKey ? 'text' : 'password'}
@@ -1272,17 +1305,17 @@ export function SettingsView({
                       </div>
                     </div>
 
-                    {/* 4. 模型 + 拉取列表 */}
+                    {/* 模型 + 拉取列表 */}
                     <div class="mg-field mg-form-span-2">
                       <label class="mg-label">
-                        <span>4. 模型</span>
-                        <span class="mg-hint">可手填或一键拉取远端可用模型</span>
+                        <span>模型</span>
+                        <span class="mg-hint">可手填或点击右侧拉取</span>
                       </label>
                       <div class="mg-row">
                         <input
                           type="text"
                           class="mg-input mg-mono"
-                          placeholder="gpt-4o-mini / gemini-2.5-flash / deepseek-chat"
+                          placeholder="输入模型名或点击右侧拉取"
                           value={llmDraft.model}
                           onInput={(e) =>
                             setLlmDraft({
@@ -1335,10 +1368,10 @@ export function SettingsView({
                       )}
                     </div>
 
-                    {/* 5. 温度 */}
+                    {/* 温度 */}
                     <div class="mg-field">
                       <label class="mg-label">
-                        <span>5. 温度（Temperature）</span>
+                        <span>温度（Temperature）</span>
                         <span class="mg-hint">留空则不传</span>
                       </label>
                       <input
@@ -1359,9 +1392,9 @@ export function SettingsView({
                       />
                     </div>
 
-                    {/* 6. 最大 token */}
+                    {/* 最大 token */}
                     <div class="mg-field">
-                      <label class="mg-label">6. 最大 Token</label>
+                      <label class="mg-label">最大 Token</label>
                       <input
                         type="number"
                         min="128"
@@ -1377,9 +1410,9 @@ export function SettingsView({
                       />
                     </div>
 
-                    {/* 7. 超时(s) */}
+                    {/* 超时(s) */}
                     <div class="mg-field">
-                      <label class="mg-label">7. 超时（秒）</label>
+                      <label class="mg-label">超时（秒）</label>
                       <input
                         type="number"
                         min="5"
@@ -1395,9 +1428,9 @@ export function SettingsView({
                       />
                     </div>
 
-                    {/* 8. 思考强度 */}
+                    {/* 思考强度 */}
                     <div class="mg-field">
-                      <label class="mg-label">8. 思考强度</label>
+                      <label class="mg-label">思考强度</label>
                       <select
                         class="mg-select"
                         value={llmDraft.thinkingEffort}
@@ -1417,13 +1450,13 @@ export function SettingsView({
                       </select>
                     </div>
 
-                    {/* 9. 流式传输开关 */}
+                    {/* 流式传输开关 */}
                     <div class="mg-field mg-form-span-2">
                       <div class="mg-row-between">
                         <div>
-                          <div class="mg-label">9. 流式传输（Stream SSE）</div>
+                          <div class="mg-label">流式传输（Stream SSE）</div>
                           <div class="mg-hint">
-                            推荐开启，避免长 JSON 图谱抽取触发反代网关 524 超时，且自动过滤推理思维链。
+                            推荐开启，可降低长响应超时概率并自动过滤推理内容。
                           </div>
                         </div>
                         <button
@@ -1438,11 +1471,11 @@ export function SettingsView({
                       </div>
                     </div>
 
-                    {/* 10. 排除参数 */}
+                    {/* 排除参数 */}
                     <div class="mg-field mg-form-span-2">
                       <label class="mg-label">
-                        <span>10. 排除参数（逗号分隔）</span>
-                        <span class="mg-hint">发送前自动从请求体剥离对应键</span>
+                        <span>排除参数（逗号分隔）</span>
+                        <span class="mg-hint">发送前自动从请求体移除</span>
                       </label>
                       <input
                         type="text"
@@ -1516,7 +1549,7 @@ export function SettingsView({
                     记忆模式
                   </h2>
                   <p class="mg-hint" style={{ margin: 0 }}>
-                    一键切换常用召回组合，下方子标签仍可随时精细微调
+                    一键切换常用召回组合，下方子标签可继续微调。
                   </p>
                 </div>
                 <span
@@ -1588,7 +1621,7 @@ export function SettingsView({
               )}
 
               <p class="mg-hint mg-mode-footnote">
-                已激活的 Embedding 向量渠道在以上全部模式中均会自动参与语义检索，切换模式不会删除任何已保存预设。
+                已激活的 Embedding 渠道在所有模式下均会自动参与检索，切换模式不会删除已保存预设。
               </p>
             </div>
 
@@ -1684,7 +1717,7 @@ export function SettingsView({
                   <div>
                     <h2 class="mg-section-heading">Embedding 向量化预设库（可选）</h2>
                     <p class="mg-hint" style={{ margin: 0 }}>
-                      为实体、事件与原句片段生成语义向量，与 BM25 + 异构图 PPR 共同驱动远期多跳召回；未配置时自动平滑退化为纯词法 + 图扩散。
+                      为实体、事件与原句生成语义向量，配合本地多通道检索与图谱关联扩散提升召回；未配置时自动使用纯本地检索。
                     </p>
                   </div>
                   <button
@@ -2000,7 +2033,7 @@ export function SettingsView({
                   <div>
                     <h2 class="mg-section-heading">Rerank 重排预设库（可选）</h2>
                     <p class="mg-hint" style={{ margin: 0 }}>
-                      兼容 OpenAI / Cohere / SiliconFlow / Jina 等标准 <code class="mg-mono">/rerank</code> 接口，仅对远期候选事件与原句语义精排并按阈值滤噪，绝不裁掉截断连续桥、在场实体认知差与因果补齐；无远期截断时自动跳过。
+                      兼容标准 <code class="mg-mono">/rerank</code> 接口，对远期候选精排滤噪，不裁减连续桥与关键认知关系；无远期截断时自动跳过。
                     </p>
                   </div>
                   <button
@@ -2371,7 +2404,7 @@ export function SettingsView({
                 <div>
                   <h2 class="mg-section-heading">Query 重写（图谱规划 · 可选）</h2>
                   <p class="mg-hint" style={{ margin: 0 }}>
-                    利用轻量副模型在远期召回前规划多路查询词与目标实体，显著提升指代消解与隐性伏笔命中率。
+                    召回前由副模型扩展检索词并指定目标实体，提升指代消解与隐性伏笔命中率。
                   </p>
                 </div>
 
@@ -2388,7 +2421,7 @@ export function SettingsView({
                           )}
                         </div>
                         <div class="mg-hint" style={{ marginTop: '3px' }}>
-                          仅当存在远期截断楼层时触发；若重写模型超时或失败，自动平滑降级为本地语境检索。
+                          仅在存在远期截断楼层时触发，超时或失败时自动退回本地检索。
                         </div>
                       </div>
                       <button
@@ -2498,7 +2531,7 @@ export function SettingsView({
                       图谱感知重写说明
                     </div>
                     <div>
-                      结合最近对话、精简实体名录与未决伏笔输出多路检索词并直接点名实体/伏笔 ID；遇到「继续」等短指令自动改看上轮剧情悬念；无远期截断时自动跳过（0 耗时 0 费用）。
+                      结合近期对话、实体名录与未决伏笔扩展检索词；遇「继续」等短指令时自动参考上轮悬念，无远期截断时跳过。
                     </div>
                   </div>
                 </div>
@@ -2510,7 +2543,7 @@ export function SettingsView({
                 <div>
                   <h2 class="mg-section-heading">Decision 记忆决策裁判（可选）</h2>
                   <p class="mg-hint" style={{ margin: 0 }}>
-                    在粗召回候选池基础上由快速模型做最终挑选，仅筛选记忆 ID 与触发伏笔、绝不改写原文；无远期截断时自动跳过。
+                    由快速模型从粗召回候选中筛选记忆 ID 与触发伏笔，不改写原文；无远期截断时自动跳过。
                   </p>
                 </div>
 
@@ -2527,8 +2560,7 @@ export function SettingsView({
                           )}
                         </div>
                         <div class="mg-hint" style={{ marginTop: '3px' }}>
-                          在本地 BM25/向量 + PPR 粗召回后，由快速模型一次性挑选最贴合当前剧情的远期记忆
-                          ID 与已触发伏笔，绝不改写记忆原文；失败自动降级。
+                          在本地多通道检索与图谱关联扩散后，由快速模型挑选最贴合剧情的远期记忆 ID 与触发伏笔，失败时自动降级。
                         </div>
                       </div>
                       <button
@@ -2705,7 +2737,7 @@ export function SettingsView({
                         />
                       </div>
                       <div class="mg-hint">
-                        送交裁判模型挑选的远期候选数量上限（范围 10~48，默认 30，推荐 24~32）。
+                        送给裁判模型筛选的远期候选数量上限（10~48，默认 30）。
                       </div>
                     </div>
 
@@ -2715,7 +2747,7 @@ export function SettingsView({
                       <div>
                         <div class="mg-label">允许跳过远期记忆</div>
                         <div class="mg-hint">
-                          开启后，当模型判定本轮纯局部互动不需要远期历史时可跳过远期注入，但截断连续桥仍会保留。
+                          模型判定当前只需近期上下文时，可跳过远期记忆，仍保留连续桥。
                         </div>
                       </div>
                       <button
@@ -2750,8 +2782,7 @@ export function SettingsView({
                   <div>
                     <div style={{ fontWeight: 600, marginBottom: '2px' }}>推荐搭配</div>
                     <div>
-                      日常主力建议「只开 Decision、关闭 Query 重写与独立
-                      Rerank」以保持低延迟；超长对话或极短指令再按需配合 Query 重写。
+                      日常建议只开 Decision、关闭 Query 重写与独立 Rerank；超长对话或极短指令再按需配合 Query 重写。
                     </div>
                   </div>
                 </div>
@@ -2788,9 +2819,9 @@ export function SettingsView({
           <>
             <div class="mg-row-between" style={{ flexWrap: 'wrap' }}>
               <div>
-                <h2 class="mg-section-heading">标签清洗、自定义保险规则与实时沙盒</h2>
+                <h2 class="mg-section-heading">标签清洗与预览沙盒</h2>
                 <p class="mg-hint" style={{ margin: 0 }}>
-                  自动容错未闭合标签与嵌套结构，绝不修改原始聊天记录；抽取前剥离思维链/OOC 并安全分流变量块。
+                  抽取前排除思维链/OOC 并分流变量块，不修改原聊天记录。
                 </p>
               </div>
 
@@ -2888,7 +2919,7 @@ export function SettingsView({
                         {rule.builtIn ? (
                           <span class="mg-badge">内置</span>
                         ) : (
-                          <span class="mg-badge mg-badge--loop">自定义保险</span>
+                          <span class="mg-badge mg-badge--loop">自定义</span>
                         )}
                         <span
                           class={`mg-badge ${
@@ -2954,7 +2985,7 @@ export function SettingsView({
             <div class="mg-card" style={{ padding: '16px 18px' }}>
               <div class="mg-row-between" style={{ marginBottom: '12px', flexWrap: 'wrap' }}>
                 <span class="mg-serif" style={{ fontSize: '15px', fontWeight: 700 }}>
-                  快捷添加自定义保险规则
+                  添加自定义规则
                 </span>
                 <div class="mg-row" style={{ gap: '6px' }}>
                   <button
@@ -3244,9 +3275,9 @@ export function SettingsView({
             <div class="mg-card" style={{ padding: '18px 20px' }}>
               <div class="mg-row-between" style={{ marginBottom: '12px', flexWrap: 'wrap' }}>
                 <div>
-                  <h2 class="mg-section-heading">远楼层截断控制器</h2>
+                  <h2 class="mg-section-heading">远楼层截断控制</h2>
                   <p class="mg-hint" style={{ margin: 0 }}>
-                    绝不删除原聊天记录；召回引擎精准避开活跃发送窗，只从已截断楼层补齐远期高保真记忆。
+                    不删除原聊天记录；召回仅从已截断的历史楼层补充记忆。
                   </p>
                 </div>
                 <button
@@ -3272,18 +3303,18 @@ export function SettingsView({
                   [
                     {
                       mode: 'regex' as TruncationMode,
-                      title: '受管隐藏不发送正则（默认推荐）',
-                      desc: '作用于用户输入与AI输出，minDepth=X，仅格式提示词开启、仅格式显示关闭，/.*/s 替换为空。',
+                      title: '受管隐藏正则（默认推荐）',
+                      desc: '通过 SillyTavern 正则隐藏早期楼层，仅影响发送给模型的上下文，不修改原聊天。',
                     },
                     {
                       mode: 'interceptor' as TruncationMode,
-                      title: '非破坏性 Interceptor 裁剪',
-                      desc: '发送前在内存副本直接切片保留最近 X 楼，不留空消息占位，不改动磁盘聊天。',
+                      title: 'Interceptor 请求副本裁剪',
+                      desc: '发送前仅在请求副本中保留最近 X 楼，不修改原聊天记录。',
                     },
                     {
                       mode: 'disabled' as TruncationMode,
                       title: '禁用插件截断',
-                      desc: '自动停用受管正则；若你手动 /hide 楼层，MemoGraph 仍会自动识别并召回。',
+                      desc: '停用插件截断；若你手动 /hide 楼层，仍会自动按隐藏范围召回。',
                     },
                   ] as const
                 ).map((item) => (
@@ -3411,7 +3442,7 @@ export function SettingsView({
             <div class="mg-card" style={{ padding: '18px 20px' }}>
               <h2 class="mg-section-heading">Token 预算分桶与 Prompt 注入</h2>
               <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-                任一通道未用完的预算将自动按「多跳图谱 → 连续桥 → 原句锚点」回收利用，严格不超总预算。
+                各通道未用完的预算会按「远期图谱 → 连续桥 → 原句」自动复用，不超出总预算。
               </p>
 
               <div class="mg-form-grid">
@@ -3494,7 +3525,7 @@ export function SettingsView({
 
                 <div class="mg-field">
                   <label class="mg-label">
-                    <span>远期多跳图谱占比</span>
+                    <span>远期图谱占比</span>
                     <span class="mg-mono">
                       {Math.round(settings.budget.graphRatio * 100)}% (≈
                       {Math.round(settings.budget.totalTokens * settings.budget.graphRatio)}t)
@@ -3521,7 +3552,7 @@ export function SettingsView({
 
                 <div class="mg-field">
                   <label class="mg-label">
-                    <span>关键原句锚点占比</span>
+                    <span>关键原句占比</span>
                     <span class="mg-mono">
                       {Math.round(settings.budget.quoteRatio * 100)}% (≈
                       {Math.round(settings.budget.totalTokens * settings.budget.quoteRatio)}t)
@@ -3640,7 +3671,7 @@ export function SettingsView({
 
             {/* Trigger & MVU Strategy & Backup */}
             <div class="mg-card" style={{ padding: '18px 20px' }}>
-              <h2 class="mg-section-heading">抽取触发策略与备份</h2>
+              <h2 class="mg-section-heading">抽取触发、本地存储与备份</h2>
               <div class="mg-form-grid" style={{ marginTop: '12px' }}>
                 <div class="mg-field">
                   <label class="mg-label">触发模式</label>
@@ -3735,11 +3766,52 @@ export function SettingsView({
               <hr class="mg-divider" style={{ margin: '16px 0' }} />
 
               <div class="mg-col" style={{ gap: '12px' }}>
+                <div class="mg-col" style={{ gap: '8px' }}>
+                  <div>
+                    <div class="mg-label">本地文件存储与旧缓存清理</div>
+                    <div class="mg-hint">
+                      数据保存在 SillyTavern 本地目录 <code class="mg-mono">data/&lt;账号&gt;/user/files/</code>，支持跨浏览器共享；旧版浏览器数据会自动迁移。清理前会先迁移当前账号未打开的旧聊天，不会影响其他账号。
+                    </div>
+                  </div>
+                  <div class="mg-row" style={{ gap: '10px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      class="mg-btn"
+                      disabled={clearingLegacyStorage}
+                      onClick={handleClearLegacyBrowserStorage}
+                    >
+                      {clearingLegacyStorage ? (
+                        <Loader2 size={14} class="mg-spin" />
+                      ) : (
+                        <Trash2 size={14} />
+                      )}
+                      {clearingLegacyStorage ? '迁移并清理中…' : '迁移并清理旧浏览器缓存'}
+                    </button>
+                    {legacyCleanupFeedback && (
+                      <span
+                        class="mg-hint"
+                        style={{
+                          color:
+                            legacyCleanupFeedback.level === 'error'
+                              ? 'var(--mg-danger)'
+                              : legacyCleanupFeedback.level === 'success'
+                                ? 'var(--mg-success)'
+                                : 'var(--mg-ink-muted)',
+                        }}
+                      >
+                        {legacyCleanupFeedback.text}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <hr class="mg-divider" style={{ margin: '4px 0' }} />
+
                 <div class="mg-row-between">
                   <div>
                     <div class="mg-label">导出包含向量（完整备份）</div>
                     <div class="mg-hint">
-                      默认关闭，导出不含向量的轻量备份（体积小、长对话导出更快；导入后可正常关键词召回，开启向量后可按需补算）。开启则导出含向量的完整备份。
+                      默认关闭，导出不含向量的轻量备份；开启后包含全部向量。
                     </div>
                   </div>
                   <button
@@ -3783,7 +3855,7 @@ export function SettingsView({
                   <div>
                     <div class="mg-label">新季存档继承包</div>
                     <div class="mg-hint">
-                      适合超长对话开启新聊天续写：汇总章节弧、核心角色当前活跃状态、认知差与未回收伏笔
+                      适合超长对话开新聊天续写：汇总章节弧、角色现状、认知关系与未决伏笔。
                     </div>
                   </div>
 
@@ -3835,9 +3907,9 @@ export function SettingsView({
 
             {/* Layered Compaction & Hot/Cold Governance Card */}
             <div class="mg-card" style={{ padding: '18px 20px' }}>
-              <h2 class="mg-section-heading">分层压缩与冷热治理</h2>
+              <h2 class="mg-section-heading">章节压缩与空间清理</h2>
               <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-                通过只增不毁的章节弧索引与切片向量冷热淘汰，平衡超长对话的宏观记忆检索与本地存储占用。
+                通过章节弧汇总与旧切片向量清理，平衡超长对话的检索速度与本地存储占用。
               </p>
 
               <div class="mg-form-grid">
@@ -3845,7 +3917,7 @@ export function SettingsView({
                   <div>
                     <div class="mg-label">自动生成章节弧汇总</div>
                     <div class="mg-hint">
-                      开启后每累积满指定已抽取楼层自动在后台生成章节弧索引，不删除任何原始事件
+                      每满指定已抽取楼层自动在后台生成章节弧，不删除原始事件。
                     </div>
                   </div>
                   <button
@@ -3964,7 +4036,7 @@ export function SettingsView({
                     }}
                   />
                   <div class="mg-hint">
-                    仅保留最近 K 楼的原文切片向量，更早楼层保留实体/事件向量与完整原文文本；设 0 表示全部保留
+                    仅保留最近 K 楼的原文切片向量，更早楼层保留实体/事件向量与完整原文；填 0 表示全部保留。
                   </div>
                 </div>
               </div>
@@ -4009,7 +4081,7 @@ export function SettingsView({
                 <div>
                   <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
                     <h2 class="mg-section-heading" style={{ margin: 0 }}>
-                      实体去重治理
+                      实体去重
                     </h2>
                     {dedupeScanned && (
                       <span
@@ -4024,7 +4096,7 @@ export function SettingsView({
                     )}
                   </div>
                   <p class="mg-hint" style={{ margin: '4px 0 0' }}>
-                    按名称、别名重合度与语义向量扫描疑似分裂实体，支持一键合并归并到高频主实体。
+                    按名称、别名与向量扫描疑似重复实体，支持一键合并。
                   </p>
                 </div>
 

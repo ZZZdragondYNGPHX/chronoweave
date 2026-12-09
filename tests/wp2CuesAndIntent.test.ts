@@ -1,5 +1,3 @@
-import 'fake-indexeddb/auto';
-import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it } from 'vitest';
 import { selectExtractionContext } from '../src/core/contextSelector';
 import { DevLogger } from '../src/core/devLogger';
@@ -262,7 +260,7 @@ describe('WP2 ledger deep-copy, V10 backup compatibility & strict Wire/Edge isol
   });
 
   it('round-trips backups with & without retrievalCues (including lockedSnapshots) and rejects invalid schemas', async () => {
-    const storage = new GraphStorage('wp2-backup-roundtrip', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       const chatId = 'chat_wp2';
       const evWithCues = makeEvent('ev_cues', 0, '林清霜交付密信', {

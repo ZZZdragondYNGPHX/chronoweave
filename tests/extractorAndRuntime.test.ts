@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
 import { buildExtractionPrompt, createFloorDelta, Extractor, parseModelJson, type ExtractionInput } from '../src/core/extractor';
 import { createEmptyManualOverrides } from '../src/types/graph';
 import { projectGraph } from '../src/core/ledger';
@@ -506,7 +505,7 @@ function fixture(extractor?: Extractor) {
   const callbacks = new Map<string, (...args: unknown[]) => void>();
   const context: StContext = { chatId: 'chat', chat: [{ mes: input.cleanedProse, name: '林' }, { mes: '抽屉在哪？', is_user: true }], chatMetadata: {}, extensionSettings: { memograph: settings }, setExtensionPrompt: vi.fn(), eventSource: { on: (name, callback) => { callbacks.set(name, callback); }, off: name => { callbacks.delete(name); } } };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
-  const storage = new GraphStorage('runtime-test', new IDBFactory());
+  const storage = new GraphStorage();
   const llm = new LlmClient(new HostBridge(), vi.fn(async () => Response.json({ choices: [{ message: { content: modelJson } }] })));
   const controller = new MemoGraphRuntimeController(new HostBridge(), storage, { llm, extractor });
   return { controller, context, storage, callbacks };

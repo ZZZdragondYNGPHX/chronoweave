@@ -30,12 +30,12 @@ export const EDGE_KIND_LABELS: Record<EdgeKind, string> = {
   CAUSES: '直接因果',
   ENABLES: '前提促成',
   FULFILLS: '伏笔回收',
-  CONTRADICTS: '矛盾证伪',
-  KNOWS: '心智·知情',
-  UNAWARE_OF: '心智·不知情',
-  MISBELIEVES: '心智·误解',
-  CONCEALS: '心智·隐瞒',
-  SYNONYM: '同义共指',
+  CONTRADICTS: '矛盾冲突',
+  KNOWS: '知情',
+  UNAWARE_OF: '不知情',
+  MISBELIEVES: '误解',
+  CONCEALS: '隐瞒',
+  SYNONYM: '同义别名',
 };
 
 export const TOM_EDGE_KINDS: ReadonlySet<EdgeKind> = new Set<EdgeKind>([
@@ -89,7 +89,7 @@ export const JOB_STAGE_LABELS: Record<string, string> = {
   cleaning: '清洗标签',
   calling_llm: '副模型抽取中',
   embedding: '计算向量',
-  saving: '写入手稿账本',
+  saving: '保存数据',
 };
 
 export function buildManualLoopPatch(

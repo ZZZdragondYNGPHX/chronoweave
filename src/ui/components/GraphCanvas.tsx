@@ -3526,7 +3526,7 @@ export function GraphCanvas({
           </span>
           <span class="mg-legend-item">
             <span class="mg-legend-dot" style={{ background: 'var(--mg-tom)' }} />
-            心智差
+            认知关系
           </span>
           <span class="mg-legend-item">
             <span class="mg-legend-dot" style={{ background: 'var(--mg-loop)' }} />
@@ -3672,7 +3672,7 @@ export function GraphCanvas({
                       : kind === 'causal'
                         ? '因果/伏笔'
                         : kind === 'tom'
-                          ? '心智差'
+                          ? '认知关系'
                           : '状态演化'}
                   </button>
                 ))}
@@ -3766,7 +3766,7 @@ export function GraphCanvas({
               type="button"
               class={`mg-dim-btn ${dimensionMode === '2d' ? 'mg-dim-btn--active' : ''}`}
               aria-pressed={dimensionMode === '2d'}
-              title="经典 2D 平面手稿星图"
+              title="2D 平面图谱"
               onClick={() => handleChangeDimensionMode('2d')}
             >
               2D
@@ -3775,7 +3775,7 @@ export function GraphCanvas({
               type="button"
               class={`mg-dim-btn ${dimensionMode === '3d' ? 'mg-dim-btn--active' : ''}`}
               aria-pressed={dimensionMode === '3d'}
-              title="3D 透视星图（时间地层 / 自由星云）"
+              title="3D 透视图谱（时间地层 / 自由星云）"
               onClick={() => handleChangeDimensionMode('3d')}
             >
               3D
@@ -3788,7 +3788,7 @@ export function GraphCanvas({
             disabled={!lastRecall}
             title={
               lastRecall
-                ? '将上次召回的种子节点与多跳扩散路径以暖金墨水晕染点亮'
+                ? '高亮上次召回命中的节点与关联路径'
                 : '请先在「召回透视」或对话发送后生成一次召回快照'
             }
             onClick={onToggleXray}
@@ -3958,7 +3958,7 @@ export function GraphCanvas({
                 type="button"
                 class={`mg-chip ${showInvalidEdges ? 'mg-chip--active' : ''}`}
                 onClick={() => setShowInvalidEdges((v) => !v)}
-                title="显示已失效的历史状态边（淡铅笔划痕虚线）"
+                title="显示已失效的历史状态边（虚线）"
               >
                 {showInvalidEdges ? <Eye size={11} /> : <EyeOff size={11} />}
                 历史失效边 ({stats.invalidEdges})
@@ -3983,7 +3983,7 @@ export function GraphCanvas({
                     : kind === 'causal'
                       ? '因果/伏笔'
                       : kind === 'tom'
-                        ? '心智认知差'
+                        ? '认知关系'
                         : '状态演化'}
                 </button>
               ))}
@@ -4059,13 +4059,13 @@ export function GraphCanvas({
             <div class="mg-empty-emblem">
               <Compass size={26} />
             </div>
-            <h3 class="mg-empty-title">手稿星图尚未落墨</h3>
+            <h3 class="mg-empty-title">尚无记忆数据</h3>
             <p class="mg-empty-desc">
               {!hasExtractPreset
-                ? '此卷记忆尚为空白。请先前往「预设与规则」配置一个独立副模型 API 渠道，即可在不打扰正文创作的情况下，将对话楼层编织为可溯源的因果与心智星图。'
+                ? '请先前往「预设与规则」配置一个副模型渠道，用于从对话中抽取记忆。'
                 : hasChronicleFloors
-                  ? '副模型渠道已就绪。点击下方按钮抽取当前楼层，见证人物、事件、伏笔与人物认知差在暖纸星图上渐次生长。'
-                  : '当前尚未载入任何对话楼层。请在 SillyTavern 中打开或开始一段对话后，再回到此卷手稿开启抽取。'}
+                  ? '副模型渠道已就绪，点击下方按钮即可开始抽取。'
+                  : '请先在 SillyTavern 中打开一段对话，再回来开始抽取。'}
             </p>
             <div class="mg-empty-actions">
               {!hasExtractPreset ? (
@@ -4085,7 +4085,7 @@ export function GraphCanvas({
                   onClick={onExtractLatest}
                 >
                   <Sparkles size={14} />
-                  {isExtracting ? '正在落墨抽取…' : '抽取首个记忆楼层'}
+                  {isExtracting ? '抽取中…' : '开始抽取'}
                 </button>
               )}
               <button
@@ -4108,7 +4108,7 @@ export function GraphCanvas({
               当前时间切面或筛选条件下无匹配节点
             </h4>
             <p class="mg-empty-desc" style={{ marginBottom: '14px', fontSize: '12.5px' }}>
-              尝试拖动底部时间轴向后推移，或清空左下角的检索词与类型筛选。
+              尝试拖动底部时间轴，或清空左下角的筛选条件。
             </p>
             <button
               type="button"

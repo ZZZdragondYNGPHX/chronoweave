@@ -339,7 +339,7 @@ export function LlmGuardSection({
               <span>请求防护模板</span>
             </h2>
             <p class="mg-hint" style={{ margin: 0 }}>
-              统一封装所有副模型请求（图谱抽取、章节压缩、Query 重写、决策裁判），防安全误拒与格式跑偏。
+              统一封装所有副模型请求，降低误拒答与格式错乱风险。
             </p>
           </div>
           <span class={`mg-badge ${statusBadge.cls}`}>当前：{statusBadge.label}</span>
@@ -357,7 +357,7 @@ export function LlmGuardSection({
                   </span>
                 </div>
                 <div class="mg-hint">
-                  检测到同类破甲/代理插件时默认避让；若需由 MemoGraph 独立接管，关闭此项或直接选择下方模板。
+                  检测到同类外部插件时默认暂停内置防护；想由 MemoGraph 接管时可关闭，或直接选下方模板。
                 </div>
               </div>
               <button
@@ -380,21 +380,21 @@ export function LlmGuardSection({
               <div class="mg-alert mg-alert--warning" style={{ padding: '8px 11px', fontSize: '12px' }}>
                 <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
                 <span>
-                  当前下方「免误劫持直连」已开启，且内置防护处于外部插件避让暂停状态——请求会绕过外部插件且不走内置防护。可按需关闭下方「免误劫持直连」，或点击下方任意内置模板手动接管。
+                  下方「免误劫持直连」已开启且内置防护已避让，请求将不经任何防护；可关闭直连，或选下方模板接管。
                 </span>
               </div>
             ) : !settings.compatibility.bypassHostFetchHooks && resolved.pausedByExternalGuard ? (
               <div class="mg-alert mg-alert--info" style={{ padding: '8px 11px', fontSize: '12px' }}>
                 <Info size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
                 <span>
-                  内置防护已避让暂停，当前副模型请求经宿主 fetch 交由 {resolved.detected.names.join(' / ')} 处理。
+                  内置防护已避让，当前副模型请求交由 {resolved.detected.names.join(' / ')} 处理。
                 </span>
               </div>
             ) : !settings.compatibility.bypassHostFetchHooks && resolved.active ? (
               <div class="mg-alert mg-alert--info" style={{ padding: '8px 11px', fontSize: '12px' }}>
                 <Info size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
                 <span>
-                  内置防护已启用且下方「免误劫持直连」未开启，请求可能同时被外部插件二次处理；若出现格式冲突建议开启旁路直连。
+                  内置防护已开启且未开启直连，请求可能被外部插件二次改写；如格式异常请开启下方直连。
                 </span>
               </div>
             ) : null}
@@ -444,7 +444,7 @@ export function LlmGuardSection({
           })}
         </div>
         <p class="mg-hint" style={{ margin: '-2px 0 0' }}>
-          切换模板保留自定义顶/底提示词、Prefill 前缀、工具名与自定义垫片文本。
+          切换模板会保留自定义提示词、Prefill、工具名和垫片文本。
         </p>
 
         {/* 可折叠区块 1：顶 / 底自定义提示词与 Prefill */}
@@ -483,7 +483,7 @@ export function LlmGuardSection({
                 <div class="mg-alert mg-alert--info" style={{ padding: '7px 10px', fontSize: '12px' }}>
                   <Info size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
                   <span>
-                    当前防护处于{resolved.pausedByExternalGuard ? '外部插件避让暂停' : '关闭'}状态，编辑内容会保留，选择上方启用模板后立即生效。
+                    当前防护未生效，修改内容仍会保存，启用上方模板后生效。
                   </span>
                 </div>
               )}
@@ -550,7 +550,7 @@ export function LlmGuardSection({
                   onBlur={commitTopPrompt}
                 />
                 <div class="mg-row-between" style={{ gap: '8px', flexWrap: 'wrap' }}>
-                  <span class="mg-hint">失焦自动保存，也可点右侧按钮立即应用。</span>
+                  <span class="mg-hint">失焦自动保存。</span>
                   <button
                     type="button"
                     class={`mg-btn mg-btn--xs ${topDirty ? 'mg-btn--primary' : ''}`}
@@ -625,7 +625,7 @@ export function LlmGuardSection({
                   onBlur={commitBottomPrompt}
                 />
                 <div class="mg-row-between" style={{ gap: '8px', flexWrap: 'wrap' }}>
-                  <span class="mg-hint">失焦自动保存，也可点右侧按钮立即应用。</span>
+                  <span class="mg-hint">失焦自动保存。</span>
                   <button
                     type="button"
                     class={`mg-btn mg-btn--xs ${bottomDirty ? 'mg-btn--primary' : ''}`}
@@ -649,7 +649,7 @@ export function LlmGuardSection({
                       )}
                     </div>
                     <div class="mg-hint">
-                      在消息末尾追加一条 assistant 前缀（如 <code class="mg-mono">{'{'}</code>）引导模型直接续写 JSON；回包时会自动补齐前缀。
+                      在末尾追加 assistant 前缀（如 <code class="mg-mono">{'{'}</code>）引导输出 JSON，回包后自动补齐。
                     </div>
                   </div>
                   <button
@@ -721,7 +721,7 @@ export function LlmGuardSection({
                     <div style={{ minWidth: 0 }}>
                       <div class="mg-label">输出载体工具（Function Calling 交付 JSON）</div>
                       <div class="mg-hint">
-                        将任务 JSON 包装在工具调用参数的 <code class="mg-mono">payload</code> 字段交付，显著降低直接文本输出被安全拒答的概率。
+                        通过工具调用参数 <code class="mg-mono">payload</code> 返回 JSON，降低纯文本输出被拒答的概率。
                       </div>
                     </div>
                     <button
@@ -769,7 +769,7 @@ export function LlmGuardSection({
                   <div style={{ minWidth: 0 }}>
                     <div class="mg-label">强制指名 tool_choice</div>
                     <div class="mg-hint">
-                      在请求体锁定仅允许调用输出工具，避免模型退回纯文本拒答。
+                      强制模型调用输出工具，避免退回纯文本拒答。
                     </div>
                   </div>
                   <button
@@ -793,7 +793,7 @@ export function LlmGuardSection({
                   <div style={{ minWidth: 0 }}>
                     <div class="mg-label">输入搬运工具（fetch_task_payload）</div>
                     <div class="mg-hint">
-                      把原始楼层材料改由只读工具回执携带，降低正文敏感词直触用户消息风控。
+                      将楼层原文放进只读工具结果中传递，降低正文敏感词触发风控的概率。
                     </div>
                   </div>
                   <button
@@ -822,7 +822,7 @@ export function LlmGuardSection({
                       )}
                     </div>
                     <div class="mg-hint">
-                      引导模型先输出中性短文再调用工具交付；开启「强制指名 tool_choice」时自动跳过。
+                      让模型先输出简短中性文本再调用工具；开启「强制指名 tool_choice」时自动跳过。
                     </div>
                   </div>
                   <button
@@ -846,7 +846,7 @@ export function LlmGuardSection({
                   <div style={{ minWidth: 0 }}>
                     <div class="mg-label">Gemini 原生安全阈值关闭</div>
                     <div class="mg-hint">
-                      仅对 Gemini 协议注入 5 类 <code class="mg-mono">BLOCK_NONE</code> 安全设置。
+                      仅对 Gemini 协议生效，将 5 类安全阈值设为 <code class="mg-mono">BLOCK_NONE</code>。
                     </div>
                   </div>
                   <button
@@ -870,7 +870,7 @@ export function LlmGuardSection({
                   <div style={{ minWidth: 0 }}>
                     <div class="mg-label">Wire 层 \uXXXX 无损转义</div>
                     <div class="mg-hint">
-                      发送前对消息体非 ASCII 字符做 JSON Unicode 转义，兼容标准 JSON 解析且绕过明文网关关键词拦截。
+                      将非 ASCII 字符转为 JSON Unicode 编码，用于绕过明文关键词拦截。
                     </div>
                   </div>
                   <button
@@ -894,7 +894,7 @@ export function LlmGuardSection({
                   <div style={{ minWidth: 0 }}>
                     <div class="mg-label">System 降级为 user</div>
                     <div class="mg-hint">
-                      将所有 system 消息改为 user 角色并前置，适配严格限制或过滤 system 段的反代渠道。
+                      将 system 消息改为 user 角色发送，适用于限制 system 段的反代渠道。
                     </div>
                   </div>
                   <button
@@ -918,7 +918,7 @@ export function LlmGuardSection({
                   <div style={{ minWidth: 0 }}>
                     <div class="mg-label">会话随机盐（Session-ID）</div>
                     <div class="mg-hint">
-                      每次请求首部注入随机 UUID，避免上游缓存或重复触发历史风控指纹。
+                      每次请求附带随机 UUID，避免触发上游缓存或风控指纹。
                     </div>
                   </div>
                   <button
@@ -942,7 +942,7 @@ export function LlmGuardSection({
                   <div style={{ minWidth: 0 }}>
                     <div class="mg-label">拒答检测与自动升级重试</div>
                     <div class="mg-hint">
-                      检测到空响应、安全截断或拒答话术时，自动升级封装档位补发一次重试。
+                      遇到空回复、安全截断或拒答时，自动提高防护档位重试一次。
                     </div>
                   </div>
                   <button
@@ -967,7 +967,7 @@ export function LlmGuardSection({
                     <div style={{ minWidth: 0 }}>
                       <div class="mg-label">中性垫片长度档位</div>
                       <div class="mg-hint">
-                        前置无害排版垫片稀释高敏片段密度，同时显式标记模型忽略垫片内容。
+                        前置无害文本稀释敏感片段密度，模型会自动忽略垫片内容。
                       </div>
                     </div>
                     <div class="mg-guard-role-toggle" role="group" aria-label="中性垫片长度档位">
@@ -1024,7 +1024,7 @@ export function LlmGuardSection({
               <div class="mg-alert mg-alert--info" style={{ padding: '7px 10px', fontSize: '12px' }}>
                 <Info size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
                 <span>
-                  <code class="mg-mono">st_profile</code>（酒馆连接预设兜底通道）仅生效消息层（顶/底提示词、垫片、随机盐、System 降级、Prefill），不注入工具声明与 Wire Unicode 转义。
+                  <code class="mg-mono">st_profile</code> 仅生效消息层防护（提示词、垫片、随机盐、System 降级、Prefill），不支持工具封装与 Wire 转义。
                 </span>
               </div>
             </div>
@@ -1173,7 +1173,7 @@ export function LlmGuardSection({
       <div class="mg-card" style={{ padding: '18px 20px' }}>
         <h2 class="mg-section-heading">Gemini 插件兼容（卢克之光 / 双马尾）</h2>
         <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-          针对高频同开的 Gemini 酒馆助手插件提供旁路、清洗与护栏兼容，不影响原聊天记录与已有存档。
+          与卢克之光、双马尾共用时的兼容选项，不影响原聊天记录。
         </p>
 
         <div class="mg-form-grid">
@@ -1189,7 +1189,7 @@ export function LlmGuardSection({
                   </span>
                 </div>
                 <div class="mg-hint">
-                  开启后自动附加卢克之光旁路符号并绕过双马尾 <code class="mg-mono">window.fetch</code> 拦截，防 JSON 抽取被误加破甲/工具；若想让双马尾代理副模型可关闭。
+                  绕过双马尾/卢克之光的 fetch 拦截，防止抽取 JSON 被误改；想让双马尾代理副模型时关闭。
                 </div>
               </div>
               <button
@@ -1232,8 +1232,8 @@ export function LlmGuardSection({
               )}
               <span>
                 {settings.compatibility.bypassHostFetchHooks
-                  ? '当前已绕过双马尾/卢克之光拦截；如需在记录记忆时吃到双马尾对 Gemini 的特调，请关闭此开关。'
-                  : '当前经宿主 fetch 发出：记录记忆时可吃到双马尾对 Gemini 的插件特调。'}
+                  ? '已绕过双马尾/卢克之光拦截；若需由双马尾处理副模型请求，请关闭此项。'
+                  : '当前经宿主 fetch 发送，副模型请求会经过双马尾/卢克之光处理。'}
               </span>
             </div>
           </div>
@@ -1242,7 +1242,7 @@ export function LlmGuardSection({
             <div>
               <div class="mg-label">清洗零宽与盲文排版符</div>
               <div class="mg-hint">
-                仅在清洗副本中剥离 <code class="mg-mono">U+2800</code> 盲文空格与零宽字符，防止延迟清洗引发指纹失配或实体分裂。
+                仅在清洗副本中移除零宽字符与盲文空格，防止指纹失配或实体重复。
               </div>
             </div>
             <button
@@ -1320,7 +1320,7 @@ export function LlmGuardSection({
               />
             </div>
             <div class="mg-hint">
-              自动模式下等待第三方脚本完成 <code class="mg-mono">120ms</code> 就地清洗后再抽取（默认 <code class="mg-mono">350ms</code>）。
+              自动抽取前等待第三方脚本完成文本处理，默认 <code class="mg-mono">350ms</code>。
             </div>
           </div>
 
@@ -1328,7 +1328,7 @@ export function LlmGuardSection({
             <div>
               <div class="mg-label">Wire 结构护栏包裹</div>
               <div class="mg-hint">
-                默认关闭以便敏感历史原句正常走破甲转码；仅在转码破坏记忆结构 ID 时开启（用 <code class="mg-mono">{'```memograph'}</code> 围栏保护）。
+                用 <code class="mg-mono">{'```memograph'}</code> 代码块包裹记忆文本；默认关闭，仅在第三方转码破坏记忆格式时开启。
               </div>
             </div>
             <button

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import { hashChatId } from '../src/core/hash';
+import { MemoryFileTransport, manifestServerPath, parseManifest, type ChatMetaPayload } from '../src/core/localFileStore';
 import { BM25FIndex } from '../src/core/bm25f';
 import { DevLogger } from '../src/core/devLogger';
 import { hashText } from '../src/core/hash';
@@ -137,7 +138,7 @@ async function createRuntimeHarness(options: {
   };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
 
-  const storage = new GraphStorage(`wp8-db-${Math.random().toString(36).slice(2)}`, new IDBFactory());
+  const storage = new GraphStorage();
   if (options.deltas?.length) {
     await storage.saveDeltas(options.deltas);
   }
@@ -631,9 +632,9 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
     }
   });
 
-  it('round-trips legacy (without retrievalCues) and next (with retrievalCues) backups without upgrading IDB v2 and enforces snapshot caps', async () => {
-    const dbName = `wp8-storage-${Math.random().toString(36).slice(2)}`;
-    const storage = new GraphStorage(dbName, new IDBFactory());
+  it('round-trips legacy (without retrievalCues) and next (with retrievalCues) backups with manifest v2 and enforces snapshot caps', async () => {
+    const transport = new MemoryFileTransport();
+    const storage = new GraphStorage({ transport });
     try {
       // 1. Legacy bundle without retrievalCues imports & projects cleanly
       const legacyBundle = JSON.stringify({
@@ -654,9 +655,10 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
       expect(legacyDeltas).toHaveLength(1);
       expect(legacyDeltas[0].upsertEvents[0].atom).toBe('顾明藏起青铜符印');
 
-      // Verify IDB schema stays at version 2 (no v3 migration required)
-      const db = await (storage as unknown as { open: () => Promise<IDBDatabase> }).open();
-      expect(db.version).toBe(2);
+      // Verify manifest schema stays at version 2
+      const manifestBytes = transport.files.get(manifestServerPath(hashChatId('target-legacy')));
+      expect(manifestBytes).toBeDefined();
+      expect(parseManifest(manifestBytes!, 'target-legacy').version).toBe(2);
 
       // 2. Next bundle WITH retrievalCues (including lockedSnapshots) round-trips intact
       const cuesEvent = makeEvent('ev_new', 0, '沈辞在书房留下暗号', {
@@ -716,9 +718,12 @@ describe('WP8 runtime integration, caching, compatibility, and degradation', () 
         expect((snap.excludedItems ?? []).length).toBeLessThanOrEqual(30);
         await storage.saveRecall({ ...snap, id: `snap_${k}`, timestamp: 1000 + k });
       }
-      const persistedRecalls = await (storage as unknown as {
-        readAll: <T>(store: string, chatId: string) => Promise<T[]>;
-      }).readAll<RecallSnapshot>('recalls', 'cap-chat');
+      const capManifest = parseManifest(
+        transport.files.get(manifestServerPath(hashChatId('cap-chat')))!,
+        'cap-chat',
+      );
+      const capMeta = JSON.parse(new TextDecoder().decode(transport.files.get(capManifest.metaFile!)!)) as ChatMetaPayload;
+      const persistedRecalls: RecallSnapshot[] = capMeta.recalls;
       expect(persistedRecalls).toHaveLength(3);
       expect(persistedRecalls.every((r) => r.seedScores.length <= 60)).toBe(true);
       expect(persistedRecalls.every((r) => (r.excludedItems ?? []).length <= 30)).toBe(true);

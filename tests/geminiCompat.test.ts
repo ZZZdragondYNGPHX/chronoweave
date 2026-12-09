@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
 import { EmbeddingClient, LlmClient } from '../src/core/llmClient';
 import { cleanTags } from '../src/core/tagCleaner';
 import { hashText } from '../src/core/hash';
@@ -199,7 +198,7 @@ function runtimeFixture(saved = createDefaultSettings()) {
   const events = new Map<string, (...args: unknown[]) => void>();
   const context: StContext = { chatId: 'chat', chat: [{ mes: '林\u2800说：钥匙在第二格。\u200B', swipe_id: 0 }, { mes: '铜钥匙在哪里？', is_user: true }], extensionSettings: { memograph: saved }, chatMetadata: {}, setExtensionPrompt: vi.fn(), eventSource: { on: (name, callback) => { events.set(name, callback); }, off: name => { events.delete(name); } } };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
-  const host = new HostBridge(), storage = new GraphStorage('gemini-compat', new IDBFactory());
+  const host = new HostBridge(), storage = new GraphStorage();
   const extractor = new Extractor(); extractor.extract = vi.fn(async input => createFloorDelta(input, model));
   const controller = new MemoGraphRuntimeController(host, storage, { extractor });
   return { controller, storage, context, events, extractor, host, finish: async () => { controller.dispose(); await storage.close(); } };

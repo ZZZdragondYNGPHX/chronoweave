@@ -182,6 +182,7 @@ export interface MemoGraphController {
   exportChatMemoryJson(options?: { includeEmbeddings?: boolean }): Promise<string>;
   exportSeasonHandover(format: 'markdown' | 'world_info'): Promise<string>;
   importChatMemoryJson(jsonText: string): Promise<void>;
+  clearLegacyBrowserStorage(): Promise<{ cleared: boolean; migratedChats: number; removedLegacyChats: number; databaseDeleted: boolean }>;
 
   clearDevLogs(): void;
   exportDevLogsText(): string;

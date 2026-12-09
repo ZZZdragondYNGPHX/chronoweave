@@ -271,7 +271,7 @@ export function App({ controller }: AppProps) {
             <button
               type="button"
               class="mg-job-pill"
-              title="点击展开 MemoGraph 记忆手稿查看进度"
+              title="点击打开 MemoGraph 查看进度"
               onClick={() => controller.openWorkbench('chronicle')}
             >
               <span class="mg-pulse-dot" />
@@ -309,7 +309,7 @@ export function App({ controller }: AppProps) {
           class="mg-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="MemoGraph 记忆手稿工作台"
+          aria-label="MemoGraph 记忆工作台"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               controller.closeWorkbench();
@@ -343,12 +343,11 @@ export function App({ controller }: AppProps) {
                     )}
                   </div>
                   <div class="mg-brand-sub">
-                    <span class="mg-brand-sub-en">Warm Archival Manuscript · </span>
-                    <span class="mg-brand-sub-zh">高保真网状记忆工作台</span>
+                    <span class="mg-brand-sub-zh">网状记忆工作台</span>
                     {state.mvuDetected && (
                       <>
                         {' '}
-                        <span class="mg-brand-sub-mvu mg-mono">· MVU 已感知</span>
+                        <span class="mg-brand-sub-mvu mg-mono">· 已连接 MVU</span>
                       </>
                     )}
                   </div>
@@ -381,7 +380,7 @@ export function App({ controller }: AppProps) {
                   disabled={latestExtractableFloor === null || isExtracting}
                   title={
                     latestExtractableFloor !== null
-                      ? `一键异步抽取最新楼层 #${latestExtractableFloor}`
+                      ? `抽取最新楼层 #${latestExtractableFloor}`
                       : '当前无可用楼层'
                   }
                   onClick={handleExtractLatest}
@@ -439,8 +438,8 @@ export function App({ controller }: AppProps) {
                   class="mg-icon-btn"
                   title={
                     state.settings.theme === 'warm_parchment'
-                      ? '切换至深夜书房暖墨主题'
-                      : '切换至日间羊皮手稿主题'
+                      ? '切换至深色主题'
+                      : '切换至浅色主题'
                   }
                   onClick={handleToggleTheme}
                 >

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
 import { findDuplicateEntitySuggestions } from '../src/core/entityDedupe';
 import { buildSeasonHandoverMarkdown, buildSeasonWorldInfoJson } from '../src/core/seasonExport';
 import { Extractor, createFloorDelta } from '../src/core/extractor';
@@ -221,7 +220,7 @@ function setup(count = 5) {
   settings.llmPresets = [createDefaultLlmPreset()]; settings.activeExtractPresetId = settings.llmPresets[0].id;
   const context: StContext = { currentUser: { handle: 'alice' }, chatId: 'room', chat: Array.from({ length: count }, (_, i) => ({ mes: `楼层正文 ${i}` })), extensionSettings: { memograph: settings }, chatMetadata: {}, setExtensionPrompt: vi.fn() };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
-  const host = new HostBridge(), storage = new GraphStorage('governance', new IDBFactory()), extractor = new Extractor();
+  const host = new HostBridge(), storage = new GraphStorage(), extractor = new Extractor();
   vi.spyOn(extractor, 'extract').mockImplementation(async input => createFloorDelta(input, JSON.stringify({
     entities: [{ id: 'hero', name: '林', kind: 'character', aliases: ['船长'], summary: '前季角色摘要' }, { id: 'captain', name: '船长', kind: 'character', aliases: [], summary: '另一个描述' }],
     events: [{ id: 'event', atom: `事件楼层 ${input.floorId}`, actorIds: ['hero'], targetIds: [], modality: 'FACT', verbatimQuotes: [], salience: 0.8 }], edges: [],

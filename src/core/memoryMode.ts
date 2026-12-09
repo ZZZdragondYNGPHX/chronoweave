@@ -20,22 +20,22 @@ export interface ApplyMemoryModeResult {
 export const MEMORY_MODE_DESCRIPTORS: readonly MemoryModeDescriptor[] = [
   {
     id: 'fast_local', label: '极速本地', tag: '零额外等待',
-    summary: '使用本地多通道倒排检索（BM25F / 实体 / 线索 / 伏笔）+ 有向图谱多跳扩散与预算精选（以及已激活的向量），关闭所有远期模型增强。',
+    summary: '本地多通道检索（BM25F / 实体 / 线索 / 伏笔）+ 图谱关联扩散，不调用远期模型。',
     latencyHint: '0 次远期 LLM 请求',
   },
   {
     id: 'decision_balanced', label: '智能裁判', tag: '推荐',
-    summary: '本地粗召回后由快速副模型一次性挑选最贴合剧情的远期记忆 ID 与触发伏笔，关闭重写与独立重排。',
+    summary: '本地粗召回后由快模型挑选最贴合剧情的远期记忆 ID 与触发伏笔，关闭重写与重排。',
     latencyHint: '1 次快模型请求',
   },
   {
     id: 'deep_precision', label: '深度全景', tag: '千楼深度',
-    summary: '召回前先由 Query 重写扩写检索词与锚点，召回后再由 Decision 裁判终审精筛，兼顾找全与挑准。',
+    summary: '先由 Query 重写扩展检索词与实体，再由 Decision 裁判筛选，兼顾找全与挑准。',
     latencyHint: '2 次副模型请求',
   },
   {
     id: 'classic_rerank', label: '经典重排', tag: '专用 Rerank',
-    summary: '使用独立 /rerank 服务对远期候选精排滤噪，关闭 Decision 裁判与 Query 重写。',
+    summary: '用独立 /rerank 服务对远期候选精排滤噪，关闭 Decision 裁判与 Query 重写。',
     latencyHint: '1 次 /rerank 请求',
   },
 ];
@@ -77,7 +77,7 @@ export function applyMemoryMode(prev: MemoGraphSettings, mode: SelectableMemoryR
       if (!hasDecisionLlm) {
         if (hasDanglingDecisionId) return {
           settings,
-          notice: '已切换至「智能裁判」模式，当前指定的 Decision 预设已失效，请在「Decision 决策裁判」重新选择预设或恢复跟随默认。',
+          notice: '已切换至「智能裁判」模式，当前指定的 Decision 预设已失效，请在「Decision 决策裁判」重新选择。',
           focusTab: 'decision',
         };
         return {
@@ -91,12 +91,12 @@ export function applyMemoryMode(prev: MemoGraphSettings, mode: SelectableMemoryR
       if (!hasDecisionLlm || !hasRewriteLlm) {
         if (hasDanglingDecisionId) return {
           settings,
-          notice: '已切换至「深度全景」模式，当前指定的 Decision 预设已失效，请在「Decision 决策裁判」重新选择预设或恢复跟随默认。',
+          notice: '已切换至「深度全景」模式，当前指定的 Decision 预设已失效，请在「Decision 决策裁判」重新选择。',
           focusTab: 'decision',
         };
         if (hasDanglingRewriteId) return {
           settings,
-          notice: '已切换至「深度全景」模式，当前指定的 Query 重写预设已失效，请在「Query 重写」重新选择预设或恢复跟随默认。',
+          notice: '已切换至「深度全景」模式，当前指定的 Query 重写预设已失效，请在「Query 重写」重新选择。',
           focusTab: 'rewrite',
         };
         return {

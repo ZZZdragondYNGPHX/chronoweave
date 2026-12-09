@@ -122,7 +122,7 @@ export function mountScriptButtons(controller: MemoGraphController): () => void 
     },
     {
       id: 'atlas',
-      label: '🗺️ 记忆手稿',
+      label: '🗺️ 记忆图谱',
       onActivate: () => {
         controller.openWorkbench('atlas');
       },

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
+import { MemoryFileTransport } from '../src/core/localFileStore';
 import { BM25Index, tokenize } from '../src/core/bm25';
 import { buildExtractionPrompt, createFloorDelta, Extractor, type ExtractionInput } from '../src/core/extractor';
 import { EmbeddingClient, LlmClient, RerankClient } from '../src/core/llmClient';
@@ -204,7 +204,7 @@ describe('paired extraction and backup compatibility', () => {
   });
   it('round-trips hooks through IndexedDB and v1 JSON while accepting legacy backups and rejecting invalid hook arrays', async () => {
     const delta = createFloorDelta(extractionInput(), extractionJson(), undefined, logger);
-    const storage = new GraphStorage('hooks-test', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       await storage.saveDelta(delta);
       const json = await storage.exportJson('chat');
@@ -235,7 +235,7 @@ async function runtimeFixture(kind: 'far' | 'bridge' | 'none' = 'far', legacy = 
     { mes: '林在书房等待铜钥匙', name: '林' }, { mes: '继续', name: '玩家', is_user: true },
   ], chatMetadata: {}, extensionSettings: { memograph: saved }, setExtensionPrompt: vi.fn(), saveSettingsDebounced: vi.fn() };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
-  const host = new HostBridge(), storage = new GraphStorage('retrieval-runtime', new IDBFactory());
+  const transport = new MemoryFileTransport(), host = new HostBridge(), storage = new GraphStorage({ transport });
   const llm = new LlmClient(), embeddings = new EmbeddingClient(), rerank = new RerankClient(), extractor = new Extractor();
   const extract = vi.spyOn(extractor, 'extract').mockImplementation(async input => {
     const delta = createFloorDelta(input, extractionJson(), undefined, logger);
@@ -249,7 +249,7 @@ async function runtimeFixture(kind: 'far' | 'bridge' | 'none' = 'far', legacy = 
   await controller.ready;
   for (const floor of [0, 1, 2]) await controller.extractFloor(floor);
   complete.mockClear(); embed.mockClear(); rank.mockClear();
-  return { controller, context, host, storage, complete, embed, rank, extract, rerank, finish: async () => { controller.dispose(); await storage.close(); } };
+  return { controller, context, host, storage, transport, complete, embed, rank, extract, rerank, finish: async () => { controller.dispose(); await storage.close(); } };
 }
 
 describe('recall controller gates and lifecycle', () => {
@@ -445,27 +445,35 @@ describe('high-priority retrieval regressions', () => {
     const f = await runtimeFixture();
     let entered!: () => void;
     const started = new Promise<void>(resolve => { entered = resolve; });
-    let transaction: IDBTransaction | undefined;
-    let rolledBack: Promise<void> | undefined;
-    const put = IDBObjectStore.prototype.put;
+    let stagedFile: string | undefined;
+    let aborted!: () => void;
+    const rolledBack = new Promise<void>(resolve => { aborted = resolve; });
+    const origWrite = f.transport.writeBytes.bind(f.transport);
     try {
-      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args: Parameters<typeof put>) {
-        const request = put.apply(this, args);
-        if (this.name === 'recalls') {
-          transaction = this.transaction;
-          rolledBack = new Promise<void>(resolve => transaction!.addEventListener('abort', () => resolve(), { once: true }));
+      const writeSpy = vi.spyOn(f.transport, 'writeBytes').mockImplementation(async (fileName, bytes, signal) => {
+        if (!stagedFile && fileName.includes('_meta_')) {
+          stagedFile = fileName;
           entered();
+          await new Promise<void>((_, reject) => {
+            if (signal?.aborted) { aborted(); reject(new DOMException('已取消', 'AbortError')); return; }
+            signal?.addEventListener('abort', () => {
+              aborted();
+              reject(new DOMException('已取消', 'AbortError'));
+            }, { once: true });
+          });
         }
-        return request;
+        return origWrite(fileName, bytes, signal);
       });
       const request = f.controller.runRecallPreview();
       await started;
-      expect(transaction?.mode).toBe('readwrite');
+      expect(stagedFile).toBeDefined();
       const eventId = [...f.controller.getState().projectedGraph!.events.values()].find(e => e.floorId === 0)!.id;
       await f.controller.applyManualOverride({ type: 'delete_event', eventId });
       await expect(request).resolves.toBeNull();
-      expect(await f.storage.getLatestRecall(f.host.chatId!)).toBeNull();
       await rolledBack;
+      writeSpy.mockRestore();
+      expect(await f.storage.getLatestRecall(f.host.chatId!)).toBeNull();
+      expect(f.transport.files.has(`user/files/${stagedFile}`)).toBe(false);
       expect(f.controller.getState().projectedGraph!.events.has(eventId)).toBe(false);
       expect(f.controller.getState().lastRecall).toBeNull();
     } finally { await f.finish(); }

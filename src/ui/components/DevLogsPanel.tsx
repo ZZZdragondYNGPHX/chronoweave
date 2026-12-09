@@ -200,9 +200,9 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
       {/* Header */}
       <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '10px' }}>
         <div>
-          <h2 class="mg-section-heading">开发者日志（Dev Logs）</h2>
+          <h2 class="mg-section-heading">开发者日志</h2>
           <p class="mg-hint" style={{ margin: 0 }}>
-            实时记录副模型调用、向量检索、MVU 监听与截断同步流水，方便定位问题与导出排查档案。
+            记录副模型调用、检索、MVU 监听与截断日志，便于排查问题。
           </p>
         </div>
 
@@ -399,8 +399,8 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
             </div>
             <p class="mg-hint" style={{ margin: 0, maxWidth: '380px' }}>
               {logs.length === 0
-                ? '触发一次楼层抽取、连接测试或召回预览后，运行轨迹将自动归档于此。'
-                : '可放宽级别、模块或关键词条件，查看完整运行记录。'}
+                ? '触发抽取、连接测试或召回预览后，运行日志会显示在这里。'
+                : '可放宽级别、模块或关键词条件查看完整记录。'}
             </p>
             {hasActiveFilter && (
               <button

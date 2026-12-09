@@ -6,6 +6,7 @@ import { createDefaultSettings, MANAGED_TRUNCATION_REGEX_ID } from '../types/set
 import type { DuplicateEntitySuggestion, ExtractionJobInfo, ManualOverrideAction, MemoGraphController, MemoGraphRuntimeState, MemoToast, WorkbenchTab } from '../types/runtime';
 import type { RecallDecisionResult, RecallSnapshot, TruncationPlan } from '../types/recall';
 import { GraphStorage, type DeltaStatusUpdate } from '../core/storage';
+import { IndexedDbChunkCache, MemoryFileTransport, StFileTransport, type LegacyMigrationStats } from '../core/localFileStore';
 import { ChapterCompactor, computeChapterFingerprints, projectChapterGraph, refreshChapterStatuses } from '../core/chapterCompactor';
 import { buildEventRedaction, captureLockedSnapshot, collectDeletedEventFloors, getProjectionSource, projectGraph, resolveSourceEvent } from '../core/ledger';
 import { filterByPerspective } from '../core/epistemic';
@@ -81,17 +82,26 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private latestRefresh?: Promise<void>;
   private refreshFailure?: { revision: number; error: unknown };
   private readonly unsubscribe: Array<() => void> = [];
+  private readonly storage: GraphStorage;
   private readonly observer: MvuObserver;
   private readonly llm: LlmClient;
   private readonly embeddings: EmbeddingClient;
   private readonly extractor: Extractor;
   private readonly rerank: RerankClient;
-  constructor(private readonly host = new HostBridge(), private readonly storage = new GraphStorage(), dependencies: { llm?: LlmClient; embeddings?: EmbeddingClient; extractor?: Extractor; rerank?: RerankClient } = {}) {
+  constructor(private readonly host = new HostBridge(), storage?: GraphStorage, dependencies: { llm?: LlmClient; embeddings?: EmbeddingClient; extractor?: Extractor; rerank?: RerankClient } = {}) {
     const defaults = createDefaultSettings();
     const saved = host.extensionSettings.memograph as Partial<MemoGraphSettings> | undefined;
     const settings = { ...defaults, ...saved, llmGuard: normalizeLlmGuardConfig(saved?.llmGuard), compaction: normalizeCompaction(saved?.compaction), rerankPresets: saved?.rerankPresets ?? [], activeRerankPresetId: (saved?.retrieval as { rerankEnabled?: unknown } | undefined)?.rerankEnabled === false ? null : saved?.activeRerankPresetId ?? null, retrieval: normalizeRetrieval(saved?.retrieval), truncation: { ...defaults.truncation, ...saved?.truncation }, budget: { ...defaults.budget, ...saved?.budget }, trigger: { ...defaults.trigger, ...saved?.trigger }, developer: { ...defaults.developer, ...saved?.developer }, compatibility: { ...defaults.compatibility, ...saved?.compatibility } };
     this.state = { initialized: false, workbenchOpen: false, activeTab: 'atlas', chatId: null, characterKey: null, characterName: '', settings, projectedGraph: null, chapters: [], compactingChapter: false, chronicle: [], truncationPlan: null, lastRecall: null, activeJobs: [], mvuDetected: false, toasts: [], devLogs: [] };
     this.logger = new DevLogger(settings.developer);
+    this.storage = storage ?? (host.hasStHost
+      ? new GraphStorage({
+          transport: new StFileTransport(host),
+          chunkCache: typeof globalThis.indexedDB !== 'undefined' ? new IndexedDbChunkCache() : null,
+          legacyIdbFactory: typeof globalThis.indexedDB !== 'undefined' ? globalThis.indexedDB : null,
+          onChatMigrated: (chatId, stats) => this.handleChatMigrated(chatId, stats),
+        })
+      : new GraphStorage({ transport: new MemoryFileTransport() }));
     this.registerPresetSecrets(settings);
     this.unsubscribe.push(this.logger.subscribe(devLogs => this.setState({ devLogs })));
     const fetchCompatibility = { bypassHostFetchHooks: () => this.state.settings.compatibility.bypassHostFetchHooks };
@@ -1860,6 +1870,13 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (format === 'world_info') return buildSeasonWorldInfoJson(graph, this.state.chapters, options);
     throw new Error('不支持的继承包格式');
   }
+  private handleChatMigrated(chatId: string, stats: LegacyMigrationStats): void {
+    this.logger.log('info', 'storage', '已将旧浏览器缓存记忆自动迁移至本地文件', { chatId, ...stats });
+    if (!this.disposed && chatId === this.host.chatId) {
+      const detail = stats.deltas > 0 ? `（${stats.deltas} 楼）` : '';
+      this.toast('info', `已自动将本聊天记忆迁移至 SillyTavern 本地文件${detail}`);
+    }
+  }
   async importChatMemoryJson(jsonText: string): Promise<void> {
     await this.ready; await this.host.ensureAccountResolved();
     if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天');
@@ -1868,6 +1885,23 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.host.setMemoryPrompt('', this.state.settings); this.setState({ lastRecall: null });
     await this.refresh(); this.toast('success', '聊天记忆已导入');
   }
+  async clearLegacyBrowserStorage(): Promise<{ cleared: boolean; migratedChats: number; removedLegacyChats: number; databaseDeleted: boolean }> {
+    await this.ready;
+    await this.host.ensureAccountResolved();
+    if (this.host.accountError) throw new Error(this.host.accountError);
+    const accountPrefix = this.host.accountId ? `${this.host.accountId}::` : undefined;
+    const result = await this.storage.clearLegacyIndexedDb({ accountPrefix, clearChunkCache: true });
+    this.logger.log('info', 'storage', result.cleared ? '已完成旧浏览器 IndexedDB 迁移与清理' : '未检测到可清理的旧浏览器 IndexedDB 数据', result);
+    if (!this.disposed) {
+      if (result.cleared) {
+        const migratedText = result.migratedChats > 0 ? `（先迁移了 ${result.migratedChats} 个未打开聊天）` : '';
+        this.toast('success', `已清理旧浏览器缓存${migratedText}`);
+      } else {
+        this.toast('info', '当前账号没有可清理的旧浏览器缓存');
+      }
+    }
+    return result;
+  }
   dispose(): void {
     this.pendingAutoChapterCheck = false;
     this.disposed = true; this.refreshRevision++; this.cancelAllRecalls(); this.historicalGraphCache.clear();
@@ -1875,6 +1909,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     disableManagedTruncationRegex(this.host);
     this.cancelChapterCompaction(); this.cancelActiveJobs(); this.observer.stop();
     this.llm.dispose(); this.embeddings.dispose(); this.rerank.dispose();
+    void this.storage.close().catch(() => {});
     for (const unsubscribe of this.unsubscribe) unsubscribe();
     this.listeners.clear();
   }

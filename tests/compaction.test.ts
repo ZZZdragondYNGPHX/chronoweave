@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import { hashChatId } from '../src/core/hash';
+import { MemoryFileTransport, decodeVectorChunk, manifestServerPath, parseManifest } from '../src/core/localFileStore';
 import { ChapterCompactor, buildChapterSummaryPrompt, computeChapterFingerprints, createChapterSummary, refreshChapterStatuses } from '../src/core/chapterCompactor';
 import { GraphStorage, parseExportBundle } from '../src/core/storage';
 import { projectGraph } from '../src/core/ledger';
@@ -34,7 +35,7 @@ function setup(count = 12, configure?: (settings: ReturnType<typeof createDefaul
   const events = new Map<string, (...args: unknown[]) => void>();
   const context: StContext = { currentUser: { handle: 'alice' }, chatId: 'room', chat: Array.from({ length: count }, (_, floorId) => ({ mes: `楼层正文 ${floorId}` })), extensionSettings: { memograph: settings }, setExtensionPrompt: vi.fn(), saveSettingsDebounced: vi.fn(), chatMetadata: {}, eventSource: { on: (name, fn) => { events.set(name, fn); }, off: name => { events.delete(name); } } };
   vi.stubGlobal('SillyTavern', { getContext: () => context });
-  const host = new HostBridge(), storage = new GraphStorage('compaction-runtime', new IDBFactory());
+  const host = new HostBridge(), storage = new GraphStorage();
   const llm = new LlmClient(host), embeddings = new EmbeddingClient(), extractor = new Extractor();
   vi.spyOn(llm, 'complete').mockResolvedValue(rawSummary());
   vi.spyOn(embeddings, 'embed').mockResolvedValue([[1, 0]]);
@@ -128,18 +129,18 @@ describe('chapter source and summary contract', () => {
 });
 
 describe('chapter storage and cold vectors', () => {
-  it('isolates identical chapter IDs by chat, replaces/removes their vectors atomically and keeps IndexedDB v2', async () => {
-    const factory = new IDBFactory(), storage = new GraphStorage('chapter-storage', factory);
+  it('isolates identical chapter IDs by chat, replaces/removes their vectors atomically and stores chapter vectors in ch bin chunk', async () => {
+    const transport = new MemoryFileTransport(), storage = new GraphStorage({ transport });
     try {
       await storage.saveChapter(chapter(5, 9)); await storage.saveChapter(chapter()); await storage.saveChapter(chapter(0, 4, 'other'));
       expect((await storage.getChapters('chat')).map(c => c.id)).toEqual(['CH_0_4', 'CH_5_9']);
       expect((await storage.getChapters('chat'))[0].embedding).toEqual([1, 0]);
       expect((await storage.getChapters('chat', { includeEmbeddings: false }))[0]).not.toHaveProperty('embedding');
-      const connection = await new Promise<IDBDatabase>((resolve, reject) => { const req = factory.open('chapter-storage'); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
-      expect(connection.version).toBe(2);
-      const rows = await new Promise<Array<{ key: string; floorKey: string; kind: string }>>(resolve => { const req = connection.transaction('embeddings').objectStore('embeddings').getAll(); req.onsuccess = () => resolve(req.result); });
-      expect(rows).toContainEqual(expect.objectContaining({ key: JSON.stringify(['chat', 0, 4, 'chapter', 'CH_0_4']), floorKey: JSON.stringify(['chat', 'chapter', 'CH_0_4']), kind: 'chapter' }));
-      connection.close();
+      const manifest = parseManifest(transport.files.get(manifestServerPath(hashChatId('chat')))!, 'chat');
+      expect(manifest.version).toBe(2);
+      expect(new TextDecoder().decode(transport.files.get(manifest.metaFile!)!)).not.toContain('"embedding"');
+      const rows = decodeVectorChunk(transport.files.get(manifest.vectorChunks.ch)!);
+      expect(rows).toContainEqual(expect.objectContaining({ floorId: 0, swipeId: 4, kind: 'chapter', nodeId: 'CH_0_4' }));
       await storage.saveChapter({ ...chapter(), embedding: undefined, summary: '已更新' });
       expect((await storage.getChapters('chat'))[0]).not.toHaveProperty('embedding');
       expect((await storage.getEmbeddingsForChat('chat')).has('CH_0_4')).toBe(false);
@@ -150,7 +151,7 @@ describe('chapter storage and cold vectors', () => {
   });
 
   it('evicts 70% of span vectors and preserves all source text, entity/event/chapter vectors and other chats', async () => {
-    const storage = new GraphStorage('span-pruning', new IDBFactory()), deltas = Array.from({ length: 100 }, (_, i) => delta(i));
+    const storage = new GraphStorage(), deltas = Array.from({ length: 100 }, (_, i) => delta(i));
     try {
       await storage.saveDeltas(deltas); await storage.saveDelta(delta(0, 'other')); await storage.saveChapter(chapter());
       const textBefore = await storage.getDeltas('chat', { includeEmbeddings: false });
@@ -167,7 +168,7 @@ describe('chapter storage and cold vectors', () => {
   });
 
   it.each([false, true])('round-trips chapters and vectors with includeEmbeddings=%s and preserves the original chat', async includeEmbeddings => {
-    const storage = new GraphStorage('chapter-backup', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       await storage.saveDelta(delta(0)); await storage.saveChapter(chapter());
       const backup = await storage.exportJson('chat', { includeEmbeddings }), bundle = parseExportBundle(backup);
@@ -187,7 +188,7 @@ describe('chapter storage and cold vectors', () => {
   });
 
   it('preserves chapter validity after lightweight or full import into a different chat', async () => {
-    const storage = new GraphStorage('chapter-import-fingerprint', new IDBFactory()), deltas = Array.from({ length: 5 }, (_, i) => delta(i)), active = paths(5);
+    const storage = new GraphStorage(), deltas = Array.from({ length: 5 }, (_, i) => delta(i)), active = paths(5);
     try {
       await storage.saveDeltas(deltas);
       await storage.saveChapter(createChapterSummary('chat', 0, 4, active, deltas, projectGraph('chat', active, deltas), rawSummary()));
@@ -200,7 +201,7 @@ describe('chapter storage and cold vectors', () => {
   });
 
   it.each([{ chapters: {} }, { chapters: [{ ...chapter(), floorEnd: -1 }] }, { chapters: [chapter(), chapter()] }, { chapters: [{ ...chapter(), embedding: [null] }] }])('rejects invalid chapters before replacing any data: %j', async patch => {
-    const storage = new GraphStorage('invalid-chapter-backup', new IDBFactory());
+    const storage = new GraphStorage();
     try {
       await storage.saveChapter(chapter());
       await expect(storage.importJson(JSON.stringify({ version: 1, chatId: 'chat', exportedAt: 1, deltas: [], manualOverrides: createEmptyManualOverrides(), ...patch }))).rejects.toThrow();
