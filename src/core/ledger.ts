@@ -222,9 +222,8 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   }
   for (const [id, span] of graph.spans) {
     span.entityIds = [...new Set(span.entityIds.map(canonical))].filter(id => graph.entities.has(id));
-    const eventIds = span.eventIds.filter(id => graph.events.has(id));
-    if (span.eventIds.length && !eventIds.length) graph.spans.delete(id);
-    else span.eventIds = eventIds;
+    // Raw evidence cannot be split safely when any referenced event disappears.
+    if (span.eventIds.some(id => !graph.events.has(id))) graph.spans.delete(id);
   }
   graph.timeline = replayTimeline(graph.activeFloorSwipes, newest, blockedFloors, options.entityOnlyFloors, manualOverrides.floorTimeMarks);
   projectionSources.set(graph, { chatId, activeFloorSwipes: graph.activeFloorSwipes, deltas, manualOverrides: graph.manualOverrides, options });

@@ -259,16 +259,19 @@ export class GraphStorage {
     return collectEmbeddings(deltas, rows);
   }
   async getChapters(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<ChapterSummaryNode[]> {
-    const tx = (await this.open()).transaction(options?.includeEmbeddings === false ? ['chapters'] : ['chapters', 'embeddings'], 'readonly');
-    const rowsPromise = requestResult<StoredChapter[]>(tx.objectStore('chapters').index('chatId').getAll(chatId));
-    const vectorsPromise = options?.includeEmbeddings === false ? Promise.resolve([]) : requestResult<EmbeddingRecord[]>(tx.objectStore('embeddings').index('chatId').getAll(chatId));
-    const [rows, vectors] = await Promise.all([rowsPromise, vectorsPromise]);
+    const rows = await this.readAll<StoredChapter>('chapters', chatId);
+    const chapters: ChapterSummaryNode[] = rows.map(row => ({ ...row.value })).sort((a, b) => a.floorStart - b.floorStart || a.floorEnd - b.floorEnd);
+    if (options?.includeEmbeddings === false || !rows.length) return chapters;
+    const tx = (await this.open()).transaction('embeddings', 'readonly');
+    const vectors = (await Promise.all(rows.map(row => requestResult<EmbeddingRecord[]>(
+      tx.objectStore('embeddings').index('floorKey').getAll(chapterFloorKey(chatId, row.value.id)),
+    )))).flat();
     const byId = new Map(vectors.filter(row => row.kind === 'chapter').map(row => [row.nodeId, row]));
-    return rows.map(row => {
-      const chapter: ChapterSummaryNode = { ...row.value }, vector = byId.get(chapter.id);
+    for (const chapter of chapters) {
+      const vector = byId.get(chapter.id);
       if (vector?.extractedAt === chapter.createdAt) chapter.embedding = Array.from(new Float32Array(vector.buffer, 0, vector.dim));
-      return chapter;
-    }).sort((a, b) => a.floorStart - b.floorStart || a.floorEnd - b.floorEnd);
+    }
+    return chapters;
   }
   async saveChapter(chapter: ChapterSummaryNode, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();

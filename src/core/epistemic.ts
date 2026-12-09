@@ -128,6 +128,19 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     if (event.openLoop?.triggerCondition.trim()) triggerSecrets.push({ text: event.openLoop.triggerCondition, floorId: event.floorId });
   };
   secretEvents.forEach(addSecrets);
+  const source = getProjectionSource(graph);
+  for (const entity of graph.entities.values()) {
+    if (hidden.has(entity.id)) secretTexts.push(...[entity.name, ...entity.aliases].filter(text => text.trim()));
+  }
+  if (source) for (const delta of source.deltas) {
+    if (delta.chatId !== source.chatId) continue;
+    for (const entity of delta.upsertEntities) {
+      let id = entity.id;
+      const visited = new Set<string>();
+      while (source.manualOverrides.mergedEntities[id] && !visited.has(id)) { visited.add(id); id = source.manualOverrides.mergedEntities[id]; }
+      if (hidden.has(entity.id) || hidden.has(id)) secretTexts.push(...[entity.name, ...entity.aliases].filter(text => text.trim()));
+    }
+  }
   const sourceTimeline = input.timeline ?? graph.timeline;
   const addClockSecrets = (floorId: number) => {
     // Candidate preparation may already have redacted the supplied timeline;
@@ -176,7 +189,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   };
   const spanAllowed = (span: EvidenceSpan) => {
     const reason = !span.eventIds.length || !span.eventIds.every(id => graph.events.has(id) && !hidden.has(id))
-      || span.entityIds.some(id => hidden.has(id)) || containsSecret(span.text);
+      || span.entityIds.some(id => hidden.has(id)) || containsSecret(span.text) || !!span.speaker && containsSecret(span.speaker);
     return !reason || exclude(span.id, 'span', 'span covers inaccessible secret');
   };
   const chapterAllowed = (chapter: ChapterSummaryNode) => {
@@ -206,7 +219,6 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     };
   }
   const safeNames = new Map<string, string>();
-  const source = getProjectionSource(graph);
   if (source && input.entities?.some(entity => containsSecret(entity.name) || secretFloors.has(entity.lastFloor))) {
     const activePaths = new Map(source.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
     const latest = new Map<number, typeof source.deltas[number]>();
@@ -235,7 +247,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     edges: input.edges?.filter(edgeAllowed),
     spans: input.spans?.filter(spanAllowed),
     chapters: input.chapters?.filter(chapterAllowed),
-    verbatimQuotes: input.verbatimQuotes?.filter((quote, index) => !(secretFloors.has(quote.floorId) || containsSecret(quote.text))
+    verbatimQuotes: input.verbatimQuotes?.filter((quote, index) => !(secretFloors.has(quote.floorId) || containsSecret(quote.text) || !!quote.speaker && containsSecret(quote.speaker))
       || exclude(`quote:${quote.floorId}:${index}`, 'span', 'quote covers inaccessible secret')),
     // Free-form entity summaries may themselves repeat secrets with no source link.
     entities: input.entities?.filter(entity => !hidden.has(entity.id)).map(entity => ({ ...entity,

@@ -652,7 +652,8 @@ describe('WP2 local multi-intent classification & recentTexts decay gating', () 
     const povGraph = projectGraph('pov', [{ floorId: 0, swipeId: 0 }], [makeDelta('pov', 0, 0, {
       upsertEntities: [makeEntity('lin', '林辞'), makeEntity('shen', '沈墨')],
     })]);
-    for (const text of [`从林辞以及沈墨${modifier}的视角回忆`, `在林辞和沈墨${modifier}的眼里，发生了什么？`]) {
+    const texts = ['从', '以', '站在'].flatMap(prefix => ['视角', '角度', '立场'].map(suffix => `${prefix}林辞以及沈墨${modifier}的${suffix}回忆`));
+    for (const text of [...texts, `在林辞和沈墨${modifier}的眼里，发生了什么？`]) {
       const result = classifyRecallIntent({ graph: povGraph, latestUserText: text });
       expect(result.explicitPerspectiveIds, text).toEqual(['lin', 'shen']);
       expect(result.actorPerspectiveIds, text).toEqual(['lin', 'shen']);

@@ -50,6 +50,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private graphRevision = 0;
   private graphContentVersion = 0;
   private lastGraphContentKey = '';
+  private chapterEmbeddingHashes = new Map<string, string>();
   private persistedStaleKeys = new Set<string>();
   private persistedStatuses = new Map<string, FloorDelta['status']>();
   private readonly editedUnextractedFloors = new Map<string, Set<number>>();
@@ -185,6 +186,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.cancelChapterCompaction();
     this.refreshRevision++; this.cancelAllRecalls();
     this.deltas = []; this.trackedChatMessages = []; this.persistedStaleKeys.clear(); this.persistedStatuses.clear(); this.overrides = createEmptyManualOverrides(); this.loadedChatId = null; this.historicalGraphCache.clear(); this.graphRevision++; this.lastGraphContentKey = '';
+    this.chapterEmbeddingHashes.clear();
     this.setState({ chatId: null, projectedGraph: null, chapters: [], chronicle: [], truncationPlan: null, lastRecall: null });
   }
   clearMemoryPrompt(): void { this.host.setMemoryPrompt('', this.state.settings); }
@@ -300,6 +302,17 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (this.loadedChatId !== chatId) this.logger.log('info', 'runtime', '聊天已加载', { chatId, floors: chat.length, deltas: checkedDeltas.length });
       this.deltas = checkedDeltas; this.persistedStatuses = persistedStatuses; this.persistedStaleKeys = new Set(deltas.filter(delta => delta.status === 'stale_edit').map(delta => delta.key)); this.overrides = overrides;
       const refreshedChapters = refreshChapterStatuses(chapters, activeFloorSwipes, checkedDeltas, overrides, { currentProseHashes: this.currentProseHashes(chat, rules), currentPairedUserProseHashes });
+      this.chapterEmbeddingHashes.clear();
+      for (const chapter of refreshedChapters) {
+        if (chapter.embedding === undefined) continue;
+        const words = new Uint32Array(new Float32Array(chapter.embedding).buffer);
+        let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+        for (const word of words) {
+          h1 = Math.imul(h1 ^ word, 0x01000193);
+          h2 = Math.imul(h2 ^ word, 0x85ebca6b);
+        }
+        this.chapterEmbeddingHashes.set(chapter.id, `${words.length}:${h1 >>> 0}:${h2 >>> 0}`);
+      }
       const nextContentKey = this.computeDeltaOverrideContentKey(chatId, refreshedChapters);
       if (nextContentKey !== this.lastGraphContentKey) {
         this.graphContentVersion++;
@@ -1127,7 +1140,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       mixStr(chapter.id); mixStr(chapter.status); mixNum(chapter.floorStart); mixNum(chapter.floorEnd);
       mixStr(String(chapter.createdAt)); mixStr(chapter.title); mixStr(chapter.storyTimeSpan); mixStr(chapter.summary);
       mixStrList(chapter.netStateChanges); mixStrList(chapter.keyEntityIds); mixStrList(chapter.milestoneEventIds);
-      mixNum(chapter.embedding?.length ?? -1);
+      mixStr(this.chapterEmbeddingHashes.get(chapter.id));
     }
     return `${chatId}::${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
   }
@@ -1213,7 +1226,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const { graph, authorityGraph } = this.getOrBuildHistoricalGraph(projected, plan);
     const chatId = this.host.chatId;
     const chatChanged = () => this.hasChatMessagesChanged(initialChat);
-    const queryMessage = [...this.host.chat].reverse().find(message => message.is_user) ?? this.host.chat.at(-1);
+    const sentFloorIds = [...plan.sentFloorIds].reverse();
+    const queryFloorId = sentFloorIds.find(id => this.host.chat[id]?.is_user)
+      ?? sentFloorIds.find(id => !!this.host.chat[id]) ?? -1;
+    const queryMessage = this.host.chat[queryFloorId];
     const queryText = queryOverride ?? (queryMessage ? this.cachedProse(queryMessage).cleanedProse : '');
     const settings = this.state.settings;
     const latestAssistantId = [...plan.sentFloorIds].reverse().find(id => !this.host.chat[id]?.is_user);
@@ -1236,13 +1252,16 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       authorityForCheck = sliceProjectedGraphAsOfFloor(authorityGraph, upperFloor, { historical });
       plannerBaseGraph = graph === authorityGraph ? authorityForCheck : sliceProjectedGraphAsOfFloor(graph, upperFloor, { historical });
     }
-    const queryFloorId = queryMessage ? this.host.chat.indexOf(queryMessage) : -1;
     const recentTexts = plan.sentFloorIds.slice(-3).flatMap(floorId => {
       if (floorId === queryFloorId || upperFloor !== undefined && floorId > upperFloor || fromFloor !== undefined && floorId < fromFloor) return [];
       const message = this.host.chat[floorId];
       if (!message) return [];
       const text = this.cachedProse(message).cleanedProse;
       if (nextOptions.perspective?.mode === 'character') {
+        const delta = this.deltas.filter(delta => delta.floorId === floorId && delta.swipeId === (message.swipe_id ?? 0))
+          .reduce<FloorDelta | undefined>((latest, delta) => !latest || latest.extractedAt <= delta.extractedAt ? delta : latest, undefined);
+        if (!delta || !['ok', 'stale_mvu'].includes(delta.status)
+          || delta.upsertEvents.some(event => this.overrides.deletedEventIds.includes(event.id) || !authorityForCheck.events.has(event.id))) return [];
         const events = [...authorityForCheck.events.values()].filter(event => event.floorId === floorId);
         const view = filterByPerspective(authorityForCheck, nextOptions.perspective, {
           events, spans: [{ id: `recent:${floorId}`, floorId, swipeId: message.swipe_id ?? 0,
@@ -1253,7 +1272,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       }
       return [text];
     });
-    recentTexts.push(queryText);
+    if (queryText.trim()) recentTexts.push(queryText);
     const local = buildLocalRecallContext({ latestUserText: queryText, recentTexts,
       latestAssistantText: latestAssistantId !== undefined && recentTexts.includes(this.cachedProse(this.host.chat[latestAssistantId]).cleanedProse)
         ? this.cachedProse(this.host.chat[latestAssistantId]).cleanedProse : '',
@@ -1269,7 +1288,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     });
     const nodeEmbeddings = new Map<string, Float32Array>();
     let queryEmbeddings: number[][] | undefined, rerankScores: Map<string, number> | undefined, rerankThreshold: number | undefined;
-    const stale = () => abort.signal.aborted || revision !== state.revision || this.graphRevision !== startGraphRevision || chatId !== this.host.chatId || chatChanged() || this.disposed;
+    const stale = () => abort.signal.aborted || revision !== state.revision || this.graphRevision !== startGraphRevision
+      || (lane === 'generation' && contentStale()) || chatId !== this.host.chatId || chatChanged() || this.disposed;
     if (stale()) return null;
     if (plan.truncatedFloorIds.length > 0) {
       const rewritePreset = settings.llmPresets.find(item => item.id === (settings.retrieval.queryRewritePresetId ?? settings.activeExtractPresetId));
@@ -1490,10 +1510,12 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         const floorIds = mapInterceptorFloors(chatCopy, this.host.chat, this.host.toolCallingSupported);
         for (let index = 0; index < chatCopy.length; index++) {
           const floorId = floorIds[index], original = this.host.chat[floorId];
-          if (!this.state.truncationPlan!.truncatedFloorIds.includes(floorId) || chatCopy[index].mes !== '' || !original?.mes) continue;
+          if (!this.state.truncationPlan!.truncatedFloorIds.includes(floorId) || !original?.mes) continue;
+          const message = chatCopy[index];
+          if (message.mes !== '' && message.mes.includes(original.mes)) continue;
           const extra = { ...chatCopy[index].extra };
           delete extra.display_text;
-          chatCopy[index] = { ...chatCopy[index], mes: original.mes, extra };
+          chatCopy[index] = { ...message, mes: message.mes === '' ? original.mes : `${original.mes}\n${message.mes}`, extra };
         }
       }
     } finally {

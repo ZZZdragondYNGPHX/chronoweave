@@ -296,40 +296,110 @@ describe('WP6 actor knowledge and perspective isolation', () => {
     const spans = [
       { ...base, id: 'removed-span', text: '已删秘密原文青灯口令', eventIds: ['removed'] },
       { ...base, id: 'public-span', text: '公开踏青原文', eventIds: ['public'] },
-      { ...base, id: 'partial-span', text: '公开简记', eventIds: ['public', 'removed'] },
+      { ...base, id: 'partial-span', text: '公开踏青，守门人收藏银笺', eventIds: ['public', 'removed'] },
       { ...base, id: 'unbound', text: '无见证秘密', eventIds: [] },
     ];
     const overrides = createEmptyManualOverrides(); overrides.deletedEventIds = ['removed'];
     const g = projectGraph('wp6', paths(2), [
       delta(0, { upsertEntities: [entity('viewer'), entity('keeper')] }),
       delta(1, { upsertEvents: [event('public', 1, { actorIds: ['viewer'], atom: '公开踏青' }),
-        event('removed', 1, { actorIds: ['keeper'], atom: '已删秘密原文青灯口令' })], evidenceSpans: spans }),
+        event('removed', 1, { actorIds: ['keeper'], atom: '收藏银笺' })], evidenceSpans: spans }),
       delta(2),
     ], overrides);
     expect(g.spans.has('removed-span')).toBe(false);
-    expect(g.spans.get('partial-span')!.eventIds).toEqual(['public']);
+    expect(g.spans.has('partial-span')).toBe(false);
     expect(g.spans.get('unbound')!.eventIds).toEqual([]);
     const req = request('公开踏青 青灯口令', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
     const prepared = prepareRecallCandidates(g, req);
-    expect([...prepared.spans.keys()]).toEqual(['public-span', 'partial-span']);
+    expect([...prepared.spans.keys()]).toEqual(['public-span']);
     const rerank = JSON.stringify(selectRerankCandidates(g, req, prepared));
     const snap = recall(g, req, logger, prepared);
     expect(snap.wireText).toContain('@VERBATIM');
     expect(snap.wireText).toContain('公开踏青原文');
     for (const output of [rerank, snap.wireText]) {
       expect(output).not.toContain('青灯口令');
+      expect(output).not.toContain('收藏银笺');
+      expect(output).not.toContain('partial-span');
       expect(output).not.toContain('无见证秘密');
     }
   });
-  it('drops detached temporal spans when their last event lies beyond the requested floor', () => {
-    const g = graph([event('past', 1), event('future', 3)]);
-    const base = { floorId: 1, swipeId: 0, role: 'assistant' as const, speaker: '', entityIds: [], text: '证据' };
-    for (const span of [{ ...base, id: 'orphan', eventIds: ['future'] }, { ...base, id: 'partial', eventIds: ['past', 'future'] },
-      { ...base, id: 'unbound', eventIds: [] }]) g.spans.set(span.id, span);
+  it.each([false, true])('drops whole temporal spans when any referenced event lies beyond the requested floor (detached=%s)', detached => {
+    const base = { floorId: 1, swipeId: 0, role: 'assistant' as const, speaker: '', entityIds: [], text: '公开踏青，守门人收藏银笺' };
+    const projected = projectGraph('wp6', paths(3), [
+      delta(0, { upsertEntities: [entity('viewer'), entity('keeper')] }),
+      delta(1, { upsertEvents: [event('past', 1, { actorIds: ['viewer'], atom: '公开踏青' })],
+        evidenceSpans: [{ ...base, id: 'orphan', eventIds: ['future'] }, { ...base, id: 'partial', eventIds: ['past', 'future'] },
+          { ...base, id: 'unbound', text: '无关联原文', eventIds: [] },
+          { ...base, id: 'safe', text: '公开踏青原文', eventIds: ['past'] }] }),
+      delta(3, { upsertEvents: [event('future', 3, { actorIds: ['keeper'], atom: '收藏银笺' })] }),
+    ]);
+    const g = detached ? structuredClone(projected) : projected;
     const sliced = sliceProjectedGraphAsOfFloor(g, 2);
-    expect([...sliced.spans.keys()]).toEqual(['partial', 'unbound']);
-    expect(sliced.spans.get('partial')!.eventIds).toEqual(['past']);
+    expect([...sliced.spans.keys()]).toEqual(['unbound', 'safe']);
     expect(g.spans.get('orphan')!.eventIds).toEqual(['future']);
+    expect(g.spans.get('partial')!.eventIds).toEqual(['past', 'future']);
+    const req = request('公开踏青 收藏银笺', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    for (const output of [JSON.stringify(selectRerankCandidates(sliced, req)), recall(sliced, req, logger).wireText]) {
+      expect(output).toContain('公开踏青');
+      expect(output).not.toContain('收藏银笺');
+      expect(output).not.toContain('partial');
+    }
+  });
+  it.each(['current', 'history', 'merged history'] as const)('blocks hidden entity names and aliases repeated without IDs using %s', variant => {
+    const overrides = createEmptyManualOverrides();
+    if (variant === 'merged history') {
+      overrides.mergedEntities = { old: 'middle', middle: 'secret' };
+      overrides.entityPatches.old = { aliases: [] };
+    }
+    if (variant !== 'current') overrides.entityPatches.secret = { aliases: [] };
+    const g = projectGraph('wp6', paths(3), [
+      delta(0, { upsertEntities: [entity('viewer'), entity('keeper'),
+        entity(variant === 'merged history' ? 'old' : 'secret', { kind: 'item', name: '紫砂令', aliases: ['南枝'] })] }),
+      delta(1, { upsertEntities: variant === 'current' ? [] : [
+        ...(variant === 'merged history' ? [entity('old', { kind: 'item', name: '合并来源现名', lastFloor: 1 })] : []),
+        entity('secret', { kind: 'item', name: '无名令牌', lastFloor: 1 })],
+        upsertEdges: [edge('conceals', 'CONCEALS', 'keeper', 'secret')] }),
+      delta(2, { upsertEvents: [event('safe', 2, { actorIds: ['viewer'], atom: '公开踏青' }),
+        event('name-copy', 2, { actorIds: ['viewer'], atom: '公开笔记提到紫砂令' }),
+        event('alias-copy', 2, { actorIds: ['viewer'], atom: '公开笔记提到南枝' })] }),
+      delta(3),
+    ], overrides);
+    expect(g.entities.get('secret')!.name).toBe(variant === 'current' ? '紫砂令' : '无名令牌');
+    if (variant !== 'current') {
+      expect(g.entities.get('secret')!.aliases).not.toContain('紫砂令');
+      expect(g.entities.get('secret')!.aliases).not.toContain('南枝');
+    }
+    const req = request('公开踏青', 3, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    const prepared = prepareRecallCandidates(g, req);
+    expect([...prepared.events.keys()]).toEqual(['safe']);
+    expect(selectDecisionCandidates(g, req, prepared).events.map(event => event.id)).toEqual(['safe']);
+    for (const output of [JSON.stringify(selectRerankCandidates(g, req, prepared)), recall(g, req, logger, prepared).wireText]) {
+      expect(output).toContain('公开踏青');
+      expect(output).not.toContain('紫砂令');
+      expect(output).not.toContain('南枝');
+    }
+  });
+  it('rejects secret anchors in evidence and quote speakers before Wire encoding', () => {
+    const g = projectGraph('wp6', paths(2), [
+      delta(0, { upsertEntities: [entity('viewer'), entity('keeper')] }),
+      delta(1, { upsertEvents: [event('public', 1, { actorIds: ['viewer'], atom: '公开踏青' })],
+        evidenceSpans: [{ id: 'speaker-secret', floorId: 1, swipeId: 0, role: 'assistant', speaker: '夜航代号',
+          text: '公开踏青原文', eventIds: ['public'], entityIds: [] }] }),
+      delta(2, { timeMark: { anchor: '夜航代号' }, upsertEvents: [event('hidden', 2, { actorIds: ['keeper'], atom: '隐秘行动' })] }),
+    ]);
+    const view = filterByPerspective(g, { mode: 'character', entityIds: ['viewer'] }, {
+      spans: [...g.spans.values()], verbatimQuotes: [{ floorId: 1, speaker: '夜航代号', text: '普通引语' },
+        { floorId: 1, speaker: '公开讲述人', text: '公开原文' }],
+    });
+    expect(view.spans).toEqual([]);
+    expect(view.verbatimQuotes).toEqual([{ floorId: 1, speaker: '公开讲述人', text: '公开原文' }]);
+    const req = request('公开踏青', 2, { nextOptions: { perspective: { mode: 'character', entityIds: ['viewer'] } } });
+    expect(selectRerankCandidates(g, req).some(row => row.id === 'speaker-secret')).toBe(false);
+    expect(recall(g, req, logger).wireText).not.toContain('夜航代号');
+    const wire = encodeWire({ sentFloorIds: [], truncatedFloorIds: [1], entities: [], bridgeEvents: [], recalledEvents: [],
+      edges: [], verbatimQuotes: view.verbatimQuotes!, budget: req.budget }).wireText;
+    expect(wire).toContain('公开原文');
+    expect(wire).not.toContain('夜航代号');
   });
   it.each(['history', 'merged history', 'no history', 'detached'] as const)('redacts entity names last updated on hidden floors with %s', variant => {
     const overrides = createEmptyManualOverrides();

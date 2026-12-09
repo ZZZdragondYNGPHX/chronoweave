@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBIndex } from 'fake-indexeddb';
 import { GraphStorage, parseExportBundle } from '../src/core/storage';
 import { canonicalJson, hashInput, hashJson, hashText } from '../src/core/hash';
-import { createEmptyManualOverrides, type FloorDelta } from '../src/types/graph';
+import { createEmptyManualOverrides, type ChapterSummaryNode, type FloorDelta } from '../src/types/graph';
 import { diffMvu, MvuObserver, readMvuSnapshot } from '../src/st/mvuObserver';
 import { HostBridge } from '../src/st/hostBridge';
 import { recall } from '../src/core/recall';
@@ -13,6 +13,44 @@ import { registerSecrets } from '../src/core/devLogger';
 const delta = (chatId: string, floorId = 0): FloorDelta => ({ key: `${chatId}::${floorId}::0`, chatId, floorId, swipeId: 0, inputHash: 'in', proseHash: 'p', mvuHash: 'm', extractedAt: 1, status: 'ok', upsertEntities: [], upsertEvents: [], upsertEdges: [], evidenceSpans: [], invalidateEdgeIds: [], resolveLoopIds: [] });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 describe('stable hashes and IndexedDB', () => {
+  it('skips embedding reads for zero or metadata-only chapters and reads chapter vectors only through their floor keys', async () => {
+    const storage = new GraphStorage('chapter-vector-reads', new IDBFactory());
+    try {
+      const source = delta('a');
+      source.upsertEntities = [{ id: 'person', kind: 'character', name: '林', aliases: [], summary: '', firstFloor: 0, lastFloor: 0, embedding: [1, 0] }];
+      source.upsertEvents = [{ id: 'event', floorId: 0, swipeId: 0, modality: 'FACT', actorIds: ['person'], targetIds: [], atom: '公开事实', salience: 1, verbatimQuotes: [], embedding: [0, 1] }];
+      source.evidenceSpans = [{ id: 'span', floorId: 0, swipeId: 0, role: 'assistant', speaker: '', text: '原文', eventIds: ['event'], entityIds: [], embedding: [1, 1] }];
+      await storage.saveDelta(source);
+      const chapter = (id: string, floor: number, embedding: number[], chatId = 'a'): ChapterSummaryNode => ({
+        id, chatId, floorStart: floor, floorEnd: floor, status: 'ok', createdAt: 1000, title: id, summary: '摘要',
+        sourceDeltaHash: '', swipeSignature: '', netStateChanges: [], keyEntityIds: [], milestoneEventIds: [], embedding,
+      });
+      const chapters = [chapter('later', 2, [0, 1]), chapter('earlier', 1, [1, 0])];
+      const db = await storage['open']();
+      const transactions = vi.spyOn(db, 'transaction'), reads = vi.spyOn(IDBIndex.prototype, 'getAll');
+      try {
+        expect(await storage.getChapters('a')).toEqual([]);
+        expect(transactions.mock.calls).toEqual([['chapters', 'readonly']]);
+        for (const value of [...chapters, chapter('earlier', 1, [9, 9], 'b')]) await storage.saveChapter(value);
+        transactions.mockClear(); reads.mockClear();
+        const light = await storage.getChapters('a', { includeEmbeddings: false });
+        expect(light.map(value => value.id)).toEqual(['earlier', 'later']);
+        expect(light.every(value => !Object.hasOwn(value, 'embedding'))).toBe(true);
+        expect(transactions.mock.calls).toEqual([['chapters', 'readonly']]);
+        transactions.mockClear(); reads.mockClear();
+        expect(await storage.getChapters('a')).toEqual([chapters[1], chapters[0]]);
+        expect(transactions.mock.calls).toEqual([['chapters', 'readonly'], ['embeddings', 'readonly']]);
+        expect(reads.mock.calls.map((args, index) => {
+          const context = reads.mock.contexts[index] as IDBIndex;
+          return [context.objectStore.name, context.name, args[0]];
+        }))
+          .toEqual([['chapters', 'chatId', 'a'],
+            ['embeddings', 'floorKey', JSON.stringify(['a', 'chapter', 'earlier'])],
+            ['embeddings', 'floorKey', JSON.stringify(['a', 'chapter', 'later'])]]);
+      } finally { reads.mockRestore(); transactions.mockRestore(); }
+    } finally { await storage.close(); }
+  });
+
   it('serializes override updates against the latest record and initializes missing records', async () => {
     const storage = new GraphStorage('atomic-overrides', new IDBFactory());
     try {
