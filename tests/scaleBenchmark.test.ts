@@ -9,6 +9,7 @@ import { cosineSimilarity } from '../src/core/bm25';
 import { BM25FIndex } from '../src/core/bm25f';
 import * as ppr from '../src/core/ppr';
 import * as retrievalIndex from '../src/core/retrievalIndex';
+import * as epistemic from '../src/core/epistemic';
 import { MvuObserver } from '../src/st/mvuObserver';
 import { GraphStorage, parseExportBundle } from '../src/core/storage';
 import { estimateTokens } from '../src/core/wireEncoder';
@@ -566,6 +567,40 @@ describe('M2 storage and thousand-floor benchmarks', () => {
       expect(result!.seedScores.some(score => score.rerankScore === 0.9)).toBe(true);
       expect(result!.tokenUsage.totalUsed).toBeLessThanOrEqual(8000);
       console.info(`M2 1000-floor recall with rerank + ${count.mock.calls.length - 1} budget contractions: ${(performance.now() - start).toFixed(1)}ms; BM25=1, PPR=1`);
+    } finally { f.controller.dispose(); await f.storage.close(); }
+  });
+
+  it('keeps a 500-floor character preview below 500ms of synchronous work and checks each sent floor only once', async () => {
+    const f = await runtimeFixture([], 500);
+    try {
+      const deltas = Array.from({ length: 500 }, (_, floorId) => ({
+        ...deltaAt(floorId),
+        upsertEntities: floorId === 0 ? [entity(0), entity(1)] : [],
+        upsertEvents: [
+          { ...openLoop(`public-${floorId}`, floorId, ['p0'], '公开旅程'), openLoop: undefined },
+          { ...openLoop(`secret-${floorId}`, floorId, ['p1'], '秘密旁支'), openLoop: undefined },
+        ],
+      }));
+      await f.storage.saveDeltas(deltas);
+      await f.controller.updateSettings(settings => ({ ...settings, retrieval: { ...settings.retrieval, queryRewriteEnabled: false, decisionEnabled: false },
+        truncation: { ...settings.truncation, mode: 'interceptor', alwaysKeepFloor0: false, keepRecentFloors: 3 },
+        budget: { ...settings.budget, bridgeMaxFloors: 1 } }));
+      const computeRecall = f.controller['computeRecall'].bind(f.controller);
+      let synchronousMs = -1;
+      vi.spyOn(f.controller as unknown as { computeRecall: typeof computeRecall }, 'computeRecall').mockImplementation((...args) => {
+        const start = performance.now(), pending = computeRecall(...args);
+        synchronousMs = performance.now() - start;
+        return pending;
+      });
+      const perspective = vi.spyOn(epistemic, 'filterByPerspective');
+      const snapshot = await f.controller.runRecallPreview('从人物0的视角回忆公开旅程');
+      expect(snapshot!.wireText).toContain('POV: "p0" (restricted)');
+      expect(snapshot!.wireText).not.toContain('秘密旁支');
+      const floorChecks = perspective.mock.calls.flatMap(([, , input]) => input.spans?.filter(span => span.id.startsWith('recent:')).map(span => span.floorId) ?? []);
+      expect(floorChecks).toEqual([497, 498, 499]);
+      expect(synchronousMs).toBeGreaterThan(0);
+      expect(synchronousMs).toBeLessThan(500);
+      console.info(`500-floor character preview: ${synchronousMs.toFixed(1)}ms synchronous; ${floorChecks.length} sent-floor checks`);
     } finally { f.controller.dispose(); await f.storage.close(); }
   });
 

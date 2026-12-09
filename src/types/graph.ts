@@ -167,6 +167,7 @@ export interface ManualGraphOverrides {
   lockedSnapshots?: LockedSnapshots;
   deletedEntityIds: string[];
   deletedEventIds: string[];
+  deletedEventPaths?: string[]; // `${floorId}:${swipeId}`
   deletedEdgeIds: string[];
   mergedEntities: Record<string, string>; // sourceEntityId -> canonicalEntityId
 }

@@ -7,7 +7,7 @@ import type { DuplicateEntitySuggestion, ExtractionJobInfo, ManualOverrideAction
 import type { RecallDecisionResult, RecallSnapshot, TruncationPlan } from '../types/recall';
 import { GraphStorage, type DeltaStatusUpdate } from '../core/storage';
 import { ChapterCompactor, computeChapterFingerprints, projectChapterGraph, refreshChapterStatuses } from '../core/chapterCompactor';
-import { captureLockedSnapshot, getProjectionSource, projectGraph } from '../core/ledger';
+import { captureLockedSnapshot, collectDeletedEventFloors, getProjectionSource, projectGraph } from '../core/ledger';
 import { filterByPerspective } from '../core/epistemic';
 import { sliceProjectedGraphAsOfFloor } from '../core/temporal';
 import { findDuplicateEntitySuggestions } from '../core/entityDedupe';
@@ -305,7 +305,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (this.loadedChatId !== chatId) this.logger.log('info', 'runtime', '聊天已加载', { chatId, floors: chat.length, deltas: checkedDeltas.length });
       this.deltas = checkedDeltas; this.persistedStatuses = persistedStatuses; this.persistedStaleKeys = new Set(deltas.filter(delta => delta.status === 'stale_edit').map(delta => delta.key)); this.overrides = overrides;
       const refreshedChapters = refreshChapterStatuses(chapters, activeFloorSwipes, checkedDeltas, overrides, { currentProseHashes: this.currentProseHashes(chat, rules), currentPairedUserProseHashes });
-      if (lastRecall?.activatedChapterIds?.some(id => !refreshedChapters.some(chapter => chapter.id === id))) lastRecall = null;
+      if (lastRecall?.activatedChapterIds?.some(id => !refreshedChapters.some(chapter => chapter.id === id))
+        || lastRecall?.seedScores.some(score => score.nodeType === 'chapter' && !refreshedChapters.some(chapter => chapter.id === score.nodeId))) lastRecall = null;
       this.chapterEmbeddingHashes.clear();
       for (const chapter of refreshedChapters) {
         if (chapter.embedding === undefined) continue;
@@ -1244,6 +1245,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const chatId = this.host.chatId;
     const chatChanged = () => this.hasChatMessagesChanged(initialChat);
     const sentFloorIds = [...plan.sentFloorIds].reverse();
+    const sentFloorSet = new Set(plan.sentFloorIds);
     const queryFloorId = sentFloorIds.find(id => this.host.chat[id]?.is_user)
       ?? sentFloorIds.find(id => !!this.host.chat[id]) ?? -1;
     const queryMessage = this.host.chat[queryFloorId];
@@ -1276,7 +1278,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (!latest || latest.extractedAt <= delta.extractedAt) activeDeltasByFloor.set(delta.floorId, delta);
     }
     const pairedUserProseHashes = this.currentPairedUserProseHashes();
-    const isFloorProseAllowed = (floorId: number): boolean => {
+    const deletedEventFloors = collectDeletedEventFloors(projected, [...activeDeltasByFloor.values()]);
+    const checkFloorProseAllowed = (floorId: number): boolean => {
+      if (deletedEventFloors.has(floorId)) return false;
       if (upperFloor !== undefined && floorId > upperFloor || fromFloor !== undefined && floorId < fromFloor) return false;
       const message = this.host.chat[floorId];
       if (!message) return false;
@@ -1296,6 +1300,11 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         if (!events.length || view.events!.length !== events.length || !view.spans!.length) return false;
       }
       return true;
+    };
+    const floorProseAllowed = new Map<number, boolean>();
+    const isFloorProseAllowed = (floorId: number): boolean => {
+      if (!floorProseAllowed.has(floorId)) floorProseAllowed.set(floorId, checkFloorProseAllowed(floorId));
+      return floorProseAllowed.get(floorId)!;
     };
     const safeQueryText = queryOverride === undefined && queryMessage && !queryMessage.is_user && !isFloorProseAllowed(queryFloorId)
       ? '' : rawQueryText;
@@ -1319,8 +1328,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const local = buildLocalRecallContext({ latestUserText: queryText, recentTexts,
       latestAssistantText: latestAssistantId !== undefined && recentTexts.includes(this.cachedProse(this.host.chat[latestAssistantId]).cleanedProse)
         ? this.cachedProse(this.host.chat[latestAssistantId]).cleanedProse : '',
-      truncationPlan: plan, deltas: nextOptions.perspective?.mode === 'character' || upperFloor !== undefined || fromFloor !== undefined || safeQueryText !== rawQueryText
-        ? this.deltas.filter(delta => isFloorProseAllowed(delta.floorId)) : this.deltas, graph: localGraph });
+      truncationPlan: plan, deltas: this.deltas.filter(delta => sentFloorSet.has(delta.floorId)
+        && (!(nextOptions.perspective?.mode === 'character' || upperFloor !== undefined || fromFloor !== undefined || safeQueryText !== rawQueryText)
+          || isFloorProseAllowed(delta.floorId))), graph: localGraph });
     nextOptions.intent = safeQueryText === rawQueryText ? local.intent : initialIntent;
     let queries = local.queries, rewrittenQueries: string[] = [], plannerEntityIds: string[] = [], plannerLoopIds: string[] = [];
     let prepared: PreparedRecallCandidates | undefined;
@@ -1334,9 +1344,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     let queryEmbeddings: number[][] | undefined, rerankScores: Map<string, number> | undefined, rerankThreshold: number | undefined;
     const stale = () => abort.signal.aborted || revision !== state.revision || this.graphRevision !== startGraphRevision
       || (lane === 'generation' && contentStale()) || chatId !== this.host.chatId || chatChanged() || this.disposed;
-    const awaitPendingRefreshIfNeeded = async (): Promise<boolean> => {
+    const awaitPendingRefreshIfNeeded = async (includePreview = false): Promise<boolean> => {
       if (stale()) return false;
-      while (lane === 'generation' && this.latestRefresh && this.refreshRevision !== this.publishedRefreshRevision) {
+      while ((lane === 'generation' || includePreview) && this.latestRefresh && this.refreshRevision !== this.publishedRefreshRevision) {
         const pendingRefresh = this.latestRefresh;
         let onAbort!: () => void;
         const cancelled = new Promise<void>(resolve => {
@@ -1348,7 +1358,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         if (stale()) return false;
         if (this.latestRefresh === pendingRefresh) break;
       }
-      return !stale();
+      return !stale() && (!(lane === 'generation' || includePreview) || this.refreshRevision === this.publishedRefreshRevision);
     };
     if (stale()) return null;
     if (plan.truncatedFloorIds.length > 0) {
@@ -1496,8 +1506,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       encodingBudget = Math.max(0, Math.min(encodingBudget - 1, Math.floor(encodingBudget * totalBudget / realTokens * 0.9)));
       snapshot = encode();
     }
-    if (!await awaitPendingRefreshIfNeeded()) return null;
     snapshot.tokenUsage.totalBudget = totalBudget;
+    if (!await awaitPendingRefreshIfNeeded(true)) return stale() || lane === 'generation' ? null : snapshot;
     if (contentStale()) return lane === 'generation' ? null : snapshot;
     let evictedRecalls: RecallSnapshot[] | undefined;
     try { evictedRecalls = await this.storage.saveRecall(snapshot, abort.signal, () => stale() || contentStale()); }
@@ -1506,15 +1516,20 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (contentStale()) return lane === 'generation' ? null : snapshot;
       this.toast('warning', `召回快照保存失败，仍继续注入记忆：${redactText(String(error))}`);
     }
-    if (!await awaitPendingRefreshIfNeeded()) {
+    if (!await awaitPendingRefreshIfNeeded(true)) {
       if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
-      return null;
+      return stale() || lane === 'generation' ? null : snapshot;
     }
     if (stale() || contentStale()) {
       if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
       return stale() || lane === 'generation' ? null : snapshot;
     }
     this.setState({ lastRecall: snapshot });
+    if (lane === 'generation' && this.refreshRevision !== this.publishedRefreshRevision && !await awaitPendingRefreshIfNeeded()) {
+      if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
+      if (this.state.lastRecall?.id === snapshot.id) this.setState({ lastRecall: null });
+      return null;
+    }
     return snapshot;
   }
   async generateInterceptor(chatCopy: ChatMessage[], generationType?: string): Promise<void> {
@@ -1538,7 +1553,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.activeGeneration = generation;
     let snapshot: RecallSnapshot | null = null;
     let injected = false;
-    let generationPlan: TruncationPlan | undefined = this.state.truncationPlan ?? undefined;
+    let generationPlan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
     try {
       try { await refreshPromise; }
       catch (error) {
@@ -1685,7 +1700,12 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         }
         case 'patch_edge': overrides.edgePatches[action.edgeId] = { ...overrides.edgePatches[action.edgeId], ...action.patch, id: action.edgeId }; break;
         case 'delete_entity': overrides.deletedEntityIds = [...new Set([...overrides.deletedEntityIds, action.entityId])]; break;
-        case 'delete_event': overrides.deletedEventIds = [...new Set([...overrides.deletedEventIds, action.eventId])]; break;
+        case 'delete_event': {
+          overrides.deletedEventIds = [...new Set([...overrides.deletedEventIds, action.eventId])];
+          const event = graph.events.get(action.eventId);
+          if (event) overrides.deletedEventPaths = [...new Set([...(overrides.deletedEventPaths ?? []), `${event.floorId}:${event.swipeId}`])];
+          break;
+        }
         case 'delete_edge': overrides.deletedEdgeIds = [...new Set([...overrides.deletedEdgeIds, action.edgeId])]; break;
         case 'merge_entities': {
           let target = action.targetEntityId;

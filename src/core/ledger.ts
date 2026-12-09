@@ -47,6 +47,26 @@ export function inheritProjectionSource(target: ProjectedGraph, source: Projecte
   if (provenance) projectionSources.set(target, provenance);
 }
 
+export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonly FloorDelta[] = []): Set<number> {
+  const paths = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
+  const overrides = graph.manualOverrides, deletedIds = new Set(overrides.deletedEventIds), floors = new Set<number>();
+  for (const delta of deltas) {
+    if (delta.chatId === graph.chatId && paths.get(delta.floorId) === delta.swipeId
+      && delta.upsertEvents.some(event => deletedIds.has(event.id))) floors.add(delta.floorId);
+  }
+  for (const id of deletedIds) {
+    const event = graph.events.get(id);
+    if (event && paths.get(event.floorId) === event.swipeId) floors.add(event.floorId);
+    const path = id.match(/^EV_(\d+)_(\d+)_/);
+    if (path && paths.get(Number(path[1])) === Number(path[2])) floors.add(Number(path[1]));
+  }
+  for (const key of overrides.deletedEventPaths ?? []) {
+    const path = key.match(/^(\d+):(\d+)$/);
+    if (path && paths.get(Number(path[1])) === Number(path[2])) floors.add(Number(path[1]));
+  }
+  return floors;
+}
+
 export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['activeFloorSwipes'], deltas: FloorDelta[], manualOverrides: ManualGraphOverrides = createEmptyManualOverrides(), options: ProjectionOptions = {}): ProjectedGraph {
   const embeddingKeys = new Map<string, string>(), embeddingVersions = new Map<string, number>(), invalidatedEmbeddingIds = new Set<string>();
   const graph: ProjectedGraph = { chatId, activeFloorSwipes: [...activeFloorSwipes].sort((a, b) => a.floorId - b.floorId), entities: new Map(), events: new Map(), edges: new Map(), spans: new Map(), floorDeltaStatus: new Map(), manualOverrides: structuredClone(manualOverrides), embeddingKeys, embeddingVersions, invalidatedEmbeddingIds };
@@ -83,7 +103,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
       }
     }
   }
-  const blockedFloors = new Set<number>(), deletedEventFloors = new Set<number>();
+  const blockedFloors = new Set<number>(), deletedEventFloors = collectDeletedEventFloors(graph, [...newest.values()]);
   for (const path of graph.activeFloorSwipes) {
     const delta = newest.get(`${path.floorId}:${path.swipeId}`);
     graph.floorDeltaStatus.set(path.floorId, delta?.status ?? 'unextracted');
@@ -94,7 +114,6 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     upsert(graph.entities, delta.upsertEntities);
     for (const entity of delta.upsertEntities) { embeddingKeys.set(entity.id, `${path.floorId}::${path.swipeId}::entity::${entity.id}`); embeddingVersions.set(entity.id, delta.extractedAt); }
     if (options.entityOnlyFloors?.has(path.floorId)) continue;
-    if (delta.upsertEvents.some(event => manualOverrides.deletedEventIds.includes(event.id))) deletedEventFloors.add(path.floorId);
     upsert(graph.events, delta.upsertEvents);
     for (const event of delta.upsertEvents) { embeddingKeys.set(event.id, `${path.floorId}::${path.swipeId}::event::${event.id}`); embeddingVersions.set(event.id, delta.extractedAt); }
     upsert(graph.edges, delta.upsertEdges);
@@ -113,10 +132,6 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     }
   }
   const activePaths = new Map(activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
-  for (const id of manualOverrides.deletedEventIds) {
-    const path = id.match(/^EV_(\d+)_(\d+)_/);
-    if (path && activePaths.get(Number(path[1])) === Number(path[2])) deletedEventFloors.add(Number(path[1]));
-  }
   const pathValid = (path: LockPath[number], kind: LockKind) => activePaths.get(path.floorId) === path.swipeId
     && newest.has(`${path.floorId}:${path.swipeId}`) && !blockedFloors.has(path.floorId)
     && (kind === 'entities' || !options.entityOnlyFloors?.has(path.floorId));
@@ -217,6 +232,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   for (const id of manualOverrides.deletedEventIds) graph.events.delete(id);
   for (const event of graph.events.values()) {
     delete (event as EventNode & { storyTime?: unknown }).storyTime;
+    if (deletedEventFloors.has(event.floorId)) event.verbatimQuotes = [];
     event.actorIds = [...new Set(event.actorIds.map(canonical))].filter(id => graph.entities.has(id));
     event.targetIds = [...new Set(event.targetIds.map(canonical))].filter(id => graph.entities.has(id));
   }

@@ -77,6 +77,7 @@ const finite: Validator = value => typeof value === 'number' && Number.isFinite(
 const floor: Validator = value => typeof value === 'number' && Number.isInteger(value) && value >= 0;
 const bool: Validator = value => typeof value === 'boolean';
 const strings: Validator = value => Array.isArray(value) && value.every(text);
+const deletedEventPaths: Validator = value => Array.isArray(value) && value.every(path => typeof path === 'string' && /^\d+:\d+$/.test(path));
 const vector: Validator = value => Array.isArray(value) && value.every(finite);
 const oneOf = (...values: string[]): Validator => value => typeof value === 'string' && values.includes(value);
 function fields(value: unknown, schema: Record<string, Validator>, required: string[], label: string): void {
@@ -179,8 +180,8 @@ export function parseExportBundle(json: string): GraphExportBundle {
     }
     return true;
   };
-  const overridesSchema = { floorTimeMarks, lockedSnapshots: snapshots, entityPatches: records(entitySchema), eventPatches: records(eventSchema), edgePatches: records(edgeSchema), deletedEntityIds: strings, deletedEventIds: strings, deletedEdgeIds: strings, mergedEntities: merged };
-  fields(bundle.manualOverrides, overridesSchema, Object.keys(overridesSchema).filter(key => !['lockedSnapshots', 'floorTimeMarks'].includes(key)), 'manualOverrides');
+  const overridesSchema = { floorTimeMarks, lockedSnapshots: snapshots, entityPatches: records(entitySchema), eventPatches: records(eventSchema), edgePatches: records(edgeSchema), deletedEntityIds: strings, deletedEventIds: strings, deletedEventPaths, deletedEdgeIds: strings, mergedEntities: merged };
+  fields(bundle.manualOverrides, overridesSchema, Object.keys(overridesSchema).filter(key => !['lockedSnapshots', 'floorTimeMarks', 'deletedEventPaths'].includes(key)), 'manualOverrides');
   return bundle as unknown as GraphExportBundle;
 }
 
@@ -513,6 +514,7 @@ export class GraphStorage {
   }
   async exportJson(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<string> {
     const [deltas, manualOverrides, chapters] = await Promise.all([this.getDeltas(chatId, { includeEmbeddings: options?.includeEmbeddings === true }), this.getOverrides(chatId), this.getChapters(chatId, { includeEmbeddings: options?.includeEmbeddings === true })]);
+    const { deletedEventPaths, ...exportOverrides } = manualOverrides;
     const exportNode = <T extends { embedding?: number[] }>(node: T) => {
       const { storyTime: _storyTime, ...clean } = node as T & { storyTime?: unknown };
       if (options?.includeEmbeddings) return clean;
@@ -531,7 +533,8 @@ export class GraphStorage {
         evidenceSpans: delta.evidenceSpans.map(exportNode),
       })),
       manualOverrides: {
-        ...manualOverrides,
+        ...exportOverrides,
+        ...(deletedEventPaths?.length ? { deletedEventPaths } : {}),
         entityPatches: exportMap(manualOverrides.entityPatches),
         eventPatches: exportMap(manualOverrides.eventPatches),
         ...(manualOverrides.lockedSnapshots ? { lockedSnapshots: {

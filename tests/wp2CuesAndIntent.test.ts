@@ -670,7 +670,9 @@ describe('WP2 local multi-intent classification & recentTexts decay gating', () 
   it.each(["From Alice and Bob's perspective what happened?", 'From Alice and Bob perspective what happened?',
     "From Alice and Bob's together perspective what happened?", 'From Alice and Bob’s perspective what happened?',
     'From Alice and Bob‘s perspective what happened?', 'From Alice and Bob＇s perspective what happened?',
-    'From Alice and Bob’s together perspective what happened?'])('preserves English word boundaries in coordinated POV: %s', latestUserText => {
+    'From Alice and Bob’s together perspective what happened?', 'From Alice’s and Bob’s perspective what happened?',
+    'From Alice and Bob’s perspectives what happened?', 'From Alice’s and Bob’s povs what happened?'
+  ])('preserves English word boundaries in coordinated POV: %s', latestUserText => {
     const povGraph = projectGraph('pov', [{ floorId: 0, swipeId: 0 }], [makeDelta('pov', 0, 0, {
       upsertEntities: [makeEntity('alice', 'Alice'), makeEntity('bob', 'Bob')],
     })]);
@@ -682,6 +684,37 @@ describe('WP2 local multi-intent classification & recentTexts decay gating', () 
       expect(ordinary.explicitPerspectiveIds).toBeUndefined();
       expect(ordinary.actorPerspectiveIds).toBeUndefined();
     }
+  });
+
+  it.each(["From Alice's, Bob's and Carol's perspectives recall the key", 'From Alice’s, Bob’s and Carol’s POV recall the key'])('keeps three possessive English POV actors: %s', latestUserText => {
+    const povGraph = projectGraph('pov', [{ floorId: 0, swipeId: 0 }], [makeDelta('pov', 0, 0, {
+      upsertEntities: [makeEntity('alice', 'Alice'), makeEntity('bob', 'Bob'), makeEntity('carol', 'Carol')],
+    })]);
+    const result = classifyRecallIntent({ graph: povGraph, latestUserText });
+    expect(result.explicitPerspectiveIds).toEqual(['alice', 'bob', 'carol']);
+    expect(result.actorPerspectiveIds).toEqual(['alice', 'bob', 'carol']);
+    expect(result.primary).toBe('epistemic');
+  });
+
+  it.each(['delta', 'event-id', 'recorded-path'] as const)('drops deleted-floor continuation hooks using %s provenance', source => {
+    const deletedId = source === 'event-id' ? 'EV_0_0_deleted' : 'legacy-north';
+    const d = makeDelta('local', 0, 0, {
+      upsertEntities: [makeEntity('viewer', '林辞')],
+      upsertEvents: [makeEvent('public', 0, '林辞公开送信', { actorIds: ['viewer'] }),
+        ...(source === 'delta' ? [makeEvent(deletedId, 0, '第二辆马车北上')] : [])],
+      nextTurnHooks: { activeEntityIds: ['viewer'], cues: ['第二辆马车北上'] },
+    });
+    const overrides = createEmptyManualOverrides();
+    overrides.deletedEventIds = [deletedId];
+    if (source === 'recorded-path') overrides.deletedEventPaths = ['0:0'];
+    const g = projectGraph('local', [{ floorId: 0, swipeId: 0 }], [d], overrides);
+    const input = { graph: g, deltas: [d], latestUserText: '继续', recentTexts: [],
+      truncationPlan: { totalFloors: 1, sentFloorIds: [0], truncatedFloorIds: [], bridgeFloorIds: [],
+        farTruncatedFloorIds: [], hiddenFloorIds: [], alwaysKeptFloor0: false } };
+    expect(buildLocalRecallContext(input).queries).toEqual(['林辞公开送信']);
+    expect(d.nextTurnHooks!.cues).toEqual(['第二辆马车北上']);
+    const otherSwipe = { ...g, activeFloorSwipes: [{ floorId: 0, swipeId: 1 }], events: new Map([['public', { ...g.events.get('public')!, swipeId: 1 }]]) };
+    expect(buildLocalRecallContext({ ...input, graph: otherSwipe, deltas: [{ ...d, swipeId: 1, upsertEvents: [{ ...d.upsertEvents[0], swipeId: 1 }] }] }).queries).toContain('第二辆马车北上');
   });
 
   it('builds continuation queries and anchors from live events, edges and spans after manual edits and deletions', () => {

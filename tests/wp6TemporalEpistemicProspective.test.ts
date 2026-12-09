@@ -70,7 +70,7 @@ describe('mixed evidence and normalized secret boundaries', () => {
     expect(publicEvent.verbatimQuotes).toEqual(['第二辆马车北上']);
   });
 
-  it.each(['Weiß', 'weiß', 'WEISS', 'ＷＥＩＳＳ'])('folds Unicode hidden aliases consistently in events, spans, quotes and chapters: %s', secret => {
+  it.each(['Weiß', 'weiß', 'WEISS', 'WEIẞ', 'ＷＥＩＳＳ'])('folds Unicode hidden aliases consistently in events, spans, quotes and chapters: %s', secret => {
     const g = graph([event('public', 1, { actorIds: ['viewer'], atom: '公开送信' }),
       event('copy', 2, { actorIds: ['viewer'], atom: `记录${secret}` })],
     [edge('hide', 'CONCEALS', 'keeper', 'hidden-item')],
@@ -118,6 +118,68 @@ describe('mixed evidence and normalized secret boundaries', () => {
     const snapshot = recall(g, req, logger, prepared);
     expect(snapshot.wireText).toContain('林辞公开送信');
     expect(snapshot.wireText).not.toContain('第二辆马车北上');
+  });
+
+  it.each(['delta', 'event-id', 'recorded-path'] as const)('redacts all floor quotes and spans for current and historical recall using %s provenance', source => {
+    const deletedId = source === 'event-id' ? 'EV_1_0_deleted' : 'legacy-north';
+    const publicEvent = event('public', 1, { actorIds: ['viewer'], atom: '林辞公开送信', verbatimQuotes: ['第二辆马车北上'] });
+    const early = delta(1, { upsertEntities: [entity('viewer')],
+      upsertEvents: [publicEvent, ...(source === 'delta' ? [event(deletedId, 1, { atom: '第二辆马车北上' })] : [])],
+      evidenceSpans: [{ id: 'SP_1_0_0', floorId: 1, swipeId: 0, role: 'assistant', speaker: '',
+        text: '林辞公开送信，第二辆马车北上', entityIds: ['viewer'], eventIds: ['public'] }],
+    });
+    const overrides = createEmptyManualOverrides();
+    overrides.deletedEventIds = [deletedId];
+    if (source === 'recorded-path') overrides.deletedEventPaths = ['1:0', '3:0'];
+    const g = projectGraph('wp6', paths(3), [early, delta(3)], overrides);
+    expect(g.spans.size).toBe(0);
+    expect(g.events.get('public')!.verbatimQuotes).toEqual([]);
+    for (const projected of [g, structuredClone(g)]) {
+      for (const historical of [false, true]) {
+        const sliced = sliceProjectedGraphAsOfFloor(projected, 1, { historical, preserveDeletions: true });
+        expect(sliced.spans.size).toBe(0);
+        expect(sliced.events.get('public')!.verbatimQuotes).toEqual([]);
+        if (source === 'recorded-path') expect(sliced.manualOverrides.deletedEventPaths).toEqual(['1:0']);
+      }
+      for (const perspective of [undefined, { mode: 'character' as const, entityIds: ['viewer'] }]) {
+        const req = request('截至第1楼回忆林辞公开送信', 2, { nextOptions: { perspective } });
+        const prepared = prepareRecallCandidates(projected, req);
+        expect(JSON.stringify(selectRerankCandidates(projected, req, prepared))).not.toContain('第二辆马车北上');
+        const snapshot = recall(projected, req, logger, prepared);
+        expect(snapshot.wireText).toContain('林辞公开送信');
+        expect(snapshot.wireText).not.toContain('第二辆马车北上');
+      }
+    }
+    expect(publicEvent.verbatimQuotes).toEqual(['第二辆马车北上']);
+    const replayed = sliceProjectedGraphAsOfFloor(g, 1);
+    expect(replayed.events.get('public')!.verbatimQuotes).toEqual(['第二辆马车北上']);
+    expect(replayed.spans.size).toBe(1);
+    expect(replayed.manualOverrides).not.toHaveProperty('deletedEventPaths');
+    const otherSwipe = projectGraph('wp6', [{ floorId: 1, swipeId: 1 }], [{ ...early, key: 'wp6::1::1', swipeId: 1,
+      upsertEvents: [{ ...publicEvent, swipeId: 1 }], evidenceSpans: [{ ...early.evidenceSpans[0], swipeId: 1 }] }], overrides);
+    expect(otherSwipe.events.get('public')!.verbatimQuotes).toEqual(['第二辆马车北上']);
+    expect(otherSwipe.spans.size).toBe(1);
+  });
+
+  it('preserves transitive merged-source deletions in historical recall while keeping direct replay semantics', () => {
+    const early = delta(1, { upsertEntities: [entity('linci', { name: '林辞' }), entity('nanzhi', { name: '南枝' }), entity('alias', { name: '南枝旧名' })],
+      upsertEvents: [event('public', 1, { atom: '公开送信' })] });
+    const overrides = createEmptyManualOverrides();
+    overrides.mergedEntities = { alias: 'nanzhi', nanzhi: 'linci' };
+    overrides.deletedEntityIds = ['linci'];
+    const g = projectGraph('wp6', paths(3), [early, delta(3)], overrides);
+    for (const projected of [g, structuredClone(g)]) {
+      const sliced = sliceProjectedGraphAsOfFloor(projected, 1, { historical: true, preserveDeletions: true });
+      expect([...sliced.entities.keys()]).toEqual([]);
+      expect(sliced.manualOverrides.deletedEntityIds).toEqual(['linci', 'alias', 'nanzhi']);
+      expect(sliced.manualOverrides.mergedEntities).toEqual({});
+      const req = request('截至第1楼回忆公开送信', 2);
+      expect([...prepareRecallCandidates(projected, req).entities.values()]).toEqual([]);
+      expect(recall(projected, req, logger).wireText).not.toContain('南枝');
+    }
+    const replayed = sliceProjectedGraphAsOfFloor(g, 1);
+    expect([...replayed.entities.values()].map(node => node.name)).toEqual(['林辞', '南枝', '南枝旧名']);
+    expect(overrides.deletedEntityIds).toEqual(['linci']);
   });
 
   it('rejects a floor-2 span referencing a floor-1 event for an exact floor-2 range before every recall output', () => {

@@ -120,7 +120,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     ...(event.mvuDiffNotes ?? []),
     event.mvuDiscrepancy ?? '',
   ].join(' ');
-  const normalizeSecret = (text: string) => text.normalize('NFKC').toUpperCase().toLowerCase();
+  const normalizeSecret = (text: string) => text.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase();
   const secretTexts = new Set<string>();
   const triggerSecrets: Array<{ text: string; floorId: number }> = [];
   const addSecretTexts = (texts: string[]) => {
