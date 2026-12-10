@@ -25,7 +25,7 @@ export interface ConnectionService {
 export interface StContext {
   chat?: ChatMessage[];
   chatMetadata?: Record<string, unknown>;
-  extensionSettings?: Record<string, unknown> & { memograph?: MemoGraphSettings };
+  extensionSettings?: Record<string, unknown> & { chronoweave?: MemoGraphSettings; memograph?: MemoGraphSettings };
   eventSource?: EventSource;
   eventTypes?: Record<string, string>;
   setExtensionPrompt?: (key: string, text: string, position: number, depth: number, scan?: boolean, role?: number) => void;
@@ -57,6 +57,8 @@ export function getHostContext(): StContext | null {
   try { return host.getContext() ?? null; }
   catch (error) { devLogger.log('warn', 'host', '无法读取宿主上下文', error); return null; }
 }
+
+const simulationPromptContexts = new WeakSet<object>();
 
 export class HostBridge {
   private readonly standaloneSettings: Record<string, unknown> = {};
@@ -157,11 +159,29 @@ export class HostBridge {
     return () => { if (ctx?.eventSource?.off) ctx.eventSource.off(event, callback); else ctx?.eventSource?.removeListener?.(event, callback); };
   }
   setMemoryPrompt(text: string, settings: MemoGraphSettings): void {
+    this.setPrompt('memograph', text, settings);
+  }
+  setSimulationPrompt(text: string, settings: MemoGraphSettings): void {
+    const context = this.getContext();
+    if (!context) return;
+    const hostTokens = [context.setExtensionPrompt, context.extensionSettings, context].filter(
+      (token): token is object => (typeof token === 'object' || typeof token === 'function') && token !== null,
+    );
+    // A never-enabled channel has no prompt to remove; preserve legacy host calls.
+    if (!text && !hostTokens.some(token => simulationPromptContexts.has(token)) && !settings.simulation.enabled) return;
+    for (const token of hostTokens) simulationPromptContexts.add(token);
+    this.setPrompt('chronoweave_world', text, settings);
+  }
+  clearAllPrompts(settings: MemoGraphSettings): void {
+    this.setMemoryPrompt('', settings);
+    this.setSimulationPrompt('', settings);
+  }
+  private setPrompt(key: string, text: string, settings: MemoGraphSettings): void {
     const ctx = this.getContext();
     const positions = ctx?.extension_prompt_types ?? { IN_PROMPT: 0, IN_CHAT: 1, BEFORE_PROMPT: 2 };
     const roles = ctx?.extension_prompt_roles ?? { SYSTEM: 0, USER: 1, ASSISTANT: 2 };
     const position = settings.budget.injectPosition === 'in_chat' ? positions.IN_CHAT : settings.budget.injectPosition === 'before_prompt' ? positions.BEFORE_PROMPT : positions.IN_PROMPT;
-    ctx?.setExtensionPrompt?.('memograph', text, position, settings.budget.injectDepth, false, roles[settings.budget.injectRole.toUpperCase()]);
+    ctx?.setExtensionPrompt?.(key, text, position, settings.budget.injectDepth, false, roles[settings.budget.injectRole.toUpperCase()]);
   }
   async getConnectionService(): Promise<ConnectionService | null> {
     const context = this.getContext();

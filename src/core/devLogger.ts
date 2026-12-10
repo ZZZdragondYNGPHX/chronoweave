@@ -156,7 +156,7 @@ export class DevLogger {
     const entry: DevLogEntry = freeze({ id: `log_${Date.now()}_${++this.sequence}`, timestamp: Date.now(), level, scope, message: String(redact(message)), ...(detail === undefined ? {} : { detail: redact(detail) }) });
     this.entries = Object.freeze([...this.entries.slice(Math.max(0, this.entries.length - this.config.maxLogEntries + 1)), entry]) as unknown as DevLogEntry[];
     if (this.config.mirrorToConsole) {
-      try { console[level](`[MemoGraph][${scope}]`, entry.message, ...(entry.detail === undefined ? [] : [entry.detail])); }
+      try { console[level](`[ChronoWeave][${scope}]`, entry.message, ...(entry.detail === undefined ? [] : [entry.detail])); }
       catch { /* Isolate console implementations. */ }
     }
     this.scheduleNotify();

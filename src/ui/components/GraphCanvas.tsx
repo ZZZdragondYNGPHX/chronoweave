@@ -212,6 +212,7 @@ interface GraphCanvasProps {
   hasExtractPreset: boolean;
   hasChronicleFloors: boolean;
   onGoConfigure: () => void;
+  onGoRules?: () => void;
   onExtractLatest: () => void;
   isExtracting: boolean;
 }
@@ -1101,6 +1102,7 @@ export function GraphCanvas({
   hasExtractPreset,
   hasChronicleFloors,
   onGoConfigure,
+  onGoRules,
   onExtractLatest,
   isExtracting,
 }: GraphCanvasProps) {
@@ -4062,7 +4064,7 @@ export function GraphCanvas({
             <h3 class="mg-empty-title">尚无记忆数据</h3>
             <p class="mg-empty-desc">
               {!hasExtractPreset
-                ? '请先前往「预设与规则」配置一个副模型渠道，用于从对话中抽取记忆。'
+                ? '请先在「通用 → 模型与渠道」配置一个副模型渠道，再开始抽取对话记忆。'
                 : hasChronicleFloors
                   ? '副模型渠道已就绪，点击下方按钮即可开始抽取。'
                   : '请先在 SillyTavern 中打开一段对话，再回来开始抽取。'}
@@ -4075,7 +4077,7 @@ export function GraphCanvas({
                   onClick={onGoConfigure}
                 >
                   <Settings size={14} />
-                  配置副 API 预设
+                  配置模型渠道
                 </button>
               ) : (
                 <button
@@ -4091,9 +4093,9 @@ export function GraphCanvas({
               <button
                 type="button"
                 class="mg-btn"
-                onClick={onGoConfigure}
+                onClick={onGoRules ?? onGoConfigure}
               >
-                查看预设与截断规则
+                查看记忆规则
               </button>
             </div>
           </div>

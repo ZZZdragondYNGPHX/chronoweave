@@ -37,8 +37,8 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const pov = input.perspective ? input.perspective.mode === 'character'
     ? ` POV: ${safe((input.perspective.entityIds ?? []).join(','))} (restricted).`
     : ' POV: omniscient; @EPISTEMIC=actor knowledge.' : '';
-  const protocol = input.perspective ? 'MemoGraph Wire v1 | FACT/CLAIM/BELIEF/PLAN; historical [from,until).'
-    : 'MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical.';
+  const protocol = input.perspective ? 'ChronoWeave v1 | FACT/CLAIM/BELIEF/PLAN; historical [from,until).'
+    : 'ChronoWeave v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical.';
   const header = `${protocol}${sentFloors.length ? ` Now: f${sentFloors.at(-1)}${input.timeline?.active && input.timeline.currentClock ? ` ${input.timeline.currentClock}${input.timeline.currentAnchor ? ` (${input.timeline.currentAnchor})` : ''}` : ''} (sent ${ranges.join(',')}).` : ''}${pov}\n`;
   const meter = new IncrementalWireBudget(header);
   const selected = meter.records;

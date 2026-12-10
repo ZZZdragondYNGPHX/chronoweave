@@ -1,3 +1,5 @@
+import type { SimulationExportSlice } from './simulation';
+
 export type EntityKind = 'character' | 'item' | 'location' | 'faction' | 'concept';
 
 export type EventModality = 'FACT' | 'CLAIM' | 'BELIEF' | 'PLAN';
@@ -234,6 +236,7 @@ export interface ChapterSummaryNode {
 }
 
 export interface GraphExportBundle {
+  simulation?: SimulationExportSlice;
   version: 1;
   exportedAt: number;
   chatId: string;

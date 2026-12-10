@@ -1,14 +1,14 @@
 {
-  "display_name": "MemoGraph",
+  "display_name": "ChronoWeave",
   "loading_order": 15,
   "requires": [],
   "optional": [],
   "js": "dist/index.js",
   "css": "dist/style.css",
-  "author": "memograph",
-  "version": "0.3.0",
-  "homePage": "https://github.com/ZZZdragondYNGPHX/memograph",
-  "generate_interceptor": "memographGenerateInterceptor",
+  "author": "chronoweave",
+  "version": "0.4.0",
+  "homePage": "https://github.com/ZZZdragondYNGPHX/chronoweave",
+  "generate_interceptor": "chronoweaveGenerateInterceptor",
   "hooks": {
     "disable": "onDisable",
     "delete": "onUninstall"

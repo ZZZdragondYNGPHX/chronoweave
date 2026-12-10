@@ -1,3 +1,4 @@
+import { createEmptyManualSimulationOverrides, type SimulationChunkPayload, type SimulationDelta, type SimulationExportSlice, type SimulationInjectionSnapshot, type SimulationMetaPayload, type ManualSimulationOverrides } from '../types/simulation';
 import type { ChapterSummaryNode, DeletedEventRedaction, FloorDelta, GraphExportBundle, ManualGraphOverrides } from '../types/graph';
 import { createEmptyManualOverrides } from '../types/graph';
 import type { RecallSnapshot } from '../types/recall';
@@ -18,6 +19,8 @@ import {
   manifestFileName,
   manifestServerPath,
   metaFileName,
+  simMetaFileName,
+  simChunkFileName,
   normalizeServerPath,
   parseManifest,
   readLegacyChatFromIndexedDb,
@@ -146,6 +149,11 @@ function createEmptyMeta(chatId: string): ChatMetaPayload {
   };
 }
 
+function manifestReferences(manifest: ChatStorageManifest | null): Set<string> {
+  return new Set(manifest ? [manifest.metaFile, manifest.simMetaFile, ...Object.values(manifest.deltaChunks),
+    ...Object.values(manifest.vectorChunks), ...Object.values(manifest.simChunks ?? {})].filter((path): path is string => !!path) : []);
+}
+
 function parseMetaChunk(bytes: Uint8Array, expectedChatId: string): ChatMetaPayload {
   const parsed = JSON.parse(TEXT_DECODER.decode(bytes)) as Partial<ChatMetaPayload>;
   if (!parsed || typeof parsed !== 'object' || parsed.version !== 2 || parsed.chatId !== expectedChatId) {
@@ -168,28 +176,42 @@ function parseDeltaChunk(bytes: Uint8Array, expectedChatId: string): FloorDelta[
   return parsed.deltas;
 }
 
-// FIFO per-chat mutex keyed by transport so concurrent operations (including multiple GraphStorage
-// instances sharing one transport) never race on the same chat.
-const transportChatLocks = new WeakMap<LocalFileTransport, Map<string, Promise<void>>>();
+class ManifestConflictError extends Error {
+  constructor() { super('本地记忆 Manifest 版本冲突'); }
+}
 
-function withChatLock<T>(transport: LocalFileTransport, chatId: string, fn: () => Promise<T>): Promise<T> {
-  let locks = transportChatLocks.get(transport);
-  if (!locks) {
-    locks = new Map();
-    transportChatLocks.set(transport, locks);
+// Transport wrappers and independent module instances can share a backend. Coordinate via a
+// shared realm lock map plus Web Locks (when available across browser tabs), then retry on conflict.
+const CHAT_LOCKS_SYMBOL = Symbol.for('chronoweave.storage.chatLocks');
+const chatLocks: Map<string, Promise<void>> =
+  ((globalThis as Record<symbol, Map<string, Promise<void>> | undefined>)[CHAT_LOCKS_SYMBOL] ??= new Map());
+
+async function runWithCrossTabLock<T>(chatId: string, fn: () => Promise<T>): Promise<T> {
+  const webLocks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (webLocks && typeof webLocks.request === 'function') {
+    return await webLocks.request(`chronoweave:chat:${hashChatId(chatId)}`, () => fn());
   }
+  return await fn();
+}
+
+function withChatLock<T>(chatId: string, fn: () => Promise<T>): Promise<T> {
+  const locks = chatLocks;
   const previous = locks.get(chatId) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>(resolve => { release = resolve; });
   const tail = previous.then(() => current);
   locks.set(chatId, tail);
 
-  return previous.then(
-    () => fn(),
-    () => fn(),
-  ).finally(() => {
+  return previous.then(() => runWithCrossTabLock(chatId, async () => {
+    for (let attempt = 0; ; attempt++) {
+      try { return await fn(); }
+      catch (error) {
+        if (!(error instanceof ManifestConflictError) || attempt >= 4) throw error;
+      }
+    }
+  })).finally(() => {
     release();
-    if (locks!.get(chatId) === tail) locks!.delete(chatId);
+    if (locks.get(chatId) === tail) locks.delete(chatId);
   });
 }
 
@@ -249,7 +271,7 @@ export function parseExportBundle(json: string): GraphExportBundle {
   let bundle: unknown;
   try { bundle = JSON.parse(json); }
   catch { throw new Error('备份 JSON 格式无效'); }
-  if (!object(bundle) || bundle.version !== 1 || !text(bundle.chatId) || !finite(bundle.exportedAt) || !Array.isArray(bundle.deltas)) throw new Error('无效的 MemoGraph v1 备份');
+  if (!object(bundle) || bundle.version !== 1 || !text(bundle.chatId) || !finite(bundle.exportedAt) || !Array.isArray(bundle.deltas)) throw new Error('无效的 ChronoWeave v1 备份');
   const array: Validator = Array.isArray;
   const nextTurnHooks: Validator = value => { fields(value, { activeEntityIds: strings, cues: strings }, ['activeEntityIds', 'cues'], 'nextTurnHooks'); return true; };
   const deltaSchema = { timeMark, nextTurnHooks, pairedUserProseHash: text, key: text, chatId: text, floorId: floor, swipeId: floor, inputHash: text, proseHash: text, mvuHash: text, extractedAt: finite, status: oneOf('ok', 'pending', 'error', 'stale_mvu', 'stale_edit'), errorMessage: text, upsertEntities: array, upsertEvents: array, upsertEdges: array, evidenceSpans: array, invalidateEdgeIds: array, resolveLoopIds: array };
@@ -310,13 +332,104 @@ export function parseExportBundle(json: string): GraphExportBundle {
   });
   const overridesSchema = { floorTimeMarks, lockedSnapshots: snapshots, entityPatches: records(entitySchema), eventPatches: records(eventSchema), edgePatches: records(edgeSchema), deletedEntityIds: strings, deletedEventIds: strings, deletedEventPaths, deletedEventRedactions, deletedEdgeIds: strings, mergedEntities: merged };
   fields(bundle.manualOverrides, overridesSchema, Object.keys(overridesSchema).filter(key => !['lockedSnapshots', 'floorTimeMarks', 'deletedEventPaths', 'deletedEventRedactions'].includes(key)), 'manualOverrides');
+  if (bundle.simulation !== undefined) validateSimulationSlice(bundle.simulation, bundle.chatId as string);
   return bundle as unknown as GraphExportBundle;
 }
 
+const simPath: Validator = value => {
+  fields(value, { floorId: floor, swipeId: floor }, ['floorId', 'swipeId'], 'simulation.source'); return true;
+};
+const simPaths: Validator = value => Array.isArray(value) && value.every(simPath) && new Set(value.map(path => path.floorId)).size === value.length;
+const simVisibility = oneOf('latent', 'rumor', 'surfaced');
+const simId: Validator = value => typeof value === 'string' && !!value.trim() && !['__proto__', 'constructor', 'prototype'].includes(value);
+const simItemSchema = {
+  id: simId, summary: text, visibility: simVisibility, status: oneOf('active', 'resolved', 'diverged', 'vetoed'),
+  involvedEntityIds: strings, sourceEventIds: strings, linkedOpenLoopId: text, requiredStateEdgeIds: strings,
+  source: simPath, sourcePath: simPaths, locked: bool, observableSummary: text,
+};
+const simGroups = {
+  npcAgendas: { ...simItemSchema, entityId: text, goal: text, offstage: bool },
+  factionStates: { ...simItemSchema, entityId: text, stance: text },
+  eventClocks: { ...simItemSchema, title: text, progress: (value: unknown) => finite(value) && (value as number) >= 0 && (value as number) <= 100, triggerCondition: text },
+  causalBeats: { ...simItemSchema, causeEventIds: strings },
+};
+const simItemRequired = ['id', 'summary', 'visibility', 'status', 'involvedEntityIds'];
+const simGroupRequired = { npcAgendas: ['entityId', 'goal', 'offstage'], factionStates: ['entityId', 'stance'], eventClocks: ['title', 'progress'], causalBeats: [] };
+const simReason: Validator = value => {
+  fields(value, { kind: oneOf('causal', 'time', 'resonance', 'seed', 'cooldown', 'routine'), delta: finite, description: text, entityIds: strings }, ['kind', 'delta', 'description'], 'simulation.reason'); return true;
+};
+const simTension: Validator = value => {
+  fields(value, { value: v => finite(v) && (v as number) >= 0 && (v as number) <= 100, lastLlmFloorId: floor, reasons: v => Array.isArray(v) && v.every(simReason) }, ['value', 'reasons'], 'simulation.tension'); return true;
+};
+const simSeed: Validator = value => {
+  fields(value, { id: simId, instruction: text, status: oneOf('pending', 'triggered', 'cancelled'), involvedEntityIds: strings, visibility: simVisibility, source: simPath, sourcePath: simPaths, createdAt: finite }, ['id', 'instruction', 'status', 'involvedEntityIds', 'visibility'], 'simulation.directorSeed'); return true;
+};
+const simTimeOffset: Validator = value => {
+  fields(value, { days: v => floor(v) && (v as number) > 0, slot: oneOf('晨', '午', '暮', '夜'), jump: text, anchor: text, source: simPath, sourcePath: simPaths, createdAt: finite }, ['source', 'sourcePath', 'createdAt'], 'simulation.timeOffset'); return true;
+};
+function validateSimDelta(value: unknown, chatId: string): asserts value is SimulationDelta {
+  fields(value, { key: text, chatId: text, floorId: floor, swipeId: floor, sourcePath: simPaths, ticks: Array.isArray }, ['key', 'chatId', 'floorId', 'swipeId', 'ticks'], 'simulation.delta');
+  const delta = value as SimulationDelta;
+  if (!chatId || delta.chatId !== chatId || delta.key !== `${chatId}::${delta.floorId}::${delta.swipeId}` || !parseDeltaKey(delta.key)) throw new Error('推演 Delta 归属无效');
+  const validPath = (path: SimulationDelta['sourcePath']) => !path || path.every(source => source.floorId <= delta.floorId && (source.floorId !== delta.floorId || source.swipeId === delta.swipeId));
+  if (!validPath(delta.sourcePath)) throw new Error('推演 Delta 来源路径无效');
+  const groupValidators = Object.fromEntries(Object.entries(simGroups).map(([group, schema]) => [group, (rows: unknown) => {
+    if (!Array.isArray(rows)) return false;
+    for (const row of rows) fields(row, schema, [...simItemRequired, ...simGroupRequired[group as keyof typeof simGroups]], `simulation.${group}`);
+    return true;
+  }]));
+  const ids = new Set<string>();
+  for (const tick of delta.ticks) {
+    fields(tick, { id: text, mode: oneOf('pulse', 'ripple', 'epoch'), createdAt: finite, status: oneOf('ok', 'error'), errorMessage: text, sourcePath: simPaths, tension: simTension,
+      ...groupValidators, triggeredSeedIds: strings, timeAdvance: timeMark, chronicle: text },
+    ['id', 'mode', 'createdAt', 'status', 'tension', ...Object.keys(simGroups), 'triggeredSeedIds'], 'simulation.tick');
+    if (!validPath(tick.sourcePath)) throw new Error('推演 tick 来源路径无效');
+    if (ids.has(tick.id)) throw new Error('推演 tick ID 重复');
+    ids.add(tick.id);
+  }
+}
+function validateSimulationSlice(value: unknown, chatId: string): asserts value is SimulationExportSlice {
+  fields(value, { deltas: Array.isArray, overrides: object, injectionSnapshot: v => v === null || object(v) }, ['deltas', 'overrides', 'injectionSnapshot'], 'simulation');
+  const slice = value as SimulationExportSlice;
+  const seen = new Set<string>();
+  for (const delta of slice.deltas) {
+    validateSimDelta(delta, chatId);
+    if (seen.has(delta.key)) throw new Error('推演 Delta 重复');
+    seen.add(delta.key);
+  }
+  const patchSchema = Object.assign({}, ...Object.values(simGroups));
+  const scope = { sourcePath: simPaths, createdAt: finite };
+  const target = { ...scope, id: simId, group: oneOf(...Object.keys(simGroups)) };
+  const operations = (schema: Record<string, Validator>, required = Object.keys(schema)): Validator => value => {
+    if (!Array.isArray(value)) return false;
+    for (const op of value) fields(op, schema, required, 'simulation.operation');
+    return true;
+  };
+  const snapshot: Validator = value => {
+    fields(value, { ...target, locked: bool, item: object }, [...Object.keys(target), 'locked'], 'simulation.lockedSnapshot');
+    const snap = value as { id: string; group: keyof typeof simGroups; locked: boolean; item?: { id: string } };
+    if (snap.locked || snap.item !== undefined) {
+      fields(snap.item, simGroups[snap.group], [...simItemRequired, ...simGroupRequired[snap.group]], 'simulation.lockedItem');
+      if (snap.item?.id !== snap.id) throw new Error('推演锁定快照归属无效');
+    }
+    return true;
+  };
+  fields(slice.overrides, {
+    patches: operations({ ...target, patch: v => { fields(v, patchSchema, [], 'simulation.patch'); return true; } }),
+    lockedSnapshots: v => Array.isArray(v) && v.every(snapshot), vetoes: operations({ ...target, vetoed: bool }),
+    visibilityOverrides: operations({ ...target, visibility: simVisibility }), seedCancellations: operations({ ...scope, id: simId }),
+    directorSeeds: v => Array.isArray(v) && v.every(simSeed), timeOffsets: v => Array.isArray(v) && v.every(simTimeOffset),
+  }, ['patches', 'lockedSnapshots', 'vetoes', 'visibilityOverrides', 'directorSeeds', 'seedCancellations', 'timeOffsets'], 'simulation.overrides');
+  if (slice.injectionSnapshot !== null) {
+    fields(slice.injectionSnapshot, { chatId: v => v === chatId, promptText: text, estimatedTokens: floor, injectedItemIds: strings, suppressedLatentCount: floor }, ['chatId', 'promptText', 'estimatedTokens', 'injectedItemIds', 'suppressedLatentCount'], 'simulation.injectionSnapshot');
+  }
+}
 interface CommitPlan {
   chatId: string;
   baseManifest: ChatStorageManifest | null;
   nextMeta?: ChatMetaPayload;
+  nextSimMeta?: SimulationMetaPayload;
+  dirtySimBuckets?: Map<string, SimulationDelta[] | null>;
   dirtyDeltaBuckets?: Map<string, FloorDelta[] | null>;
   dirtyVectorBuckets?: Map<string, VectorRecord[] | null>;
   replaceAll?: boolean;
@@ -512,6 +625,8 @@ export class GraphStorage {
       metaFile: plan.replaceAll ? null : (plan.baseManifest?.metaFile ?? null),
       deltaChunks: plan.replaceAll ? {} : { ...(plan.baseManifest?.deltaChunks ?? {}) },
       vectorChunks: plan.replaceAll ? {} : { ...(plan.baseManifest?.vectorChunks ?? {}) },
+      simMetaFile: plan.replaceAll ? null : (plan.baseManifest?.simMetaFile ?? null),
+      simChunks: plan.replaceAll ? {} : { ...(plan.baseManifest?.simChunks ?? {}) },
     };
 
     const stagedUploads: Array<{
@@ -526,6 +641,19 @@ export class GraphStorage {
         bytes: encodeJsonBytes(plan.nextMeta),
         apply: serverPath => { nextManifest.metaFile = serverPath; },
       });
+    }
+
+    if (plan.nextSimMeta !== undefined) {
+      stagedUploads.push({ fileName: simMetaFileName(chatHash, nextRevision, nonce), bytes: encodeJsonBytes(plan.nextSimMeta),
+        apply: path => { nextManifest.simMetaFile = path; } });
+    }
+    for (const [bucket, deltas] of plan.dirtySimBuckets ?? []) {
+      if (!deltas?.length) delete nextManifest.simChunks![bucket];
+      else {
+        const payload: SimulationChunkPayload = { version: 2, chatId: plan.chatId, bucket: Number(bucket), deltas };
+        stagedUploads.push({ fileName: simChunkFileName(chatHash, bucket, nextRevision, nonce), bytes: encodeJsonBytes(payload),
+          apply: path => { nextManifest.simChunks![bucket] = path; } });
+      }
     }
 
     if (plan.dirtyDeltaBuckets) {
@@ -564,12 +692,12 @@ export class GraphStorage {
 
     const attemptedPaths = new Set<string>();
     const uploadedForCache: Array<{ path: string; bytes: Uint8Array }> = [];
-    const cleanupStaged = async () => {
+    const cleanupStaged = async (referenced = new Set<string>()) => {
       if (!attemptedPaths.size) return;
-      await Promise.all([...attemptedPaths].map(path => this.bestEffortDeleteFile(path, false)));
+      await Promise.all([...attemptedPaths].filter(path => !referenced.has(path)).map(path => this.bestEffortDeleteFile(path, false)));
     };
 
-    let committed = false;
+    let manifestWriteAttempted = false;
     try {
       if (stagedUploads.length) {
         const results = await Promise.allSettled(stagedUploads.map(async item => {
@@ -591,12 +719,33 @@ export class GraphStorage {
         return null;
       }
 
+      const latest = await this.readManifestUnlocked(plan.chatId, plan.signal);
+      if ((latest?.revision ?? 0) !== (plan.baseManifest?.revision ?? 0)) throw new ManifestConflictError();
+      if (plan.signal?.aborted) throw createAbortError(plan.signal.reason);
+      if (plan.shouldAbort?.()) throw createAbortError();
+      if (plan.shouldProceed && !plan.shouldProceed()) {
+        await cleanupStaged();
+        return null;
+      }
+
       // Single atomic commit point: overwrite manifest without abort signal so a server-committed
       // manifest can never have its newly referenced chunks deleted by a client-side race.
+      manifestWriteAttempted = true;
       await this.transport.writeBytes(manifestFileName(chatHash), encodeJsonBytes(nextManifest));
-      committed = true;
     } catch (error) {
-      if (!committed) await cleanupStaged();
+      if (manifestWriteAttempted) {
+        // A lost response can follow a successful write. Only collect proven-unreferenced files;
+        // if our own manifest landed, also collect obsolete chunks replaced by this commit.
+        try {
+          const persisted = await this.readManifestUnlocked(plan.chatId);
+          const activeRefs = manifestReferences(persisted);
+          await cleanupStaged(activeRefs);
+          if (persisted && plan.baseManifest && persisted.revision === nextManifest.revision && persisted.updatedAt === nextManifest.updatedAt) {
+            const obsolete = [...manifestReferences(plan.baseManifest)].filter(path => !activeRefs.has(path));
+            if (obsolete.length) await Promise.all(obsolete.map(path => this.bestEffortDeleteFile(path, true)));
+          }
+        } catch { /* The commit outcome is unknown; retaining orphan chunks is safe. */ }
+      } else await cleanupStaged();
       throw error;
     }
 
@@ -611,11 +760,15 @@ export class GraphStorage {
         ...(nextManifest.metaFile ? [nextManifest.metaFile] : []),
         ...Object.values(nextManifest.deltaChunks),
         ...Object.values(nextManifest.vectorChunks),
+        ...(nextManifest.simMetaFile ? [nextManifest.simMetaFile] : []),
+        ...Object.values(nextManifest.simChunks ?? {}),
       ]);
       const previous = [
         ...(plan.baseManifest.metaFile ? [plan.baseManifest.metaFile] : []),
         ...Object.values(plan.baseManifest.deltaChunks),
         ...Object.values(plan.baseManifest.vectorChunks),
+        ...(plan.baseManifest.simMetaFile ? [plan.baseManifest.simMetaFile] : []),
+        ...Object.values(plan.baseManifest.simChunks ?? {}),
       ];
       const obsolete = previous.filter(path => !referenced.has(path));
       if (obsolete.length) {
@@ -626,8 +779,139 @@ export class GraphStorage {
     return nextManifest;
   }
 
+  private async readSimBucketUnlocked(chatId: string, manifest: ChatStorageManifest | null, bucket: string): Promise<SimulationDelta[]> {
+    const path = manifest?.simChunks?.[bucket];
+    if (!path) return [];
+    return this.readChunkParsedUnlocked(path, bytes => {
+      const payload = JSON.parse(TEXT_DECODER.decode(bytes)) as SimulationChunkPayload;
+      if (payload.version !== 2 || payload.chatId !== chatId || payload.bucket !== Number(bucket) || !Array.isArray(payload.deltas)) throw new Error('本地推演分片无效');
+      for (const delta of payload.deltas) {
+        validateSimDelta(delta, chatId);
+        if (deltaBucket(delta.floorId) !== bucket) throw new Error('本地推演分片楼层无效');
+      }
+      return payload.deltas;
+    });
+  }
+  private async readSimulationMetaUnlocked(chatId: string, manifest: ChatStorageManifest | null): Promise<SimulationMetaPayload> {
+    if (manifest?.simMetaFile) {
+      const meta = await this.readChunkParsedUnlocked(manifest.simMetaFile, bytes => {
+        const value = JSON.parse(TEXT_DECODER.decode(bytes)) as SimulationMetaPayload;
+        if (value.version !== 2 || value.chatId !== chatId) throw new Error('本地推演元数据无效');
+        validateSimulationSlice({ deltas: [], overrides: value.overrides, injectionSnapshot: value.injectionSnapshot }, chatId);
+        return value;
+      });
+      return meta;
+    }
+    return { version: 2, chatId, overrides: createEmptyManualSimulationOverrides(), injectionSnapshot: null };
+  }
+  private async readSimulationUnlocked(chatId: string, manifest: ChatStorageManifest | null): Promise<SimulationExportSlice> {
+    const { overrides, injectionSnapshot } = await this.readSimulationMetaUnlocked(chatId, manifest);
+    const buckets = Object.keys(manifest?.simChunks ?? {}).sort(compareNumericBuckets);
+    const deltas = (await Promise.all(buckets.map(bucket => this.readSimBucketUnlocked(chatId, manifest, bucket)))).flat().sort((a, b) => a.floorId - b.floorId || a.swipeId - b.swipeId);
+    return { deltas, overrides, injectionSnapshot };
+  }
+  async loadSimulation(chatId: string): Promise<SimulationExportSlice> {
+    return withChatLock(chatId, async () => this.readSimulationUnlocked(chatId, await this.ensureManifestUnlocked(chatId)));
+  }
+  async putSimulationDelta(delta: SimulationDelta, signal?: AbortSignal, shouldProceed?: () => boolean): Promise<boolean> {
+    validateSimDelta(delta, delta.chatId);
+    delta = structuredClone(delta);
+    return await withChatLock(delta.chatId, async () => {
+      signal?.throwIfAborted();
+      if (shouldProceed && !shouldProceed()) return false;
+      const manifest = await this.ensureManifestUnlocked(delta.chatId, signal), bucket = deltaBucket(delta.floorId);
+      const existing = await this.readSimBucketUnlocked(delta.chatId, manifest, bucket);
+      const previous = existing.find(item => item.key === delta.key);
+      const pathChanged = JSON.stringify(previous?.sourcePath) !== JSON.stringify(delta.sourcePath);
+      const ticks = new Map((previous?.ticks ?? []).map(tick => [tick.id, { ...tick,
+        ...(!tick.sourcePath && pathChanged ? { sourcePath: previous?.sourcePath ?? [{ floorId: delta.floorId, swipeId: delta.swipeId }] } : {}) }]));
+      for (const tick of delta.ticks) ticks.set(tick.id, tick);
+      const merged = { ...delta, ticks: [...ticks.values()].sort((a, b) => a.createdAt - b.createdAt) };
+      const deltas = [...existing.filter(item => item.key !== delta.key), merged].sort((a, b) => a.floorId - b.floorId || a.swipeId - b.swipeId);
+      const committed = await this.commitChatChangesUnlocked({ chatId: delta.chatId, baseManifest: manifest, dirtySimBuckets: new Map([[bucket, deltas]]), signal, shouldProceed });
+      return committed !== null;
+    });
+  }
+  async saveSimulationOverrides(chatId: string, overrides: ManualSimulationOverrides, signal?: AbortSignal): Promise<void> {
+    validateSimulationSlice({ deltas: [], overrides, injectionSnapshot: null }, chatId);
+    overrides = structuredClone(overrides);
+    await withChatLock(chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId, signal);
+      const existing = await this.readSimulationMetaUnlocked(chatId, manifest);
+      await this.commitChatChangesUnlocked({ chatId, baseManifest: manifest, nextSimMeta: { version: 2, chatId, overrides: structuredClone(overrides), injectionSnapshot: existing.injectionSnapshot }, signal });
+    });
+  }
+  async saveSimulationInjectionSnapshot(snapshot: SimulationInjectionSnapshot, signal?: AbortSignal): Promise<void> {
+    validateSimulationSlice({ deltas: [], overrides: createEmptyManualSimulationOverrides(), injectionSnapshot: snapshot }, snapshot.chatId);
+    snapshot = structuredClone(snapshot);
+    await withChatLock(snapshot.chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(snapshot.chatId, signal);
+      const existing = await this.readSimulationMetaUnlocked(snapshot.chatId, manifest);
+      await this.commitChatChangesUnlocked({ chatId: snapshot.chatId, baseManifest: manifest, nextSimMeta: { version: 2, chatId: snapshot.chatId, overrides: existing.overrides, injectionSnapshot: structuredClone(snapshot) }, signal });
+    });
+  }
+  private async simulationInvalidationPlanUnlocked(chatId: string, fromFloorId: number, manifest: ChatStorageManifest | null, isolateFaults = false): Promise<Pick<CommitPlan, 'nextSimMeta' | 'dirtySimBuckets'> | null> {
+    if (!manifest?.simMetaFile && !Object.keys(manifest?.simChunks ?? {}).length) return null;
+    const dirtySimBuckets = new Map<string, SimulationDelta[] | null>();
+    for (const bucket of Object.keys(manifest?.simChunks ?? {})) {
+      try {
+        const entries = await this.readSimBucketUnlocked(chatId, manifest, bucket);
+        const kept = entries.filter(delta => delta.floorId < fromFloorId && !delta.sourcePath?.some(path => path.floorId >= fromFloorId));
+        if (kept.length !== entries.length) dirtySimBuckets.set(bucket, kept.length ? kept : null);
+      } catch (error) {
+        if (!isolateFaults) throw error;
+        devLogger.log('warn', 'simulation', `推演分片读取失败，删楼时已隔离移除分片 ${bucket}`, error);
+        dirtySimBuckets.set(bucket, null);
+      }
+    }
+    let overrides = createEmptyManualSimulationOverrides();
+    try {
+      overrides = (await this.readSimulationMetaUnlocked(chatId, manifest)).overrides;
+    } catch (error) {
+      if (!isolateFaults) throw error;
+      devLogger.log('warn', 'simulation', '推演元数据读取失败，删楼时已重置为空覆盖', error);
+    }
+    for (const key of ['patches', 'lockedSnapshots', 'vetoes', 'visibilityOverrides', 'seedCancellations', 'timeOffsets'] as const) {
+      Object.assign(overrides, { [key]: overrides[key].filter(op => !op.sourcePath.some(source => source.floorId >= fromFloorId)) });
+    }
+    overrides.directorSeeds = overrides.directorSeeds.filter(seed => (seed.source?.floorId ?? -1) < fromFloorId && !seed.sourcePath?.some(source => source.floorId >= fromFloorId));
+    return { dirtySimBuckets, nextSimMeta: { version: 2, chatId, overrides, injectionSnapshot: null } };
+  }
+  async invalidateSimulationDeltasFromFloor(chatId: string, fromFloorId: number): Promise<string[]> {
+    return withChatLock(chatId, async () => {
+      const manifest = await this.ensureManifestUnlocked(chatId);
+      const plan = await this.simulationInvalidationPlanUnlocked(chatId, fromFloorId, manifest);
+      if (!plan) return [];
+      const before = (await this.readSimulationUnlocked(chatId, manifest)).deltas;
+      const removed = before.filter(delta => plan.dirtySimBuckets?.has(deltaBucket(delta.floorId)) && !plan.dirtySimBuckets.get(deltaBucket(delta.floorId))?.some(item => item.key === delta.key)).map(delta => delta.key);
+      await this.commitChatChangesUnlocked({ chatId, baseManifest: manifest, ...plan }); return removed;
+    });
+  }
+  async deleteChat(chatId: string): Promise<void> {
+    await withChatLock(chatId, async () => {
+      const manifest = await this.readManifestUnlocked(chatId);
+      if (this.legacyIdbFactory) await deleteLegacyChatsFromIndexedDb([chatId], this.legacyIdbFactory, this.legacyDbName);
+      if (!manifest) { this.migrationChecked.add(chatId); return; }
+      const paths = [manifest.metaFile, manifest.simMetaFile, ...Object.values(manifest.deltaChunks), ...Object.values(manifest.vectorChunks), ...Object.values(manifest.simChunks ?? {})].filter((path): path is string => !!path);
+      // Preserve the root on any failure so every remaining shard can be retried by deleteChat.
+      for (const path of new Set(paths)) {
+        await this.transport.deleteFile(path);
+        await this.chunkCache?.delete(path);
+      }
+      await this.transport.deleteFile(manifestServerPath(hashChatId(chatId)));
+      for (const [id, owner] of this.recallChatMap) if (owner === chatId) this.recallChatMap.delete(id);
+      this.migrationChecked.add(chatId);
+    });
+  }
+  async exportChatBundle(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<GraphExportBundle> {
+    return parseExportBundle(await this.exportJson(chatId, options));
+  }
+  async importChatBundle(bundle: GraphExportBundle, targetChatId?: string): Promise<void> {
+    return this.importJson(JSON.stringify(bundle), targetChatId);
+  }
+
   async getDeltas(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<FloorDelta[]> {
-    return withChatLock(this.transport, chatId, async () => {
+    return withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       if (!manifest) return [];
       const deltas = await this.readAllDeltasUnlocked(chatId, manifest);
@@ -654,7 +938,7 @@ export class GraphStorage {
   }
 
   async getEmbeddingsForChat(chatId: string): Promise<Map<string, StoredEmbedding>> {
-    return withChatLock(this.transport, chatId, async () => {
+    return withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       const result = new Map<string, StoredEmbedding>();
       if (!manifest) return result;
@@ -674,7 +958,7 @@ export class GraphStorage {
   }
 
   async getChapters(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<ChapterSummaryNode[]> {
-    return withChatLock(this.transport, chatId, async () => {
+    return withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       if (!manifest?.metaFile) return [];
       const meta = await this.readMetaUnlocked(chatId, manifest);
@@ -706,7 +990,7 @@ export class GraphStorage {
 
   async saveChapter(chapter: ChapterSummaryNode, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
-    await withChatLock(this.transport, chapter.chatId, async () => {
+    await withChatLock(chapter.chatId, async () => {
       signal?.throwIfAborted();
       const manifest = await this.ensureManifestUnlocked(chapter.chatId, signal);
       signal?.throwIfAborted();
@@ -739,7 +1023,7 @@ export class GraphStorage {
   }
 
   async deleteChapter(chatId: string, chapterId: string): Promise<void> {
-    await withChatLock(this.transport, chatId, async () => {
+    await withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       if (!manifest?.metaFile && !manifest?.vectorChunks[CHAPTER_VECTOR_BUCKET]) return;
       const meta = await this.readMetaUnlocked(chatId, manifest);
@@ -771,7 +1055,7 @@ export class GraphStorage {
 
   async deleteSpanEmbeddingsBefore(chatId: string, beforeFloorId: number): Promise<number> {
     if (beforeFloorId <= 0) return 0;
-    return withChatLock(this.transport, chatId, async () => {
+    return withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       if (!manifest) return 0;
       const targetBuckets = Object.keys(manifest.vectorChunks)
@@ -831,7 +1115,7 @@ export class GraphStorage {
 
     const updated: string[] = [];
     for (const [chatId, items] of grouped) {
-      const chatUpdated = await withChatLock(this.transport, chatId, async () => {
+      const chatUpdated = await withChatLock(chatId, async () => {
         const manifest = await this.ensureManifestUnlocked(chatId);
         if (!manifest) return [];
         const neededBuckets = [...new Set(items.map(item => deltaBucket(item.floorId)))]
@@ -878,7 +1162,7 @@ export class GraphStorage {
   }
 
   async saveDeltaIfAbsent(delta: FloorDelta): Promise<boolean> {
-    return withChatLock(this.transport, delta.chatId, async () => {
+    return withChatLock(delta.chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(delta.chatId);
       const dBucket = deltaBucket(delta.floorId);
       const existing = await this.readDeltaBucketUnlocked(delta.chatId, manifest, dBucket);
@@ -913,7 +1197,7 @@ export class GraphStorage {
     floorId: number,
     fallbackProseHashes?: ReadonlyMap<string, string>,
   ): Promise<string[]> {
-    return withChatLock(this.transport, chatId, async () => {
+    return withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       if (!manifest) return [];
 
@@ -1018,7 +1302,8 @@ export class GraphStorage {
       }
 
       const overridesChanged = Boolean(meta && overrides && JSON.stringify(overrides) !== overridesBefore);
-      if (!dirtyBucketKeys.size && !overridesChanged) return updated;
+      const simulationChanges = await this.simulationInvalidationPlanUnlocked(chatId, floorId, manifest, true);
+      if (!dirtyBucketKeys.size && !overridesChanged && !simulationChanges) return updated;
 
       const dirtyDeltaBuckets = new Map<string, FloorDelta[] | null>();
       for (const bucket of dirtyBucketKeys) {
@@ -1029,6 +1314,7 @@ export class GraphStorage {
         chatId,
         baseManifest: manifest,
         ...(overridesChanged && meta ? { nextMeta: meta } : {}),
+        ...simulationChanges,
         dirtyDeltaBuckets,
       });
       return updated;
@@ -1050,7 +1336,7 @@ export class GraphStorage {
     }
 
     for (const [chatId, chatDeltas] of byChat) {
-      await withChatLock(this.transport, chatId, async () => {
+      await withChatLock(chatId, async () => {
         const manifest = await this.ensureManifestUnlocked(chatId);
         const splitItems = chatDeltas.map(splitEmbeddings);
 
@@ -1110,7 +1396,7 @@ export class GraphStorage {
   }
 
   async getOverrides(chatId: string): Promise<ManualGraphOverrides> {
-    return withChatLock(this.transport, chatId, async () => {
+    return withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       if (!manifest?.metaFile) return createEmptyManualOverrides();
       const meta = await this.readMetaUnlocked(chatId, manifest);
@@ -1119,7 +1405,7 @@ export class GraphStorage {
   }
 
   async saveOverrides(chatId: string, value: ManualGraphOverrides): Promise<void> {
-    await withChatLock(this.transport, chatId, async () => {
+    await withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       const meta = await this.readMetaUnlocked(chatId, manifest);
       await this.commitChatChangesUnlocked({
@@ -1131,7 +1417,7 @@ export class GraphStorage {
   }
 
   async updateOverrides(chatId: string, updater: (current: ManualGraphOverrides) => void): Promise<ManualGraphOverrides> {
-    return withChatLock(this.transport, chatId, async () => {
+    return withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       const meta = await this.readMetaUnlocked(chatId, manifest);
       const current = structuredClone(meta.overrides);
@@ -1148,7 +1434,7 @@ export class GraphStorage {
   async saveRecall(snapshot: RecallSnapshot, signal?: AbortSignal, shouldAbort?: () => boolean): Promise<RecallSnapshot[]> {
     signal?.throwIfAborted();
     if (shouldAbort?.()) throw createAbortError();
-    return withChatLock(this.transport, snapshot.chatId, async () => {
+    return withChatLock(snapshot.chatId, async () => {
       signal?.throwIfAborted();
       if (shouldAbort?.()) throw createAbortError();
       const manifest = await this.ensureManifestUnlocked(snapshot.chatId, signal);
@@ -1187,7 +1473,7 @@ export class GraphStorage {
   async rollbackRecall(id: string, restored: ReadonlyArray<RecallSnapshot> = []): Promise<void> {
     const chatId = this.recallChatMap.get(id) ?? restored[0]?.chatId;
     if (!chatId) return;
-    await withChatLock(this.transport, chatId, async () => {
+    await withChatLock(chatId, async () => {
       const manifest = await this.readManifestUnlocked(chatId);
       if (!manifest?.metaFile && restored.length === 0) return;
       const meta = await this.readMetaUnlocked(chatId, manifest);
@@ -1215,7 +1501,7 @@ export class GraphStorage {
   }
 
   async getLatestRecall(chatId: string): Promise<RecallSnapshot | null> {
-    return withChatLock(this.transport, chatId, async () => {
+    return withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       if (!manifest?.metaFile) return null;
       const meta = await this.readMetaUnlocked(chatId, manifest);
@@ -1226,7 +1512,7 @@ export class GraphStorage {
   }
 
   async exportJson(chatId: string, options?: { includeEmbeddings?: boolean }): Promise<string> {
-    return withChatLock(this.transport, chatId, async () => {
+    return withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       const includeEmbeddings = options?.includeEmbeddings === true;
       const [deltas, meta] = await Promise.all([
@@ -1282,7 +1568,9 @@ export class GraphStorage {
       };
       const exportMap = <T extends { embedding?: number[] }>(nodes: Record<string, T>) =>
         Object.fromEntries(Object.entries(nodes).map(([id, node]) => [id, exportNode(node)]));
+      const simulation = await this.readSimulationUnlocked(chatId, manifest);
       const bundle: GraphExportBundle = {
+        ...(manifest?.simMetaFile || Object.keys(manifest?.simChunks ?? {}).length ? { simulation } : {}),
         version: 1,
         exportedAt: Date.now(),
         chatId,
@@ -1386,7 +1674,7 @@ export class GraphStorage {
     }
 
     const chatId = targetChatId ?? bundle.chatId;
-    await withChatLock(this.transport, chatId, async () => {
+    await withChatLock(chatId, async () => {
       // Do NOT trigger legacy migration before a full replacement import.
       const existingManifest = await this.readManifestUnlocked(chatId);
 
@@ -1425,9 +1713,22 @@ export class GraphStorage {
       }
       for (const list of dirtyDeltaBuckets.values()) list?.sort(compareDeltas);
 
+      const simulation = bundle.simulation;
+      const remapPathKey = (key: string) => {
+        const parsed = parseDeltaKey(key);
+        return parsed ? `${chatId}::${parsed.floorId}::${parsed.swipeId}` : key;
+      };
+      const dirtySimBuckets = new Map<string, SimulationDelta[]>();
+      for (const delta of simulation?.deltas ?? []) {
+        const bucket = deltaBucket(delta.floorId), list = dirtySimBuckets.get(bucket) ?? [];
+        list.push({ ...delta, chatId, key: remapPathKey(delta.key) }); dirtySimBuckets.set(bucket, list);
+      }
       await this.commitChatChangesUnlocked({
         chatId,
         baseManifest: existingManifest,
+        dirtySimBuckets,
+        ...(simulation ? { nextSimMeta: { version: 2 as const, chatId, overrides: simulation.overrides,
+          injectionSnapshot: simulation.injectionSnapshot ? { ...simulation.injectionSnapshot, chatId } : null } } : {}),
         replaceAll: true,
         nextMeta: {
           version: 2,
@@ -1462,7 +1763,7 @@ export class GraphStorage {
           : chatIds;
         const confirmedMigrated: string[] = [];
         for (const chatId of targetChatIds) {
-          await withChatLock(this.transport, chatId, async () => {
+          await withChatLock(chatId, async () => {
             const existedBefore = await this.readManifestUnlocked(chatId);
             if (!existedBefore) this.migrationChecked.delete(chatId);
             const ensured = existedBefore ?? await this.ensureManifestUnlocked(chatId);

@@ -1,7 +1,12 @@
 import { render } from 'preact';
 import { getHostContext } from '../st/hostBridge';
-import type { MemoGraphController } from '../types';
+import {
+  isSimulationEnabledForChat,
+  type MemoGraphController,
+  type MemoGraphRuntimeState,
+} from '../types';
 import { App } from './App';
+import { reportControllerError } from './runtimeGuards';
 import './theme.css';
 
 const ROOT_ID = 'memograph-root';
@@ -11,22 +16,12 @@ const QR_BAR_ID = 'qr--bar';
 const MG_QR_BAR_CLASS = 'mg--qr--bar';
 const MG_OWNED_ATTR = 'data-mg-owned';
 const MG_SCRIPT_BTN_ATTR = 'data-mg-script-btn';
+const MG_QR_BUSY_CLASS = 'mg-qr-btn--busy';
 const COMBINED_CHECKBOX_ID = 'qr--isCombined';
 
-type ErrorReportingController = MemoGraphController & {
-  reportError?: (error: unknown) => void;
-};
+type QuickButtonId = 'extract' | 'reextract' | 'simulate';
 
 const ASTROLABE_MENU_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="2.2 2.2" opacity="0.72"/><circle cx="12" cy="12" r="5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></svg>`;
-
-function reportControllerError(controller: MemoGraphController, error: unknown): void {
-  const reporter = (controller as ErrorReportingController).reportError;
-  if (typeof reporter === 'function') {
-    reporter.call(controller, error);
-    return;
-  }
-  console.error('[MemoGraph]', error);
-}
 
 function isQuickReplyCombined(): boolean {
   const extSettings = getHostContext()?.extensionSettings as
@@ -39,7 +34,22 @@ function isQuickReplyCombined(): boolean {
   return checkbox?.checked === true;
 }
 
-function createScriptButton(id: string, label: string, onActivate: () => void): HTMLDivElement {
+function isQuickButtonVisible(state: MemoGraphRuntimeState, id: QuickButtonId): boolean {
+  const quickButtons = state.settings?.quickButtons;
+  if (id === 'extract') return quickButtons?.extract !== false;
+  if (id === 'reextract') return quickButtons?.reextract !== false;
+  return (
+    quickButtons?.simulate !== false &&
+    Boolean(state.settings?.simulation) &&
+    isSimulationEnabledForChat(state.settings.simulation, state.chatId ?? null)
+  );
+}
+
+function createScriptButton(
+  id: QuickButtonId,
+  label: string,
+  onActivate: () => void,
+): HTMLDivElement {
   const btn = document.createElement('div');
   btn.className = 'qr--button menu_button interactable';
   btn.setAttribute('role', 'button');
@@ -75,25 +85,25 @@ function createExtensionsMenuItem(controller: MemoGraphController): HTMLDivEleme
   icon.innerHTML = ASTROLABE_MENU_SVG;
 
   const label = document.createElement('span');
-  label.textContent = 'MemoGraph';
+  label.textContent = 'ChronoWeave';
 
   const badge = document.createElement('span');
   badge.className = 'mg-ext-menu-badge';
-  badge.textContent = 'Atlas';
+  badge.textContent = 'World';
 
   item.appendChild(icon);
   item.appendChild(label);
   item.appendChild(badge);
 
-  const openAtlas = () => {
-    controller.openWorkbench('atlas');
+  const openWorkbench = () => {
+    controller.openWorkbench();
   };
 
-  item.addEventListener('click', openAtlas);
+  item.addEventListener('click', openWorkbench);
   item.addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      openAtlas();
+      openWorkbench();
     }
   });
 
@@ -102,7 +112,12 @@ function createExtensionsMenuItem(controller: MemoGraphController): HTMLDivEleme
 
 export function mountScriptButtons(controller: MemoGraphController): () => void {
   const reportError = (error: unknown) => reportControllerError(controller, error);
-  const buttonDefs: Array<{ id: string; label: string; onActivate: () => void }> = [
+  const buttonDefs: Array<{
+    id: QuickButtonId;
+    label: string;
+    busyLabel?: string;
+    onActivate: () => void;
+  }> = [
     {
       id: 'extract',
       label: '📝 抽取记忆',
@@ -112,7 +127,7 @@ export function mountScriptButtons(controller: MemoGraphController): () => void 
     },
     {
       id: 'reextract',
-      label: '🔄 同步/重抽',
+      label: '🔄 同步重抽',
       onActivate: () => {
         const lastFloor = controller.getState().chronicle.length - 1;
         if (lastFloor >= 0) {
@@ -121,18 +136,15 @@ export function mountScriptButtons(controller: MemoGraphController): () => void 
       },
     },
     {
-      id: 'atlas',
-      label: '🗺️ 记忆图谱',
+      id: 'simulate',
+      label: '🌀 推演一拍',
+      busyLabel: '⏳ 推演中…',
       onActivate: () => {
-        controller.openWorkbench('atlas');
-      },
-    },
-    {
-      id: 'xray',
-      label: '🔍 召回透视',
-      onActivate: () => {
-        controller.openWorkbench('xray');
-        void controller.runRecallPreview().catch(reportError);
+        if (controller.getState().simulationJob != null) return;
+        void controller.runSimulationStep().catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          reportError(err);
+        });
       },
     },
   ];
@@ -217,7 +229,7 @@ export function mountScriptButtons(controller: MemoGraphController): () => void 
     return created;
   };
 
-  const ensureContainer = (): HTMLElement => {
+  const ensureContainer = (visibleDefs: typeof buttonDefs): HTMLElement => {
     let container = document.getElementById(SCRIPT_BUTTONS_ID) ?? containerRef;
     if (!container) {
       container = document.createElement('div');
@@ -226,16 +238,60 @@ export function mountScriptButtons(controller: MemoGraphController): () => void 
     }
     containerRef = container;
 
-    for (const def of buttonDefs) {
-      const exists = Array.from(container.children).some(
-        (child) => child.getAttribute(MG_SCRIPT_BTN_ATTR) === def.id,
-      );
-      if (!exists) {
-        container.appendChild(createScriptButton(def.id, def.label, def.onActivate));
+    const visibleIds = new Set<string>(visibleDefs.map((def) => def.id));
+    const existingOwn = new Map<string, HTMLElement>();
+    const currentOrder: string[] = [];
+
+    for (const child of Array.from(container.children) as HTMLElement[]) {
+      const btnId = child.getAttribute(MG_SCRIPT_BTN_ATTR);
+      if (!btnId) continue;
+      if (!visibleIds.has(btnId) || existingOwn.has(btnId)) {
+        child.remove();
+      } else {
+        existingOwn.set(btnId, child);
+        currentOrder.push(btnId);
+      }
+    }
+
+    const desiredOrder = visibleDefs.map((def) => def.id);
+    const orderMatches =
+      currentOrder.length === desiredOrder.length &&
+      currentOrder.every((id, idx) => id === desiredOrder[idx]);
+
+    if (!orderMatches) {
+      for (const def of visibleDefs) {
+        const el = existingOwn.get(def.id) ?? createScriptButton(def.id, def.label, def.onActivate);
+        container.appendChild(el);
       }
     }
 
     return container;
+  };
+
+  const syncButtonStates = (container: HTMLElement, state: MemoGraphRuntimeState): void => {
+    const isSimBusy = state.simulationJob != null;
+    for (const child of Array.from(container.children) as HTMLElement[]) {
+      const btnId = child.getAttribute(MG_SCRIPT_BTN_ATTR);
+      if (btnId !== 'simulate') continue;
+      const def = buttonDefs.find((d) => d.id === 'simulate');
+      if (isSimBusy) {
+        child.classList.add(MG_QR_BUSY_CLASS);
+        child.setAttribute('aria-busy', 'true');
+        child.setAttribute('aria-disabled', 'true');
+        child.setAttribute('data-mg-busy', 'true');
+        if (def?.busyLabel && child.textContent !== def.busyLabel) {
+          child.textContent = def.busyLabel;
+        }
+      } else {
+        child.classList.remove(MG_QR_BUSY_CLASS);
+        child.setAttribute('aria-busy', 'false');
+        child.setAttribute('aria-disabled', 'false');
+        child.setAttribute('data-mg-busy', 'false');
+        if (def && child.textContent !== def.label) {
+          child.textContent = def.label;
+        }
+      }
+    }
   };
 
   const cleanupEmptyContainers = (scope: ParentNode, exclude?: HTMLElement): void => {
@@ -305,7 +361,14 @@ export function mountScriptButtons(controller: MemoGraphController): () => void 
     try {
       bindCombinedCheckbox();
 
-      if (!controller.getState().settings.enabled) {
+      const state = controller.getState();
+      if (!state.settings.enabled) {
+        cleanupScriptButtons();
+        return;
+      }
+
+      const visibleDefs = buttonDefs.filter((def) => isQuickButtonVisible(state, def.id));
+      if (visibleDefs.length === 0) {
         cleanupScriptButtons();
         return;
       }
@@ -317,7 +380,8 @@ export function mountScriptButtons(controller: MemoGraphController): () => void 
       if (existing) containerRef = existing;
 
       const qrBar = resolveQrBar(sendForm);
-      const container = ensureContainer();
+      const container = ensureContainer(visibleDefs);
+      syncButtonStates(container, state);
       const targetParent = resolveTargetParent(qrBar, container);
 
       if (container.parentNode !== targetParent) {
@@ -369,7 +433,7 @@ export function mountScriptButtons(controller: MemoGraphController): () => void 
 }
 
 export function mountMemoGraphUI(controller: MemoGraphController): () => void {
-  // 1. Mount isolated #memograph-root onto document.body
+  // 1. Mount isolated #memograph-root onto document.body (preserve root ID for compatibility)
   let rootEl = document.getElementById(ROOT_ID);
   if (!rootEl) {
     rootEl = document.createElement('div');
@@ -400,7 +464,7 @@ export function mountMemoGraphUI(controller: MemoGraphController): () => void {
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  // 3. Mount persistent script buttons into #send_form > #qr--bar
+  // 3. Mount persistent manual action quick buttons into #send_form > #qr--bar
   const unmountScriptButtons = mountScriptButtons(controller);
 
   // 4. Cleanup callback

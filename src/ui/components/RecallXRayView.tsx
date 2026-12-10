@@ -59,6 +59,7 @@ const BUDGET_REASON_LABELS: Record<WireBudgetDiagnostics['reason'], string> = {
 };
 
 interface RecallXRayViewProps {
+  chatId: string | null;
   lastRecall: RecallSnapshot | null;
   graph: ProjectedGraph | null;
   chapters: ChapterSummaryNode[];
@@ -69,6 +70,7 @@ interface RecallXRayViewProps {
 }
 
 export function RecallXRayView({
+  chatId,
   lastRecall,
   graph,
   chapters,
@@ -82,6 +84,11 @@ export function RecallXRayView({
   const [copied, setCopied] = useState(false);
   const [mobileTab, setMobileTab] = useState<'paths' | 'wire'>('paths');
   const [queryExpanded, setQueryExpanded] = useState(false);
+
+  useEffect(() => {
+    setQueryInput('');
+    setQueryExpanded(false);
+  }, [chatId]);
 
   useEffect(() => {
     setQueryExpanded(false);
@@ -266,7 +273,7 @@ export function RecallXRayView({
               disabled={!onOpenRetrievalSettings}
               title={
                 onOpenRetrievalSettings
-                  ? '点击前往「预设与规则 → 检索与召回增强」切换记忆模式'
+                  ? '点击前往「记忆 → 记忆规则」切换记忆模式'
                   : `当前记忆模式：${memoryModeLabel}`
               }
               onClick={onOpenRetrievalSettings}
@@ -485,7 +492,7 @@ export function RecallXRayView({
                     <div>
                       当前共{' '}
                       <strong class="mg-mono">{lastRecall.truncationPlan.totalFloors}</strong>{' '}
-                      楼均在活跃发送窗内，未触发截断，无需注入历史记忆（可在预设页调整保留楼层数）。
+                      楼均在活跃发送窗内，未触发截断，无需注入历史记忆（可在「记忆规则」调整保留楼层数）。
                     </div>
                   </div>
                 )}
@@ -950,7 +957,7 @@ export function RecallXRayView({
                     <div>
                       当前共{' '}
                       <strong class="mg-mono">{lastRecall.truncationPlan.totalFloors}</strong>{' '}
-                      楼均在活跃发送窗内，未触发截断，无需注入历史记忆（可在预设页调整保留楼层数）。
+                      楼均在活跃发送窗内，未触发截断，无需注入历史记忆（可在「记忆规则」调整保留楼层数）。
                     </div>
                   </div>
                 ) : (

@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MemoGraphController, MemoGraphRuntimeState } from '../src/types';
+import {
+  createDefaultSimulationSettings,
+  type MemoGraphController,
+  type MemoGraphRuntimeState,
+} from '../src/types';
 import { mountScriptButtons } from '../src/ui/mount';
 
 class StubElement {
@@ -218,12 +222,31 @@ function createStubDocument() {
   return doc;
 }
 
-function createStubController(options?: { enabled?: boolean; chronicleLength?: number }) {
+function createStubController(options?: {
+  enabled?: boolean;
+  chronicleLength?: number;
+  chatId?: string | null;
+  simulationEnabled?: boolean;
+  disabledChatIds?: string[];
+  quickButtons?: { extract: boolean; reextract: boolean; simulate: boolean };
+}) {
   const listeners = new Set<(state: MemoGraphRuntimeState) => void>();
+  const simulation = {
+    ...createDefaultSimulationSettings(),
+    enabled: options?.simulationEnabled ?? true,
+    disabledChatIds: options?.disabledChatIds ?? [],
+  };
   const state = {
+    chatId: options?.chatId === undefined ? 'chat-1' : options.chatId,
     settings: {
       enabled: options?.enabled ?? true,
-      theme: 'ink-parchment',
+      theme: 'warm_parchment',
+      quickButtons: options?.quickButtons ?? {
+        extract: true,
+        reextract: true,
+        simulate: true,
+      },
+      simulation,
     },
     chronicle: Array.from({ length: options?.chronicleLength ?? 3 }, (_, i) => ({
       floorId: i,
@@ -232,8 +255,7 @@ function createStubController(options?: { enabled?: boolean; chronicleLength?: n
 
   const extractPendingFloors = vi.fn(async () => ({ processed: 1, failed: 0 }));
   const reextractFloor = vi.fn(async () => {});
-  const openWorkbench = vi.fn();
-  const runRecallPreview = vi.fn(async () => null);
+  const runSimulationStep = vi.fn(async () => {});
   const reportError = vi.fn();
 
   const controller = {
@@ -246,8 +268,7 @@ function createStubController(options?: { enabled?: boolean; chronicleLength?: n
     },
     extractPendingFloors,
     reextractFloor,
-    openWorkbench,
-    runRecallPreview,
+    runSimulationStep,
     reportError,
   } as unknown as MemoGraphController & { reportError: ReturnType<typeof vi.fn> };
 
@@ -265,8 +286,7 @@ function createStubController(options?: { enabled?: boolean; chronicleLength?: n
     spies: {
       extractPendingFloors,
       reextractFloor,
-      openWorkbench,
-      runRecallPreview,
+      runSimulationStep,
       reportError,
     },
   };
@@ -311,8 +331,8 @@ describe('mountScriptButtons', () => {
     });
   });
 
-  it('creates .mg--qr--bar at the start of #send_form when #qr--bar is absent and mounts 4 buttons without remounting', () => {
-    const { controller } = createStubController();
+  it('creates .mg--qr--bar at the start of #send_form and mounts only the 3 manual action buttons without remounting', () => {
+    const { controller } = createStubController({ simulationEnabled: true, chatId: 'chat-1' });
     const unmount = mountScriptButtons(controller);
 
     const bar = sendForm.children[0];
@@ -327,13 +347,79 @@ describe('mountScriptButtons', () => {
     expect(container?.children.map((c) => c.getAttribute('data-mg-script-btn'))).toEqual([
       'extract',
       'reextract',
-      'atlas',
-      'xray',
+      'simulate',
+    ]);
+    expect(container?.children.map((c) => c.textContent)).toEqual([
+      '📝 抽取记忆',
+      '🔄 同步重抽',
+      '🌀 推演一拍',
     ]);
 
-    const appendSpy = vi.spyOn(bar, 'appendChild');
+    const barAppendSpy = vi.spyOn(bar, 'appendChild');
+    const containerAppendSpy = vi.spyOn(container!, 'appendChild');
     StubMutationObserver.instances[0].trigger();
-    expect(appendSpy).not.toHaveBeenCalled();
+    expect(barAppendSpy).not.toHaveBeenCalled();
+    expect(containerAppendSpy).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('dynamically hides and shows buttons based on quickButtons toggles and per-chat simulation eligibility', () => {
+    const { controller, state, emit } = createStubController({
+      simulationEnabled: false,
+      chatId: 'chat-a',
+    });
+    const unmount = mountScriptButtons(controller);
+
+    const getIds = () =>
+      doc
+        .getElementById('memograph-script-buttons')
+        ?.children.map((c) => c.getAttribute('data-mg-script-btn')) ?? [];
+
+    // Simulation globally disabled -> simulate button hidden
+    expect(getIds()).toEqual(['extract', 'reextract']);
+
+    // Enable simulation globally -> simulate appears
+    state.settings.simulation.enabled = true;
+    emit();
+    expect(getIds()).toEqual(['extract', 'reextract', 'simulate']);
+
+    // Disable simulation for current chat -> simulate automatically hides
+    state.settings.simulation.disabledChatIds = ['chat-a'];
+    emit();
+    expect(getIds()).toEqual(['extract', 'reextract']);
+
+    // Switch to another chat not in disabledChatIds -> simulate reappears
+    state.chatId = 'chat-b';
+    emit();
+    expect(getIds()).toEqual(['extract', 'reextract', 'simulate']);
+
+    // No open chat (chatId = null) -> simulate hides
+    state.chatId = null;
+    emit();
+    expect(getIds()).toEqual(['extract', 'reextract']);
+
+    // Restore chat, then toggle quickButtons.simulate off
+    state.chatId = 'chat-b';
+    state.settings.quickButtons.simulate = false;
+    emit();
+    expect(getIds()).toEqual(['extract', 'reextract']);
+
+    // Toggle extract off, then back on -> deterministic order preserved
+    state.settings.quickButtons.extract = false;
+    emit();
+    expect(getIds()).toEqual(['reextract']);
+
+    state.settings.quickButtons.extract = true;
+    state.settings.quickButtons.simulate = true;
+    emit();
+    expect(getIds()).toEqual(['extract', 'reextract', 'simulate']);
+
+    // Turn all quickButtons off -> container and owned bar clean up completely
+    state.settings.quickButtons = { extract: false, reextract: false, simulate: false };
+    emit();
+    expect(doc.getElementById('memograph-script-buttons')).toBeNull();
+    expect(sendForm.querySelectorAll('.mg--qr--bar')).toHaveLength(0);
 
     unmount();
   });
@@ -372,11 +458,14 @@ describe('mountScriptButtons', () => {
     unmountB();
   });
 
-  it('handles 4 button clicks, pointerdown preventDefault, keyboard activation, and error reporting', async () => {
-    const { controller, state, spies } = createStubController({ chronicleLength: 4 });
+  it('handles 3 manual button clicks, pointerdown preventDefault, keyboard activation, and error reporting', async () => {
+    const { controller, state, spies } = createStubController({
+      chronicleLength: 4,
+      simulationEnabled: true,
+    });
     const unmount = mountScriptButtons(controller);
     const container = doc.getElementById('memograph-script-buttons')!;
-    const [extractBtn, reextractBtn, atlasBtn, xrayBtn] = container.children;
+    const [extractBtn, reextractBtn, simulateBtn] = container.children;
 
     const pdEvent = extractBtn.dispatchEvent('pointerdown');
     expect(pdEvent.defaultPrevented).toBe(true);
@@ -388,21 +477,20 @@ describe('mountScriptButtons', () => {
     expect(spies.reextractFloor).toHaveBeenCalledWith(3);
 
     // Keyboard activation (Enter & Space)
-    const enterEvt = atlasBtn.dispatchEvent('keydown', { key: 'Enter' });
+    const enterEvt = simulateBtn.dispatchEvent('keydown', { key: 'Enter' });
     expect(enterEvt.defaultPrevented).toBe(true);
-    expect(spies.openWorkbench).toHaveBeenCalledWith('atlas');
+    expect(spies.runSimulationStep).toHaveBeenCalledTimes(1);
 
-    const spaceEvt = xrayBtn.dispatchEvent('keydown', { key: ' ' });
+    const spaceEvt = extractBtn.dispatchEvent('keydown', { key: ' ' });
     expect(spaceEvt.defaultPrevented).toBe(true);
-    expect(spies.openWorkbench).toHaveBeenCalledWith('xray');
-    expect(spies.runRecallPreview).toHaveBeenCalledTimes(1);
+    expect(spies.extractPendingFloors).toHaveBeenCalledTimes(2);
 
     // Empty chronicle skips reextract
     state.chronicle = [];
     reextractBtn.dispatchEvent('click');
     expect(spies.reextractFloor).toHaveBeenCalledTimes(1);
 
-    // Async rejection reports error
+    // Async rejections report error
     const boom = new Error('extract failed');
     spies.extractPendingFloors.mockRejectedValueOnce(boom);
     extractBtn.dispatchEvent('click');
@@ -410,12 +498,12 @@ describe('mountScriptButtons', () => {
     await Promise.resolve();
     expect(spies.reportError).toHaveBeenCalledWith(boom);
 
-    const recallErr = new Error('recall failed');
-    spies.runRecallPreview.mockRejectedValueOnce(recallErr);
-    xrayBtn.dispatchEvent('click');
+    const simErr = new Error('simulation failed');
+    spies.runSimulationStep.mockRejectedValueOnce(simErr);
+    simulateBtn.dispatchEvent('click');
     await Promise.resolve();
     await Promise.resolve();
-    expect(spies.reportError).toHaveBeenCalledWith(recallErr);
+    expect(spies.reportError).toHaveBeenCalledWith(simErr);
 
     unmount();
   });
@@ -496,6 +584,61 @@ describe('mountScriptButtons', () => {
 
     expect(container.parentNode).toBe(owned);
     expect(container.parentNode).not.toBe(injectedGroup);
+
+    unmount();
+  });
+
+  it('reflects simulationJob busy state on simulate button and ignores re-entrant clicks until idle', () => {
+    const { controller, state, emit, spies } = createStubController({
+      simulationEnabled: true,
+      chatId: 'chat-1',
+    });
+    state.simulationJob = null;
+
+    const unmount = mountScriptButtons(controller);
+    const container = doc.getElementById('memograph-script-buttons')!;
+    const simulateBtn = container.children.find(
+      (c) => c.getAttribute('data-mg-script-btn') === 'simulate',
+    )!;
+
+    expect(simulateBtn.classList.contains('mg-qr-btn--busy')).toBe(false);
+    expect(simulateBtn.getAttribute('aria-busy')).toBe('false');
+    expect(simulateBtn.getAttribute('aria-disabled')).toBe('false');
+    expect(simulateBtn.textContent).toBe('🌀 推演一拍');
+
+    // Enter busy state while simulation job is running
+    state.simulationJob = {
+      chatId: 'chat-1',
+      floorId: 2,
+      swipeId: 0,
+      mode: 'ripple',
+      stage: 'calling_llm',
+      startedAt: Date.now(),
+    };
+    emit();
+
+    expect(simulateBtn.classList.contains('mg-qr-btn--busy')).toBe(true);
+    expect(simulateBtn.getAttribute('aria-busy')).toBe('true');
+    expect(simulateBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(simulateBtn.textContent).toBe('⏳ 推演中…');
+
+    // Repeated mouse click & keyboard activation while busy must be ignored
+    simulateBtn.dispatchEvent('click');
+    simulateBtn.dispatchEvent('keydown', { key: 'Enter' });
+    simulateBtn.dispatchEvent('keydown', { key: ' ' });
+    expect(spies.runSimulationStep).not.toHaveBeenCalled();
+
+    // Return to idle -> busy styling clears and clicks work again
+    state.simulationJob = null;
+    emit();
+
+    expect(simulateBtn.classList.contains('mg-qr-btn--busy')).toBe(false);
+    expect(simulateBtn.getAttribute('aria-busy')).toBe('false');
+    expect(simulateBtn.getAttribute('aria-disabled')).toBe('false');
+    expect(simulateBtn.textContent).toBe('🌀 推演一拍');
+
+    simulateBtn.dispatchEvent('click');
+    expect(spies.runSimulationStep).toHaveBeenCalledTimes(1);
 
     unmount();
   });

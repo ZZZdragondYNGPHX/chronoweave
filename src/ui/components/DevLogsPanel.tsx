@@ -31,6 +31,7 @@ const LOG_SCOPES: readonly DevLogScope[] = [
   'embed',
   'extract',
   'recall',
+  'simulation',
   'mvu',
   'truncator',
   'storage',
@@ -51,6 +52,7 @@ const SCOPE_LABELS: Record<DevLogScope, string> = {
   embed: 'embed · 向量',
   extract: 'extract · 抽取',
   recall: 'recall · 召回',
+  simulation: 'simulation · 推演',
   mvu: 'mvu · 变量',
   truncator: 'truncator · 截断',
   storage: 'storage · 存储',
@@ -170,7 +172,7 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `memograph-devlogs-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`;
+    a.download = `chronoweave-devlogs-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -202,7 +204,7 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
         <div>
           <h2 class="mg-section-heading">开发者日志</h2>
           <p class="mg-hint" style={{ margin: 0 }}>
-            记录副模型调用、检索、MVU 监听与截断日志，便于排查问题。
+            记录副模型调用、世界推演、检索、MVU 监听与截断日志，便于排查问题。
           </p>
         </div>
 
@@ -399,7 +401,7 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
             </div>
             <p class="mg-hint" style={{ margin: 0, maxWidth: '380px' }}>
               {logs.length === 0
-                ? '触发抽取、连接测试或召回预览后，运行日志会显示在这里。'
+                ? '触发抽取、世界推演、连接测试或召回预览后，运行日志会显示在这里。'
                 : '可放宽级别、模块或关键词条件查看完整记录。'}
             </p>
             {hasActiveFilter && (

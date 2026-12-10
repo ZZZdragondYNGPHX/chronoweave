@@ -56,7 +56,7 @@ describe('standard rerank transport', () => {
     const preset = { ...createDefaultRerankPreset(), excludedParams: 'model', topN: 1.9 };
     expect(await client.fetchModels(preset)).toEqual(['a', 'b']);
     expect(await client.testPreset(preset)).toMatchObject({ ok: true });
-    expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({ query: '测试查询', documents: ['MemoGraph 记忆测试', '无关文本'], top_n: 1 });
+    expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({ query: '测试查询', documents: ['ChronoWeave 记忆测试', '无关文本'], top_n: 1 });
     client.dispose();
   });
   it.each([

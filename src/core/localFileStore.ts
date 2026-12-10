@@ -27,6 +27,8 @@ export interface ChatStorageManifest {
   metaFile: string | null;
   deltaChunks: Record<string, string>;
   vectorChunks: Record<string, string>;
+  simMetaFile?: string | null;
+  simChunks?: Record<string, string>;
 }
 
 export interface ChatMetaPayload {
@@ -153,6 +155,17 @@ export function metaFileName(chatHash: string, revision: number, nonce: string):
 
 export function deltaChunkFileName(chatHash: string, bucket: string, revision: number, nonce: string): string {
   const name = `mg_${chatHash}_d${bucket}_r${revision}_${nonce}.json`;
+  validateFileName(name);
+  return name;
+}
+
+export function simMetaFileName(chatHash: string, revision: number, nonce: string): string {
+  const name = `memograph_${chatHash}_sim_meta_r${revision}_${nonce}.json`;
+  validateFileName(name);
+  return name;
+}
+export function simChunkFileName(chatHash: string, bucket: string, revision: number, nonce: string): string {
+  const name = `memograph_${chatHash}_sim_${bucket}_r${revision}_${nonce}.json`;
   validateFileName(name);
   return name;
 }
@@ -453,13 +466,16 @@ export function parseManifest(bytes: Uint8Array, expectedChatId: string): ChatSt
     throw new Error('本地记忆 Manifest metaFile 无效');
   }
 
+  const simMetaFile = obj.simMetaFile == null ? obj.simMetaFile : typeof obj.simMetaFile === 'string' ? normalizeServerPath(obj.simMetaFile) : undefined;
+  if (obj.simMetaFile !== undefined && simMetaFile === undefined) throw new Error('本地推演 Manifest simMetaFile 无效');
+
   const parseChunkMap = (value: unknown, label: string): Record<string, string> => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throw new Error(`本地记忆 Manifest ${label} 无效`);
     }
     const result: Record<string, string> = {};
     for (const [bucket, path] of Object.entries(value as Record<string, unknown>)) {
-      if (typeof path !== 'string') {
+      if (typeof path !== 'string' || (label === 'simChunks' && !/^(0|[1-9]\d*)$/.test(bucket))) {
         throw new Error(`本地记忆 Manifest ${label}[${bucket}] 路径无效`);
       }
       result[bucket] = normalizeServerPath(path);
@@ -475,6 +491,8 @@ export function parseManifest(bytes: Uint8Array, expectedChatId: string): ChatSt
     metaFile,
     deltaChunks: parseChunkMap(obj.deltaChunks, 'deltaChunks'),
     vectorChunks: parseChunkMap(obj.vectorChunks, 'vectorChunks'),
+    ...(simMetaFile !== undefined ? { simMetaFile: simMetaFile as string | null } : {}),
+    ...(obj.simChunks !== undefined ? { simChunks: parseChunkMap(obj.simChunks, 'simChunks') } : {}),
   };
 }
 

@@ -530,7 +530,7 @@ describe('runtime controller', () => {
     expect(copy).toHaveLength(1);
     expect(JSON.stringify(context.chat)).toBe(original);
     expect(controller.getState().lastRecall!.activatedEventIds).toContain([...controller.getState().projectedGraph!.events.keys()][0]);
-    expect(context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', expect.stringContaining('MemoGraph Wire v1'), 1, 1, false, 0);
+    expect(context.setExtensionPrompt).toHaveBeenLastCalledWith('memograph', expect.stringContaining('ChronoWeave v1'), 1, 1, false, 0);
     const json = await controller.exportChatMemoryJson();
     await controller.importChatMemoryJson(json);
     expect(controller.getState().projectedGraph!.entities.size).toBe(1);

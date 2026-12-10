@@ -1,9 +1,14 @@
 import { normalizeFloorTimeMark } from '../core/timeline';
-import type { ChapterSummaryNode, EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
+import type { ChapterSummaryNode, EntityNode, EventNode, FloorDelta, FloorTimeMark, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
 import { createEmptyManualOverrides } from '../types/graph';
 import type { CleanResult, EmbeddingApiPreset, LlmApiPreset, MemoGraphSettings, RerankApiPreset, TagCleanRule } from '../types/settings';
-import { createDefaultSettings, MANAGED_TRUNCATION_REGEX_ID } from '../types/settings';
-import type { DuplicateEntitySuggestion, ExtractionJobInfo, ManualOverrideAction, MemoGraphController, MemoGraphRuntimeState, MemoToast, WorkbenchTab } from '../types/runtime';
+import { createDefaultSettings, MANAGED_TRUNCATION_REGEX_ID, normalizeQuickButtons, normalizeSimulationSettings } from '../types/settings';
+import type { DuplicateEntitySuggestion, ExtractionJobInfo, GeneralSubTab, ManualOverrideAction, MemoGraphController, MemoGraphRuntimeState, MemoToast, MemorySubTab, SimulationSubTab, WorkbenchDomain, WorkbenchTab } from '../types/runtime';
+import { isSimulationEnabledForChat, type SimulationExportSlice, type SimulationInjectionSnapshot, type SimulationOverrideAction, type SimulationSource } from '../types/simulation';
+import { applySimulationOverrideAction, buildLocalPulseTick, projectSimulation } from '../core/simulationLedger';
+import { SimulationRunner } from '../core/simulationRunner';
+import { evaluateWorldTension } from '../core/tensionEngine';
+import { encodeSimulationInjection } from '../core/simulationInjector';
 import type { RecallDecisionResult, RecallSnapshot, TruncationPlan } from '../types/recall';
 import { GraphStorage } from '../core/storage';
 import { IndexedDbChunkCache, MemoryFileTransport, StFileTransport, type LegacyMigrationStats } from '../core/localFileStore';
@@ -65,6 +70,15 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private batchCancelGeneration = 0;
   private currentAbort?: AbortController;
   private currentJob?: Job;
+  private simulationAbort?: AbortController;
+  private simulationOrigin?: 'auto' | 'manual';
+  private simulationRevision = 0;
+  private simulationOverrideAbort = new AbortController();
+  private simulationWrites: Promise<void> = Promise.resolve();
+  private simulationLedger: SimulationExportSlice | null = null;
+  private simRevision = 0;
+  private simProjectionVersion = 0;
+  private simulationInjectionRevision = 0;
   private readonly logger: DevLogger;
   private readonly recallLanes: Record<RecallLane, RecallLaneState> = { generation: { revision: 0 }, preview: { revision: 0 } };
   private activeGeneration?: { chatId: string | null; truncationMode: MemoGraphSettings['truncation']['mode']; refreshPromise: Promise<void>; promise: Promise<RecallSnapshot | null>; resolve: (snapshot: RecallSnapshot | null) => void };
@@ -83,11 +97,12 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private readonly embeddings: EmbeddingClient;
   private readonly extractor: Extractor;
   private readonly rerank: RerankClient;
+  private readonly simulationRunner: SimulationRunner;
   constructor(private readonly host = new HostBridge(), storage?: GraphStorage, dependencies: { llm?: LlmClient; embeddings?: EmbeddingClient; extractor?: Extractor; rerank?: RerankClient } = {}) {
     const defaults = createDefaultSettings();
-    const saved = host.extensionSettings.memograph as Partial<MemoGraphSettings> | undefined;
-    const settings = { ...defaults, ...saved, llmGuard: normalizeLlmGuardConfig(saved?.llmGuard), compaction: normalizeCompaction(saved?.compaction), rerankPresets: saved?.rerankPresets ?? [], activeRerankPresetId: (saved?.retrieval as { rerankEnabled?: unknown } | undefined)?.rerankEnabled === false ? null : saved?.activeRerankPresetId ?? null, retrieval: normalizeRetrieval(saved?.retrieval), truncation: { ...defaults.truncation, ...saved?.truncation }, budget: { ...defaults.budget, ...saved?.budget }, trigger: { ...defaults.trigger, ...saved?.trigger }, developer: { ...defaults.developer, ...saved?.developer }, compatibility: { ...defaults.compatibility, ...saved?.compatibility } };
-    this.state = { initialized: false, workbenchOpen: false, activeTab: 'atlas', chatId: null, characterKey: null, characterName: '', settings, projectedGraph: null, chapters: [], compactingChapter: false, chronicle: [], truncationPlan: null, lastRecall: null, activeJobs: [], mvuDetected: false, toasts: [], devLogs: [] };
+    const saved = (host.extensionSettings.chronoweave ?? host.extensionSettings.memograph) as Partial<MemoGraphSettings> | undefined;
+    const settings = { ...defaults, ...saved, simulation: normalizeSimulationSettings(saved?.simulation), quickButtons: normalizeQuickButtons(saved?.quickButtons), llmGuard: normalizeLlmGuardConfig(saved?.llmGuard), compaction: normalizeCompaction(saved?.compaction), rerankPresets: saved?.rerankPresets ?? [], activeRerankPresetId: (saved?.retrieval as { rerankEnabled?: unknown } | undefined)?.rerankEnabled === false ? null : saved?.activeRerankPresetId ?? null, retrieval: normalizeRetrieval(saved?.retrieval), truncation: { ...defaults.truncation, ...saved?.truncation }, budget: { ...defaults.budget, ...saved?.budget }, trigger: { ...defaults.trigger, ...saved?.trigger }, developer: { ...defaults.developer, ...saved?.developer }, compatibility: { ...defaults.compatibility, ...saved?.compatibility } };
+    this.state = { initialized: false, workbenchOpen: false, activeTab: 'atlas', activeDomain: 'memory', memoryTab: 'atlas', simulationTab: 'sandbox', generalTab: 'models', projectedSimulation: null, lastSimulationInjection: null, lastTensionPreview: null, simulationJob: null, chatId: null, characterKey: null, characterName: '', settings, projectedGraph: null, chapters: [], compactingChapter: false, chronicle: [], truncationPlan: null, lastRecall: null, activeJobs: [], mvuDetected: false, toasts: [], devLogs: [] };
     this.logger = new DevLogger(settings.developer);
     this.storage = storage ?? (host.hasStHost
       ? new GraphStorage({
@@ -103,16 +118,18 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.llm = dependencies.llm ?? new LlmClient(host, undefined, this.logger, { ...fetchCompatibility, getGuardConfig: () => this.state.settings.llmGuard });
     this.embeddings = dependencies.embeddings ?? new EmbeddingClient(undefined, this.logger, fetchCompatibility);
     this.rerank = dependencies.rerank ?? new RerankClient(undefined, this.logger, fetchCompatibility);
+    this.simulationRunner = new SimulationRunner(this.llm, this.logger);
     this.extractor = dependencies.extractor ?? new Extractor(this.llm, this.embeddings, this.logger);
     this.observer = new MvuObserver(host, () => 0, undefined, error => this.reportError(error), this.logger);
     this.ready = this.initialize();
   }
   private async initialize(): Promise<void> {
-    this.host.extensionSettings.memograph = this.state.settings;
+    this.host.extensionSettings.chronoweave = this.host.extensionSettings.memograph = this.state.settings;
     registerCommands(this.host, this, error => this.reportError(error));
     this.observer.start();
     const reload = (event: string, args: unknown[]) => {
       this.cancelChapterCompaction();
+      this.cancelSimulationJob();
       let floorId = args.find(arg => typeof arg === 'number') as number | undefined;
       let preDeleteProseHashes: Map<string, string> | undefined;
       if (event === 'MESSAGE_DELETED') {
@@ -129,6 +146,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         }
       }
       const chatId = this.host.chatId;
+      const tensionFloorId = this.state.lastTensionPreview?.floorId;
+      if (floorId !== undefined && tensionFloorId !== undefined
+        && (event === 'MESSAGE_DELETED' || event === 'MESSAGE_SWIPED') && tensionFloorId >= floorId) this.setState({ lastTensionPreview: null });
       if (event === 'MESSAGE_EDITED') {
         if (floorId !== undefined) this.cancelFloorWork(new Set([floorId]));
       } else { this.cancelActiveJobs(); this.observer.reset(); }
@@ -154,7 +174,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { logger: this.logger, toolsSupported: this.host.toolCallingSupported });
     }));
     if (typeof window !== 'undefined') {
-      const disable = () => { this.unloading = true; disableManagedTruncationRegex(this.host); };
+      const disable = () => { this.unloading = true; this.cancelSimulationJob(); this.host.clearAllPrompts(this.state.settings); disableManagedTruncationRegex(this.host); };
       window.addEventListener('pagehide', disable); window.addEventListener('beforeunload', disable);
       this.unsubscribe.push(() => { window.removeEventListener('pagehide', disable); window.removeEventListener('beforeunload', disable); });
     }
@@ -170,15 +190,27 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (!this.disposed) this.setState({ initialized: true });
   }
   private clearLoadedChat(): void {
+    this.cancelSimulationOverrides();
+    this.cancelSimulationJob();
+    this.simulationLedger = null; this.simRevision++; this.simProjectionVersion++;
     this.batchCancelGeneration++;
     this.pendingAutoChapterCheck = false;
     this.cancelChapterCompaction();
     this.refreshRevision++; this.publishedRefreshRevision = this.refreshRevision; this.refreshFailure = undefined; this.cancelAllRecalls();
     this.deltas = []; this.trackedChatMessages = []; this.overrides = createEmptyManualOverrides(); this.loadedChatId = null; this.historicalGraphCache.clear(); this.graphRevision++; this.lastGraphContentKey = '';
     this.chapterEmbeddingHashes.clear();
-    this.setState({ chatId: null, projectedGraph: null, chapters: [], chronicle: [], truncationPlan: null, lastRecall: null });
+    this.setState({ chatId: null, projectedGraph: null, projectedSimulation: null, lastTensionPreview: null, chapters: [], chronicle: [], truncationPlan: null, lastRecall: null });
   }
-  clearMemoryPrompt(): void { this.host.setMemoryPrompt('', this.state.settings); }
+  clearMemoryPrompt(): void {
+    this.host.clearAllPrompts(this.state.settings);
+    this.simulationInjectionRevision++;
+    this.setState({ lastSimulationInjection: null });
+  }
+  private clearSimulationPrompt(): void {
+    this.simulationInjectionRevision++;
+    this.host.setSimulationPrompt('', this.state.settings);
+    this.setState({ lastSimulationInjection: null });
+  }
   private truncationPlan(generationType?: string, chatCopy?: ReadonlyArray<ChatMessage>): TruncationPlan {
     return computeTruncationPlan(this.host.chat, this.state.settings, { generationType, chatCopy, toolsSupported: this.host.toolCallingSupported, regexActive: this.host.isManagedRegexActive(MANAGED_TRUNCATION_REGEX_ID) });
   }
@@ -192,31 +224,43 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     message = redactText(message);
     this.setState({ toasts: [...this.state.toasts.slice(-7), { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, level, message, createdAt: Date.now() }] });
   }
-  reportError(error: unknown): void { this.toast('error', String(redact(error instanceof Error ? error.message : String(error)))); this.logger.log('error', 'runtime', '运行失败', error); }
+  reportError(error: unknown): void { this.clearSimulationPrompt(); this.toast('error', String(redact(error instanceof Error ? error.message : String(error)))); this.logger.log('error', 'runtime', '运行失败', error); }
   clearDevLogs(): void { this.logger.clear(); }
   exportDevLogsText(): string { return this.logger.exportText(); }
   exportDevLogsJson(): string { return this.logger.exportJson(); }
-  openWorkbench(tab?: WorkbenchTab): void {
-    this.setState({ workbenchOpen: true, activeTab: tab ?? this.state.activeTab });
+  openWorkbench(target?: WorkbenchTab | WorkbenchDomain): void {
+    if (target === 'memory' || target === 'simulation' || target === 'general') this.setActiveDomain(target);
+    else if (target) this.setActiveTab(target);
+    this.setState({ workbenchOpen: true });
     if (!this.disposed && this.state.initialized) {
       const generation = this.activeGeneration;
       void (generation?.chatId === this.host.chatId ? generation.refreshPromise : this.refresh().catch(error => this.reportError(error)));
     }
   }
   closeWorkbench(): void { this.setState({ workbenchOpen: false }); }
-  setActiveTab(activeTab: WorkbenchTab): void { this.setState({ activeTab }); }
+  setActiveTab(activeTab: WorkbenchTab): void {
+    this.setState({ activeTab, activeDomain: activeTab === 'atelier' ? 'general' : 'memory', ...(activeTab !== 'atelier' ? { memoryTab: activeTab } : {}) });
+  }
+  setActiveDomain(activeDomain: WorkbenchDomain): void {
+    this.setState({ activeDomain, ...(activeDomain === 'general' ? { activeTab: 'atelier' } : activeDomain === 'memory' && this.state.memoryTab !== 'rules' ? { activeTab: this.state.memoryTab } : {}) });
+  }
+  setMemoryTab(memoryTab: MemorySubTab): void {
+    this.setState({ memoryTab, activeDomain: 'memory', ...(memoryTab !== 'rules' ? { activeTab: memoryTab } : {}) });
+  }
+  setSimulationTab(simulationTab: SimulationSubTab): void { this.setState({ simulationTab, activeDomain: 'simulation' }); }
+  setGeneralTab(generalTab: GeneralSubTab): void { this.setState({ generalTab, activeDomain: 'general', activeTab: 'atelier' }); }
   dismissToast(id: string): void { this.setState({ toasts: this.state.toasts.filter(toast => toast.id !== id) }); }
   private registerPresetSecrets(settings: MemoGraphSettings): void { registerSecrets([...settings.llmPresets, ...settings.embeddingPresets, ...settings.rerankPresets].map(preset => preset.apiKey)); }
   async updateSettings(updater: (prev: MemoGraphSettings) => MemoGraphSettings): Promise<void> {
     const updated = updater(structuredClone(this.state.settings));
     const defaults = createDefaultSettings();
-    const settings = { ...updated, llmGuard: normalizeLlmGuardConfig(updated.llmGuard), compaction: normalizeCompaction(updated.compaction), rerankPresets: updated.rerankPresets ?? [], retrieval: normalizeRetrieval(updated.retrieval), developer: { ...defaults.developer, ...updated.developer }, compatibility: { ...defaults.compatibility, ...updated.compatibility } };
+    const settings = { ...updated, simulation: normalizeSimulationSettings(updated.simulation), quickButtons: normalizeQuickButtons(updated.quickButtons), llmGuard: normalizeLlmGuardConfig(updated.llmGuard), compaction: normalizeCompaction(updated.compaction), rerankPresets: updated.rerankPresets ?? [], retrieval: normalizeRetrieval(updated.retrieval), developer: { ...defaults.developer, ...updated.developer }, compatibility: { ...defaults.compatibility, ...updated.compatibility } };
     this.registerPresetSecrets(settings);
     if (!Number.isFinite(settings.budget.totalTokens) || settings.budget.totalTokens < 0 || !Number.isFinite(settings.truncation.keepRecentFloors) || settings.truncation.keepRecentFloors < 0) throw new Error('Token 预算和保留楼层必须为非负数');
     for (const preset of settings.rerankPresets) if (!Number.isFinite(preset.topN) || preset.topN < 1 || !Number.isFinite(preset.scoreThreshold) || preset.scoreThreshold < 0 || preset.scoreThreshold > 1) throw new Error('Rerank topN 必须 >= 1，scoreThreshold 必须在 0..1 之间');
-    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls(); this.historicalGraphCache.clear();
+    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelSimulationJob(); this.cancelAllRecalls(); this.historicalGraphCache.clear();
     if (!settings.compaction.autoChapterEnabled) this.pendingAutoChapterCheck = false;
-    this.host.extensionSettings.memograph = settings;
+    this.host.extensionSettings.chronoweave = this.host.extensionSettings.memograph = settings;
     this.host.saveSettings();
     this.host.setMemoryPrompt('', settings);
     this.setState({ settings, lastRecall: null });
@@ -224,7 +268,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     await this.syncTruncationRegexNow(); await this.refresh();
   }
   saveLlmPreset(preset: LlmApiPreset): Promise<void> { return this.updateSettings(settings => ({ ...settings, llmPresets: [...settings.llmPresets.filter(p => p.id !== preset.id), preset] })); }
-  deleteLlmPreset(presetId: string): Promise<void> { return this.updateSettings(settings => ({ ...settings, llmPresets: settings.llmPresets.filter(p => p.id !== presetId), activeExtractPresetId: settings.activeExtractPresetId === presetId ? null : settings.activeExtractPresetId, retrieval: { ...settings.retrieval, decisionPresetId: settings.retrieval.decisionPresetId === presetId ? null : settings.retrieval.decisionPresetId, queryRewritePresetId: settings.retrieval.queryRewritePresetId === presetId ? null : settings.retrieval.queryRewritePresetId } })); }
+  deleteLlmPreset(presetId: string): Promise<void> { return this.updateSettings(settings => ({ ...settings, llmPresets: settings.llmPresets.filter(p => p.id !== presetId), activeExtractPresetId: settings.activeExtractPresetId === presetId ? null : settings.activeExtractPresetId, simulation: { ...settings.simulation, presetId: settings.simulation.presetId === presetId ? null : settings.simulation.presetId }, retrieval: { ...settings.retrieval, decisionPresetId: settings.retrieval.decisionPresetId === presetId ? null : settings.retrieval.decisionPresetId, queryRewritePresetId: settings.retrieval.queryRewritePresetId === presetId ? null : settings.retrieval.queryRewritePresetId } })); }
   saveEmbeddingPreset(preset: EmbeddingApiPreset): Promise<void> { return this.updateSettings(settings => ({ ...settings, embeddingPresets: [...settings.embeddingPresets.filter(p => p.id !== preset.id), preset] })); }
   deleteEmbeddingPreset(presetId: string): Promise<void> { return this.updateSettings(settings => ({ ...settings, embeddingPresets: settings.embeddingPresets.filter(p => p.id !== presetId), activeEmbeddingPresetId: settings.activeEmbeddingPresetId === presetId ? null : settings.activeEmbeddingPresetId })); }
   fetchModelsForLlmPreset(preset: LlmApiPreset): Promise<string[]> { return this.llm.fetchModels(preset); }
@@ -259,6 +303,16 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (!chatId) { if (this.host.accountError) this.reportError(new Error(this.host.accountError)); this.clearLoadedChat(); this.setState({ chatId: null, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph: null, chronicle: [], truncationPlan: null, lastRecall: null, mvuDetected: false }); return; }
       const chat = [...this.host.chat];
       const [deltas, overrides, chapters, snapshots] = await Promise.all([this.storage.getDeltas(chatId, { includeEmbeddings: false }), this.storage.getOverrides(chatId), this.storage.getChapters(chatId), Promise.all(chat.map((message, floorId) => readMvuSnapshot(floorId, message, this.logger)))]);
+      let simulation: SimulationExportSlice | null = null;
+      try { simulation = await this.storage.loadSimulation(chatId); }
+      catch (error) {
+        if (revision === this.refreshRevision && chatId === this.host.chatId && !this.disposed) {
+          this.logger.log('error', 'simulation', '推演账本读取失败', error);
+          this.simulationLedger = null; this.simRevision++; this.simProjectionVersion++;
+          this.setState({ projectedSimulation: null });
+          this.clearSimulationPrompt();
+        }
+      }
       if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
       const rules = this.getEffectiveTagRules(), rulesKey = this.proseRulesKey(rules);
       const currentProseHashes = this.currentProseHashes(chat, rules);
@@ -269,6 +323,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         return delta.status === status ? delta : { ...delta, status };
       });
       const projectedGraph = projectGraph(chatId, activeFloorSwipes, checkedDeltas, overrides, { currentProseHashes });
+      const projectedSimulation = simulation ? projectSimulation(chatId, activeFloorSwipes, simulation.deltas, simulation.overrides, projectedGraph, this.state.settings.simulation) : null;
       const deltasByPath = new Map(checkedDeltas.map(delta => [`${delta.floorId}::${delta.swipeId}`, delta]));
       const chronicle = chat.map((message, floorId) => {
         const delta = deltasByPath.get(`${floorId}::${message.swipe_id ?? 0}`);
@@ -309,9 +364,11 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         this.historicalGraphCache.clear();
       }
       this.loadedChatId = chatId; this.trackedChatMessages = chat;
-      this.setState({ chatId, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph,
+      this.simulationLedger = simulation; this.simProjectionVersion++;
+      this.setState({ chatId, characterKey: this.host.characterKey, characterName: this.host.characterName, projectedGraph, projectedSimulation,
         chapters: refreshedChapters.map(({ embedding: _embedding, ...chapter }) => chapter),
         chronicle, truncationPlan: plan, lastRecall, mvuDetected: snapshots.some(snapshot => snapshot.detected) });
+      if (!this.state.settings.enabled || !projectedSimulation || !encodeSimulationInjection({ chatId, simulation: projectedSimulation, settings: this.state.settings.simulation, graph: projectedGraph }).promptText) this.clearSimulationPrompt();
       if (revision === this.refreshRevision) this.publishedRefreshRevision = revision;
       this.logger.log('debug', 'mvu', '聊天 MVU 扫描完成', { floors: chat.length, mvuDetectedFloors: snapshots.filter(snapshot => snapshot.detected).length });
     })();
@@ -392,7 +449,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   extractFloor(floorId: number, options: { force?: boolean } = {}): Promise<void> {
     const chatId = this.host.chatId;
     const message = this.host.chat[floorId];
-    if (this.disposed || !this.state.settings.enabled) return Promise.reject(new Error('MemoGraph 已禁用'));
+    if (this.disposed || !this.state.settings.enabled) return Promise.reject(new Error('ChronoWeave 已禁用'));
     if (!chatId || !message || !Number.isInteger(floorId) || floorId < 0) return Promise.reject(new Error(this.host.accountError ?? '没有可抽取的聊天楼层'));
     if (floorId === 0 && !this.state.settings.truncation.includeFloor0InGraph) return Promise.resolve();
     const swipeId = message.swipe_id ?? 0;
@@ -457,6 +514,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     signal.throwIfAborted();
     if (job.chatId !== this.host.chatId) throw new Error('聊天已切换，抽取取消');
     const settings = this.state.settings;
+    const simulationIdentity = this.captureChatIdentity(), simulationSource = this.captureChatMessages();
     const preset = settings.llmPresets.find(item => item.id === settings.activeExtractPresetId);
     if (!preset) throw new Error('请先选择抽取 API 预设');
     const embedding = settings.embeddingPresets.find(item => item.id === settings.activeEmbeddingPresetId);
@@ -530,7 +588,212 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     await this.host.saveMetadata();
     await this.refresh();
     this.toast('success', `第 ${job.floorId} 楼记忆已同步`);
+    if (!signal.aborted && this.isChatIdentityCurrent(simulationIdentity) && !this.hasSimulationSourceChanged(simulationSource)) this.scheduleAutomaticSimulation(delta);
     this.scheduleCompactionMaintenance(job.chatId);
+  }
+  private hasSimulationSourceChanged(source: ReturnType<MemoGraphRuntimeController['captureChatMessages']>): boolean {
+    const current = this.captureChatMessages();
+    return current.length < source.length || source.some((entry, index) => {
+      const next = current[index];
+      return next.ref !== entry.ref || next.mes !== entry.mes || next.name !== entry.name || next.swipeId !== entry.swipeId || next.isSystem !== entry.isSystem;
+    });
+  }
+  cancelSimulationJob(): void {
+    this.simulationRevision++;
+    this.simulationAbort?.abort(new DOMException('推演已取消', 'AbortError'));
+    this.simulationAbort = undefined;
+    this.simulationOrigin = undefined;
+    this.clearSimulationPrompt();
+    this.setState({ simulationJob: null });
+  }
+  private cancelSimulationOverrides(): void {
+    this.simulationOverrideAbort.abort(new DOMException('聊天推演覆盖已失效', 'AbortError'));
+    this.simulationOverrideAbort = new AbortController();
+  }
+  private simulationView(floorId: number) {
+    const graph = this.state.projectedGraph, ledger = this.simulationLedger;
+    if (!graph || !ledger || !this.state.projectedSimulation || floorId < 0) return null;
+    const slicedGraph = floorId >= this.host.chat.length - 1 ? graph : sliceProjectedGraphAsOfFloor(graph, floorId, { preserveDeletions: true });
+    const active = new Map(slicedGraph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
+    const onPath = (op: { sourcePath?: SimulationSource[]; source?: SimulationSource }) =>
+      (!op.sourcePath || op.sourcePath.every(path => active.get(path.floorId) === path.swipeId))
+      && (!op.source || active.get(op.source.floorId) === op.source.swipeId);
+    const overrides = { patches: ledger.overrides.patches.filter(onPath), lockedSnapshots: ledger.overrides.lockedSnapshots.filter(onPath),
+      vetoes: ledger.overrides.vetoes.filter(onPath), visibilityOverrides: ledger.overrides.visibilityOverrides.filter(onPath),
+      directorSeeds: ledger.overrides.directorSeeds.filter(onPath), seedCancellations: ledger.overrides.seedCancellations.filter(onPath), timeOffsets: ledger.overrides.timeOffsets.filter(onPath) };
+    return { graph: slicedGraph, simulation: projectSimulation(graph.chatId, slicedGraph.activeFloorSwipes, ledger.deltas, overrides, slicedGraph, this.state.settings.simulation) };
+  }
+  private scheduleAutomaticSimulation(delta: FloorDelta): void {
+    const { settings } = this.state;
+    const view = this.simulationView(delta.floorId);
+    if (this.disposed || !settings.enabled || !settings.simulation.autoEnabled || !isSimulationEnabledForChat(settings.simulation, delta.chatId)
+      || this.simulationOrigin === 'manual' || this.host.chatId !== delta.chatId || !view) return;
+    const { graph, simulation } = view;
+    const evaluation = evaluateWorldTension({ delta, graph, simulation, settings: settings.simulation });
+    this.setState({ lastTensionPreview: { floorId: delta.floorId, mode: evaluation.mode, tension: evaluation.nextTension, reasons: evaluation.reasons, evaluatedAt: Date.now() } });
+    if (evaluation.mode === 'idle') return;
+    void this.startSimulationTask({ floorId: delta.floorId, mode: evaluation.mode }, delta).catch(() => {});
+  }
+  runSimulationStep(options: { mode?: 'ripple' | 'epoch'; timeAdvance?: FloorTimeMark; floorId?: number } = {}): Promise<void> {
+    return this.startSimulationTask({ ...options, mode: options.mode ?? (options.timeAdvance ? 'epoch' : 'ripple') });
+  }
+  private async startSimulationTask(options: { mode: 'pulse' | 'ripple' | 'epoch'; timeAdvance?: FloorTimeMark; floorId?: number }, automaticDelta?: FloorDelta): Promise<void> {
+    if (automaticDelta && this.simulationOrigin === 'manual') return;
+    const settings = this.state.settings;
+    const chatId = this.host.chatId, floorId = options.floorId ?? this.host.chat.length - 1;
+    const message = this.host.chat[floorId], swipeId = message?.swipe_id ?? 0;
+    if (this.disposed || !settings.enabled || !isSimulationEnabledForChat(settings.simulation, chatId)) throw new Error('当前聊天未启用推演');
+    if (!Object.values(settings.simulation.modules).some(Boolean)) throw new Error('请先在推演策略中启用至少一个推演模块');
+    if (options.timeAdvance && !settings.simulation.modules.timeProgression) throw new Error('请先在推演策略中启用「时间推进」模块');
+    if (!chatId || !message || !Number.isInteger(floorId) || floorId < 0) throw new Error('没有可推演的剧情楼层');
+    this.cancelSimulationJob();
+    const revision = this.simulationRevision, abort = new AbortController(), identity = this.captureChatIdentity();
+    const source = this.captureChatMessages();
+    this.simulationAbort = abort;
+    this.simulationOrigin = automaticDelta ? 'auto' : 'manual';
+    this.setState({ simulationJob: { chatId, floorId, swipeId, mode: options.mode, stage: 'queued', startedAt: Date.now() } });
+    const current = () => !abort.signal.aborted && !this.disposed && revision === this.simulationRevision && settings === this.state.settings
+      && this.isChatIdentityCurrent(identity) && this.host.chatId === chatId && this.host.chat[floorId] === message
+      && (message.swipe_id ?? 0) === swipeId && !this.hasSimulationSourceChanged(source);
+    const stage = (stage: NonNullable<MemoGraphRuntimeState['simulationJob']>['stage']) => {
+      if (current() && this.state.simulationJob) this.setState({ simulationJob: { ...this.state.simulationJob, stage } });
+    };
+    try {
+      await this.ready;
+      // A newly accepted override during refresh also belongs to the input barrier.
+      let writes;
+      do {
+        writes = this.simulationWrites;
+        await writes;
+        if (!current()) return;
+        await this.refresh();
+      } while (writes !== this.simulationWrites && current());
+      if (!current()) return;
+      const view = this.simulationView(floorId);
+      if (!view || view.graph.chatId !== chatId || view.simulation.chatId !== chatId) return;
+      const { graph, simulation } = view;
+      const startGraphRevision = this.graphRevision, startGraphContentVersion = this.graphContentVersion, startSimRevision = this.simRevision;
+      const contentStale = () => startGraphRevision !== this.graphRevision || startGraphContentVersion !== this.graphContentVersion || startSimRevision !== this.simRevision;
+      stage('evaluating');
+      const delta = automaticDelta ?? this.deltas.find(delta => delta.floorId === floorId && delta.swipeId === swipeId && isFloorDeltaValid(delta));
+      const evaluation = delta ? evaluateWorldTension({ delta, graph, simulation, settings: settings.simulation }) : null;
+      if (evaluation) this.setState({ lastTensionPreview: { floorId, mode: automaticDelta ? evaluation.mode : options.mode, tension: evaluation.nextTension, reasons: evaluation.reasons, evaluatedAt: Date.now() } });
+      let tick;
+      if (options.mode === 'pulse') {
+        if (!delta) return;
+        tick = buildLocalPulseTick({ delta, graph, simulation, settings: settings.simulation });
+      } else {
+        const presetId = settings.simulation.presetId ?? settings.activeExtractPresetId;
+        const preset = settings.llmPresets.find(preset => preset.id === presetId);
+        if (!preset) throw new Error('请先选择推演 API 预设');
+        stage('calling_llm');
+        tick = await this.simulationRunner.run({ chatId, floorId, swipeId, mode: options.mode, graph, simulation,
+          settings: settings.simulation, shockEntityIds: evaluation?.shockEntityIds ?? [], triggeredSeedIds: evaluation?.triggeredSeedIds ?? [],
+          ...(evaluation ? { tensionReasons: evaluation.reasons } : {}),
+          ...(delta ? { delta } : {}), ...(options.timeAdvance ? { timeAdvance: options.timeAdvance } : {}) }, preset, abort.signal);
+      }
+      await this.simulationWrites;
+      if (!current() || contentStale()) return;
+      stage('saving');
+      if (!current() || contentStale()) return;
+      // Persist only the runner's tick: timeAdvance is already part of that tick.
+      const saved = await this.storage.putSimulationDelta(
+        { key: `${chatId}::${floorId}::${swipeId}`, chatId, floorId, swipeId, sourcePath: tick.sourcePath, ticks: [tick] },
+        abort.signal,
+        () => current() && !contentStale(),
+      );
+      if (!saved) return;
+      this.simRevision++;
+      if (!current()) return;
+      this.clearSimulationPrompt();
+      await this.refresh();
+    } catch (error) {
+      if (!current()) return;
+      this.clearSimulationPrompt();
+      this.logger.log('warn', 'simulation', '后台推演未完成', error);
+      this.toast('warning', '本次推演未完成，稍后可重试');
+      throw error;
+    } finally {
+      if (this.simulationAbort === abort) { this.simulationAbort = undefined; this.simulationOrigin = undefined; this.setState({ simulationJob: null }); }
+    }
+  }
+  applySimulationOverride(action: SimulationOverrideAction): Promise<void> {
+    if (this.state.simulationJob) this.cancelSimulationJob();
+    this.clearSimulationPrompt();
+    const chatId = this.host.chatId, abort = this.simulationOverrideAbort;
+    const pinnedSwipes: SimulationSource[] = this.host.chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 }));
+    const current = () => !this.disposed && !abort.signal.aborted && chatId === this.host.chatId;
+    const operation = this.simulationWrites.then(async () => {
+      await this.ready;
+      if (!current()) return;
+      await this.refresh();
+      if (!current() || !chatId) return;
+      const ledger = this.simulationLedger;
+      if (!ledger || !this.state.projectedSimulation || this.state.projectedSimulation.chatId !== chatId) throw new Error('尚未选择聊天');
+      const currentSwipes = this.state.projectedSimulation.activeFloorSwipes;
+      const sameBranch = currentSwipes.length === pinnedSwipes.length
+        && currentSwipes.every((entry, idx) => entry.floorId === pinnedSwipes[idx].floorId && entry.swipeId === pinnedSwipes[idx].swipeId);
+      const targetSimulation = sameBranch
+        ? this.state.projectedSimulation
+        : projectSimulation(
+            chatId,
+            pinnedSwipes,
+            ledger.deltas,
+            ledger.overrides,
+            projectGraph(chatId, pinnedSwipes, this.deltas, this.overrides, { currentProseHashes: this.currentProseHashes() }),
+            this.state.settings.simulation,
+          );
+      const overrides = applySimulationOverrideAction(ledger.overrides, action, targetSimulation);
+      await this.storage.saveSimulationOverrides(chatId, overrides, abort.signal);
+      this.simRevision++;
+      if (current()) await this.refresh();
+    });
+    this.simulationWrites = operation.catch(() => {});
+    return operation;
+  }
+  async toggleSimulationForCurrentChat(enabled: boolean): Promise<void> {
+    const chatId = this.host.chatId;
+    if (!chatId) throw new Error('尚未选择聊天');
+    this.cancelSimulationJob();
+    await this.updateSettings(settings => ({ ...settings, simulation: { ...settings.simulation,
+      disabledChatIds: enabled ? settings.simulation.disabledChatIds.filter(id => id !== chatId) : [...new Set([...settings.simulation.disabledChatIds, chatId])] } }));
+  }
+  private async simulationInjectionSnapshot(cancelled: () => boolean, floorId = this.host.chat.length - 1): Promise<SimulationInjectionSnapshot | null> {
+    const { settings } = this.state;
+    const view = this.simulationView(floorId);
+    const chatId = this.host.chatId;
+    if (!settings.enabled || !chatId || !view || view.simulation.chatId !== chatId || !isSimulationEnabledForChat(settings.simulation, chatId)) return null;
+    const { graph, simulation } = view;
+    const simRevision = this.simRevision, projectionVersion = this.simProjectionVersion;
+    const stale = () => cancelled() || simRevision !== this.simRevision || projectionVersion !== this.simProjectionVersion;
+    const wrap = (text: string) => text && settings.compatibility.fenceWireForGuards
+      ? `<chronoweave_world>\n\`\`\`chronoweave\n${text.replace(/```/g, '``\\u0060')}\n\`\`\`\n</chronoweave_world>` : text;
+    const limit = settings.simulation.injectTokenBudget;
+    let budget = Math.max(0, limit - (settings.compatibility.fenceWireForGuards ? estimateTokens(wrap('x')) - estimateTokens('x') : 0));
+    while (!stale()) {
+      const snapshot = encodeSimulationInjection({ chatId, simulation, settings: { ...settings.simulation, injectTokenBudget: budget }, ...(graph ? { graph } : {}) });
+      snapshot.promptText = wrap(snapshot.promptText);
+      snapshot.estimatedTokens = estimateTokens(snapshot.promptText);
+      if (!snapshot.promptText) return snapshot;
+      let count: number;
+      try { count = await this.host.countTokens(snapshot.promptText) ?? snapshot.estimatedTokens; }
+      catch (error) { if (stale()) return null; throw error; }
+      if (stale()) return null;
+      if (count <= limit) { snapshot.estimatedTokens = count; return snapshot; }
+      budget = Math.max(0, Math.min(budget - 1, Math.floor(budget * Math.min(0.75, limit / count))));
+    }
+    return null;
+  }
+  async runSimulationInjectionPreview(): Promise<SimulationInjectionSnapshot | null> {
+    const revision = this.simulationRevision, identity = this.captureChatIdentity(), source = this.captureChatMessages();
+    const stale = () => revision !== this.simulationRevision || this.disposed || !this.isChatIdentityCurrent(identity) || this.hasSimulationSourceChanged(source);
+    await this.ready;
+    if (stale()) return null;
+    const simRevision = this.simRevision, projectionVersion = this.simProjectionVersion;
+    const cancelled = () => stale() || simRevision !== this.simRevision || projectionVersion !== this.simProjectionVersion;
+    const snapshot = await this.simulationInjectionSnapshot(cancelled);
+    if (!cancelled()) this.setState({ lastSimulationInjection: snapshot });
+    return cancelled() ? null : snapshot;
   }
   private cancelChapterCompaction(): void {
     this.chapterRevision++;
@@ -1272,6 +1535,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     return snapshot;
   }
   async generateInterceptor(chatCopy: ChatMessage[], generationType?: string): Promise<void> {
+    this.clearSimulationPrompt();
     const identity = this.captureChatIdentity();
     await this.ready;
     if (!this.isChatIdentityCurrent(identity)) return;
@@ -1282,7 +1546,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const settings = this.state.settings;
     this.host.setMemoryPrompt('', settings);
     if (!settings.enabled || this.disposed) return;
-    if (chatCopy === this.host.chat && settings.truncation.mode !== 'disabled') throw new Error('宿主传入原始 chat；MemoGraph 拒绝修改原始记录');
+    if (chatCopy === this.host.chat && settings.truncation.mode !== 'disabled') throw new Error('宿主传入原始 chat；ChronoWeave 拒绝修改原始记录');
     const initialChat = this.captureChatMessages(), abort = new AbortController();
     lane.abort = abort; lane.chat = initialChat;
     let resolve!: (snapshot: RecallSnapshot | null) => void;
@@ -1299,9 +1563,25 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         if (abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || this.disposed || chatId !== this.host.chatId || settings !== this.state.settings) return;
         throw error;
       }
+      let writes;
+      do { writes = this.simulationWrites; await writes; } while (writes !== this.simulationWrites);
       if (abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId || settings !== this.state.settings || !this.state.truncationPlan) return;
       const cancelled = () => abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat)
         || this.disposed || chatId !== this.host.chatId || settings !== this.state.settings;
+      const injectionRevision = this.simulationInjectionRevision;
+      const simRevision = this.simRevision, projectionVersion = this.simProjectionVersion;
+      const hiddenFloorSet = new Set(generationPlan.hiddenFloorIds);
+      const simulationFloor = Math.max(
+        -1,
+        ...generationPlan.sentFloorIds,
+        ...generationPlan.truncatedFloorIds.filter(id => !hiddenFloorSet.has(id)),
+      );
+      const simulationSnapshot = await this.simulationInjectionSnapshot(() => cancelled() || injectionRevision !== this.simulationInjectionRevision, simulationFloor);
+      if (cancelled()) return;
+      if (injectionRevision === this.simulationInjectionRevision && simRevision === this.simRevision && projectionVersion === this.simProjectionVersion) {
+        this.host.setSimulationPrompt(simulationSnapshot?.promptText ?? '', settings);
+        this.setState({ lastSimulationInjection: simulationSnapshot });
+      }
       for (let attempt = 0; attempt < 3; attempt++) {
         if (cancelled()) return;
         const plan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
@@ -1344,6 +1624,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         injected = true;
         return;
       }
+    } catch (error) {
+      if (this.activeGeneration === generation) this.clearSimulationPrompt();
+      throw error;
     } finally {
       const restorePlan = generationPlan ?? this.state.truncationPlan;
       if (!injected && settings.truncation.mode === 'regex' && this.activeGeneration === generation && !this.disposed
@@ -1360,6 +1643,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         }
       }
       if (lane.abort === abort) { lane.abort = undefined; lane.chat = undefined; }
+      if (this.activeGeneration === generation && (abort.signal.aborted || this.disposed || chatId !== this.host.chatId || this.hasChatMessagesChanged(initialChat))) this.clearSimulationPrompt();
       generation.resolve(snapshot ?? null);
       if (this.activeGeneration === generation) this.activeGeneration = undefined;
     }
@@ -1394,6 +1678,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       case 'toggle_lock_edge': if (!graph.edges.has(action.edgeId)) throw new Error('节点不存在'); break;
     }
     this.cancelAllRecalls();
+    this.graphRevision++;
     this.host.setMemoryPrompt('', this.state.settings);
     const overrides = await this.storage.updateOverrides(chatId, overrides => {
       const snapshots = overrides.lockedSnapshots ??= { entities: {}, events: {}, edges: {} };
@@ -1532,13 +1817,34 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       this.toast('info', `已自动将本聊天记忆迁移至 SillyTavern 本地文件${detail}`);
     }
   }
-  async importChatMemoryJson(jsonText: string): Promise<void> {
-    await this.ready; await this.host.ensureAccountResolved();
-    if (!this.host.chatId) throw new Error(this.host.accountError ?? '尚未选择聊天');
-    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelAllRecalls(); this.historicalGraphCache.clear();
-    await this.storage.importJson(jsonText, this.host.chatId);
+  async importChatMemoryJson(jsonText: string, options?: { expectedChatId?: string }): Promise<void> {
+    const identity = this.captureChatIdentity(), initialAccountId = this.host.accountId;
+    let targetChatId = options?.expectedChatId ?? identity.chatId, targetAccountId = initialAccountId;
+    const checkIdentity = () => {
+      if (this.disposed || targetAccountId !== null && targetAccountId !== this.host.accountId
+        || targetChatId !== null && targetChatId !== this.host.chatId || identity.characterKey !== this.host.characterKey
+        || !this.isChatIdentityCurrent(identity)) throw new Error('聊天或账号已切换，导入已取消');
+    };
+    if (options?.expectedChatId && options.expectedChatId !== identity.chatId) throw new Error('聊天或账号已切换，导入已取消');
+    if (!identity.rawChatId || !identity.firstMessage) throw new Error(this.host.accountError ?? '尚未选择聊天');
+    this.cancelSimulationOverrides();
+    this.cancelSimulationJob();
+    await this.ready;
+    checkIdentity();
+    targetChatId ??= this.host.chatId; targetAccountId ??= this.host.accountId;
+    await this.host.ensureAccountResolved();
+    checkIdentity();
+    targetChatId ??= this.host.chatId; targetAccountId ??= this.host.accountId;
+    if (!targetChatId) throw new Error(this.host.accountError ?? '尚未选择聊天');
+    this.cancelSimulationOverrides();
+    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelSimulationJob(); this.cancelAllRecalls(); this.historicalGraphCache.clear();
     this.host.setMemoryPrompt('', this.state.settings); this.setState({ lastRecall: null });
-    await this.refresh(); this.toast('success', '聊天记忆已导入');
+    await this.storage.importJson(jsonText, targetChatId);
+    this.simRevision++;
+    checkIdentity();
+    await this.refresh();
+    checkIdentity();
+    this.toast('success', '聊天记忆已导入');
   }
   async clearLegacyBrowserStorage(): Promise<{ cleared: boolean; migratedChats: number; removedLegacyChats: number; databaseDeleted: boolean }> {
     await this.ready;
@@ -1560,9 +1866,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   dispose(): void {
     this.pendingAutoChapterCheck = false;
     this.disposed = true; this.refreshRevision++; this.cancelAllRecalls(); this.historicalGraphCache.clear();
+    this.cancelSimulationOverrides();
     this.clearMemoryPrompt();
     disableManagedTruncationRegex(this.host);
-    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.observer.stop();
+    this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelSimulationJob(); this.observer.stop();
     this.llm.dispose(); this.embeddings.dispose(); this.rerank.dispose();
     void this.storage.close().catch(() => {});
     for (const unsubscribe of this.unsubscribe) unsubscribe();
@@ -1570,6 +1877,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   }
 }
 export const createMemoGraphController = (host?: HostBridge, storage?: GraphStorage): MemoGraphRuntimeController => new MemoGraphRuntimeController(host, storage);
+
+export const createChronoWeaveController = createMemoGraphController;
 
 function normalizeCompaction(value?: Partial<MemoGraphSettings['compaction']>): MemoGraphSettings['compaction'] {
   const settings = { ...createDefaultSettings().compaction, ...value };

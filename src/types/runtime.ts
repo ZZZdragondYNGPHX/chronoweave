@@ -9,6 +9,7 @@ import type {
   ProjectedGraph,
 } from './graph';
 import type { RecallSnapshot, TruncationPlan } from './recall';
+import type { ProjectedSimulation, SimulationInjectionSnapshot, SimulationMode, SimulationOverrideAction, TensionReason, TensionState } from './simulation';
 import type {
   CleanResult,
   EmbeddingApiPreset,
@@ -19,6 +20,19 @@ import type {
 } from './settings';
 
 export type WorkbenchTab = 'atlas' | 'chronicle' | 'xray' | 'atelier';
+export type WorkbenchDomain = 'memory' | 'simulation' | 'general';
+export type MemorySubTab = 'atlas' | 'chronicle' | 'xray' | 'rules';
+export type SimulationSubTab = 'sandbox' | 'cast' | 'events' | 'policy';
+export type GeneralSubTab = 'models' | 'compat' | 'storage' | 'logs';
+
+export interface SimulationJobInfo {
+  chatId: string; floorId: number; swipeId: number; mode: SimulationMode;
+  stage: 'queued' | 'evaluating' | 'calling_llm' | 'saving'; startedAt: number;
+}
+export interface TensionPreview {
+  floorId: number; mode: 'idle' | 'pulse' | 'ripple' | 'epoch';
+  tension: TensionState; reasons: TensionReason[]; evaluatedAt: number;
+}
 
 export type FloorZone = 'active' | 'bridge' | 'far' | 'hidden';
 
@@ -63,6 +77,7 @@ export type DevLogScope =
   | 'llm'
   | 'embed'
   | 'extract'
+  | 'simulation'
   | 'recall'
   | 'mvu'
   | 'truncator'
@@ -103,11 +118,19 @@ export interface MemoGraphRuntimeState {
   initialized: boolean;
   workbenchOpen: boolean;
   activeTab: WorkbenchTab;
+  activeDomain: WorkbenchDomain;
+  memoryTab: MemorySubTab;
+  simulationTab: SimulationSubTab;
+  generalTab: GeneralSubTab;
   chatId: string | null;
   characterKey: string | null;
   characterName: string;
   settings: MemoGraphSettings;
   projectedGraph: ProjectedGraph | null;
+  projectedSimulation: ProjectedSimulation | null;
+  lastSimulationInjection: SimulationInjectionSnapshot | null;
+  lastTensionPreview: TensionPreview | null;
+  simulationJob: SimulationJobInfo | null;
   chapters: ChapterSummaryNode[];
   compactingChapter: boolean;
   chronicle: FloorChronicleItem[];
@@ -141,9 +164,13 @@ export interface MemoGraphController {
   getState(): MemoGraphRuntimeState;
   subscribe(listener: (state: MemoGraphRuntimeState) => void): () => void;
 
-  openWorkbench(tab?: WorkbenchTab): void;
+  openWorkbench(target?: WorkbenchTab | WorkbenchDomain): void;
   closeWorkbench(): void;
   setActiveTab(tab: WorkbenchTab): void;
+  setActiveDomain(domain: WorkbenchDomain): void;
+  setMemoryTab(tab: MemorySubTab): void;
+  setSimulationTab(tab: SimulationSubTab): void;
+  setGeneralTab(tab: GeneralSubTab): void;
   dismissToast(id: string): void;
 
   updateSettings(updater: (prev: MemoGraphSettings) => MemoGraphSettings): Promise<void>;
@@ -169,6 +196,11 @@ export interface MemoGraphController {
   extractPendingFloors(options?: { floorStart?: number; floorEnd?: number }): Promise<{ processed: number; failed: number; skipped?: number; cancelled?: boolean }>;
   reextractFloor(floorId: number): Promise<void>;
   cancelActiveJobs(): void;
+  runSimulationStep(options?: { mode?: 'ripple' | 'epoch'; timeAdvance?: FloorTimeMark; floorId?: number }): Promise<void>;
+  cancelSimulationJob(): void;
+  applySimulationOverride(action: SimulationOverrideAction): Promise<void>;
+  runSimulationInjectionPreview(): Promise<SimulationInjectionSnapshot | null>;
+  toggleSimulationForCurrentChat(enabled: boolean): Promise<void>;
 
   syncTruncationRegexNow(): Promise<void>;
   runRecallPreview(queryOverride?: string): Promise<RecallSnapshot | null>;
@@ -178,10 +210,13 @@ export interface MemoGraphController {
   jumpToFloor(floorId: number): void;
   exportChatMemoryJson(options?: { includeEmbeddings?: boolean }): Promise<string>;
   exportSeasonHandover(format: 'markdown' | 'world_info'): Promise<string>;
-  importChatMemoryJson(jsonText: string): Promise<void>;
+  importChatMemoryJson(jsonText: string, options?: { expectedChatId?: string }): Promise<void>;
   clearLegacyBrowserStorage(): Promise<{ cleared: boolean; migratedChats: number; removedLegacyChats: number; databaseDeleted: boolean }>;
 
   clearDevLogs(): void;
   exportDevLogsText(): string;
   exportDevLogsJson(): string;
 }
+
+export type ChronoWeaveController = MemoGraphController;
+export type ChronoWeaveRuntimeState = MemoGraphRuntimeState;

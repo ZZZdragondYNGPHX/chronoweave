@@ -490,7 +490,7 @@ export class EmbeddingClient {
   fetchModels(preset: EmbeddingApiPreset): Promise<string[]> { return fetchModelIds(preset, this.transport, this.logger); }
   async testPreset(preset: EmbeddingApiPreset): Promise<PresetTestResult> {
     const started = Date.now();
-    try { const [vector] = await this.embed(preset, ['MemoGraph 测试']); return { ok: true, latencyMs: Date.now() - started, detail: 'Embedding 连通成功', dimensions: vector.length }; }
+    try { const [vector] = await this.embed(preset, ['ChronoWeave 测试']); return { ok: true, latencyMs: Date.now() - started, detail: 'Embedding 连通成功', dimensions: vector.length }; }
     catch (error) { return { ok: false, latencyMs: Date.now() - started, detail: redactText(String(error)) }; }
   }
 }
@@ -534,7 +534,7 @@ export class RerankClient {
   fetchModels(preset: RerankApiPreset): Promise<string[]> { return fetchModelIds(preset, this.transport, this.logger); }
   async testPreset(preset: RerankApiPreset): Promise<PresetTestResult> {
     const started = Date.now();
-    try { const rows = await this.rerank(preset, '测试查询', ['MemoGraph 记忆测试', '无关文本']); return { ok: rows.length > 0, latencyMs: Date.now() - started, detail: rows.length ? 'Rerank 连通成功' : 'Rerank 返回空结果' }; }
+    try { const rows = await this.rerank(preset, '测试查询', ['ChronoWeave 记忆测试', '无关文本']); return { ok: rows.length > 0, latencyMs: Date.now() - started, detail: rows.length ? 'Rerank 连通成功' : 'Rerank 返回空结果' }; }
     catch (error) { return { ok: false, latencyMs: Date.now() - started, detail: redactText(String(error)) }; }
   }
 }

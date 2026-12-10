@@ -4,12 +4,11 @@ import { HostBridge, type ChatMessage } from './st/hostBridge';
 import { disableManagedTruncationRegex, removeManagedTruncationRegex } from './st/truncator';
 
 const controller = createMemoGraphController();
-Object.assign(globalThis, {
-  memographGenerateInterceptor: async (chat: ChatMessage[], _contextSize?: number, _abort?: (stopInterceptors: boolean) => void, type?: string) => {
-    try { await controller.generateInterceptor(chat, type); }
-    catch (error) { controller.reportError(error); controller.clearMemoryPrompt(); }
-  },
-});
+const generateInterceptor = async (chat: ChatMessage[], _contextSize?: number, _abort?: (stopInterceptors: boolean) => void, type?: string) => {
+  try { await controller.generateInterceptor(chat, type); }
+  catch (error) { controller.reportError(error); controller.clearMemoryPrompt(); }
+};
+Object.assign(globalThis, { chronoweaveGenerateInterceptor: generateInterceptor, memographGenerateInterceptor: generateInterceptor });
 let disabled = false;
 let unmountUI: (() => void) | null = null;
 
@@ -22,6 +21,7 @@ if (typeof document !== 'undefined') {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true }); else mount();
 }
 export { controller };
+export { createMemoGraphController as createChronoWeaveController } from './runtime/controller';
 
 export function onDisable(): void {
   disabled = true;

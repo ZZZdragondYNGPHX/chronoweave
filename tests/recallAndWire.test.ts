@@ -187,7 +187,7 @@ it.each([
 ] as const)('uses sent floors %j as the current Wire time baseline', (sentFloorIds, suffix) => {
   const sent = [...sentFloorIds];
   const output = encodeWire({ sentFloorIds: sent, truncatedFloorIds: [1], entities: [], bridgeEvents: [], recalledEvents: [event('past', 1, '过去的事件', [], [])], edges: [], verbatimQuotes: [], budget: { totalTokens: 1000, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 } });
-  expect(output.wireText.split('\n')[0]).toBe(`MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical.${suffix}`);
+  expect(output.wireText.split('\n')[0]).toBe(`ChronoWeave v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical.${suffix}`);
   expect(output.tokenUsage.totalUsed).toBe(estimateTokens(output.wireText));
   expect(sent).toEqual(sentFloorIds);
 });

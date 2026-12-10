@@ -6,7 +6,14 @@ import type {
   FloorDeltaStatus,
   FloorZone,
   ProjectedGraph,
+  SimulationInjectStyle,
+  SimulationItemStatus,
+  SimulationMode,
+  SimulationModulesConfig,
+  SimulationSensitivity,
+  SimulationVisibility,
   TagAction,
+  TensionReason,
   ThinkingEffort,
 } from '../../types';
 
@@ -90,6 +97,138 @@ export const JOB_STAGE_LABELS: Record<string, string> = {
   calling_llm: '副模型抽取中',
   embedding: '计算向量',
   saving: '保存数据',
+};
+
+export const SIM_JOB_STAGE_LABELS: Record<string, string> = {
+  queued: '排队中',
+  evaluating: '评估局势',
+  calling_llm: '世界推演中',
+  saving: '写入状态',
+};
+
+export const SIM_MODE_LABELS: Record<SimulationMode | 'idle', string> = {
+  idle: '暂稳静默',
+  pulse: '轻脉搏',
+  ripple: '局部连锁',
+  epoch: '时光跃迁',
+};
+
+export const SIM_VISIBILITY_LABELS: Record<SimulationVisibility, string> = {
+  latent: '暗流',
+  rumor: '风声',
+  surfaced: '浮现',
+};
+
+export const SIM_VISIBILITY_HINTS: Record<SimulationVisibility, string> = {
+  latent: '藏在幕后，不发给正文 AI',
+  rumor: '化作侧面传闻或蛛丝马迹',
+  surfaced: '已浮出水面，可被直接察觉',
+};
+
+export const SIM_STATUS_LABELS: Record<SimulationItemStatus, string> = {
+  active: '活跃',
+  resolved: '已结',
+  diverged: '已偏离',
+  vetoed: '已否决',
+};
+
+export const SIM_SENSITIVITY_THRESHOLD: Record<SimulationSensitivity, number> = {
+  calm: 75,
+  balanced: 50,
+  keen: 30,
+};
+
+export const SIM_SENSITIVITY_OPTIONS: ReadonlyArray<{
+  id: SimulationSensitivity;
+  label: string;
+  threshold: number;
+  summary: string;
+}> = [
+  {
+    id: 'calm',
+    label: '沉静',
+    threshold: 75,
+    summary: '只在重大转折或跨日跃迁时推演，省开销、节奏克制。',
+  },
+  {
+    id: 'balanced',
+    label: '均衡',
+    threshold: 50,
+    summary: '兼顾日常安静与关键波澜，适合大多数长篇对话。',
+  },
+  {
+    id: 'keen',
+    label: '敏锐',
+    threshold: 30,
+    summary: '更频繁捕捉关系变化与暗线回响，世界变化更活跃。',
+  },
+];
+
+export const SIM_INJECT_STYLE_OPTIONS: ReadonlyArray<{
+  id: SimulationInjectStyle;
+  label: string;
+  tag: string;
+  summary: string;
+}> = [
+  {
+    id: 'silent',
+    label: '静默记录',
+    tag: '零注入',
+    summary: '只做后台演进与沙盘查看，不向正文模型注入任何推演文本。',
+  },
+  {
+    id: 'subtle',
+    label: '克制暗线',
+    tag: '推荐',
+    summary: '仅在场景自然相关时轻描淡写给出风声与迹象，不抢主线戏份。',
+  },
+  {
+    id: 'proactive',
+    label: '主动推动',
+    tag: '强临场',
+    summary: '更积极把已浮现的世界动向编织进眼前环境，仍保留玩家决定权。',
+  },
+];
+
+export const SIM_MODULE_ITEMS: ReadonlyArray<{
+  key: keyof SimulationModulesConfig;
+  label: string;
+  desc: string;
+}> = [
+  {
+    key: 'causalRipple',
+    label: '因果涟漪',
+    desc: '承接剧情关键转折，推演事件向周围扩散的连锁后果。',
+  },
+  {
+    key: 'npcAutonomy',
+    label: '人物自主行为',
+    desc: '追踪离场或配角人物的暗中打算与外部可察觉动向。',
+  },
+  {
+    key: 'factionDynamics',
+    label: '势力演化',
+    desc: '刻画组织、阵营之间的态度推移与格局变动。',
+  },
+  {
+    key: 'dynamicEvents',
+    label: '动态事件',
+    desc: '维护幕后事件倒计时与推进刻度，酝酿自然发生的变局。',
+  },
+  {
+    key: 'timeProgression',
+    label: '时间推进',
+    desc: '联动世界时钟与时光跃迁，在跨日或跳过长时段后更新世事。',
+  },
+];
+
+export const TENSION_KIND_LABELS: Record<TensionReason['kind'], string> = {
+  causal: '因果',
+  time: '时间',
+  resonance: '回响',
+  seed: '指令',
+  cooldown: '冷却',
+  routine: '日常',
 };
 
 export function buildManualLoopPatch(

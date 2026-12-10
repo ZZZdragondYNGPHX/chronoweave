@@ -35,7 +35,7 @@ function sections(graph: ProjectedGraph, chapters: readonly ChapterSummaryNode[]
 
 export function buildSeasonHandoverMarkdown(graph: ProjectedGraph, chapters: readonly ChapterSummaryNode[], options?: { characterName?: string }): string {
   const text = sections(graph, chapters), entities = rankEntitiesByFrequency(graph).slice(0, 40);
-  return [`# MemoGraph 新季存档继承包${options?.characterName ? ` · ${options.characterName}` : ''}`, text.overview,
+  return [`# ChronoWeave 新季存档继承包${options?.characterName ? ` · ${options.characterName}` : ''}`, text.overview,
     `## 核心角色与实体当前状态\n\n${entities.length ? entities.map(entity => `### ${entity.name}\n\n${entityContent(graph, entity)}`).join('\n\n') : '无。'}`,
     text.gaps, text.loops].join('\n\n');
 }
@@ -43,7 +43,7 @@ export function buildSeasonHandoverMarkdown(graph: ProjectedGraph, chapters: rea
 export function buildSeasonWorldInfoJson(graph: ProjectedGraph, chapters: readonly ChapterSummaryNode[], options?: { characterName?: string }): string {
   const text = sections(graph, chapters), entities = rankEntitiesByFrequency(graph).slice(0, 40);
   const entries: Record<string, { uid: number; key: string[]; keysecondary: string[]; comment: string; content: string; constant: boolean; selective: boolean; disable: boolean; order: number; position: number }> = {};
-  entries['0'] = { uid: 0, key: [], keysecondary: [], comment: 'MemoGraph 前季总览与未决伏笔',
+  entries['0'] = { uid: 0, key: [], keysecondary: [], comment: 'ChronoWeave 前季总览与未决伏笔',
     content: [options?.characterName ? `角色：${options.characterName}` : '', text.overview, text.gaps, text.loops].filter(Boolean).join('\n\n'),
     constant: true, selective: false, disable: false, order: 100, position: 0 };
   const gaps = [...graph.edges.values()].filter(isGap), loops = openLoops(graph);

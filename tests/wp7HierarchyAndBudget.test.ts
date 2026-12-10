@@ -18,7 +18,7 @@ function checkWireDependencyIntegrity(wireText: string): { ok: boolean; dangling
   let section = '';
   for (const rawLine of wireText.split('\n')) {
     const line = rawLine.trim();
-    if (!line || line.startsWith('MemoGraph Wire')) continue;
+    if (!line || line.startsWith('ChronoWeave v1')) continue;
     if (line.startsWith('@')) { section = line; continue; }
     if (section === '@ENT') {
       const match = /^([^\s=]+)=/.exec(line);
@@ -106,11 +106,11 @@ function compatibilityInputs(): WireEncodeInput[] {
 
 describe('WP7 legacy byte compatibility', () => {
   it('matches the frozen pre-WP7 encoder over 90 multilingual budget and perspective cases', () => {
-    expect(hashJson(compatibilityInputs().map(input => encodeWire(input)))).toBe('2d7c60b51f03f227');
+    expect(hashJson(compatibilityInputs().map(input => encodeWire(input)))).toBe('a6a1f5928f031b5d');
   });
   it('keeps the unqualified v1 protocol and exact no-perspective bytes', () => {
     const output = encodeWire(wireInput({ recalledEvents: [event('a', 1)] }));
-    expect(output.wireText).toBe('MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical. Now: f9 (sent f9).\n@RECALLED_CHAIN\na f1/s0 FACT []->[] "a"\n');
+    expect(output.wireText).toBe('ChronoWeave v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical. Now: f9 (sent f9).\n@RECALLED_CHAIN\na f1/s0 FACT []->[] "a"\n');
     expect(output.budgetDiagnostics).toBeUndefined();
   });
 });

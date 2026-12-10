@@ -183,7 +183,7 @@ describe('season handover exports', () => {
     const { graph, chapters } = seasonFixture();
     const result = JSON.parse(buildSeasonWorldInfoJson(graph, chapters, { characterName: '林的旅途' }));
     expect(Object.keys(result)).toEqual(['entries']);
-    expect(result.entries['0']).toMatchObject({ uid: 0, constant: true, selective: false, disable: false, order: 100, position: 0, comment: 'MemoGraph 前季总览与未决伏笔' });
+    expect(result.entries['0']).toMatchObject({ uid: 0, constant: true, selective: false, disable: false, order: 100, position: 0, comment: 'ChronoWeave 前季总览与未决伏笔' });
     for (const text of ['林的旅途', '剧情章节总览', '密钥之约', '当前认知差与秘密', '归还密钥']) expect(result.entries['0'].content).toContain(text);
     const hero = Object.values(result.entries).find((entry: any) => entry.comment === '林') as any;
     expect(hero).toMatchObject({ uid: 1, constant: false, selective: true, disable: false, order: 101, key: ['林', '船长'] });

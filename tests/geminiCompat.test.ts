@@ -418,7 +418,7 @@ describe('optional Wire guard fences and hard budgets', () => {
       await f.controller.ready; await f.controller.extractFloor(0);
       const countTokens = vi.spyOn(f.host, 'countTokens').mockImplementation(async text => estimateTokens(text) + 50);
       const generous = (await f.controller.runRecallPreview('林 钥匙'))!;
-      expect(generous.wireText).toContain('MemoGraph Wire v1');
+      expect(generous.wireText).toContain('ChronoWeave v1');
       if (fence) {
         expect(generous.wireText).toMatch(/^<memograph_memory>\n```memograph\n[\s\S]*\n```\n<\/memograph_memory>$/);
         assertProtected(generous.wireText);

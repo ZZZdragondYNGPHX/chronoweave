@@ -1,3 +1,5 @@
+import { createDefaultSimulationSettings, type SimulationSettings } from './simulation';
+
 export type ThinkingEffort =
   | 'auto'
   | 'minimal'
@@ -140,6 +142,8 @@ export type TriggerMode = 'manual_qr' | 'auto_async';
 export type ManuscriptTheme = 'warm_parchment' | 'night_study';
 
 export interface MemoGraphSettings {
+  simulation: SimulationSettings;
+  quickButtons: { extract: boolean; reextract: boolean; simulate: boolean };
   enabled: boolean;
   theme: ManuscriptTheme;
 
@@ -354,6 +358,8 @@ export function createDefaultRerankPreset(id = 'preset-default-rerank'): RerankA
 
 export function createDefaultSettings(): MemoGraphSettings {
   return {
+    simulation: createDefaultSimulationSettings(),
+    quickButtons: { extract: true, reextract: true, simulate: true },
     enabled: true,
     theme: 'warm_parchment',
     llmPresets: [],
@@ -404,4 +410,30 @@ export function createDefaultSettings(): MemoGraphSettings {
       fenceWireForGuards: false,
     },
   };
+}
+
+export type ChronoWeaveSettings = MemoGraphSettings;
+
+export function normalizeSimulationSettings(raw: unknown): SimulationSettings {
+  const defaults = createDefaultSimulationSettings();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return defaults;
+  const value = raw as Record<string, unknown>;
+  const modules = value.modules && typeof value.modules === 'object' && !Array.isArray(value.modules)
+    ? value.modules as Record<string, unknown> : {};
+  return {
+    enabled: typeof value.enabled === 'boolean' ? value.enabled : defaults.enabled,
+    disabledChatIds: Array.isArray(value.disabledChatIds) ? [...new Set(value.disabledChatIds.filter((id): id is string => typeof id === 'string' && !!id.trim()))] : [],
+    presetId: typeof value.presetId === 'string' && value.presetId.trim() ? value.presetId : null,
+    autoEnabled: typeof value.autoEnabled === 'boolean' ? value.autoEnabled : defaults.autoEnabled,
+    sensitivity: ['calm', 'balanced', 'keen'].includes(value.sensitivity as string) ? value.sensitivity as SimulationSettings['sensitivity'] : defaults.sensitivity,
+    injectStyle: ['silent', 'subtle', 'proactive'].includes(value.injectStyle as string) ? value.injectStyle as SimulationSettings['injectStyle'] : defaults.injectStyle,
+    injectTokenBudget: typeof value.injectTokenBudget === 'number' && Number.isFinite(value.injectTokenBudget) ? Math.max(0, Math.floor(value.injectTokenBudget)) : defaults.injectTokenBudget,
+    modules: Object.fromEntries(Object.entries(defaults.modules).map(([key, fallback]) => [key, typeof modules[key] === 'boolean' ? modules[key] : fallback])) as unknown as SimulationSettings['modules'],
+  };
+}
+export function normalizeQuickButtons(raw: unknown): MemoGraphSettings['quickButtons'] {
+  const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  return { extract: typeof value.extract === 'boolean' ? value.extract : true,
+    reextract: typeof value.reextract === 'boolean' ? value.reextract : true,
+    simulate: typeof value.simulate === 'boolean' ? value.simulate : true };
 }

@@ -1273,7 +1273,7 @@ describe('WP6 prospective trigger recommendations and Wire compatibility', () =>
   it('leaves Wire v1 byte-identical without perspective, even if unused highlights are supplied', () => {
     const input: WireEncodeInput = { entities: [], bridgeEvents: [], recalledEvents: [event('e', 1)], edges: [],
       sentFloorIds: [], truncatedFloorIds: [1], verbatimQuotes: [], budget: { totalTokens: 1024, bridgeRatio: 0, graphRatio: 1, quoteRatio: 0 } };
-    const expected = 'MemoGraph Wire v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical.\n@RECALLED_CHAIN\ne f1/s0 FACT []->[] "e"\n';
+    const expected = 'ChronoWeave v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical.\n@RECALLED_CHAIN\ne f1/s0 FACT []->[] "e"\n';
     expect(encodeWire(input).wireText).toBe(expected);
     expect(encodeWire({ ...input, epistemicHighlights: [{ actorId: 'a', targetId: 'e', status: 'UNKNOWN' }] }).wireText).toBe(expected);
     expect(encodeWire({ ...input, perspective: { mode: 'character', entityIds: ['viewer'] } }).wireText).toContain('POV: "viewer" (restricted)');

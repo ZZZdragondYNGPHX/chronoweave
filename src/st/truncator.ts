@@ -57,7 +57,7 @@ export function syncManagedTruncationRegex(host: { extensionSettings: Record<str
   const disabled = !settings.enabled || settings.truncation.mode !== 'regex' || (!options.enable && previous?.disabled === true);
   // -1 is ignored by ST's maxDepth check, so disable an empty range explicitly.
   const maxDepth = preserveOpening && length - 1 - offset >= keep ? length - 2 - offset : null;
-  const rule = { id: MANAGED_TRUNCATION_REGEX_ID, scriptName: '[MemoGraph] 远楼层隐藏不发送截断', placement: [1, 2], promptOnly: true, markdownOnly: false, findRegex: '/.*/s', replaceString: '', trimStrings: [], substituteRegex: 0, runOnEdit: true, minDepth: maxDepth !== null && maxDepth < 0 ? Number.MAX_SAFE_INTEGER : keep, maxDepth, disabled };
+  const rule = { id: MANAGED_TRUNCATION_REGEX_ID, scriptName: '[ChronoWeave] 远楼层隐藏不发送截断', placement: [1, 2], promptOnly: true, markdownOnly: false, findRegex: '/.*/s', replaceString: '', trimStrings: [], substituteRegex: 0, runOnEdit: true, minDepth: maxDepth !== null && maxDepth < 0 ? Number.MAX_SAFE_INTEGER : keep, maxDepth, disabled };
   (options.logger ?? devLogger).log('debug', 'truncator', '同步受管正则', { minDepth: rule.minDepth, maxDepth, disabled, generationType: options.generationType, coreLength: length, toolsSupported, hostRegexDisabled: Array.isArray(host.extensionSettings.disabledExtensions) && host.extensionSettings.disabledExtensions.includes('regex') });
   if (previous && Object.entries(rule).every(([key, value]) => JSON.stringify(previous[key]) === JSON.stringify(value))) return;
   if (previous) Object.assign(previous, rule); else scripts.push(rule);

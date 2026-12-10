@@ -124,7 +124,7 @@ describe('structured developer logger', () => {
       for (const value of [...secretValues, 'message-secret', 'suffix']) expect(output).not.toContain(value);
       expect(output).toContain('[REDACTED]');
     }
-    expect(mirrored.mock.calls[0][0]).toBe('[MemoGraph][llm]');
+    expect(mirrored.mock.calls[0][0]).toBe('[ChronoWeave][llm]');
     expect(detail.apiKey).toBe('api-secret');
   });
 

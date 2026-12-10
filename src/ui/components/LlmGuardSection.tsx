@@ -357,7 +357,7 @@ export function LlmGuardSection({
                   </span>
                 </div>
                 <div class="mg-hint">
-                  检测到同类外部插件时默认暂停内置防护；想由 MemoGraph 接管时可关闭，或直接选下方模板。
+                  检测到同类外部插件时默认暂停内置防护；想由 ChronoWeave 接管时可关闭，或直接选下方模板。
                 </div>
               </div>
               <button
@@ -1051,7 +1051,7 @@ export function LlmGuardSection({
               title={
                 activeExtractPreset
                   ? `使用当前激活渠道「${activeExtractPreset.name}」按当前防护策略发包测试`
-                  : '请先在「副 API 预设库」激活一个副模型渠道'
+                  : '请先在「模型与渠道」激活一个副模型渠道'
               }
               onClick={handleTestWithGuard}
             >
@@ -1063,7 +1063,7 @@ export function LlmGuardSection({
           <span class="mg-hint">
             {activeExtractPreset
               ? `当前测试渠道：${activeExtractPreset.name}（${activeExtractPreset.protocol}）`
-              : '尚未激活副模型渠道，请在「副 API 预设库」激活后测试'}
+              : '尚未激活副模型渠道，请在「模型与渠道」激活后测试'}
           </span>
         </div>
 
@@ -1328,7 +1328,7 @@ export function LlmGuardSection({
             <div>
               <div class="mg-label">Wire 结构护栏包裹</div>
               <div class="mg-hint">
-                用 <code class="mg-mono">{'```memograph'}</code> 代码块包裹记忆文本；默认关闭，仅在第三方转码破坏记忆格式时开启。
+                用围栏代码块包裹注入的记忆与推演文本；默认关闭，仅在第三方转码破坏格式时开启。
               </div>
             </div>
             <button
