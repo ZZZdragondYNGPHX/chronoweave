@@ -90,20 +90,20 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
 
 结构：{"thought":"①时间... ②伏笔核对... ③实体... ④事件... ⑤边与失效...","entities":[{"id":"临时/已有ID","name":"专有规范名","kind":"character|item|location|faction|concept","aliases":[],"summary":"核心特征"}],"events":[{"id":"临时ID","modality":"FACT|CLAIM|BELIEF|PLAN","actorIds":[],"targetIds":[],"atom":"指代消解后结果事件","causalNotes":"动机/条件/结果","sceneTag":"场景","verbatimQuotes":[],"openLoop":{"id":"临时ID","description":"伏笔","triggerCondition":"回收条件","status":"open"},"salience":0.8,"mvuDiffNotes":[],"mvuDiscrepancy":"可选冲突"}],"edges":[{"id":"临时ID","kind":"STATE|CAUSES|ENABLES|FULFILLS|CONTRADICTS|KNOWS|UNAWARE_OF|MISBELIEVES|CONCEALS|SYNONYM","fromId":"节点ID","toId":"节点ID","label":"紧凑关系","detail":"可选细节","weight":1}],"invalidateEdgeIds":[{"edgeId":"边ID"}],"resolveLoopIds":[{"eventId":"事件ID","status":"resolved|broken"}]}
 可选事件字段：retrievalCues:{"version":1,"concepts":[],"searchAliases":[],"implicitCues":[],"contextHint":""}（仅作检索线索，非事实陈述；前三类各最多5条，contextHint简短提示，无需要时省略）。
-可选顶层字段：timeMark（推进时输出）、nextTurnHooks:{"activeEntityIds":["实体ID"],"cues":["下轮线索"]}（cues 最多 6 条）；不用字段省略。` }, { role: 'user', content: '' }];
+可选顶层字段：timeMark（推进时输出）、nextTurnHooks:{"activeEntityIds":["实体ID"],"cues":["下轮线索"]}（cues 最多 6 条）；无新增实体/事件/边时对应数组保留 []，仅省略未使用的可选字段。` }, { role: 'user', content: '' }];
   messages[1].content = JSON.stringify(payload);
   return messages;
 }
 export function splitLeadingThinking(raw: string): { outerThought: string; rest: string } {
   let rest = raw.replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
   let unwrappedFence = false;
-  if (/^```(?:json)?[\s\u200B-\u200D\uFEFF]*(?:\{[\s\u200B-\u200D\uFEFF]*)?<(?:think|thought|analysis)\b/i.test(rest)) {
+  if (/^```(?:json)?[\s\u200B-\u200D\uFEFF]*(?:\{[\s\u200B-\u200D\uFEFF]*)?<(?:think|thinking|thought|analysis|reasoning)\b/i.test(rest)) {
     rest = rest.replace(/^```(?:json)?[\s\u200B-\u200D\uFEFF]*/i, '');
     unwrappedFence = true;
   }
   rest = rest.replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
   let hadLeadingBrace = false;
-  if (/^\{[\s\u200B-\u200D\uFEFF]*<(?:think|thought|analysis)\b/i.test(rest)) {
+  if (/^\{[\s\u200B-\u200D\uFEFF]*<(?:think|thinking|thought|analysis|reasoning)\b/i.test(rest)) {
     hadLeadingBrace = true;
     rest = rest.slice(1).replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
   }
@@ -111,11 +111,11 @@ export function splitLeadingThinking(raw: string): { outerThought: string; rest:
   while (true) {
     let opening: RegExpMatchArray | null;
     if (hadLeadingBrace) {
-      opening = rest.match(/^<(think|thought|analysis)\b[^>]*>/i);
+      opening = rest.match(/^<(think|thinking|thought|analysis|reasoning)\b[^>]*>/i);
     } else {
       const firstBrace = rest.indexOf('{');
       const prefix = firstBrace < 0 ? rest : rest.slice(0, firstBrace);
-      opening = prefix.match(/<(think|thought|analysis)\b[^>]*>/i);
+      opening = prefix.match(/<(think|thinking|thought|analysis|reasoning)\b[^>]*>/i);
     }
     if (!opening || opening.index === undefined) break;
     const tagStart = opening.index;
@@ -264,11 +264,16 @@ export function sanitizeRetrievalCues(
 }
 export function createFloorDelta(input: ExtractionInput, raw: string, previousDelta = input.previousDelta, logger: DevLogger = devLogger, sentOpenLoops?: Array<{ eventId: string; floorId: number; description: string; triggerCondition: string }>): FloorDelta {
   const { outerThought } = splitLeadingThinking(raw);
-  const output = parseModelJson(raw);
+  const parsedOutput = parseModelJson(raw);
+  const coreFields = ['entities', 'events', 'edges'] as const;
+  for (const field of coreFields) {
+    if (parsedOutput[field] != null && !Array.isArray(parsedOutput[field])) throw new Error(`抽取结果缺少 ${field} 数组`);
+  }
+  if (!coreFields.some(field => Array.isArray(parsedOutput[field]))) throw new Error(`抽取结果缺少 ${coreFields[0]} 数组`);
+  const output: Record<string, any> = { ...parsedOutput, entities: parsedOutput.entities ?? [], events: parsedOutput.events ?? [], edges: parsedOutput.edges ?? [] };
   const innerThought = typeof output.thought === 'string' ? output.thought.trim() : '';
   const thought = [outerThought, innerThought].filter(Boolean).join('\n\n');
   const timeMark = parseFloorTimeMark(output.timeMark, input.graph.timeline);
-  for (const field of ['entities', 'events', 'edges']) if (!Array.isArray(output[field])) throw new Error(`抽取结果缺少 ${field} 数组`);
   const prefix = `${input.floorId}_${input.swipeId}`;
   const ids = new Map<string, string>();
   const reservedEntityIds = new Set(input.graph.entities.keys());

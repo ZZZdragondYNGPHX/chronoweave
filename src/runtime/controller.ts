@@ -31,7 +31,7 @@ import { estimateTokens, wrapWireForGuards } from '../core/wireEncoder';
 import { DevLogger, redact, redactText, registerSecrets } from '../core/devLogger';
 import { HostBridge, type ChatMessage } from '../st/hostBridge';
 import { computeTruncationPlan, applyInterceptorTruncation, syncManagedTruncationRegex, disableManagedTruncationRegex, mapInterceptorFloors } from '../st/truncator';
-import { diffMvu, MvuObserver, readMvuSnapshot } from '../st/mvuObserver';
+import { diffMvu, findPreviousValidMvuSnapshot, MvuObserver, readMvuSnapshot } from '../st/mvuObserver';
 import { registerCommands } from '../st/commands';
 
 interface Job {
@@ -212,7 +212,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.refreshRevision++; this.publishedRefreshRevision = this.refreshRevision; this.refreshFailure = undefined; this.cancelAllRecalls();
     this.deltas = []; this.trackedChatMessages = []; this.overrides = createEmptyManualOverrides(); this.loadedChatId = null; this.historicalGraphCache.clear(); this.graphRevision++; this.lastGraphContentKey = '';
     this.chapterEmbeddingHashes.clear();
-    this.setState({ chatId: null, projectedGraph: null, projectedSimulation: null, lastTensionPreview: null, chapters: [], chronicle: [], truncationPlan: null, lastRecall: null });
+    this.setState({ chatId: null, mvuDetected: false, projectedGraph: null, projectedSimulation: null, lastTensionPreview: null, chapters: [], chronicle: [], truncationPlan: null, lastRecall: null });
   }
   clearMemoryPrompt(): void {
     this.host.clearAllPrompts(this.state.settings);
@@ -595,7 +595,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (!job.force && isFloorDeltaValid(this.deltas.find(delta => delta.key === job.id))) return;
     if (settings.trigger.mode === 'auto_async' && settings.trigger.autoWaitMvu) {
       const initial = await readMvuSnapshot(job.floorId, message, this.logger);
-      const previousSnapshot = job.floorId > 0 ? await readMvuSnapshot(job.floorId - 1, this.host.chat[job.floorId - 1], this.logger) : null;
+      const previousMessage = this.host.chat[job.floorId - 1];
+      const previousSnapshot = !initial.detected && !this.state.mvuDetected && job.floorId > 0 && previousMessage ? await readMvuSnapshot(job.floorId - 1, previousMessage, this.logger) : null;
       if (initial.detected || previousSnapshot?.detected || this.state.mvuDetected) {
         const completed = this.observer.hasCompletedUpdate(job.chatId, job.floorId, job.swipeId, message);
         if (!completed) { this.stage(job, 'waiting_mvu'); await this.observer.waitForUpdate(job.chatId, job.floorId, job.swipeId, settings.trigger.mvuWaitTimeoutMs, signal); }
@@ -606,8 +607,17 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (!job.force && isFloorDeltaValid(previous)) return;
     this.stage(job, 'cleaning');
     const cleanedProse = this.cachedProse(message).cleanedProse;
-    const [snapshot, previousSnapshot] = await Promise.all([readMvuSnapshot(job.floorId, message, this.logger), job.floorId ? readMvuSnapshot(job.floorId - 1, this.host.chat[job.floorId - 1], this.logger) : Promise.resolve(null)]);
-    if (snapshot.warning) this.toast('warning', snapshot.warning);
+    const isCurrent = () => !signal.aborted && this.host.chatId === job.chatId && this.host.chat[job.floorId] === message && (message.swipe_id ?? 0) === job.swipeId;
+    const snapshot = await readMvuSnapshot(job.floorId, message, this.logger);
+    signal.throwIfAborted();
+    if (!isCurrent()) throw new DOMException('楼层消息已替换', 'AbortError');
+    const previousSnapshot = snapshot.valid && job.floorId > 0 ? await findPreviousValidMvuSnapshot(this.host.chat, job.floorId, this.logger, isCurrent) : null;
+    signal.throwIfAborted();
+    if (!isCurrent()) throw new DOMException('楼层消息已替换', 'AbortError');
+    if (snapshot.warning) {
+      if (!snapshot.warningLogged) this.logger.log('warn', 'mvu', snapshot.warning, { chatId: job.chatId, floorId: job.floorId, swipeId: job.swipeId });
+      this.toast('warning', snapshot.warning);
+    }
     await this.observer.track(job.chatId, job.floorId, job.swipeId, snapshot, job.message);
     const previousMessage = job.floorId > 0 ? this.host.chat[job.floorId - 1] : undefined;
     const pairedUserMessage = !message.is_user && !settings.trigger.extractUserFloors && previousMessage?.is_user && !previousMessage.is_system

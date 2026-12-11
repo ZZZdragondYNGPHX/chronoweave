@@ -6,25 +6,54 @@ interface MvuApi {
   getMvuData?: (options: { type: 'message'; message_id: number }) => unknown | Promise<unknown>;
   events?: { VARIABLE_UPDATE_ENDED?: string; VARIABLE_INITIALIZED?: string };
 }
-export interface MvuSnapshot { detected: boolean; valid: boolean; value: Record<string, unknown> | null; hash: string; warning?: string }
+export interface MvuSnapshot { detected: boolean; valid: boolean; value: Record<string, unknown> | null; hash: string; warning?: string; warningLogged?: boolean }
 interface MvuEventFloor { floorId: number; message: ChatMessage; swipeId: number; generation: number }
 interface MvuEventContext { revision: number; chatId: string; floor: MvuEventFloor; eventState: { anyChanged: boolean; startedAt: number } }
 interface MvuRescan { message: ChatMessage; nextAt: number; scan: () => void }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const isEmptyRecord = (value: unknown): boolean => record(value) && !Object.keys(value).length;
+const isEmptyApiMvu = (value: unknown): boolean => value == null || isEmptyRecord(value) || (record(value) && 'stat_data' in value && isEmptyRecord(value.stat_data));
 export async function readMvuSnapshot(floorId: number, message: ChatMessage, logger: DevLogger = devLogger): Promise<MvuSnapshot> {
   const mvu = (globalThis as typeof globalThis & { Mvu?: MvuApi }).Mvu;
   try {
-    let value = await mvu?.getMvuData?.({ type: 'message', message_id: floorId });
-    if (value == null) {
-      value = message.variables;
-      if (Array.isArray(value)) value = value[message.swipe_id ?? 0];
+    const apiValue = await mvu?.getMvuData?.({ type: 'message', message_id: floorId });
+    let value = apiValue;
+    if (isEmptyApiMvu(apiValue)) {
+      const msgValue = Array.isArray(message.variables) ? message.variables[message.swipe_id ?? 0] : message.variables;
+      if (typeof mvu?.getMvuData === 'function' ? !record(msgValue) || !('stat_data' in msgValue) : msgValue == null || isEmptyRecord(msgValue)) return { detected: false, valid: false, value: null, hash: hashJson(null) };
+      value = msgValue;
     }
-    if (!mvu?.getMvuData && (value == null || (record(value) && !Object.keys(value).length && !('stat_data' in value)))) return { detected: false, valid: false, value: null, hash: hashJson(null) };
     if (record(value) && 'stat_data' in value) value = value.stat_data;
     if (!record(value) || !Object.keys(value).length) return { detected: true, valid: false, value: null, hash: hashJson(null), warning: 'MVU 数据为空或格式无效' };
     const snapshot = structuredClone(value);
     return { detected: true, valid: true, value: snapshot, hash: hashJson(snapshot) };
-  } catch (error) { logger.log('warn', 'mvu', 'MVU 快照读取失败', { floorId, error }); return { detected: true, valid: false, value: null, hash: hashJson(null), warning: `MVU 读取失败: ${String(error)}` }; }
+  } catch (error) { logger.log('warn', 'mvu', 'MVU 快照读取失败', { floorId, error }); return { detected: true, valid: false, value: null, hash: hashJson(null), warning: `MVU 读取失败: ${String(error)}`, warningLogged: true }; }
+}
+export async function findPreviousValidMvuSnapshot(chat: ReadonlyArray<ChatMessage | undefined>, floorId: number, logger: DevLogger = devLogger, shouldContinue?: () => boolean): Promise<MvuSnapshot | null> {
+  const seen = new Map<number, { message: ChatMessage | undefined; swipeId: number }>();
+  let rescans = 0;
+  const nearestChangedFloor = (fromFloorId: number): number | null => {
+    for (let index = floorId - 1; index >= fromFloorId; index--) {
+      const recorded = seen.get(index);
+      if (recorded && (chat[index] !== recorded.message || (chat[index]?.swipe_id ?? 0) !== recorded.swipeId)) return index;
+    }
+    return null;
+  };
+  for (let previousFloorId = floorId - 1; previousFloorId >= 0; previousFloorId--) {
+    if (shouldContinue?.() === false) return null;
+    const message = chat[previousFloorId];
+    seen.set(previousFloorId, { message, swipeId: message?.swipe_id ?? 0 });
+    const snapshot = message ? await readMvuSnapshot(previousFloorId, message, logger) : null;
+    if (shouldContinue?.() === false) return null;
+    const changed = nearestChangedFloor(previousFloorId);
+    if (changed !== null) {
+      if (++rescans > 3) return null;
+      previousFloorId = changed + 1;
+      continue;
+    }
+    if (snapshot?.valid) return snapshot;
+  }
+  return null;
 }
 export function diffMvu(before: unknown, after: unknown, deep = true): string {
   const changes: string[] = [];
@@ -124,13 +153,7 @@ export class MvuObserver {
     const hadInvalidEntry = entry?.message === message && !entry.valid;
     let previousSnapshot: MvuSnapshot | null = null;
     if (snapshot.valid && previousValidHash === undefined && floorId > 0) {
-      for (let previousFloorId = floorId - 1; previousFloorId >= 0; previousFloorId--) {
-        const previousMessage = this.host.chat[previousFloorId];
-        if (!previousMessage) continue;
-        previousSnapshot = await readMvuSnapshot(previousFloorId, previousMessage, this.logger);
-        if (!isActive() || !isCurrent()) return true;
-        if (previousSnapshot.valid) break;
-      }
+      previousSnapshot = await findPreviousValidMvuSnapshot(this.host.chat, floorId, this.logger, () => isActive() && isCurrent());
     }
     if (!isActive() || !isCurrent()) return true;
     this.tracked.set(key, { chatId, floorId, swipeId, explicit: this.tracked.get(key)?.explicit ?? 0 });
