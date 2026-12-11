@@ -5181,6 +5181,16 @@
   }
 
   /* 13. DevLogsPanel Mobile Two-Line Journal Cards & Horizontal JSON */
+  #memograph-root .mg-devlogs {
+    flex: 0 0 auto;
+    min-height: auto;
+  }
+
+  #memograph-root .mg-devlogs-stream {
+    flex: 0 0 auto;
+    min-height: 0;
+  }
+
   #memograph-root .mg-devlogs-controls {
     padding: 10px 12px;
   }
