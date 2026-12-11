@@ -213,7 +213,7 @@ export function WorkbenchShell({
             <>
               <span
                 class="mg-sim-status-capsule mg-mono"
-                title={`当前脉搏势能 ${simTensionValue} / 触发阈值 ${simThreshold}`}
+                title={`当前脉搏势能 ${simTensionValue} / ${simThreshold}`}
               >
                 {simClockLabel && <span class="mg-sim-status-clock">{simClockLabel}</span>}
                 <span>

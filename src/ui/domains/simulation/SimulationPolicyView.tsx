@@ -222,10 +222,10 @@ export function SimulationPolicyView({
         <div class="mg-col" style={{ gap: '16px' }}>
           <div>
             <h2 class="mg-section-heading" style={{ marginBottom: '2px' }}>
-              脉搏灵敏度
+              推演节奏模式
             </h2>
             <p class="mg-hint" style={{ margin: '0 0 10px' }}>
-              决定世界势能攒到多少分时自动触发一次局部连锁推演。
+              势能满 100 自动推演，三档的触发机制与冷却不同。
             </p>
             <div class="mg-mode-cards">
               {SIM_SENSITIVITY_OPTIONS.map((opt) => {
@@ -240,8 +240,8 @@ export function SimulationPolicyView({
                   >
                     <div class="mg-mode-card-head">
                       <span class="mg-mode-card-title">{opt.label}</span>
-                      <span class={`mg-badge mg-mono ${active ? 'mg-badge--success' : ''}`}>
-                        阈值 {opt.threshold}
+                      <span class={`mg-badge ${active ? 'mg-badge--success' : ''}`}>
+                        {opt.tag}
                       </span>
                     </div>
                     <div class="mg-mode-card-desc">{opt.summary}</div>

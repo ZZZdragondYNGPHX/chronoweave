@@ -132,8 +132,9 @@ export function WorldSandboxView({
   }, [graph]);
 
   const threshold = SIM_SENSITIVITY_THRESHOLD[simSettings.sensitivity];
-  const sensitivityLabel =
-    SIM_SENSITIVITY_OPTIONS.find((opt) => opt.id === simSettings.sensitivity)?.label ?? '均衡';
+  const sensitivityOption =
+    SIM_SENSITIVITY_OPTIONS.find((opt) => opt.id === simSettings.sensitivity) ??
+    SIM_SENSITIVITY_OPTIONS[1];
 
   const latestTick = sim?.ticks.at(-1);
   const latestLlmMode =
@@ -151,6 +152,10 @@ export function WorldSandboxView({
       (!latestTick ||
         state.lastTensionPreview.evaluatedAt >= latestTick.createdAt ||
         (lastLlmFloorId !== undefined && state.lastTensionPreview.floorId > lastLlmFloorId)),
+  );
+  const previewIsHardCooldownIdle = Boolean(
+    previewIsNewerIdle &&
+      state.lastTensionPreview?.reasons.some((reason) => reason.kind === 'cooldown'),
   );
   const releasedByLatestTick = Boolean(
     tensionValue === 0 && latestLlmMode && !previewIsNewerIdle,
@@ -390,12 +395,17 @@ export function WorldSandboxView({
             <div class="mg-sim-eyebrow">
               <Orbit size={12} />
               <span>世界脉搏势能</span>
+              <span class="mg-hint" style={{ fontWeight: 400 }}>
+                · {sensitivityOption.label}
+              </span>
             </div>
             <div class="mg-row" style={{ gap: '8px' }}>
               {releasedByLatestTick && latestLlmMode ? (
                 <span class="mg-badge mg-badge--success">
                   已释放 · {SIM_MODE_LABELS[latestLlmMode]}
                 </span>
+              ) : tensionValue >= threshold && !previewIsHardCooldownIdle ? (
+                <span class="mg-badge mg-badge--loop">蓄满待发</span>
               ) : (
                 state.lastTensionPreview && (
                   <span class="mg-badge">
@@ -410,7 +420,7 @@ export function WorldSandboxView({
             </div>
           </div>
 
-          {/* Pulse Gauge Bar with Threshold Pin */}
+          {/* Pulse Gauge Bar */}
           <div
             class="mg-pulse-track"
             role="meter"
@@ -418,20 +428,12 @@ export function WorldSandboxView({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={tensionValue}
+            title={`${sensitivityOption.label}（${sensitivityOption.tag}），蓄满 100 自动触发`}
           >
             <div
               class={`mg-pulse-fill ${tensionValue >= threshold ? 'mg-pulse-fill--hot' : ''}`}
               style={{ width: `${tensionValue}%` }}
             />
-            <div
-              class="mg-pulse-threshold"
-              style={{ left: `${threshold}%` }}
-              title={`当前「${sensitivityLabel}」灵敏度触发线：${threshold}`}
-            >
-              <span class="mg-pulse-threshold-tag mg-mono">
-                {sensitivityLabel} {threshold}
-              </span>
-            </div>
           </div>
 
           {releasedHint && <div class="mg-hint">{releasedHint}</div>}

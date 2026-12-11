@@ -133,34 +133,38 @@ export const SIM_STATUS_LABELS: Record<SimulationItemStatus, string> = {
 };
 
 export const SIM_SENSITIVITY_THRESHOLD: Record<SimulationSensitivity, number> = {
-  calm: 75,
-  balanced: 50,
-  keen: 30,
+  calm: 100,
+  balanced: 100,
+  keen: 100,
 };
 
 export const SIM_SENSITIVITY_OPTIONS: ReadonlyArray<{
   id: SimulationSensitivity;
   label: string;
+  tag: string;
   threshold: number;
   summary: string;
 }> = [
   {
     id: 'calm',
     label: '沉静',
-    threshold: 75,
-    summary: '只在重大转折或跨日跃迁时推演，省开销、节奏克制。',
+    tag: '节点触发',
+    threshold: 100,
+    summary: '日常不蓄能，只在跨日、离场、反转或导演指令时推进。',
   },
   {
     id: 'balanced',
     label: '均衡',
-    threshold: 50,
-    summary: '兼顾日常安静与关键波澜，适合大多数长篇对话。',
+    tag: '幕后蓄能',
+    threshold: 100,
+    summary: '前台慢蓄能，全员在场时静默，有离场、跨日或暗线再推。',
   },
   {
     id: 'keen',
     label: '敏锐',
-    threshold: 30,
-    summary: '更频繁捕捉关系变化与暗线回响，世界变化更活跃。',
+    tag: '涟漪联动',
+    threshold: 100,
+    summary: '势力与暗线均会联动，短冷却，后台变化更活跃。',
   },
 ];
 
