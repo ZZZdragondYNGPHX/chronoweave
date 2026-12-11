@@ -63,7 +63,7 @@ ChronoWeave 是 SillyTavern 页面内的纯前端第三方扩展，由 `manifest
 
 ## 持久化、并发与兼容
 
-`ChatStorageManifest` 保持 `version: 2` 向后兼容，新增可选 `simMetaFile`（`mg_<chatHash>_sm_r<rev>_<nonce>.json`）与每 100 楼分桶的 `simChunks`（`mg_<chatHash>_s<bucket>_r<rev>_<nonce>.json`）：
+`ChatStorageManifest` 保持 `version: 2` 向后兼容，新增可选 `simMetaFile`（`memograph_<chatHash>_sim_meta_r<rev>_<nonce>.json`）与每 100 楼分桶的 `simChunks`（`memograph_<chatHash>_sim_<bucket>_r<rev>_<nonce>.json`）：
 
 - 记忆与推演共享同一聊天锁（同域共享锁表 + 浏览器 `navigator.locks` 跨标签页互斥）与单次 `manifest` 原子提交；
 - 写 `manifest` 前执行乐观 `revision` 校验，冲突自动重读合并重试（最多 5 次）；若写 `manifest` 回执丢失，通过无缓存重读确认引用关系，绝不误删生效分片并在确认己方提交落地后清理旧分片；
