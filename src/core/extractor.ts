@@ -94,7 +94,7 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
   messages[1].content = JSON.stringify(payload);
   return messages;
 }
-function splitLeadingThinking(raw: string): { outerThought: string; rest: string } {
+export function splitLeadingThinking(raw: string): { outerThought: string; rest: string } {
   let rest = raw.replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
   let unwrappedFence = false;
   if (/^```(?:json)?[\s\u200B-\u200D\uFEFF]*(?:\{[\s\u200B-\u200D\uFEFF]*)?<(?:think|thought|analysis)\b/i.test(rest)) {
@@ -109,14 +109,24 @@ function splitLeadingThinking(raw: string): { outerThought: string; rest: string
   }
   const blocks: string[] = [];
   while (true) {
-    const opening = rest.match(/^<(think|thought|analysis)\b[^>]*>/i);
-    if (!opening) break;
+    let opening: RegExpMatchArray | null;
+    if (hadLeadingBrace) {
+      opening = rest.match(/^<(think|thought|analysis)\b[^>]*>/i);
+    } else {
+      const firstBrace = rest.indexOf('{');
+      const prefix = firstBrace < 0 ? rest : rest.slice(0, firstBrace);
+      opening = prefix.match(/<(think|thought|analysis)\b[^>]*>/i);
+    }
+    if (!opening || opening.index === undefined) break;
+    const tagStart = opening.index;
+    const tagEnd = tagStart + opening[0].length;
     if (/\/\s*>$/.test(opening[0])) {
-      rest = rest.slice(opening[0].length).replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
+      rest = `${rest.slice(0, tagStart)}${rest.slice(tagEnd)}`;
+      if (tagStart === 0) rest = rest.replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
       continue;
     }
     const pattern = new RegExp(`<(/)?${opening[1]}\\b[^>]*>`, 'gi');
-    pattern.lastIndex = opening[0].length;
+    pattern.lastIndex = tagEnd;
     let depth = 1;
     let closing: RegExpExecArray | null = null;
     let match: RegExpExecArray | null;
@@ -125,10 +135,11 @@ function splitLeadingThinking(raw: string): { outerThought: string; rest: string
       else if (!/\/\s*>$/.test(match[0])) depth++;
       if (depth === 0) { closing = match; break; }
     }
-    if (!closing) break;
-    const content = rest.slice(opening[0].length, closing.index).trim();
+    if (!closing) throw new Error('模型思考块未闭合');
+    const content = rest.slice(tagEnd, closing.index).trim();
     if (content) blocks.push(content);
-    rest = rest.slice(pattern.lastIndex).replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
+    rest = `${rest.slice(0, tagStart)}${rest.slice(pattern.lastIndex)}`;
+    if (tagStart === 0) rest = rest.replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
   }
   if (unwrappedFence) rest = rest.replace(/\s*```[\s\u200B-\u200D\uFEFF]*$/, '');
   if (hadLeadingBrace) {
@@ -337,12 +348,12 @@ export function createFloorDelta(input: ExtractionInput, raw: string, previousDe
     if (!['FACT', 'CLAIM', 'BELIEF', 'PLAN'].includes(value.modality)) throw new Error('事件 modality 无效');
     const event: EventNode = { id: ids.get(value.id)!, floorId: input.floorId, swipeId: input.swipeId, modality: value.modality, actorIds: stringList(value.actorIds ?? [], 'actorIds').map(reference), targetIds: stringList(value.targetIds ?? [], 'targetIds').map(reference), atom: requiredText(value.atom, 'atom'), verbatimQuotes: stringList(value.verbatimQuotes ?? [], '原句').filter(quote => input.cleanedProse.includes(quote)), salience: typeof value.salience === 'number' && Number.isFinite(value.salience) ? Math.max(0, Math.min(1, value.salience)) : 0.5 };
     for (const field of ['causalNotes', 'sceneTag', 'mvuDiscrepancy'] as const) if (typeof value[field] === 'string') event[field] = value[field];
-    if (value.mvuDiffNotes !== undefined) event.mvuDiffNotes = stringList(value.mvuDiffNotes, 'mvuDiffNotes');
+    if (value.mvuDiffNotes != null) event.mvuDiffNotes = stringList(value.mvuDiffNotes, 'mvuDiffNotes');
     if (value.openLoop) {
       const loop = object(value.openLoop, 'openLoop');
       event.openLoop = { id: matched.get(index)?.openLoop?.id ?? `LOOP_${event.id}`, description: requiredText(loop.description, '伏笔描述'), triggerCondition: requiredText(loop.triggerCondition, '伏笔触发条件'), status: 'open' };
     }
-    if (value.retrievalCues !== undefined) {
+    if (value.retrievalCues != null) {
       const cues = sanitizeRetrievalCues(value.retrievalCues, logger, { floorId: input.floorId, eventId: event.id });
       if (cues) event.retrievalCues = cues;
     }
@@ -406,7 +417,7 @@ export function createFloorDelta(input: ExtractionInput, raw: string, previousDe
     evidenceSpans.push({ id: `SP_${prefix}_${index / 200}`, floorId: input.floorId, swipeId: input.swipeId, role: input.role, speaker: input.speaker, text, entityIds, eventIds });
   }
   let nextTurnHooks: FloorDelta['nextTurnHooks'];
-  if (output.nextTurnHooks !== undefined) {
+  if (output.nextTurnHooks != null) {
     const hooks = object(output.nextTurnHooks, 'nextTurnHooks');
     const activeEntityIds = [...new Set(stringList(hooks.activeEntityIds ?? [], 'nextTurnHooks.activeEntityIds').map(id => ids.get(id) ?? id))].filter(id => input.graph.entities.has(id) || upsertEntities.some(entity => entity.id === id));
     const cues = [...new Set(stringList(hooks.cues ?? [], 'nextTurnHooks.cues').map(cue => cue.trim()).filter(Boolean))].slice(0, 6);

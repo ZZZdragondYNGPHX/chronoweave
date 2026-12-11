@@ -305,9 +305,9 @@ export function WorldEventsView({
   return (
     <div class="mg-page mg-page--narrow">
       {/* Filters + Perspective Toggle */}
-      <div class="mg-sim-filter-bar">
-        <div class="mg-col" style={{ gap: '8px', flex: 1, minWidth: 0 }}>
-          <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+      <div class="mg-sim-filter-bar mg-sim-filter-bar--stacked">
+        <div class="mg-sim-filter-groups">
+          <div class="mg-sim-filter-row">
             {STATUS_FILTERS.map((st) => (
               <button
                 key={st}
@@ -319,7 +319,7 @@ export function WorldEventsView({
               </button>
             ))}
           </div>
-          <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+          <div class="mg-sim-filter-row">
             {VIS_FILTERS.map((vis) => (
               <button
                 key={vis}
@@ -350,7 +350,7 @@ export function WorldEventsView({
 
       {/* Section A: Dynamic Event Clocks */}
       <section class="mg-col" style={{ gap: '10px' }}>
-        <div class="mg-row-between">
+        <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '6px 12px' }}>
           <div class="mg-row" style={{ gap: '7px' }}>
             <Clock size={15} style={{ color: 'var(--mg-event)' }} />
             <h2 class="mg-section-heading" style={{ margin: 0, fontSize: '15.5px' }}>
@@ -645,7 +645,7 @@ export function WorldEventsView({
 
       {/* Section B: Causal Beats */}
       <section class="mg-col" style={{ gap: '10px' }}>
-        <div class="mg-row-between">
+        <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '6px 12px' }}>
           <div class="mg-row" style={{ gap: '7px' }}>
             <Zap size={15} style={{ color: 'var(--mg-loop)' }} />
             <h2 class="mg-section-heading" style={{ margin: 0, fontSize: '15.5px' }}>

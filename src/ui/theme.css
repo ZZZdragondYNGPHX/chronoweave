@@ -544,14 +544,13 @@
 }
 
 #memograph-root .mg-context-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  display: block;
   padding: 2px 8px;
   border-radius: var(--mg-radius-pill);
   background: var(--mg-surface-muted);
   border: 1px solid var(--mg-border);
   font-size: 11px;
+  line-height: 1.35;
   color: var(--mg-ink-secondary);
   max-width: 220px;
   min-width: 0;
@@ -4610,6 +4609,9 @@
     display: flex;
     flex-wrap: nowrap;
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
     max-width: 100%;
     min-width: 0;
     gap: 8px;
@@ -4868,6 +4870,9 @@
     flex-direction: row;
     align-items: center;
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
     gap: 6px;
     padding: 8px 12px;
     border-right: none;
@@ -4995,15 +5000,22 @@
   }
 
   #memograph-root .mg-guard-preview-pre {
-    max-height: 260px;
+    max-height: none;
     white-space: pre;
     word-break: normal;
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: auto;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
     -webkit-overflow-scrolling: touch;
   }
 
   #memograph-root .mg-subtabs {
     width: 100%;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
     -webkit-overflow-scrolling: touch;
   }
 
@@ -5025,6 +5037,9 @@
   #memograph-root .mg-preset-list {
     flex-direction: row;
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
     gap: 8px;
     padding-bottom: 2px;
     scrollbar-width: none;
@@ -5181,6 +5196,9 @@
   #memograph-root .mg-devlogs-level-pills {
     width: 100%;
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
     flex-wrap: nowrap;
     scrollbar-width: none;
   }
@@ -5204,6 +5222,9 @@
 
   #memograph-root .mg-devlogs-list {
     max-height: none;
+    overflow-y: visible;
+    overscroll-behavior: auto;
+    -webkit-overflow-scrolling: auto;
   }
 
   #memograph-root .mg-log-summary {
@@ -5255,9 +5276,14 @@
   }
 
   #memograph-root .mg-log-detail-pre {
+    max-height: none;
     white-space: pre;
     word-break: normal;
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: auto;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
     -webkit-overflow-scrolling: touch;
     font-size: 11.5px;
   }
@@ -5288,6 +5314,9 @@
   #memograph-root .mg-search-modal-chips {
     flex-wrap: nowrap;
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
     scrollbar-width: none;
     padding: 8px 12px;
     -webkit-overflow-scrolling: touch;
@@ -5535,6 +5564,7 @@
 #memograph-root .mg-workspace {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -5561,6 +5591,7 @@
   gap: 9px;
   min-width: 0;
   flex: 0 1 auto;
+  overflow: hidden;
 }
 
 #memograph-root .mg-topbar-mobile-seal,
@@ -5575,6 +5606,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  overflow: hidden;
 }
 
 #memograph-root .mg-topbar-mvu {
@@ -5904,6 +5936,25 @@
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+#memograph-root .mg-sim-filter-bar--stacked {
+  align-items: flex-start;
+}
+
+#memograph-root .mg-sim-filter-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+#memograph-root .mg-sim-filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 #memograph-root .mg-perspective-toggle {
@@ -6374,6 +6425,39 @@
   }
 }
 
+@media (max-width: 960px) {
+  #memograph-root .mg-topbar-mvu {
+    display: none;
+  }
+
+  #memograph-root .mg-topbar-title-group {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    flex: 0 1 auto;
+  }
+
+  #memograph-root .mg-topbar-title-group .mg-brand-title {
+    font-size: 14.5px;
+    line-height: 1.15;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #memograph-root .mg-context-pill {
+    max-width: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+    border-radius: 0;
+    font-size: 10.5px;
+    line-height: 1.2;
+    color: var(--mg-ink-muted);
+  }
+}
+
 @media (max-width: 920px) {
   #memograph-root .mg-sim-hero,
   #memograph-root .mg-sim-card-grid,
@@ -6408,6 +6492,14 @@
     padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;
     min-height: calc(50px + env(safe-area-inset-top, 0px));
     gap: 8px;
+  }
+
+  #memograph-root .mg-topbar-left {
+    flex: 1 1 auto;
+  }
+
+  #memograph-root .mg-topbar-title-group {
+    flex: 1 1 auto;
   }
 
   #memograph-root .mg-topbar-mobile-seal {
@@ -6451,6 +6543,9 @@
     background: var(--mg-surface);
     border-bottom: 1px solid var(--mg-border);
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
     flex-shrink: 0;
@@ -6502,6 +6597,9 @@
     width: 100%;
     flex-wrap: nowrap;
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
     scrollbar-width: none;
   }
 
@@ -6513,6 +6611,27 @@
     flex: 1 0 auto;
     justify-content: center;
     padding: 6px 10px;
+  }
+
+  #memograph-root .mg-sim-action-bar,
+  #memograph-root .mg-sim-filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  #memograph-root .mg-sim-filter-groups {
+    flex: 0 1 auto;
+  }
+
+  #memograph-root .mg-perspective-toggle {
+    display: flex;
+    width: 100%;
+  }
+
+  #memograph-root .mg-perspective-btn {
+    flex: 1;
+    justify-content: center;
   }
 
   #memograph-root .mg-sim-onboarding {
@@ -6536,5 +6655,9 @@
 
   #memograph-root .mg-vis-picker {
     align-self: flex-start;
+  }
+
+  #memograph-root .mg-seed-item {
+    flex-wrap: wrap;
   }
 }
