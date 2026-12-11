@@ -86,13 +86,12 @@ export function evaluateWorldTension({ delta, graph, simulation, settings }: Wor
   if (routine) add('routine', 0, '日常互动，世界暂稳');
   const hasItemModule = settings.modules.causalRipple || settings.modules.npcAutonomy || settings.modules.factionDynamics || settings.modules.dynamicEvents;
   const hasOffstageCharacters = hasItemModule && stage.offstageCharacterIds.length > 0;
-  const hasFactions = settings.modules.factionDynamics && ([...graph.entities.values()].some(entity => entity.kind === 'faction' && entity.firstFloor <= delta.floorId)
-    || [...simulation.factionStates.values()].some(item => item.status === 'active'));
   const hasActiveBackgroundItems = (settings.modules.npcAutonomy && [...simulation.npcAgendas.values()].some(item => item.status === 'active'))
+    || (settings.modules.factionDynamics && [...simulation.factionStates.values()].some(item => item.status === 'active'))
     || (settings.modules.dynamicEvents && [...simulation.eventClocks.values()].some(item => item.status === 'active'))
     || (settings.modules.causalRipple && [...simulation.causalBeats.values()].some(item => item.status === 'active'));
   const hasCrossDayTime = settings.modules.timeProgression && ((mark?.days ?? 0) >= 1 || epoch);
-  const hasBackgroundTargets = hasCrossDayTime || triggeredSeedIds.length > 0 || hasOffstageCharacters || hasFactions || hasActiveBackgroundItems;
+  const hasBackgroundTargets = hasCrossDayTime || triggeredSeedIds.length > 0 || hasOffstageCharacters || hasActiveBackgroundItems;
   // Cooldown only damps actionable background changes; foreground-only floors keep accumulating tension.
   const last = simulation.tension.lastLlmFloorId;
   if (hasBackgroundTargets && !routine && !bypassCooldown && last !== undefined && delta.floorId >= last) {
