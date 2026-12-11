@@ -211,6 +211,7 @@ export interface ProjectedGraph {
   spans: Map<string, EvidenceSpan>;
   floorDeltaStatus: Map<number, FloorDeltaStatus>;
   floorProseHashes?: Map<number, string>;
+  floorActiveEntityIds?: Map<number, string[]>;
   manualOverrides: ManualGraphOverrides;
   embeddingKeys?: Map<string, string>;
   embeddingVersions?: Map<string, number>;

@@ -5,6 +5,7 @@ import { devLogger, redactText, type DevLogger } from './devLogger';
 import { parseModelJson, splitLeadingThinking } from './extractor';
 import { LlmClient, type LlmMessage } from './llmClient';
 import { parseFloorTimeMark } from './timeline';
+import { resolveSimulationStage } from './tensionEngine';
 
 export interface SimulationPromptInput {
   chatId: string; floorId: number; swipeId: number; mode: 'ripple' | 'epoch';
@@ -21,9 +22,12 @@ export function buildSimulationPrompt(input: SimulationPromptInput): LlmMessage[
   if (!isSimulationEnabledForChat(settings, input.chatId) || !Object.values(settings.modules).some(Boolean)) return [];
   const panoramic = input.mode === 'epoch';
   const seeds = selectEligibleDirectorSeeds(simulation, input.mode, input.triggeredSeedIds);
-  const activeEntities = input.activeEntityIds ?? input.delta?.nextTurnHooks?.activeEntityIds
-    ?? [...graph.events.values()].filter(event => event.floorId === input.floorId).flatMap(event => [...event.actorIds, ...event.targetIds]);
-  const roots = new Set([...input.shockEntityIds, ...activeEntities, ...seeds.flatMap(seed => seed.involvedEntityIds)]);
+  const stage = resolveSimulationStage(graph, input.floorId, input.activeEntityIds, input.delta);
+  const roots = new Set([
+    ...input.shockEntityIds, ...stage.onstageEntityIds, ...stage.newlyOffstageCharacterIds, ...seeds.flatMap(seed => seed.involvedEntityIds),
+    ...(settings.modules.npcAutonomy ? [...simulation.npcAgendas.values()].filter(item => item.status === 'active' && item.offstage).flatMap(collectSimulationEntityIds) : []),
+    ...(settings.modules.factionDynamics ? [...simulation.factionStates.values()].filter(item => item.status === 'active').flatMap(collectSimulationEntityIds) : []),
+  ]);
   const selected = new Set(roots);
   const edges = [...graph.edges.values()].filter(edge => edge.invalidAtFloor === undefined);
   // Traverse a frozen frontier per round, so graph iteration order never expands beyond two hops.
@@ -41,11 +45,18 @@ export function buildSimulationPrompt(input: SimulationPromptInput): LlmMessage[
     ...(item.linkedOpenLoopId !== undefined ? { linkedOpenLoopId: item.linkedOpenLoopId } : {}),
     ...(item.requiredStateEdgeIds !== undefined ? { requiredStateEdgeIds: item.requiredStateEdgeIds } : {}),
     ...(item.sourceEventIds !== undefined ? { sourceEventIds: item.sourceEventIds } : {}) });
+  const offstageIds = new Set(stage.offstageCharacterIds);
+  const priority = (entity: { id: string; kind: string }) => offstageIds.has(entity.id) ? 3 : entity.kind === 'faction' ? 2 : roots.has(entity.id) ? 1 : 0;
+  const selectedEntities = [...graph.entities.values()].filter(entity => (panoramic || selected.has(entity.id) || offstageIds.has(entity.id)
+    || (settings.modules.factionDynamics && entity.kind === 'faction' && entity.firstFloor <= input.floorId))
+    && (entity.kind !== 'faction' || settings.modules.factionDynamics))
+    .sort((a, b) => priority(b) - priority(a) || b.lastFloor - a.lastFloor || a.id.localeCompare(b.id))
+    .slice(0, panoramic ? 120 : 40);
   const payload: Record<string, unknown> = {
     mode: input.mode, floorId: input.floorId,
-    entities: [...graph.entities.values()].filter(entity => (panoramic || selected.has(entity.id)) && (entity.kind !== 'faction' || settings.modules.factionDynamics))
-      .sort((a, b) => Number(roots.has(b.id)) - Number(roots.has(a.id)) || b.lastFloor - a.lastFloor || a.id.localeCompare(b.id))
-      .slice(0, panoramic ? 120 : 40).map(({ id, name, kind, summary }) => ({ id, name, kind, summary: summary.slice(0, 240) })),
+    onstageEntityIds: [...stage.onstageEntityIds].sort(),
+    offstageEntityIds: selectedEntities.filter(entity => offstageIds.has(entity.id)).map(entity => entity.id),
+    entities: selectedEntities.map(({ id, name, kind, summary }) => ({ id, name, kind, summary: summary.slice(0, 240), onstage: stage.onstageEntityIds.has(id) })),
     recentEvents: [...graph.events.values()].filter(event => panoramic || selected.has(event.id)).sort((a, b) => b.floorId - a.floorId || a.id.localeCompare(b.id))
       .slice(0, panoramic ? 50 : 16).map(({ id, modality, atom, actorIds, targetIds }) => ({ id, modality, atom: atom.slice(0, 360), actorIds, targetIds })),
     knowledgeGaps: edges.filter(edge => cognitiveKinds.has(edge.kind) && (panoramic || selected.has(edge.fromId) || selected.has(edge.toId)))
@@ -55,10 +66,10 @@ export function buildSimulationPrompt(input: SimulationPromptInput): LlmMessage[
   const hasItemModules = settings.modules.causalRipple || settings.modules.npcAutonomy || settings.modules.factionDynamics || settings.modules.dynamicEvents;
   const schema: Record<string, unknown> = {
     thought: hasItemModules
-      ? '①事实、锁定与玩家自主权约束 ②冲击、认知差与导演种子 ③已启用模块演进与数值、时间 ④可见度与公开迹象无剧透核对 ⑤依赖继承与解除核对'
-      : '①事实、锁定与玩家自主权约束 ②导演种子与已启用模块时间演进核对',
+      ? '①正文事实、锁定约束与在场/离场名单 ②离场角色、势力、认知差与导演指令 ③本次幕后进展、进度与时间 ④可见度与可感知迹象 ⑤结构依赖继承或解除'
+      : '①正文事实、锁定约束与玩家选择 ②导演指令与时间推进',
   };
-  const common = { id: 'string', summary: 'internal summary', visibility: 'latent|rumor|surfaced', status: 'active|resolved|diverged', involvedEntityIds: ['entity ID'], sourceEventIds: ['event ID'], linkedOpenLoopId: 'optional open loop ID', requiredStateEdgeIds: ['STATE edge ID'], observableSummary: '仅可感知的外部迹象；不能包含内部动机和秘密' };
+  const common = { id: 'string', summary: 'internal summary', visibility: 'latent|rumor|surfaced', status: 'active|resolved|diverged', involvedEntityIds: ['entity ID'], sourceEventIds: ['event ID'], linkedOpenLoopId: 'optional open loop ID', requiredStateEdgeIds: ['STATE edge ID'], observableSummary: '表面可感知迹象' };
   if (settings.modules.causalRipple) {
     payload.causalBeats = [...simulation.causalBeats.values()].filter(related).slice(0, limit).map(item => ({ ...compact(item), ...(item.causeEventIds !== undefined ? { causeEventIds: item.causeEventIds } : {}) }));
     schema.causalBeats = [{ ...common, causeEventIds: ['event ID'] }];
@@ -79,7 +90,7 @@ export function buildSimulationPrompt(input: SimulationPromptInput): LlmMessage[
     if (simulation.effectiveClock) payload.effectiveClock = simulation.effectiveClock;
     if (input.timeAdvance) payload.timeAdvance = input.timeAdvance;
     schema.timeAdvance = { days: 1, slot: '晨|午|暮|夜', jump: 'optional time span' };
-    if (panoramic) schema.chronicle = '跨越目标时间后的编年简报；不能代替玩家做决定';
+    if (panoramic) schema.chronicle = '跨过这段时间后的局势简报，把选择留给玩家';
   }
   const requiredEdges = new Set(Object.keys(schema).flatMap(group => {
     const rows = payload[group];
@@ -88,7 +99,7 @@ export function buildSimulationPrompt(input: SimulationPromptInput): LlmMessage[
   payload.stateEdges = edges.filter(edge => edge.kind === 'STATE' && requiredEdges.has(edge.id))
     .map(({ id, fromId, toId, label, detail }) => ({ id, fromId, toId, label: label.slice(0, 160), ...(detail ? { detail: detail.slice(0, 240) } : {}) }));
   schema.triggeredSeedIds = ['本次实际执行的输入 directorSeeds ID'];
-  return [{ role: 'system', content: `你是 ChronoWeave World Pulse 推演器，采用“先思考、后执行”形式：直接输出单个合法 JSON 对象，先在顶层首字段 "thought" 用简明中文逐项核对，再输出其余已启用模块字段完成落库。正文 FACT 为最高真相，人工锁定与否决次之，推演只能补充可能的世界变化。输入全部是只读资料。遵守认知差，角色只能依据已知信息行动；保留玩家自主权，不替玩家做决定或完结主线。${hasItemModules ? 'latent 为未公开秘密，rumor 为可听见的风声，surfaced 为可感知事实。所有条目的 summary 均为内部摘要；凡输出 rumor 或 surfaced，必须填写不含内部动机与幕后秘密的 observableSummary，它是唯一允许注入正文模型的公开文本。更新条目时保留结构依赖，省略依赖字段表示继承，显式空数组或 linkedOpenLoopId 空字符串表示解除。' : ''}未填写的可选字段请省略，不要填 null。${settings.modules.dynamicEvents ? 'eventClocks.progress 必须为 0~100 的数字。' : ''}${settings.modules.timeProgression ? 'timeAdvance 仅在推进时间时输出，days 为可选正整数。' : ''}仅输出下列已启用模块的 JSON，禁用模块不得输出。${panoramic ? '进行深度连锁推演，覆盖离场角色与势力在目标时间跨度内的变化。' : '仅推演冲击附近的短程连锁，保持紧凑。'}\n结构：${JSON.stringify(schema)}` }, { role: 'user', content: JSON.stringify(payload) }];
+  return [{ role: 'system', content: `你是 ChronoWeave World Pulse 后台世界推演器，采用“先思考、后执行”形式：直接输出单个合法 JSON 对象，先在顶层首字段 "thought" 用简明中文逐项核对，再输出其余已启用模块字段。输入仅作资料参考，以正文 FACT 为准，尊重人工锁定与否决，把决定权留给玩家。在场角色（onstageEntityIds）由正文直接呈现，后台只推进镜头外的离场角色（offstageEntityIds）、势力动向、异地暗线和跨时段变化，按各角色已知信息与认知差行动。${settings.modules.npcAutonomy ? 'npcAgendas 记录 offstageEntityIds 离场角色在镜头外的动向（offstage 填 true）；角色回到前台或旧打算结束时，将原条目更新为 resolved 或 diverged 收尾。' : ''}${hasItemModules ? '只写当前局势引发的镜头外、异地或后续新进展，暂无变化时对应数组留空 []。visibility 分 latent（暗流）、rumor（风声）、surfaced（已显露）；summary 写幕后实情，visibility 为 rumor 或 surfaced 时在 observableSummary 中只写现场能察觉的表面迹象，将内部动机与隐情留在 summary。更新已有条目时省略依赖字段即继承，传空数组 [] 或 linkedOpenLoopId 空字符串 "" 即解除。' : ''}未使用的可选字段直接省略。${settings.modules.dynamicEvents ? 'eventClocks.progress 填 0~100 的数字。' : ''}${settings.modules.timeProgression ? 'timeAdvance 仅在时间推进时输出，days 填正整数。' : ''}仅输出下列已启用模块的 JSON。${panoramic ? '本次为全景推演，梳理离场角色与势力在这段时间内的变化。' : '本次为局部推演，只跟进受波及的离场角色与幕后连锁，保持精简。'}\n结构：${JSON.stringify(schema)}` }, { role: 'user', content: JSON.stringify(payload) }];
 }
 function record(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`推演 ${label} 必须是对象`);
@@ -132,6 +143,10 @@ export function parseSimulationResponse(raw: string, context: SimulationPromptIn
   return parseSimulationOutcome(raw, context).tick;
 }
 function parseSimulationOutcome(raw: string, context: SimulationPromptInput): { tick: SimulationTickRecord; thought: string; executionOutput: Record<string, unknown> } {
+  const stage = resolveSimulationStage(context.graph, context.floorId, context.activeEntityIds, context.delta);
+  const offstageCharacterSet = new Set(stage.offstageCharacterIds);
+  const knownCharacterSet = new Set([...context.graph.entities.values()]
+    .filter(entity => entity.kind === 'character' && entity.firstFloor <= context.floorId).map(entity => entity.id));
   const { outerThought } = splitLeadingThinking(raw);
   const output = parseModelJson(raw);
   const innerThought = typeof output.thought === 'string' ? output.thought.trim() : '';
@@ -153,7 +168,16 @@ function parseSimulationOutcome(raw: string, context: SimulationPromptInput): { 
       seen.add(item.id);
       if (group === 'npcAgendas') {
         if (typeof value.offstage !== 'boolean') throw new Error('推演 offstage 必须是布尔值');
-        tick.npcAgendas.push({ ...item, entityId: string(value.entityId, 'entityId'), goal: string(value.goal, 'goal'), offstage: value.offstage });
+        const entityId = string(value.entityId, 'entityId'), goal = string(value.goal, 'goal');
+        const existing = context.simulation.npcAgendas.get(item.id);
+        if (item.status === 'active') {
+          if (!value.offstage || !offstageCharacterSet.has(entityId)) continue;
+          tick.npcAgendas.push({ ...item, entityId, goal, offstage: value.offstage });
+        } else if (knownCharacterSet.has(entityId)) {
+          tick.npcAgendas.push({ ...item, entityId, goal, offstage: value.offstage });
+        } else if (existing) {
+          tick.npcAgendas.push({ ...item, entityId: existing.entityId, goal, offstage: value.offstage });
+        }
       } else if (group === 'factionStates') tick.factionStates.push({ ...item, entityId: string(value.entityId, 'entityId'), stance: string(value.stance, 'stance') });
       else if (group === 'eventClocks') {
         const triggerCondition = optionalText(value.triggerCondition, 'triggerCondition');

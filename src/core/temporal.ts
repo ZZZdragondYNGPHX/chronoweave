@@ -96,7 +96,10 @@ function sliceNodes(
   const floorProseHashes = graph.floorProseHashes
     ? new Map([...graph.floorProseHashes].filter(([id]) => id <= floor))
     : undefined;
-  const scopedGraph: ProjectedGraph = { ...graph, activeFloorSwipes: paths, ...(floorProseHashes ? { floorProseHashes } : {}), manualOverrides: overrides };
+  const floorActiveEntityIds = graph.floorActiveEntityIds
+    ? new Map([...graph.floorActiveEntityIds].filter(([id]) => id <= floor))
+    : undefined;
+  const scopedGraph: ProjectedGraph = { ...graph, activeFloorSwipes: paths, ...(floorProseHashes ? { floorProseHashes } : {}), ...(floorActiveEntityIds ? { floorActiveEntityIds } : {}), manualOverrides: overrides };
   const deletedEventFloors = collectDeletedEventFloors(scopedGraph, source?.deltas, source?.options.currentProseHashes);
   if (options.preserveDeletions) {
     const mergedEntitiesOverride = options.mergedEntities ?? source?.manualOverrides.mergedEntities ?? graph.manualOverrides.mergedEntities;
@@ -135,6 +138,7 @@ function sliceNodes(
       .map(([id, span]) => [id, { ...span, eventIds: span.eventIds.filter(id => events.has(id)), entityIds: span.entityIds.filter(id => entities.has(id)) }])),
     floorDeltaStatus: new Map([...graph.floorDeltaStatus].filter(([id]) => id <= floor)),
     ...(floorProseHashes ? { floorProseHashes } : {}),
+    ...(floorActiveEntityIds ? { floorActiveEntityIds: new Map([...floorActiveEntityIds].map(([id, ids]) => [id, ids.filter(entityId => entities.has(entityId))])) } : {}),
     manualOverrides: overrides,
     timeline,
   };

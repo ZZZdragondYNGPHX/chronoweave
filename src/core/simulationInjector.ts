@@ -23,8 +23,8 @@ export function encodeSimulationInjection({ chatId, simulation, settings, active
     .sort((a, b) => Number(related(b.item)) - Number(related(a.item)) || Number(b.item.visibility === 'surfaced') - Number(a.item.visibility === 'surfaced') || a.item.id.localeCompare(b.item.id));
   const header = 'ChronoWeave World Live\n';
   const guard = settings.injectStyle === 'proactive'
-    ? '\n仅通过可感知迹象推动世界，保留玩家选择。严禁替玩家决定、全知剧透或替玩家完结主线。'
-    : '\n仅在场景自然相关时点到为止，不抢戏。严禁替玩家决定、全知剧透或替玩家完结主线。';
+    ? '\n通过角色当下能察觉的迹象顺势带出背景变化，将决定权与主线走向留给玩家。'
+    : '\n在场景自然相关时轻描淡写带过即可，只写角色当下能察觉的迹象，将决定权与主线走向留给玩家。';
   const lines: string[] = [];
   for (const { item, kind } of candidates) {
     const summary = item.observableSummary;

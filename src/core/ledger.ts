@@ -51,6 +51,8 @@ export interface ProjectionOptions { currentProseHashes?: ReadonlyMap<number, st
 const projectionSources = new WeakMap<ProjectedGraph, {
   chatId: string; activeFloorSwipes: ProjectedGraph['activeFloorSwipes']; deltas: FloorDelta[];
   manualOverrides: ManualGraphOverrides; options: ProjectionOptions;
+  projectedFloorEventIds?: Map<number, Set<string>>;
+  skippedEventFloors?: Set<number>;
 }>();
 export const getProjectionSource = (graph: ProjectedGraph) => projectionSources.get(graph);
 export function inheritProjectionSource(target: ProjectedGraph, source: ProjectedGraph): void {
@@ -291,14 +293,16 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   }
   graph.floorProseHashes = floorProseHashes;
   const blockedFloors = new Set<number>(), deletedEventFloors = collectDeletedEventFloors(graph, [...newest.values()], options.currentProseHashes);
+  const projectedFloorEventIds = new Map<number, Set<string>>(), skippedEventFloors = new Set<number>();
   for (const path of graph.activeFloorSwipes) {
     const delta = newest.get(`${path.floorId}:${path.swipeId}`);
     graph.floorDeltaStatus.set(path.floorId, effectiveFloorDeltaStatus(delta));
     if (!delta) continue;
-    if (delta.proseHash === '') { blockedFloors.add(path.floorId); continue; }
+    projectedFloorEventIds.set(path.floorId, new Set(delta.upsertEvents.map(event => event.id)));
+    if (delta.proseHash === '') { blockedFloors.add(path.floorId); skippedEventFloors.add(path.floorId); continue; }
     upsert(graph.entities, delta.upsertEntities);
     for (const entity of delta.upsertEntities) { embeddingKeys.set(entity.id, `${path.floorId}::${path.swipeId}::entity::${entity.id}`); embeddingVersions.set(entity.id, delta.extractedAt); }
-    if (options.entityOnlyFloors?.has(path.floorId)) continue;
+    if (options.entityOnlyFloors?.has(path.floorId)) { skippedEventFloors.add(path.floorId); continue; }
     upsert(graph.events, delta.upsertEvents);
     for (const event of delta.upsertEvents) { embeddingKeys.set(event.id, `${path.floorId}::${path.swipeId}::event::${event.id}`); embeddingVersions.set(event.id, delta.extractedAt); }
     upsert(graph.edges, delta.upsertEdges);
@@ -437,7 +441,15 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     // Raw evidence cannot be split safely when any referenced event disappears.
     if (span.eventIds.some(id => !graph.events.has(id)) || deletedEventFloors.has(span.floorId)) graph.spans.delete(id);
   }
+  const floorActiveEntityIds = new Map<number, string[]>();
+  for (const path of graph.activeFloorSwipes) {
+    if (skippedEventFloors.has(path.floorId)) continue;
+    const delta = newest.get(`${path.floorId}:${path.swipeId}`);
+    if (!delta?.nextTurnHooks?.activeEntityIds?.length) continue;
+    floorActiveEntityIds.set(path.floorId, [...new Set(delta.nextTurnHooks.activeEntityIds.map(canonical))].filter(id => graph.entities.has(id)));
+  }
+  graph.floorActiveEntityIds = floorActiveEntityIds;
   graph.timeline = replayTimeline(graph.activeFloorSwipes, newest, blockedFloors, options.entityOnlyFloors, manualOverrides.floorTimeMarks);
-  projectionSources.set(graph, { chatId, activeFloorSwipes: graph.activeFloorSwipes, deltas, manualOverrides: graph.manualOverrides, options });
+  projectionSources.set(graph, { chatId, activeFloorSwipes: graph.activeFloorSwipes, deltas, manualOverrides: graph.manualOverrides, options, projectedFloorEventIds, skippedEventFloors });
   return graph;
 }

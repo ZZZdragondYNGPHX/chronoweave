@@ -136,20 +136,48 @@ export function WorldSandboxView({
     SIM_SENSITIVITY_OPTIONS.find((opt) => opt.id === simSettings.sensitivity)?.label ?? '均衡';
 
   const latestTick = sim?.ticks.at(-1);
-  const previewIsFresher = Boolean(
-    state.lastTensionPreview &&
-      (!latestTick || state.lastTensionPreview.evaluatedAt >= latestTick.createdAt),
-  );
+  const latestLlmMode =
+    latestTick && (latestTick.mode === 'ripple' || latestTick.mode === 'epoch')
+      ? latestTick.mode
+      : null;
+  const lastLlmFloorId = sim?.tension.lastLlmFloorId;
   const tensionValue = Math.max(
     0,
     Math.min(100, sim?.tension.value ?? state.lastTensionPreview?.tension.value ?? 0),
   );
+  const previewIsNewerIdle = Boolean(
+    state.lastTensionPreview &&
+      state.lastTensionPreview.mode === 'idle' &&
+      (!latestTick ||
+        state.lastTensionPreview.evaluatedAt >= latestTick.createdAt ||
+        (lastLlmFloorId !== undefined && state.lastTensionPreview.floorId > lastLlmFloorId)),
+  );
+  const releasedByLatestTick = Boolean(
+    tensionValue === 0 && latestLlmMode && !previewIsNewerIdle,
+  );
+  const previewIsFresher = Boolean(
+    !releasedByLatestTick &&
+      state.lastTensionPreview &&
+      (!latestTick ||
+        state.lastTensionPreview.evaluatedAt >= latestTick.createdAt ||
+        previewIsNewerIdle),
+  );
   const tensionReasons =
-    (previewIsFresher
-      ? state.lastTensionPreview?.reasons
-      : sim?.tension.reasons.length
-        ? sim.tension.reasons
-        : state.lastTensionPreview?.reasons) ?? [];
+    (releasedByLatestTick
+      ? sim?.tension.reasons
+      : previewIsFresher
+        ? state.lastTensionPreview?.reasons
+        : sim?.tension.reasons.length
+          ? sim.tension.reasons
+          : state.lastTensionPreview?.reasons) ?? [];
+
+  const releasedFloor = releasedByLatestTick ? lastLlmFloorId : undefined;
+  const releasedHint =
+    releasedByLatestTick && latestLlmMode
+      ? `已${releasedFloor !== undefined ? `在 #${releasedFloor} ` : ''}触发「${SIM_MODE_LABELS[latestLlmMode]}」，势能已清零${
+          tensionReasons.length > 0 ? '（下方为触发前记录）' : ''
+        }`
+      : null;
 
   const sortedSeeds = useMemo(() => {
     const order = { pending: 0, triggered: 1, cancelled: 2 };
@@ -364,10 +392,17 @@ export function WorldSandboxView({
               <span>世界脉搏势能</span>
             </div>
             <div class="mg-row" style={{ gap: '8px' }}>
-              {state.lastTensionPreview && (
-                <span class="mg-badge">
-                  {SIM_MODE_LABELS[state.lastTensionPreview.mode] ?? state.lastTensionPreview.mode}
+              {releasedByLatestTick && latestLlmMode ? (
+                <span class="mg-badge mg-badge--success">
+                  已释放 · {SIM_MODE_LABELS[latestLlmMode]}
                 </span>
+              ) : (
+                state.lastTensionPreview && (
+                  <span class="mg-badge">
+                    {SIM_MODE_LABELS[state.lastTensionPreview.mode] ??
+                      state.lastTensionPreview.mode}
+                  </span>
+                )
               )}
               <span class="mg-mono" style={{ fontSize: '13px', fontWeight: 700 }}>
                 {tensionValue} <span class="mg-hint" style={{ fontWeight: 400 }}>/ 100</span>
@@ -399,31 +434,35 @@ export function WorldSandboxView({
             </div>
           </div>
 
+          {releasedHint && <div class="mg-hint">{releasedHint}</div>}
+
           {/* Attribution Pills */}
-          <div class="mg-tension-reasons">
-            {tensionReasons.length === 0 ? (
-              <span class="mg-hint">抽取新楼层后，这里会展示驱动世界变化的势能归因。</span>
-            ) : (
-              tensionReasons.map((reason, idx) => (
-                <span
-                  key={`${reason.kind}-${idx}`}
-                  class={`mg-reason-pill ${
-                    reason.delta > 0
-                      ? 'mg-reason-pill--up'
-                      : reason.delta < 0
-                        ? 'mg-reason-pill--down'
-                        : 'mg-reason-pill--flat'
-                  }`}
-                  title={TENSION_KIND_LABELS[reason.kind]}
-                >
-                  <strong class="mg-mono">
-                    {reason.delta > 0 ? `+${reason.delta}` : reason.delta}
-                  </strong>
-                  <span>{reason.description}</span>
-                </span>
-              ))
-            )}
-          </div>
+          {(tensionReasons.length > 0 || !releasedByLatestTick) && (
+            <div class="mg-tension-reasons">
+              {tensionReasons.length === 0 ? (
+                <span class="mg-hint">抽取新楼层后，这里会展示驱动世界变化的势能归因。</span>
+              ) : (
+                tensionReasons.map((reason, idx) => (
+                  <span
+                    key={`${reason.kind}-${idx}`}
+                    class={`mg-reason-pill ${
+                      reason.delta > 0
+                        ? 'mg-reason-pill--up'
+                        : reason.delta < 0
+                          ? 'mg-reason-pill--down'
+                          : 'mg-reason-pill--flat'
+                    }`}
+                    title={TENSION_KIND_LABELS[reason.kind]}
+                  >
+                    <strong class="mg-mono">
+                      {reason.delta > 0 ? `+${reason.delta}` : reason.delta}
+                    </strong>
+                    <span>{reason.description}</span>
+                  </span>
+                ))
+              )}
+            </div>
+          )}
         </div>
       </div>
 
