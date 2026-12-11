@@ -150,6 +150,35 @@ export function splitLeadingThinking(raw: string): { outerThought: string; rest:
   }
   return { outerThought: blocks.join('\n\n'), rest };
 }
+export function escapeJsonStringControlChars(text: string, options?: { stripOuterZeroWidth?: boolean }): string {
+  let quoted = false, escaped = false, result = '';
+  for (const char of text) {
+    if (!quoted) {
+      if (options?.stripOuterZeroWidth && /[\u200B-\u200D\uFEFF]/.test(char)) continue;
+      if (char === '"') quoted = true;
+      result += char;
+    } else if (escaped) {
+      result += char;
+      escaped = false;
+    } else if (char === '\\') {
+      escaped = true;
+      result += char;
+    } else if (char === '"') {
+      quoted = false;
+      result += char;
+    } else if (char.charCodeAt(0) < 0x20) {
+      switch (char) {
+        case '\n': result += '\\n'; break;
+        case '\r': result += '\\r'; break;
+        case '\t': result += '\\t'; break;
+        case '\b': result += '\\b'; break;
+        case '\f': result += '\\f'; break;
+        default: result += `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
+      }
+    } else result += char;
+  }
+  return result;
+}
 /** Tolerate fences or leading prose only at the external model boundary. */
 export function parseModelJson(raw: string): Record<string, any> {
   const { rest } = splitLeadingThinking(raw);
@@ -165,7 +194,7 @@ export function parseModelJson(raw: string): Record<string, any> {
     else if (char === '"') quoted = true;
     else if (char === '{') depth++;
     else if (char === '}' && --depth === 0) {
-      const value: unknown = JSON.parse(json);
+      const value: unknown = JSON.parse(escapeJsonStringControlChars(json));
       if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('抽取结果必须是 JSON 对象');
       return value as Record<string, any>;
     }

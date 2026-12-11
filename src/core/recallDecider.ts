@@ -4,7 +4,7 @@ import type { LlmApiPreset } from '../types/settings';
 import type { LlmClient } from './llmClient';
 import { prepareRecallCandidates, type PreparedRecallCandidates } from './recall';
 import { devLogger, type DevLogger } from './devLogger';
-import { splitLeadingThinking } from './extractor';
+import { escapeJsonStringControlChars, splitLeadingThinking } from './extractor';
 
 export interface DecisionCandidateEvent {
   id: string;
@@ -58,8 +58,9 @@ export function selectDecisionCandidates(graph: ProjectedGraph, request: RecallR
 
 function parseSingleJsonObject(raw: string): Record<string, any> {
   const { rest } = splitLeadingThinking(raw);
-  const cleaned = rest.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-  const value: unknown = JSON.parse(cleaned);
+  const cleaned = rest.replace(/^[\s\u200B-\u200D\uFEFF]+|[\s\u200B-\u200D\uFEFF]+$/g, '')
+    .replace(/^```(?:json)?[\s\u200B-\u200D\uFEFF]*/i, '').replace(/[\s\u200B-\u200D\uFEFF]*```$/, '');
+  const value: unknown = JSON.parse(escapeJsonStringControlChars(cleaned, { stripOuterZeroWidth: true }));
   if (!value || Array.isArray(value) || typeof value !== 'object') {
     throw new Error('Recall Decision 返回结果必须是单一 JSON 对象');
   }

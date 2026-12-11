@@ -1,6 +1,6 @@
 import type { FloorDelta, FloorTimeMark, ProjectedGraph } from '../types/graph';
 import type { LlmApiPreset } from '../types/settings';
-import { collectSimulationEntityIds, isSimulationEnabledForChat, nextSimulationCreatedAt, selectEligibleDirectorSeeds, type ProjectedSimulation, type SimulationItem, type SimulationSettings, type SimulationTickRecord, type SimulationVisibility, type TensionReason } from '../types/simulation';
+import { collectSimulationEntityIds, isSimulationEnabledForChat, nextSimulationCreatedAt, selectEligibleDirectorSeeds, type FactionStateRecord, type NpcAgendaRecord, type ProjectedSimulation, type SimulationItem, type SimulationItemGroup, type SimulationSettings, type SimulationTickRecord, type SimulationVisibility, type TensionReason, type WorldEventClock } from '../types/simulation';
 import { devLogger, redactText, type DevLogger } from './devLogger';
 import { parseModelJson, splitLeadingThinking } from './extractor';
 import { LlmClient, type LlmMessage } from './llmClient';
@@ -99,7 +99,7 @@ export function buildSimulationPrompt(input: SimulationPromptInput): LlmMessage[
   payload.stateEdges = edges.filter(edge => edge.kind === 'STATE' && requiredEdges.has(edge.id))
     .map(({ id, fromId, toId, label, detail }) => ({ id, fromId, toId, label: label.slice(0, 160), ...(detail ? { detail: detail.slice(0, 240) } : {}) }));
   schema.triggeredSeedIds = ['本次实际执行的输入 directorSeeds ID'];
-  return [{ role: 'system', content: `你是 ChronoWeave World Pulse 后台世界推演器，采用“先思考、后执行”形式：直接输出单个合法 JSON 对象，先在顶层首字段 "thought" 用简明中文逐项核对，再输出其余已启用模块字段。输入仅作资料参考，以正文 FACT 为准，尊重人工锁定与否决，把决定权留给玩家。在场角色（onstageEntityIds）与眼前正在进行的场景由正文直接呈现，后台专注推进镜头外的离场角色（offstageEntityIds）、异地暗线、幕后势力和跨时段变化，按各角色已知信息与认知差行动。${settings.modules.npcAutonomy ? 'npcAgendas 记录 offstageEntityIds 离场角色在镜头外的动向（offstage 填 true）；角色回到前台或旧打算结束时，将原条目更新为 resolved 或 diverged 收尾。' : ''}${settings.modules.causalRipple ? 'causalBeats 记录当前事件向镜头外、异地或后续时段扩散的连锁后果。' : ''}${settings.modules.dynamicEvents ? 'eventClocks 记录镜头外或跨时段的倒计时与暗线进程（eventClocks.progress 填 0~100 的数字）；眼前的即时倒计时交由正文推进。' : ''}${settings.modules.factionDynamics ? 'factionStates 记录势力在镜头外的整体策略与资源调动。' : ''}${hasItemModules ? '已有幕后条目在正文落地或失效时更新为 resolved 或 diverged 收尾；暂无新进展时对应数组留空 []。visibility 分 latent（暗流）、rumor（风声）、surfaced（已显露）；summary 写幕后实情，visibility 为 rumor 或 surfaced 时在 observableSummary 中只写现场能察觉的表面迹象，将内部动机与隐情留在 summary。更新已有条目时省略依赖字段即继承，传空数组 [] 或 linkedOpenLoopId 空字符串 "" 即解除。' : ''}未使用的可选字段直接省略。${settings.modules.timeProgression ? 'timeAdvance 仅在时间推进时输出，days 填正整数。' : ''}仅输出下列已启用模块的 JSON。${panoramic ? '本次为全景推演，梳理离场角色与势力在这段时间内的变化。' : '本次为局部推演，只跟进受波及的离场角色与幕后连锁，保持精简。'}\n结构：${JSON.stringify(schema)}` }, { role: 'user', content: JSON.stringify(payload) }];
+  return [{ role: 'system', content: `你是 ChronoWeave World Pulse 后台世界推演器，采用“先思考、后执行”形式：直接输出单个合法 JSON 对象，先在顶层首字段 "thought" 用简明中文逐项核对，再输出其余已启用模块字段。输入仅作资料参考，以正文 FACT 为准，尊重人工锁定与否决，把决定权留给玩家。在场角色（onstageEntityIds）与眼前正在进行的场景由正文直接呈现，后台专注推进镜头外的离场角色（offstageEntityIds）、异地暗线、幕后势力和跨时段变化，按各角色已知信息与认知差行动。${settings.modules.npcAutonomy ? 'npcAgendas 记录 offstageEntityIds 离场角色在镜头外的动向（offstage 填 true）；角色回到前台或旧打算结束时，将原条目更新为 resolved 或 diverged 收尾。' : ''}${settings.modules.causalRipple ? 'causalBeats 记录当前事件向镜头外、异地或后续时段扩散的连锁后果。' : ''}${settings.modules.dynamicEvents ? 'eventClocks 记录镜头外或跨时段的倒计时与暗线进程（eventClocks.progress 填 0~100 的数字）；眼前的即时倒计时交由正文推进。' : ''}${settings.modules.factionDynamics ? 'factionStates 记录势力在镜头外的整体策略与资源调动。' : ''}${hasItemModules ? '已有幕后条目在正文落地或失效时更新为 resolved 或 diverged 收尾；暂无新进展时对应数组留空 []。visibility 分 latent（暗流）、rumor（风声）、surfaced（已显露）；summary 写幕后实情，visibility 为 rumor 或 surfaced 时在 observableSummary 中只写现场能察觉的表面迹象，将内部动机与隐情留在 summary。更新已有条目时省略未改动字段即继承，依赖字段传空数组 [] 或 linkedOpenLoopId 空字符串 "" 即解除。' : ''}未使用的可选字段直接省略。${settings.modules.timeProgression ? 'timeAdvance 仅在时间推进时输出，days 填正整数。' : ''}仅输出下列已启用模块的 JSON。${panoramic ? '本次为全景推演，梳理离场角色与势力在这段时间内的变化。' : '本次为局部推演，只跟进受波及的离场角色与幕后连锁，保持精简。'}\n结构：${JSON.stringify(schema)}` }, { role: 'user', content: JSON.stringify(payload) }];
 }
 function record(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`推演 ${label} 必须是对象`);
@@ -124,12 +124,35 @@ function parseProgress(value: unknown): number {
   if (typeof numeric !== 'number' || !Number.isFinite(numeric)) throw new Error('推演 progress 必须是有限数值');
   return Math.max(0, Math.min(100, numeric));
 }
-function parseItem(raw: unknown, context: SimulationPromptInput): { item: SimulationItem; value: Record<string, unknown> } {
+function resolvePartialUpdateBase<Group extends SimulationItemGroup>(context: SimulationPromptInput, group: Group, id: string): SimulationTickRecord[Group][number] | undefined {
+  const projected = context.simulation[group].get(id);
+  if (!projected) return undefined;
+  const active = new Map(context.simulation.activeFloorSwipes.map(source => [source.floorId, source.swipeId]));
+  const matchesPath = (path: SimulationItem['sourcePath']) => !path || path.every(source => active.get(source.floorId) === source.swipeId);
+  let latestTickItem: SimulationTickRecord[Group][number] | undefined;
+  for (let index = context.simulation.ticks.length - 1; index >= 0; index--) {
+    const tick = context.simulation.ticks[index];
+    if (tick.status === 'error' || tick.mode === 'pulse' || !matchesPath(tick.sourcePath)) continue;
+    latestTickItem = tick[group].find(item => item.id === id && matchesPath(item.sourcePath)
+      && (!item.source || active.get(item.source.floorId) === item.source.swipeId));
+    if (latestTickItem) break;
+  }
+  // Only fact-derived divergence may recover through a partial update; terminal and vetoed views cannot.
+  if (latestTickItem) {
+    return latestTickItem.status === 'active' && (projected.status === 'active' || projected.status === 'diverged')
+      ? latestTickItem : undefined;
+  }
+  return projected.status === 'active' && !projected.locked ? projected : undefined;
+}
+function parseItem(raw: unknown, context: SimulationPromptInput, existing: SimulationItem | undefined, knownId: boolean): { item: SimulationItem; value: Record<string, unknown> } {
   const value = record(raw, 'item');
-  const visibility: SimulationVisibility = ['latent', 'rumor', 'surfaced'].includes(value.visibility as string) ? value.visibility as SimulationVisibility : 'latent';
+  if ((existing || knownId) && value.visibility != null && !['latent', 'rumor', 'surfaced'].includes(value.visibility as string)) throw new Error('推演 visibility 无效');
+  const visibility: SimulationVisibility = value.visibility == null ? (existing?.visibility ?? 'latent')
+    : ['latent', 'rumor', 'surfaced'].includes(value.visibility as string) ? value.visibility as SimulationVisibility : 'latent';
   if (value.status != null && !['active', 'resolved', 'diverged', 'vetoed'].includes(value.status as string)) throw new Error('推演 status 无效');
-  const item: SimulationItem = { id: string(value.id, 'id'), summary: string(value.summary, 'summary'), visibility,
-    status: (value.status ?? 'active') as SimulationItem['status'], involvedEntityIds: strings(value.involvedEntityIds, 'involvedEntityIds'),
+  const item: SimulationItem = { id: string(value.id, 'id'), summary: value.summary === undefined && existing ? existing.summary : string(value.summary, 'summary'), visibility,
+    status: (value.status ?? existing?.status ?? 'active') as SimulationItem['status'],
+    involvedEntityIds: value.involvedEntityIds === undefined && existing ? [...existing.involvedEntityIds] : strings(value.involvedEntityIds, 'involvedEntityIds'),
     source: { floorId: context.floorId, swipeId: context.swipeId }, sourcePath: context.simulation.activeFloorSwipes.filter(path => path.floorId <= context.floorId).map(path => ({ ...path })) };
   if (!item.sourcePath!.some(path => path.floorId === context.floorId)) item.sourcePath!.push(item.source!);
   for (const key of ['sourceEventIds', 'requiredStateEdgeIds'] as const) if (value[key] != null) item[key] = strings(value[key], key);
@@ -137,6 +160,7 @@ function parseItem(raw: unknown, context: SimulationPromptInput): { item: Simula
     if (typeof value[key] !== 'string') throw new Error(`推演 ${key} 必须是文本`);
     item[key] = value[key];
   }
+  if (value.observableSummary === undefined && existing?.observableSummary !== undefined) item.observableSummary = existing.observableSummary;
   return { item, value };
 }
 export function parseSimulationResponse(raw: string, context: SimulationPromptInput): SimulationTickRecord {
@@ -163,25 +187,38 @@ function parseSimulationOutcome(raw: string, context: SimulationPromptInput): { 
     if (!context.settings.modules[groups[group]] || output[group] == null) continue;
     if (!Array.isArray(output[group])) throw new Error(`推演 ${group} 必须是数组`);
     for (const raw of output[group]) {
-      const { item, value } = parseItem(raw, context);
+      const value = record(raw, 'item');
+      const id = string(value.id, 'id');
+      const base = resolvePartialUpdateBase(context, group, id);
+      const { item } = parseItem(value, context, base, context.simulation[group].has(id));
       if (seen.has(item.id)) throw new Error('推演条目 ID 重复');
       seen.add(item.id);
       if (group === 'npcAgendas') {
-        if (typeof value.offstage !== 'boolean') throw new Error('推演 offstage 必须是布尔值');
-        const entityId = string(value.entityId, 'entityId'), goal = string(value.goal, 'goal');
-        const existing = context.simulation.npcAgendas.get(item.id);
+        const existing = base as NpcAgendaRecord | undefined;
+        const offstage = value.offstage === undefined && existing ? existing.offstage : value.offstage;
+        if (typeof offstage !== 'boolean') throw new Error('推演 offstage 必须是布尔值');
+        const entityId = value.entityId === undefined && existing ? existing.entityId : string(value.entityId, 'entityId');
+        const goal = value.goal === undefined && existing ? existing.goal : string(value.goal, 'goal');
         if (item.status === 'active') {
-          if (!value.offstage || !offstageCharacterSet.has(entityId)) continue;
-          tick.npcAgendas.push({ ...item, entityId, goal, offstage: value.offstage });
+          if (!offstage || !offstageCharacterSet.has(entityId)) continue;
+          tick.npcAgendas.push({ ...item, entityId, goal, offstage });
         } else if (knownCharacterSet.has(entityId)) {
-          tick.npcAgendas.push({ ...item, entityId, goal, offstage: value.offstage });
+          tick.npcAgendas.push({ ...item, entityId, goal, offstage });
         } else if (existing) {
-          tick.npcAgendas.push({ ...item, entityId: existing.entityId, goal, offstage: value.offstage });
+          tick.npcAgendas.push({ ...item, entityId: existing.entityId, goal, offstage });
         }
-      } else if (group === 'factionStates') tick.factionStates.push({ ...item, entityId: string(value.entityId, 'entityId'), stance: string(value.stance, 'stance') });
+      } else if (group === 'factionStates') {
+        const existing = base as FactionStateRecord | undefined;
+        const entityId = value.entityId === undefined && existing ? existing.entityId : string(value.entityId, 'entityId');
+        const stance = value.stance === undefined && existing ? existing.stance : string(value.stance, 'stance');
+        tick.factionStates.push({ ...item, entityId, stance });
+      }
       else if (group === 'eventClocks') {
-        const triggerCondition = optionalText(value.triggerCondition, 'triggerCondition');
-        tick.eventClocks.push({ ...item, title: string(value.title, 'title'), progress: parseProgress(value.progress), ...(triggerCondition !== undefined ? { triggerCondition } : {}) });
+        const existing = base as WorldEventClock | undefined;
+        const title = value.title === undefined && existing ? existing.title : string(value.title, 'title');
+        const progress = value.progress === undefined && existing ? existing.progress : parseProgress(value.progress);
+        const triggerCondition = value.triggerCondition === undefined ? existing?.triggerCondition : optionalText(value.triggerCondition, 'triggerCondition');
+        tick.eventClocks.push({ ...item, title, progress, ...(triggerCondition !== undefined ? { triggerCondition } : {}) });
       } else tick.causalBeats.push({ ...item, ...(value.causeEventIds != null ? { causeEventIds: strings(value.causeEventIds, 'causeEventIds') } : {}) });
     }
   }
