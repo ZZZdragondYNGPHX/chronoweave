@@ -10,6 +10,7 @@ import {
   Send,
   Sparkles,
   Square,
+  Trash2,
   X,
 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -79,6 +80,8 @@ export function WorldSandboxView({
   const [leapJump, setLeapJump] = useState('');
   const [leapAnchor, setLeapAnchor] = useState('');
   const [leapError, setLeapError] = useState<string | null>(null);
+  const [confirmResetSim, setConfirmResetSim] = useState(false);
+  const [resettingSim, setResettingSim] = useState(false);
 
   // Director Seed composer state
   const [seedText, setSeedText] = useState('');
@@ -106,6 +109,7 @@ export function WorldSandboxView({
     setCancellingSeedId(null);
     setLeapOpen(false);
     setLeapError(null);
+    setConfirmResetSim(false);
     setSeedText('');
     setSeedEntityIds([]);
     setSeedEntityPick('');
@@ -203,6 +207,117 @@ export function WorldSandboxView({
         return Boolean(tick.chronicle || tick.timeAdvance || hasItems || tick.mode !== 'pulse');
       });
   }, [sim?.ticks]);
+
+  const renderedTicks = useMemo(() => {
+    const result: Array<{
+      tick: (typeof recentTicks)[number];
+      visibleItems: Array<{
+        group: SimulationItemGroup;
+        kind: string;
+        item: SimulationItem;
+        displayVisibility: SimulationVisibility;
+      }>;
+      hiddenLatentCount: number;
+      floorId: number | undefined;
+      timeLabel: string | null;
+    }> = [];
+
+    for (const tick of recentTicks) {
+      const allItems: Array<{
+        group: SimulationItemGroup;
+        kind: string;
+        item: SimulationItem;
+      }> = [
+        ...tick.npcAgendas.map((i) => ({
+          group: 'npcAgendas' as const,
+          kind: '人物',
+          item: i,
+        })),
+        ...tick.factionStates.map((i) => ({
+          group: 'factionStates' as const,
+          kind: '势力',
+          item: i,
+        })),
+        ...tick.eventClocks.map((i) => ({
+          group: 'eventClocks' as const,
+          kind: '事件',
+          item: i,
+        })),
+        ...tick.causalBeats.map((i) => ({
+          group: 'causalBeats' as const,
+          kind: '涟漪',
+          item: i,
+        })),
+      ];
+      let hiddenLatentCount = 0;
+      const visibleItems: Array<{
+        group: SimulationItemGroup;
+        kind: string;
+        item: SimulationItem;
+        displayVisibility: SimulationVisibility;
+      }> = [];
+      for (const entry of allItems) {
+        const projected = sim?.[entry.group].get(entry.item.id);
+        if (!projected) continue;
+        if (perspective === 'god') {
+          visibleItems.push({
+            ...entry,
+            displayVisibility: projected.visibility,
+          });
+        } else {
+          if (projected.status === 'vetoed') continue;
+          if (projected.visibility === 'latent') {
+            hiddenLatentCount += 1;
+            continue;
+          }
+          visibleItems.push({
+            ...entry,
+            displayVisibility: projected.visibility,
+          });
+        }
+      }
+      const floorId = tick.sourcePath?.at(-1)?.floorId;
+      const timeLabel = formatTimeAdvanceLabel(tick.timeAdvance);
+      if (
+        visibleItems.length === 0 &&
+        !tick.chronicle &&
+        !timeLabel &&
+        hiddenLatentCount === 0
+      ) {
+        continue;
+      }
+      result.push({
+        tick,
+        visibleItems,
+        hiddenLatentCount,
+        floorId,
+        timeLabel,
+      });
+    }
+    return result;
+  }, [recentTicks, sim, perspective]);
+
+  const handleConfirmResetSim = async () => {
+    if (!state.chatId || resettingSim) return;
+    const startedChatId = state.chatId;
+    setResettingSim(true);
+    try {
+      await controller.resetCurrentChatSimulation();
+      if (chatIdRef.current === startedChatId) {
+        setConfirmResetSim(false);
+      }
+    } catch (err) {
+      if (
+        chatIdRef.current !== startedChatId ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
+      reportControllerError(controller, err);
+    } finally {
+      setResettingSim(false);
+    }
+  };
 
   const handleRunRipple = () => {
     if (!simAvail.canRunSim) return;
@@ -525,10 +640,49 @@ export function WorldSandboxView({
               )}
             </>
           )}
+
+          <button
+            type="button"
+            class="mg-btn mg-btn--ghost"
+            disabled={!state.chatId || resettingSim}
+            title="清空当前聊天的所有推演记录（保留记忆图谱）"
+            onClick={() => setConfirmResetSim((prev) => !prev)}
+          >
+            <Trash2 size={14} />
+            清空推演
+          </button>
         </div>
 
         <PerspectiveToggle value={perspective} onChange={onPerspectiveChange} />
       </div>
+
+      {confirmResetSim && (
+        <div
+          class="mg-card mg-row-between"
+          style={{ padding: '12px 14px', flexWrap: 'wrap', gap: '10px' }}
+        >
+          <span>清空当前聊天的推演条目、势能与冷却（不影响记忆图谱）？</span>
+          <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              class="mg-btn mg-btn--sm mg-btn--danger"
+              disabled={resettingSim || !state.chatId}
+              onClick={() => void handleConfirmResetSim()}
+            >
+              {resettingSim ? <Loader2 size={12} class="mg-spin" /> : <Trash2 size={12} />}
+              {resettingSim ? '清空中…' : '确认清空'}
+            </button>
+            <button
+              type="button"
+              class="mg-btn mg-btn--sm mg-btn--ghost"
+              disabled={resettingSim}
+              onClick={() => setConfirmResetSim(false)}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Collapsible Time Leap Drawer */}
       {leapOpen && simAvail.canRunTimeLeap && (
@@ -876,73 +1030,19 @@ export function WorldSandboxView({
                 : '当前为上帝视角，完整呈现每拍推演的编年简报与幕后变动。'}
             </p>
           </div>
-          <span class="mg-badge mg-mono">{recentTicks.length} 拍记录</span>
+          <span class="mg-badge mg-mono">{renderedTicks.length} 拍记录</span>
         </div>
 
-        {recentTicks.length === 0 ? (
+        {renderedTicks.length === 0 ? (
           <div class="mg-sim-empty-inline">
             <Sparkles size={18} style={{ color: 'var(--mg-ink-faint)' }} />
             <div>还没有推演记录。点击上方「推演一拍」或继续对话让世界自然转动。</div>
           </div>
         ) : (
           <div class="mg-chronicle-feed">
-            {recentTicks.slice(0, 20).map((tick) => {
-              const allItems: Array<{
-                group: SimulationItemGroup;
-                kind: string;
-                item: SimulationItem;
-              }> = [
-                ...tick.npcAgendas.map((i) => ({
-                  group: 'npcAgendas' as const,
-                  kind: '人物',
-                  item: i,
-                })),
-                ...tick.factionStates.map((i) => ({
-                  group: 'factionStates' as const,
-                  kind: '势力',
-                  item: i,
-                })),
-                ...tick.eventClocks.map((i) => ({
-                  group: 'eventClocks' as const,
-                  kind: '事件',
-                  item: i,
-                })),
-                ...tick.causalBeats.map((i) => ({
-                  group: 'causalBeats' as const,
-                  kind: '涟漪',
-                  item: i,
-                })),
-              ];
-              let hiddenLatentCount = 0;
-              const visibleItems: Array<{
-                group: SimulationItemGroup;
-                kind: string;
-                item: SimulationItem;
-                displayVisibility: SimulationVisibility;
-              }> = [];
-              for (const entry of allItems) {
-                const projected = sim?.[entry.group].get(entry.item.id);
-                if (perspective === 'god') {
-                  visibleItems.push({
-                    ...entry,
-                    displayVisibility: projected?.visibility ?? entry.item.visibility,
-                  });
-                } else {
-                  if (!projected || projected.status === 'vetoed') continue;
-                  if (projected.visibility === 'latent') {
-                    hiddenLatentCount += 1;
-                    continue;
-                  }
-                  visibleItems.push({
-                    ...entry,
-                    displayVisibility: projected.visibility,
-                  });
-                }
-              }
-              const floorId = tick.sourcePath?.at(-1)?.floorId;
-              const timeLabel = formatTimeAdvanceLabel(tick.timeAdvance);
-
-              return (
+            {renderedTicks
+              .slice(0, 20)
+              .map(({ tick, visibleItems, hiddenLatentCount, floorId, timeLabel }) => (
                 <div key={tick.id} class="mg-tick-card">
                   <div class="mg-row-between" style={{ gap: '8px', flexWrap: 'wrap' }}>
                     <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
@@ -999,8 +1099,7 @@ export function WorldSandboxView({
                     </div>
                   )}
                 </div>
-              );
-            })}
+              ))}
           </div>
         )}
       </div>

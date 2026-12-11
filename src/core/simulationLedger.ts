@@ -39,18 +39,33 @@ export function projectSimulation(chatId: string, activeFloorSwipes: SimulationS
   const result: ProjectedSimulation = { chatId, activeFloorSwipes: paths, npcAgendas: new Map(), factionStates: new Map(), eventClocks: new Map(), causalBeats: new Map(), directorSeeds: [], tension: { value: 0, reasons: [] }, ticks: [], manualOverrides: structuredClone(overrides) };
   const deltas = new Map(simDeltas.filter(delta => delta.chatId === chatId && delta.key === `${chatId}::${delta.floorId}::${delta.swipeId}`).map(delta => [delta.key, delta]));
   const offsets: SimulationTimeOffset[] = [];
+  const deletedAtByKey = new Map<string, number>();
+  for (const op of overrides.deletions ?? []) {
+    if (!matchesPath(op.sourcePath, active)) continue;
+    const key = `${op.group}:${op.id}`;
+    deletedAtByKey.set(key, Math.max(deletedAtByKey.get(key) ?? -1, op.createdAt));
+  }
   for (const source of paths) {
     const delta = deltas.get(`${chatId}::${source.floorId}::${source.swipeId}`);
     if (!delta) continue;
     for (const tick of [...delta.ticks].sort((a, b) => a.createdAt - b.createdAt)) {
       if (tick.status === 'error' || !matchesPath(tick.sourcePath ?? delta.sourcePath, active)) continue;
-      result.ticks.push(structuredClone(tick));
+      const projectedTick = structuredClone(tick);
+      for (const group of SIMULATION_GROUPS) {
+        projectedTick[group] = (projectedTick[group] as SimulationItem[]).filter(item => {
+          const deletedAt = deletedAtByKey.get(`${group}:${item.id}`) ?? -1;
+          return !(deletedAt >= 0 && tick.createdAt <= deletedAt);
+        }) as never;
+      }
+      result.ticks.push(projectedTick);
       result.tension = structuredClone(tick.tension);
       for (const group of SIMULATION_GROUPS) {
         if (!settings.modules[moduleForGroup[group]]) continue;
         const target = result[group] as Map<string, SimulationItem>;
         for (const item of tick[group]) {
           if (!matchesPath(item.sourcePath, active) || (item.source && active.get(item.source.floorId) !== item.source.swipeId)) continue;
+          const deletedAt = deletedAtByKey.get(`${group}:${item.id}`) ?? -1;
+          if (deletedAt >= 0 && tick.createdAt <= deletedAt) continue;
           const previous = target.get(item.id) as (SimulationItem & { causeEventIds?: string[] }) | undefined;
           const merged: SimulationItem & { causeEventIds?: string[] } = { ...item, source: item.source ?? source, sourcePath: item.sourcePath ?? tick.sourcePath ?? delta.sourcePath ?? [source] };
           for (const field of ['requiredStateEdgeIds', 'sourceEventIds', 'linkedOpenLoopId', 'causeEventIds'] as const) {
@@ -68,8 +83,9 @@ export function projectSimulation(chatId: string, activeFloorSwipes: SimulationS
   for (const group of SIMULATION_GROUPS) {
     const target = result[group] as Map<string, SimulationItem>;
     for (const [id, item] of target) {
+      const deletedAt = deletedAtByKey.get(`${group}:${id}`) ?? -1;
       const operations = [...overrides.patches, ...overrides.lockedSnapshots, ...overrides.vetoes, ...overrides.visibilityOverrides]
-        .filter(op => op.id === id && op.group === group && matchesPath(op.sourcePath, active)).sort((a, b) => a.createdAt - b.createdAt);
+        .filter(op => op.id === id && op.group === group && matchesPath(op.sourcePath, active) && (deletedAt < 0 || op.createdAt > deletedAt)).sort((a, b) => a.createdAt - b.createdAt);
       let snapshot: SimulationItem | undefined, patch = {}, vetoed: boolean | undefined, visibility: SimulationItem['visibility'] | undefined;
       for (const op of operations) {
         if ('patch' in op) patch = { ...patch, ...op.patch };
@@ -153,7 +169,8 @@ export function applySimulationOverrideAction(overrides: ManualSimulationOverrid
     } else if (action.type === 'lock') {
       const snapshot = Object.fromEntries(Object.entries(structuredClone(item)).filter(([, value]) => value !== undefined)) as SimulationItem;
       next.lockedSnapshots.push({ ...target, locked: action.locked, ...(action.locked ? { item: { ...snapshot, locked: true } } : {}) });
-    } else if (action.type === 'veto') next.vetoes.push({ ...target, vetoed: action.vetoed });
+    } else if (action.type === 'delete') (next.deletions ??= []).push({ ...target });
+    else if (action.type === 'veto') next.vetoes.push({ ...target, vetoed: action.vetoed });
     else next.visibilityOverrides.push({ ...target, visibility: action.visibility });
   }
   return next;

@@ -415,6 +415,7 @@ function validateSimulationSlice(value: unknown, chatId: string): asserts value 
     return true;
   };
   fields(slice.overrides, {
+    deletions: operations(target),
     patches: operations({ ...target, patch: v => { fields(v, patchSchema, [], 'simulation.patch'); return true; } }),
     lockedSnapshots: v => Array.isArray(v) && v.every(snapshot), vetoes: operations({ ...target, vetoed: bool }),
     visibilityOverrides: operations({ ...target, visibility: simVisibility }), seedCancellations: operations({ ...scope, id: simId }),
@@ -850,6 +851,15 @@ export class GraphStorage {
       await this.commitChatChangesUnlocked({ chatId: snapshot.chatId, baseManifest: manifest, nextSimMeta: { version: 2, chatId: snapshot.chatId, overrides: existing.overrides, injectionSnapshot: structuredClone(snapshot) }, signal });
     });
   }
+  async resetSimulation(chatId: string, signal?: AbortSignal): Promise<void> {
+    await withChatLock(chatId, async () => {
+      const manifest = await this.readManifestUnlocked(chatId, signal);
+      if (!manifest || (!manifest.simMetaFile && !Object.keys(manifest.simChunks ?? {}).length)) return;
+      const dirtySimBuckets = new Map<string, SimulationDelta[] | null>(Object.keys(manifest.simChunks ?? {}).map(bucket => [bucket, null]));
+      await this.commitChatChangesUnlocked({ chatId, baseManifest: manifest, dirtySimBuckets,
+        nextSimMeta: { version: 2, chatId, overrides: createEmptyManualSimulationOverrides(), injectionSnapshot: null }, signal });
+    });
+  }
   private async simulationInvalidationPlanUnlocked(chatId: string, fromFloorId: number, manifest: ChatStorageManifest | null, isolateFaults = false): Promise<Pick<CommitPlan, 'nextSimMeta' | 'dirtySimBuckets'> | null> {
     if (!manifest?.simMetaFile && !Object.keys(manifest?.simChunks ?? {}).length) return null;
     const dirtySimBuckets = new Map<string, SimulationDelta[] | null>();
@@ -874,6 +884,7 @@ export class GraphStorage {
     for (const key of ['patches', 'lockedSnapshots', 'vetoes', 'visibilityOverrides', 'seedCancellations', 'timeOffsets'] as const) {
       Object.assign(overrides, { [key]: overrides[key].filter(op => !op.sourcePath.some(source => source.floorId >= fromFloorId)) });
     }
+    if (overrides.deletions) overrides.deletions = overrides.deletions.filter(op => !op.sourcePath.some(source => source.floorId >= fromFloorId));
     overrides.directorSeeds = overrides.directorSeeds.filter(seed => (seed.source?.floorId ?? -1) < fromFloorId && !seed.sourcePath?.some(source => source.floorId >= fromFloorId));
     return { dirtySimBuckets, nextSimMeta: { version: 2, chatId, overrides, injectionSnapshot: null } };
   }

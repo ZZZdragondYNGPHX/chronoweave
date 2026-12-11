@@ -7,6 +7,7 @@ import {
   Lock,
   RotateCcw,
   Save,
+  Trash2,
   Unlock,
   User,
   Users,
@@ -60,6 +61,7 @@ export function WorldCastView({
   const [castTab, setCastTab] = useState<'npcs' | 'factions'>('npcs');
   const [statusFilter, setStatusFilter] = useState<SimulationItemStatus | 'all'>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Inline NPC edit state
@@ -91,13 +93,22 @@ export function WorldCastView({
   const chatIdRef = useRef(state.chatId);
   chatIdRef.current = state.chatId;
 
+  const branchKey = (sim?.activeFloorSwipes ?? [])
+    .map((entry) => `${entry.floorId}:${entry.swipeId}`)
+    .join(',');
+
   useEffect(() => {
     setEditingNpcId(null);
     setEditingFactionId(null);
     npcEditBaselineRef.current = null;
     factionEditBaselineRef.current = null;
+    setConfirmDeleteKey(null);
     setActionError(null);
   }, [state.chatId]);
+
+  useEffect(() => {
+    setConfirmDeleteKey(null);
+  }, [branchKey]);
 
   useEffect(() => {
     if (perspective === 'player') {
@@ -289,6 +300,28 @@ export function WorldCastView({
     );
   };
 
+  const handleDelete = (group: 'npcAgendas' | 'factionStates', id: string) => {
+    const startedChatId = state.chatId;
+    const deleteKey = `${group}:${id}`;
+    void runAction(id, async () => {
+      await controller.applySimulationOverride({ type: 'delete', group, id });
+      if (chatIdRef.current !== startedChatId) return;
+      setConfirmDeleteKey((current) => (current === deleteKey ? null : current));
+      if (group === 'npcAgendas') {
+        setEditingNpcId((current) => (current === id ? null : current));
+        if (npcEditBaselineRef.current?.id === id) {
+          npcEditBaselineRef.current = null;
+        }
+      }
+      if (group === 'factionStates') {
+        setEditingFactionId((current) => (current === id ? null : current));
+        if (factionEditBaselineRef.current?.id === id) {
+          factionEditBaselineRef.current = null;
+        }
+      }
+    });
+  };
+
   return (
     <div class="mg-page mg-page--narrow">
       {/* Top Bar: Cast Type + Status Filter + Perspective */}
@@ -361,6 +394,8 @@ export function WorldCastView({
                 const isEditing = perspective === 'god' && editingNpcId === item.id;
                 const isBusy = busyId === item.id;
                 const isVetoed = item.status === 'vetoed';
+                const deleteKey = `${state.chatId ?? ''}:${branchKey}:npcAgendas:${item.id}`;
+                const isConfirmingDelete = confirmDeleteKey === deleteKey;
                 const name = resolveEntityName(graph, item.entityId);
 
                 return (
@@ -520,13 +555,44 @@ export function WorldCastView({
                         </button>
                         <button
                           type="button"
-                          class={`mg-btn mg-btn--xs ${isVetoed ? '' : 'mg-btn--danger'}`}
+                          class="mg-btn mg-btn--xs"
                           disabled={isBusy}
                           onClick={() => handleToggleVeto('npcAgendas', item.id, !isVetoed)}
                         >
                           {isVetoed ? <RotateCcw size={11} /> : <Ban size={11} />}
                           {isVetoed ? '恢复' : '否决'}
                         </button>
+                        {isConfirmingDelete ? (
+                          <>
+                            <button
+                              type="button"
+                              class="mg-btn mg-btn--xs mg-btn--danger"
+                              disabled={isBusy}
+                              onClick={() => handleDelete('npcAgendas', item.id)}
+                            >
+                              确认删除
+                            </button>
+                            <button
+                              type="button"
+                              class="mg-btn mg-btn--xs mg-btn--ghost"
+                              disabled={isBusy}
+                              onClick={() => setConfirmDeleteKey(null)}
+                            >
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs mg-btn--ghost"
+                            disabled={isBusy}
+                            title="彻底删除此条目"
+                            onClick={() => setConfirmDeleteKey(deleteKey)}
+                          >
+                            <Trash2 size={11} />
+                            删除
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -565,6 +631,8 @@ export function WorldCastView({
                 const isEditing = perspective === 'god' && editingFactionId === item.id;
                 const isBusy = busyId === item.id;
                 const isVetoed = item.status === 'vetoed';
+                const deleteKey = `${state.chatId ?? ''}:${branchKey}:factionStates:${item.id}`;
+                const isConfirmingDelete = confirmDeleteKey === deleteKey;
                 const name = resolveEntityName(graph, item.entityId);
 
                 return (
@@ -705,13 +773,44 @@ export function WorldCastView({
                         </button>
                         <button
                           type="button"
-                          class={`mg-btn mg-btn--xs ${isVetoed ? '' : 'mg-btn--danger'}`}
+                          class="mg-btn mg-btn--xs"
                           disabled={isBusy}
                           onClick={() => handleToggleVeto('factionStates', item.id, !isVetoed)}
                         >
                           {isVetoed ? <RotateCcw size={11} /> : <Ban size={11} />}
                           {isVetoed ? '恢复' : '否决'}
                         </button>
+                        {isConfirmingDelete ? (
+                          <>
+                            <button
+                              type="button"
+                              class="mg-btn mg-btn--xs mg-btn--danger"
+                              disabled={isBusy}
+                              onClick={() => handleDelete('factionStates', item.id)}
+                            >
+                              确认删除
+                            </button>
+                            <button
+                              type="button"
+                              class="mg-btn mg-btn--xs mg-btn--ghost"
+                              disabled={isBusy}
+                              onClick={() => setConfirmDeleteKey(null)}
+                            >
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs mg-btn--ghost"
+                            disabled={isBusy}
+                            title="彻底删除此条目"
+                            onClick={() => setConfirmDeleteKey(deleteKey)}
+                          >
+                            <Trash2 size={11} />
+                            删除
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>

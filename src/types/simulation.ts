@@ -78,6 +78,7 @@ export type SimulationItemGroup = 'npcAgendas' | 'factionStates' | 'eventClocks'
 export type SimulationItemPatch = Partial<SimulationItem & NpcAgendaRecord & FactionStateRecord & WorldEventClock & CausalBeat>;
 export interface SimulationItemOperation extends SimulationOperation { id: string; group: SimulationItemGroup }
 export interface ManualSimulationOverrides {
+  deletions?: SimulationItemOperation[];
   patches: Array<SimulationItemOperation & { patch: SimulationItemPatch }>;
   lockedSnapshots: Array<SimulationItemOperation & { locked: boolean; item?: SimulationItem }>;
   vetoes: Array<SimulationItemOperation & { vetoed: boolean }>;
@@ -87,7 +88,7 @@ export interface ManualSimulationOverrides {
   timeOffsets: SimulationTimeOffset[];
 }
 export function createEmptyManualSimulationOverrides(): ManualSimulationOverrides {
-  return { patches: [], lockedSnapshots: [], vetoes: [], visibilityOverrides: [], directorSeeds: [], seedCancellations: [], timeOffsets: [] };
+  return { deletions: [], patches: [], lockedSnapshots: [], vetoes: [], visibilityOverrides: [], directorSeeds: [], seedCancellations: [], timeOffsets: [] };
 }
 export interface SimulationInjectionSnapshot {
   chatId: string; promptText: string; estimatedTokens: number;
@@ -111,6 +112,7 @@ export interface SimulationExportSlice {
   deltas: SimulationDelta[]; overrides: ManualSimulationOverrides; injectionSnapshot: SimulationInjectionSnapshot | null;
 }
 export type SimulationOverrideAction =
+  | { type: 'delete'; group: SimulationItemGroup; id: string }
   | { type: 'edit'; group: SimulationItemGroup; id: string; patch: SimulationItemPatch }
   | { type: 'lock'; group: SimulationItemGroup; id: string; locked: boolean }
   | { type: 'veto'; group: SimulationItemGroup; id: string; vetoed: boolean }
@@ -132,7 +134,7 @@ let lastCreatedAt = 0;
 /** One monotonic order for ticks and manual operations, including restored ledgers. */
 export function nextSimulationCreatedAt(simulation: ProjectedSimulation, now = Date.now(), overrides = simulation.manualOverrides): number {
   const records = [...simulation.ticks, ...overrides.patches, ...overrides.lockedSnapshots, ...overrides.vetoes,
-    ...overrides.visibilityOverrides, ...overrides.directorSeeds, ...overrides.seedCancellations, ...overrides.timeOffsets];
+    ...overrides.visibilityOverrides, ...overrides.directorSeeds, ...overrides.seedCancellations, ...overrides.timeOffsets, ...(overrides.deletions ?? [])];
   lastCreatedAt = records.reduce((latest, record) => Math.max(latest, (record.createdAt ?? 0) + 1), Math.max(now, lastCreatedAt + 1));
   return lastCreatedAt;
 }

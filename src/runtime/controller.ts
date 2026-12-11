@@ -691,6 +691,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       (!op.sourcePath || op.sourcePath.every(path => active.get(path.floorId) === path.swipeId))
       && (!op.source || active.get(op.source.floorId) === op.source.swipeId);
     const overrides = { patches: ledger.overrides.patches.filter(onPath), lockedSnapshots: ledger.overrides.lockedSnapshots.filter(onPath),
+      deletions: (ledger.overrides.deletions ?? []).filter(onPath),
       vetoes: ledger.overrides.vetoes.filter(onPath), visibilityOverrides: ledger.overrides.visibilityOverrides.filter(onPath),
       directorSeeds: ledger.overrides.directorSeeds.filter(onPath), seedCancellations: ledger.overrides.seedCancellations.filter(onPath), timeOffsets: ledger.overrides.timeOffsets.filter(onPath) };
     return { graph: slicedGraph, simulation: projectSimulation(graph.chatId, slicedGraph.activeFloorSwipes, ledger.deltas, overrides, slicedGraph, this.state.settings.simulation) };
@@ -749,9 +750,14 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       stage('evaluating');
       const delta = automaticDelta ?? this.deltas.find(delta => delta.floorId === floorId && delta.swipeId === swipeId && isFloorDeltaValid(delta));
       const evaluation = delta ? evaluateWorldTension({ delta, graph, simulation, settings: settings.simulation }) : null;
-      if (evaluation) this.setState({ lastTensionPreview: { floorId, mode: automaticDelta ? evaluation.mode : options.mode, tension: evaluation.nextTension, reasons: evaluation.reasons, evaluatedAt: Date.now() } });
+      const mode = automaticDelta ? (evaluation?.mode ?? 'idle') : options.mode;
+      if (evaluation) this.setState({ lastTensionPreview: { floorId, mode, tension: evaluation.nextTension, reasons: evaluation.reasons, evaluatedAt: Date.now() } });
+      if (mode === 'idle') return;
+      if (current() && this.state.simulationJob && this.state.simulationJob.mode !== mode) {
+        this.setState({ simulationJob: { ...this.state.simulationJob, mode } });
+      }
       let tick;
-      if (options.mode === 'pulse') {
+      if (mode === 'pulse') {
         if (!delta) return;
         tick = buildLocalPulseTick({ delta, graph, simulation, settings: settings.simulation });
       } else {
@@ -759,7 +765,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         const preset = settings.llmPresets.find(preset => preset.id === presetId);
         if (!preset) throw new Error('请先选择推演 API 预设');
         stage('calling_llm');
-        tick = await this.simulationRunner.run({ chatId, floorId, swipeId, mode: options.mode, graph, simulation,
+        tick = await this.simulationRunner.run({ chatId, floorId, swipeId, mode, graph, simulation,
           settings: settings.simulation, shockEntityIds: evaluation?.shockEntityIds ?? [], triggeredSeedIds: evaluation?.triggeredSeedIds ?? [],
           ...(evaluation ? { tensionReasons: evaluation.reasons } : {}),
           ...(delta ? { delta } : {}), ...(options.timeAdvance ? { timeAdvance: options.timeAdvance } : {}) }, preset, abort.signal);
@@ -818,7 +824,30 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       const overrides = applySimulationOverrideAction(ledger.overrides, action, targetSimulation);
       await this.storage.saveSimulationOverrides(chatId, overrides, abort.signal);
       this.simRevision++;
-      if (current()) await this.refresh();
+      if (current()) {
+        this.setState({ lastSimulationInjection: null });
+        await this.refresh();
+      }
+    });
+    this.simulationWrites = operation.catch(() => {});
+    return operation;
+  }
+  resetCurrentChatSimulation(): Promise<void> {
+    if (this.state.simulationJob) this.cancelSimulationJob();
+    this.clearSimulationPrompt();
+    const chatId = this.host.chatId, abort = this.simulationOverrideAbort;
+    if (!chatId) return Promise.reject(new Error('尚未选择聊天'));
+    const current = () => !this.disposed && !abort.signal.aborted && chatId === this.host.chatId;
+    const operation = this.simulationWrites.then(async () => {
+      await this.ready;
+      if (!current()) return;
+      await this.storage.resetSimulation(chatId, abort.signal);
+      this.simRevision++;
+      if (current()) {
+        this.setState({ lastTensionPreview: null, lastSimulationInjection: null });
+        await this.refresh();
+        if (current()) this.toast('success', '已清空当前聊天的推演记录');
+      }
     });
     this.simulationWrites = operation.catch(() => {});
     return operation;
@@ -860,9 +889,16 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const revision = this.simulationRevision, identity = this.captureChatIdentity(), source = this.captureChatMessages();
     const stale = () => revision !== this.simulationRevision || this.disposed || !this.isChatIdentityCurrent(identity) || this.hasSimulationSourceChanged(source);
     await this.ready;
+    let writes;
+    do {
+      writes = this.simulationWrites;
+      await writes;
+      if (stale()) return null;
+    } while (writes !== this.simulationWrites && !stale());
     if (stale()) return null;
+    const settledWrites = this.simulationWrites;
     const simRevision = this.simRevision, projectionVersion = this.simProjectionVersion;
-    const cancelled = () => stale() || simRevision !== this.simRevision || projectionVersion !== this.simProjectionVersion;
+    const cancelled = () => stale() || settledWrites !== this.simulationWrites || simRevision !== this.simRevision || projectionVersion !== this.simProjectionVersion;
     const snapshot = await this.simulationInjectionSnapshot(cancelled);
     if (!cancelled()) this.setState({ lastSimulationInjection: snapshot });
     return cancelled() ? null : snapshot;

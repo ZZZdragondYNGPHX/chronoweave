@@ -8,6 +8,7 @@ import {
   RotateCcw,
   Save,
   Sparkles,
+  Trash2,
   Unlock,
   X,
   Zap,
@@ -67,6 +68,7 @@ export function WorldEventsView({
   const [statusFilter, setStatusFilter] = useState<SimulationItemStatus | 'all'>('all');
   const [visFilter, setVisFilter] = useState<SimulationVisibility | 'all'>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Event Clock inline editor
@@ -98,13 +100,22 @@ export function WorldEventsView({
   const chatIdRef = useRef(state.chatId);
   chatIdRef.current = state.chatId;
 
+  const branchKey = (sim?.activeFloorSwipes ?? [])
+    .map((entry) => `${entry.floorId}:${entry.swipeId}`)
+    .join(',');
+
   useEffect(() => {
     setEditingEventId(null);
     setEditingBeatId(null);
     eventEditBaselineRef.current = null;
     beatEditBaselineRef.current = null;
+    setConfirmDeleteKey(null);
     setActionError(null);
   }, [state.chatId]);
+
+  useEffect(() => {
+    setConfirmDeleteKey(null);
+  }, [branchKey]);
 
   useEffect(() => {
     if (perspective === 'player') {
@@ -300,6 +311,28 @@ export function WorldEventsView({
     });
   };
 
+  const handleDelete = (group: 'eventClocks' | 'causalBeats', id: string) => {
+    const startedChatId = state.chatId;
+    const deleteKey = `${group}:${id}`;
+    void runAction(id, async () => {
+      await controller.applySimulationOverride({ type: 'delete', group, id });
+      if (chatIdRef.current !== startedChatId) return;
+      setConfirmDeleteKey((current) => (current === deleteKey ? null : current));
+      if (group === 'eventClocks') {
+        setEditingEventId((current) => (current === id ? null : current));
+        if (eventEditBaselineRef.current?.id === id) {
+          eventEditBaselineRef.current = null;
+        }
+      }
+      if (group === 'causalBeats') {
+        setEditingBeatId((current) => (current === id ? null : current));
+        if (beatEditBaselineRef.current?.id === id) {
+          beatEditBaselineRef.current = null;
+        }
+      }
+    });
+  };
+
   const totalHiddenLatent = filteredEvents.hiddenLatent + filteredBeats.hiddenLatent;
 
   return (
@@ -378,6 +411,8 @@ export function WorldEventsView({
               const isEditing = perspective === 'god' && editingEventId === item.id;
               const isBusy = busyId === item.id;
               const isVetoed = item.status === 'vetoed';
+              const deleteKey = `${state.chatId ?? ''}:${branchKey}:eventClocks:${item.id}`;
+              const isConfirmingDelete = confirmDeleteKey === deleteKey;
               const clampedProgress = Math.max(0, Math.min(100, Math.round(item.progress)));
               const loopText = resolveLoopLabel(item.linkedOpenLoopId);
 
@@ -618,7 +653,7 @@ export function WorldEventsView({
                       </button>
                       <button
                         type="button"
-                        class={`mg-btn mg-btn--xs ${isVetoed ? '' : 'mg-btn--danger'}`}
+                        class="mg-btn mg-btn--xs"
                         disabled={isBusy}
                         onClick={() =>
                           void runAction(item.id, () =>
@@ -634,6 +669,37 @@ export function WorldEventsView({
                         {isVetoed ? <RotateCcw size={11} /> : <Ban size={11} />}
                         {isVetoed ? '恢复' : '否决'}
                       </button>
+                      {isConfirmingDelete ? (
+                        <>
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs mg-btn--danger"
+                            disabled={isBusy}
+                            onClick={() => handleDelete('eventClocks', item.id)}
+                          >
+                            确认删除
+                          </button>
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs mg-btn--ghost"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteKey(null)}
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          class="mg-btn mg-btn--xs mg-btn--ghost"
+                          disabled={isBusy}
+                          title="彻底删除此条目"
+                          onClick={() => setConfirmDeleteKey(deleteKey)}
+                        >
+                          <Trash2 size={11} />
+                          删除
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -673,6 +739,8 @@ export function WorldEventsView({
               const isEditing = perspective === 'god' && editingBeatId === item.id;
               const isBusy = busyId === item.id;
               const isVetoed = item.status === 'vetoed';
+              const deleteKey = `${state.chatId ?? ''}:${branchKey}:causalBeats:${item.id}`;
+              const isConfirmingDelete = confirmDeleteKey === deleteKey;
               const sources = resolveSourceEvents(item.causeEventIds ?? item.sourceEventIds);
 
               return (
@@ -837,7 +905,7 @@ export function WorldEventsView({
                       </button>
                       <button
                         type="button"
-                        class={`mg-btn mg-btn--xs ${isVetoed ? '' : 'mg-btn--danger'}`}
+                        class="mg-btn mg-btn--xs"
                         disabled={isBusy}
                         onClick={() =>
                           void runAction(item.id, () =>
@@ -853,6 +921,37 @@ export function WorldEventsView({
                         {isVetoed ? <RotateCcw size={11} /> : <Ban size={11} />}
                         {isVetoed ? '恢复' : '否决'}
                       </button>
+                      {isConfirmingDelete ? (
+                        <>
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs mg-btn--danger"
+                            disabled={isBusy}
+                            onClick={() => handleDelete('causalBeats', item.id)}
+                          >
+                            确认删除
+                          </button>
+                          <button
+                            type="button"
+                            class="mg-btn mg-btn--xs mg-btn--ghost"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteKey(null)}
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          class="mg-btn mg-btn--xs mg-btn--ghost"
+                          disabled={isBusy}
+                          title="彻底删除此条目"
+                          onClick={() => setConfirmDeleteKey(deleteKey)}
+                        >
+                          <Trash2 size={11} />
+                          删除
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

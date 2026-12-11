@@ -206,6 +206,7 @@ export interface MemoGraphController {
   runSimulationStep(options?: { mode?: 'ripple' | 'epoch'; timeAdvance?: FloorTimeMark; floorId?: number }): Promise<void>;
   cancelSimulationJob(): void;
   applySimulationOverride(action: SimulationOverrideAction): Promise<void>;
+  resetCurrentChatSimulation(): Promise<void>;
   runSimulationInjectionPreview(): Promise<SimulationInjectionSnapshot | null>;
   toggleSimulationForCurrentChat(enabled: boolean): Promise<void>;
 
