@@ -17,6 +17,7 @@ import type {
   MemoGraphSettings,
   RerankApiPreset,
   TagCleanRule,
+  TagCleanPreset,
 } from './settings';
 
 export type WorkbenchTab = 'atlas' | 'chronicle' | 'xray' | 'atelier';
@@ -191,6 +192,12 @@ export interface MemoGraphController {
 
   previewTagCleaning(rawText: string, rulesOverride?: TagCleanRule[]): CleanResult;
   getEffectiveTagRules(): TagCleanRule[];
+  applyTagCleanPreset(preset: TagCleanPreset, scope?: 'global' | 'character'): Promise<void>;
+  saveTagCleanPreset(preset: TagCleanPreset): Promise<void>;
+  deleteTagCleanPreset(presetId: string): Promise<void>;
+  getInkframeTagCleanSyncStatus(): { available: boolean; mode: 'bridge' | 'settings' | 'none' };
+  pullTagCleanRulesFromInkframe(scope?: 'global' | 'character'): Promise<{ count: number; mode: 'bridge' | 'settings' }>;
+  pushTagCleanRulesToInkframe(scope?: 'global' | 'character'): Promise<{ count: number; mode: 'bridge' | 'settings' }>;
 
   extractFloor(floorId: number, options?: { force?: boolean }): Promise<void>;
   extractPendingFloors(options?: { floorStart?: number; floorEnd?: number }): Promise<{ processed: number; failed: number; skipped?: number; cancelled?: boolean }>;

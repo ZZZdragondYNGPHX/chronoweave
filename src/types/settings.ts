@@ -119,6 +119,15 @@ export interface TagCleanRule {
   order: number;
 }
 
+export interface TagCleanPreset {
+  id: string;
+  name: string;
+  description?: string;
+  builtIn?: boolean;
+  stripInvisibleChars: boolean;
+  rules: TagCleanRule[];
+}
+
 export interface RemovedSegment {
   ruleId: string;
   ruleName: string;
@@ -171,6 +180,7 @@ export interface MemoGraphSettings {
   };
 
   tagRules: TagCleanRule[];
+  tagCleanPresets: TagCleanPreset[];
   characterRuleOverrides: Record<string, TagCleanRule[]>;
 
   truncation: {
@@ -316,6 +326,41 @@ export const DEFAULT_TAG_RULES: TagCleanRule[] = [
   },
 ];
 
+const presetTagRule = (tagName: string, action: TagAction, order: number): TagCleanRule => ({
+  id: `builtin-${action === 'unwrap_keep' ? 'unwrap' : 'drop'}-${tagName}`,
+  name: `${action === 'unwrap_keep' ? '去壳保留' : '排除'} <${tagName}>`,
+  enabled: true, builtIn: true, mode: 'tag_name', tagName, action, order,
+});
+
+export const BUILTIN_TAG_CLEAN_PRESETS: TagCleanPreset[] = [
+  {
+    id: 'preset-standard', name: '默认标准（酒馆通用）', builtIn: true,
+    stripInvisibleChars: true, rules: DEFAULT_TAG_RULES.map(rule => ({ ...rule })),
+  },
+  {
+    id: 'preset-deep-cot', name: '深度思维链与旁白净化', builtIn: true,
+    stripInvisibleChars: true,
+    rules: [
+      ...DEFAULT_TAG_RULES.map(rule => ({ ...rule })),
+      ...['reasoning', 'cot', 'analysis', 'ooc', 'summary', 'details'].map((tag, index) => presetTagRule(tag, 'drop_block', 80 + index * 10)),
+    ],
+  },
+  {
+    id: 'preset-structured-prose', name: '结构化前端卡（纯正文提取）', builtIn: true,
+    stripInvisibleChars: true,
+    rules: [
+      ...DEFAULT_TAG_RULES.map(rule => ({ ...rule })),
+      ...['story', 'text'].map((tag, index) => presetTagRule(tag, 'unwrap_keep', 80 + index * 10)),
+      ...['statusbar', 'state', 'memory', 'options', 'choices'].map((tag, index) => presetTagRule(tag, 'drop_block', 100 + index * 10)),
+    ],
+  },
+  {
+    id: 'preset-minimal', name: '极简模式（仅去思维链）', builtIn: true,
+    stripInvisibleChars: true,
+    rules: DEFAULT_TAG_RULES.filter(rule => ['think', 'thinking', 'thought'].includes(rule.tagName ?? '')).map(rule => ({ ...rule })),
+  },
+];
+
 export function createDefaultLlmPreset(id = 'preset-default-llm'): LlmApiPreset {
   return {
     id,
@@ -372,6 +417,7 @@ export function createDefaultSettings(): MemoGraphSettings {
     activeEmbeddingPresetId: null,
     activeRerankPresetId: null,
     tagRules: DEFAULT_TAG_RULES.map((r) => ({ ...r })),
+    tagCleanPresets: [],
     characterRuleOverrides: {},
     truncation: {
       mode: 'regex',

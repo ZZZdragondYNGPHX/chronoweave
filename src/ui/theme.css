@@ -3122,6 +3122,42 @@
   border-radius: var(--mg-radius-sm);
 }
 
+#memograph-root .mg-tag-sync-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+#memograph-root .mg-tag-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+#memograph-root .mg-tag-preset-item {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--mg-bg-elevated);
+  border: 1px solid var(--mg-border);
+  border-radius: var(--mg-radius-sm);
+}
+
+#memograph-root .mg-tag-preset-save-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#memograph-root .mg-tag-preset-save-row .mg-input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
 /* Entity Deduplication Governance Rows */
 #memograph-root .mg-dedupe-list {
   display: flex;
@@ -5081,6 +5117,24 @@
     justify-content: flex-end;
     padding-top: 6px;
     border-top: 1px dashed var(--mg-divider);
+  }
+
+  #memograph-root .mg-tag-sync-actions {
+    width: 100%;
+  }
+
+  #memograph-root .mg-tag-sync-actions .mg-btn {
+    flex: 1 1 0;
+    justify-content: center;
+  }
+
+  #memograph-root .mg-tag-preset-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #memograph-root .mg-tag-preset-save-row .mg-btn {
+    width: 100%;
+    justify-content: center;
   }
 
   #memograph-root .mg-dedupe-pair {

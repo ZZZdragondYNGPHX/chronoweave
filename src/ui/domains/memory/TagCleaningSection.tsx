@@ -1,11 +1,26 @@
-import { AlertTriangle, ArrowDown, ArrowUp, FlaskConical, Plus, Trash2 } from 'lucide-preact';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  BookmarkPlus,
+  Download,
+  FlaskConical,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import type {
-  FloorChronicleItem,
-  MemoGraphController,
-  MemoGraphSettings,
-  TagAction,
-  TagCleanRule,
+import {
+  BUILTIN_TAG_CLEAN_PRESETS,
+  type FloorChronicleItem,
+  type MemoGraphController,
+  type MemoGraphSettings,
+  type TagAction,
+  type TagCleanPreset,
+  type TagCleanRule,
 } from '../../../types';
 import { TAG_ACTION_LABELS } from '../../components/labels';
 
@@ -44,6 +59,23 @@ export function TagCleaningSection({
   const [sandboxRaw, setSandboxRaw] = useState(DEFAULT_SANDBOX_RAW);
   const [selectedSandboxFloor, setSelectedSandboxFloor] = useState('');
   const [sandboxTab, setSandboxTab] = useState<'prose' | 'removed'>('prose');
+  const [syncStatus, setSyncStatus] = useState<{
+    available: boolean;
+    mode: 'bridge' | 'settings' | 'none';
+  }>(() => controller.getInkframeTagCleanSyncStatus());
+  const [syncBusy, setSyncBusy] = useState<'pull' | 'push' | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<{
+    level: 'success' | 'danger';
+    message: string;
+  } | null>(null);
+  const [presetBusyId, setPresetBusyId] = useState<string | null>(null);
+  const [newPresetName, setNewPresetName] = useState('');
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [presetError, setPresetError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSyncStatus(controller.getInkframeTagCleanSyncStatus());
+  }, [controller]);
 
   useEffect(() => {
     setSandboxRaw(DEFAULT_SANDBOX_RAW);
@@ -60,6 +92,8 @@ export function TagCleaningSection({
     setNewRegexPattern('');
     setNewRegexFlags('gis');
     setNewRegexReplace('');
+    setSyncFeedback(null);
+    setPresetError(null);
   }, [characterKey]);
 
   const hasCharOverride = Boolean(
@@ -96,8 +130,8 @@ export function TagCleaningSection({
 
   const handleAddCustomRule = async () => {
     if (addRuleTab === 'tag_name') {
-      const cleanTag = newTagName.trim().replace(/^<|>$/g, '').replace(/^\//, '');
-      if (!cleanTag) return;
+      const cleanTag = newTagName.trim().replace(/^<|>$/g, '').replace(/^\//, '').trim();
+      if (!cleanTag || !/^[^\s<>/"'=]+$/.test(cleanTag)) return;
       const rule: TagCleanRule = {
         id: createId('rule'),
         name: newRuleName.trim() || `${TAG_ACTION_LABELS[newRuleAction]} <${cleanTag}>`,
@@ -142,6 +176,111 @@ export function TagCleaningSection({
     }
   };
 
+  const allPresets = useMemo<TagCleanPreset[]>(
+    () => [...BUILTIN_TAG_CLEAN_PRESETS, ...(settings.tagCleanPresets ?? [])],
+    [settings.tagCleanPresets],
+  );
+
+  const scopeLabel =
+    ruleScope === 'character' && characterKey
+      ? `角色「${characterName}」覆盖`
+      : '全局规则';
+
+  const handleRefreshSyncStatus = () => {
+    setSyncStatus(controller.getInkframeTagCleanSyncStatus());
+    setSyncFeedback(null);
+  };
+
+  const handleSyncPull = async () => {
+    if (syncBusy) return;
+    setSyncBusy('pull');
+    setSyncFeedback(null);
+    try {
+      const result = await controller.pullTagCleanRulesFromInkframe(ruleScope);
+      setSyncStatus(controller.getInkframeTagCleanSyncStatus());
+      setSyncFeedback({
+        level: 'success',
+        message: `已从 Inkframe 拉取 ${result.count} 条规则到${scopeLabel}`,
+      });
+    } catch (err) {
+      setSyncStatus(controller.getInkframeTagCleanSyncStatus());
+      setSyncFeedback({
+        level: 'danger',
+        message: err instanceof Error ? err.message : '从 Inkframe 拉取规则失败',
+      });
+    } finally {
+      setSyncBusy(null);
+    }
+  };
+
+  const handleSyncPush = async () => {
+    if (syncBusy) return;
+    setSyncBusy('push');
+    setSyncFeedback(null);
+    try {
+      const result = await controller.pushTagCleanRulesToInkframe(ruleScope);
+      setSyncStatus(controller.getInkframeTagCleanSyncStatus());
+      setSyncFeedback({
+        level: 'success',
+        message: `已将 ${result.count} 条${scopeLabel}推送到 Inkframe`,
+      });
+    } catch (err) {
+      setSyncStatus(controller.getInkframeTagCleanSyncStatus());
+      setSyncFeedback({
+        level: 'danger',
+        message: err instanceof Error ? err.message : '推送规则到 Inkframe 失败',
+      });
+    } finally {
+      setSyncBusy(null);
+    }
+  };
+
+  const handleApplyPreset = async (preset: TagCleanPreset) => {
+    if (presetBusyId) return;
+    setPresetBusyId(preset.id);
+    setPresetError(null);
+    try {
+      await controller.applyTagCleanPreset(preset, ruleScope);
+    } catch (err) {
+      setPresetError(err instanceof Error ? err.message : '应用预设失败');
+    } finally {
+      setPresetBusyId(null);
+    }
+  };
+
+  const handleDeletePreset = async (presetId: string) => {
+    if (presetBusyId) return;
+    setPresetBusyId(presetId);
+    setPresetError(null);
+    try {
+      await controller.deleteTagCleanPreset(presetId);
+    } catch (err) {
+      setPresetError(err instanceof Error ? err.message : '删除预设失败');
+    } finally {
+      setPresetBusyId(null);
+    }
+  };
+
+  const handleSaveCurrentAsPreset = async () => {
+    const trimmed = newPresetName.trim();
+    if (!trimmed || savingPreset) return;
+    setSavingPreset(true);
+    setPresetError(null);
+    try {
+      await controller.saveTagCleanPreset({
+        id: createId('preset'),
+        name: trimmed,
+        stripInvisibleChars: settings.compatibility.stripInvisibleChars,
+        rules: scopedRules.map((r) => ({ ...r })),
+      });
+      setNewPresetName('');
+    } catch (err) {
+      setPresetError(err instanceof Error ? err.message : '保存预设失败');
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
   const handleMoveRule = async (index: number, delta: -1 | 1) => {
     const target = index + delta;
     if (target < 0 || target >= scopedRules.length) return;
@@ -181,6 +320,181 @@ export function TagCleaningSection({
             角色覆盖{characterName ? ` · ${characterName}` : ''}
           </button>
         </div>
+      </div>
+
+      {/* Cross-Plugin Inkframe Sync Bar */}
+      <div class="mg-card mg-tag-sync-bar">
+        <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <span class="mg-serif" style={{ fontSize: '14px', fontWeight: 700 }}>
+              与 Inkframe 一键同步
+            </span>
+            {syncStatus.mode === 'bridge' ? (
+              <span class="mg-badge mg-badge--success">已连接 Inkframe（实时）</span>
+            ) : syncStatus.mode === 'settings' ? (
+              <span class="mg-badge mg-badge--entity">已检测到 Inkframe 配置</span>
+            ) : (
+              <span class="mg-badge mg-badge--muted">未检测到 Inkframe</span>
+            )}
+            <button
+              type="button"
+              class="mg-icon-btn"
+              aria-label="重新检测 Inkframe 连接状态"
+              title="重新检测 Inkframe 连接状态"
+              disabled={syncBusy !== null}
+              onClick={handleRefreshSyncStatus}
+            >
+              <RefreshCw size={13} />
+            </button>
+          </div>
+
+          <div class="mg-row mg-tag-sync-actions" style={{ gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              class="mg-btn mg-btn--sm"
+              aria-label="从 Inkframe 拉取标签清洗规则"
+              title={
+                syncStatus.available
+                  ? `从 Inkframe 拉取规则到${scopeLabel}`
+                  : '未检测到 Inkframe，请先启用 Inkframe'
+              }
+              disabled={syncBusy !== null || !syncStatus.available}
+              onClick={handleSyncPull}
+            >
+              {syncBusy === 'pull' ? (
+                <Loader2 size={13} class="mg-spin" />
+              ) : (
+                <Download size={13} />
+              )}
+              从 Inkframe 拉取
+            </button>
+            <button
+              type="button"
+              class="mg-btn mg-btn--sm"
+              aria-label="推送标签清洗规则到 Inkframe"
+              title={
+                syncStatus.available
+                  ? `将当前${scopeLabel}推送到 Inkframe`
+                  : '未检测到 Inkframe，请先启用 Inkframe'
+              }
+              disabled={syncBusy !== null || !syncStatus.available}
+              onClick={handleSyncPush}
+            >
+              {syncBusy === 'push' ? (
+                <Loader2 size={13} class="mg-spin" />
+              ) : (
+                <Upload size={13} />
+              )}
+              推送到 Inkframe
+            </button>
+          </div>
+        </div>
+
+        <p class="mg-hint" style={{ margin: 0 }}>
+          同步当前规则集；全局同步同时更新不可见字符设置，角色覆盖不改全局开关。同步回 ChronoWeave 时保留分流通道。
+        </p>
+
+        {syncFeedback && (
+          <div class={`mg-alert mg-alert--${syncFeedback.level}`} role="status">
+            <span>{syncFeedback.message}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Quick Presets */}
+      <div class="mg-card" style={{ padding: '14px 16px' }}>
+        <div class="mg-row-between" style={{ marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+          <div class="mg-row" style={{ gap: '7px' }}>
+            <Sparkles size={14} style={{ color: 'var(--mg-entity)' }} />
+            <span class="mg-serif" style={{ fontSize: '15px', fontWeight: 700 }}>
+              快速布置预设
+            </span>
+          </div>
+          <span class="mg-badge">应用目标：{scopeLabel}</span>
+        </div>
+
+        <div class="mg-tag-preset-grid">
+          {allPresets.map((preset) => {
+            const isBusy = presetBusyId === preset.id;
+            return (
+              <div key={preset.id} class="mg-tag-preset-item">
+                <div class="mg-col" style={{ gap: '4px' }}>
+                  <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: '13px' }}>{preset.name}</strong>
+                    {preset.builtIn ? (
+                      <span class="mg-badge">内置</span>
+                    ) : (
+                      <span class="mg-badge mg-badge--loop">自定义</span>
+                    )}
+                    <span class="mg-badge mg-mono">{preset.rules.length} 条规则</span>
+                  </div>
+                  {preset.description && (
+                    <div class="mg-hint" style={{ fontSize: '11.5px' }}>
+                      {preset.description}
+                    </div>
+                  )}
+                </div>
+
+                <div class="mg-row" style={{ justifyContent: 'flex-end', gap: '6px' }}>
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--xs mg-btn--primary"
+                    aria-label={`一键应用预设 ${preset.name}`}
+                    disabled={presetBusyId !== null}
+                    onClick={() => handleApplyPreset(preset)}
+                  >
+                    {isBusy && <Loader2 size={12} class="mg-spin" />}
+                    一键应用
+                  </button>
+                  {!preset.builtIn && (
+                    <button
+                      type="button"
+                      class="mg-icon-btn"
+                      aria-label={`删除自定义预设 ${preset.name}`}
+                      title="删除自定义预设"
+                      style={{ color: 'var(--mg-danger)' }}
+                      disabled={presetBusyId !== null}
+                      onClick={() => handleDeletePreset(preset.id)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div class="mg-tag-preset-save-row" style={{ marginTop: '10px' }}>
+          <input
+            type="text"
+            class="mg-input"
+            aria-label="自定义预设名称"
+            placeholder="输入预设名称，将当前规则另存为预设…"
+            value={newPresetName}
+            onInput={(e) => setNewPresetName((e.target as HTMLInputElement).value)}
+          />
+          <button
+            type="button"
+            class="mg-btn mg-btn--sm mg-btn--accent"
+            aria-label="保存当前为预设"
+            disabled={!newPresetName.trim() || savingPreset}
+            onClick={handleSaveCurrentAsPreset}
+          >
+            {savingPreset ? (
+              <Loader2 size={13} class="mg-spin" />
+            ) : (
+              <BookmarkPlus size={13} />
+            )}
+            保存当前为预设
+          </button>
+        </div>
+
+        {presetError && (
+          <div class="mg-alert mg-alert--danger" role="alert" style={{ marginTop: '8px' }}>
+            <span>{presetError}</span>
+          </div>
+        )}
       </div>
 
       {ruleScope === 'character' && characterKey && !hasCharOverride && (

@@ -1,7 +1,7 @@
 import { normalizeFloorTimeMark } from '../core/timeline';
 import type { ChapterSummaryNode, EntityNode, EventNode, FloorDelta, FloorTimeMark, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
 import { createEmptyManualOverrides } from '../types/graph';
-import type { CleanResult, EmbeddingApiPreset, LlmApiPreset, MemoGraphSettings, RerankApiPreset, TagCleanRule } from '../types/settings';
+import type { CleanResult, EmbeddingApiPreset, LlmApiPreset, MemoGraphSettings, RerankApiPreset, TagCleanPreset, TagCleanRule } from '../types/settings';
 import { createDefaultSettings, MANAGED_TRUNCATION_REGEX_ID, normalizeQuickButtons, normalizeSimulationSettings } from '../types/settings';
 import type { DuplicateEntitySuggestion, ExtractionJobInfo, GeneralSubTab, ManualOverrideAction, MemoGraphController, MemoGraphRuntimeState, MemoToast, MemorySubTab, SimulationSubTab, WorkbenchDomain, WorkbenchTab } from '../types/runtime';
 import { isSimulationEnabledForChat, type SimulationExportSlice, type SimulationInjectionSnapshot, type SimulationOverrideAction, type SimulationSource } from '../types/simulation';
@@ -19,6 +19,7 @@ import { sliceProjectedGraphAsOfFloor } from '../core/temporal';
 import { findDuplicateEntitySuggestions } from '../core/entityDedupe';
 import { buildSeasonHandoverMarkdown, buildSeasonWorldInfoJson } from '../core/seasonExport';
 import { cleanTags } from '../core/tagCleaner';
+import { detectInkframePeer, fromSharedTagCleanRules, getTagCleanBridge, readInkframeFallbackRules, toSharedTagCleanRules, writeInkframeFallbackRules, type TagCleanBridgePlugin, type TagCleanSyncPayload } from '../core/tagCleanSync';
 import { hashText } from '../core/hash';
 import { Extractor } from '../core/extractor';
 import { EmbeddingClient, LlmClient, RerankClient } from '../core/llmClient';
@@ -98,10 +99,11 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private readonly extractor: Extractor;
   private readonly rerank: RerankClient;
   private readonly simulationRunner: SimulationRunner;
+  private tagCleanBridgePlugin?: TagCleanBridgePlugin;
   constructor(private readonly host = new HostBridge(), storage?: GraphStorage, dependencies: { llm?: LlmClient; embeddings?: EmbeddingClient; extractor?: Extractor; rerank?: RerankClient } = {}) {
     const defaults = createDefaultSettings();
     const saved = (host.extensionSettings.chronoweave ?? host.extensionSettings.memograph) as Partial<MemoGraphSettings> | undefined;
-    const settings = { ...defaults, ...saved, simulation: normalizeSimulationSettings(saved?.simulation), quickButtons: normalizeQuickButtons(saved?.quickButtons), llmGuard: normalizeLlmGuardConfig(saved?.llmGuard), compaction: normalizeCompaction(saved?.compaction), rerankPresets: saved?.rerankPresets ?? [], activeRerankPresetId: (saved?.retrieval as { rerankEnabled?: unknown } | undefined)?.rerankEnabled === false ? null : saved?.activeRerankPresetId ?? null, retrieval: normalizeRetrieval(saved?.retrieval), truncation: { ...defaults.truncation, ...saved?.truncation }, budget: { ...defaults.budget, ...saved?.budget }, trigger: { ...defaults.trigger, ...saved?.trigger }, developer: { ...defaults.developer, ...saved?.developer }, compatibility: { ...defaults.compatibility, ...saved?.compatibility } };
+    const settings = { ...defaults, ...saved, simulation: normalizeSimulationSettings(saved?.simulation), quickButtons: normalizeQuickButtons(saved?.quickButtons), llmGuard: normalizeLlmGuardConfig(saved?.llmGuard), compaction: normalizeCompaction(saved?.compaction), rerankPresets: saved?.rerankPresets ?? [], tagCleanPresets: Array.isArray(saved?.tagCleanPresets) ? saved.tagCleanPresets : [], activeRerankPresetId: (saved?.retrieval as { rerankEnabled?: unknown } | undefined)?.rerankEnabled === false ? null : saved?.activeRerankPresetId ?? null, retrieval: normalizeRetrieval(saved?.retrieval), truncation: { ...defaults.truncation, ...saved?.truncation }, budget: { ...defaults.budget, ...saved?.budget }, trigger: { ...defaults.trigger, ...saved?.trigger }, developer: { ...defaults.developer, ...saved?.developer }, compatibility: { ...defaults.compatibility, ...saved?.compatibility } };
     this.state = { initialized: false, workbenchOpen: false, activeTab: 'atlas', activeDomain: 'memory', memoryTab: 'atlas', simulationTab: 'sandbox', generalTab: 'models', projectedSimulation: null, lastSimulationInjection: null, lastTensionPreview: null, simulationJob: null, chatId: null, characterKey: null, characterName: '', settings, projectedGraph: null, chapters: [], compactingChapter: false, chronicle: [], truncationPlan: null, lastRecall: null, activeJobs: [], mvuDetected: false, toasts: [], devLogs: [] };
     this.logger = new DevLogger(settings.developer);
     this.storage = storage ?? (host.hasStHost
@@ -125,6 +127,17 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   }
   private async initialize(): Promise<void> {
     this.host.extensionSettings.chronoweave = this.host.extensionSettings.memograph = this.state.settings;
+    this.tagCleanBridgePlugin = {
+      id: 'chronoweave', displayName: 'ChronoWeave',
+      exportRules: () => this.exportTagCleanRules(),
+      importRules: async payload => {
+        if (this.disposed) throw new Error('ChronoWeave 已关闭');
+        const characterKey = this.host.characterKey;
+        const scope = characterKey && this.state.settings.characterRuleOverrides[characterKey] !== undefined ? 'character' : 'global';
+        return { count: await this.importTagCleanRules(payload, scope) };
+      },
+    };
+    getTagCleanBridge(true)!.chronoweave = this.tagCleanBridgePlugin;
     registerCommands(this.host, this, error => this.reportError(error));
     this.observer.start();
     const reload = (event: string, args: unknown[]) => {
@@ -254,7 +267,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   async updateSettings(updater: (prev: MemoGraphSettings) => MemoGraphSettings): Promise<void> {
     const updated = updater(structuredClone(this.state.settings));
     const defaults = createDefaultSettings();
-    const settings = { ...updated, simulation: normalizeSimulationSettings(updated.simulation), quickButtons: normalizeQuickButtons(updated.quickButtons), llmGuard: normalizeLlmGuardConfig(updated.llmGuard), compaction: normalizeCompaction(updated.compaction), rerankPresets: updated.rerankPresets ?? [], retrieval: normalizeRetrieval(updated.retrieval), developer: { ...defaults.developer, ...updated.developer }, compatibility: { ...defaults.compatibility, ...updated.compatibility } };
+    const settings = { ...updated, simulation: normalizeSimulationSettings(updated.simulation), quickButtons: normalizeQuickButtons(updated.quickButtons), llmGuard: normalizeLlmGuardConfig(updated.llmGuard), compaction: normalizeCompaction(updated.compaction), rerankPresets: updated.rerankPresets ?? [], tagCleanPresets: Array.isArray(updated.tagCleanPresets) ? updated.tagCleanPresets : [], retrieval: normalizeRetrieval(updated.retrieval), developer: { ...defaults.developer, ...updated.developer }, compatibility: { ...defaults.compatibility, ...updated.compatibility } };
     this.registerPresetSecrets(settings);
     if (!Number.isFinite(settings.budget.totalTokens) || settings.budget.totalTokens < 0 || !Number.isFinite(settings.truncation.keepRecentFloors) || settings.truncation.keepRecentFloors < 0) throw new Error('Token 预算和保留楼层必须为非负数');
     for (const preset of settings.rerankPresets) if (!Number.isFinite(preset.topN) || preset.topN < 1 || !Number.isFinite(preset.scoreThreshold) || preset.scoreThreshold < 0 || preset.scoreThreshold > 1) throw new Error('Rerank topN 必须 >= 1，scoreThreshold 必须在 0..1 之间');
@@ -281,6 +294,65 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   testRerankPreset(preset: RerankApiPreset) { return this.rerank.testPreset(preset); }
   listStConnectionProfiles() { return this.host.listProfiles(); }
   getEffectiveTagRules(): TagCleanRule[] { return this.state.settings.characterRuleOverrides[this.host.characterKey ?? ''] ?? this.state.settings.tagRules; }
+  async applyTagCleanPreset(preset: TagCleanPreset, scope: 'global' | 'character' = 'global'): Promise<void> {
+    const characterKey = scope === 'character' ? this.host.characterKey : null;
+    const rules = structuredClone(preset.rules);
+    await this.updateSettings(settings => ({
+      ...settings,
+      ...(characterKey
+        ? { characterRuleOverrides: { ...settings.characterRuleOverrides, [characterKey]: rules } }
+        : { tagRules: rules, compatibility: { ...settings.compatibility, stripInvisibleChars: preset.stripInvisibleChars } }),
+    }));
+  }
+  saveTagCleanPreset(preset: TagCleanPreset): Promise<void> {
+    const saved = { ...structuredClone(preset), builtIn: false };
+    return this.persistTagCleanPresets([...this.state.settings.tagCleanPresets.filter(value => value.id !== saved.id), saved]);
+  }
+  deleteTagCleanPreset(presetId: string): Promise<void> {
+    return this.persistTagCleanPresets(this.state.settings.tagCleanPresets.filter(preset => preset.id !== presetId));
+  }
+  private async persistTagCleanPresets(presets: TagCleanPreset[]): Promise<void> {
+    const nextSettings = structuredClone(this.state.settings);
+    nextSettings.tagCleanPresets = structuredClone(presets);
+    this.host.extensionSettings.chronoweave = this.host.extensionSettings.memograph = nextSettings;
+    this.host.saveSettings();
+    this.setState({ settings: nextSettings });
+  }
+  getInkframeTagCleanSyncStatus(): { available: boolean; mode: 'bridge' | 'settings' | 'none' } {
+    return detectInkframePeer(this.host.extensionSettings);
+  }
+  private exportTagCleanRules(scope?: 'global' | 'character'): TagCleanSyncPayload {
+    const rules = scope === 'global' ? this.state.settings.tagRules : this.getEffectiveTagRules();
+    return { version: 1, source: 'chronoweave', updatedAt: Date.now(), stripInvisibleChars: this.state.settings.compatibility.stripInvisibleChars, rules: toSharedTagCleanRules(rules) };
+  }
+  private async importTagCleanRules(payload: TagCleanSyncPayload, scope: 'global' | 'character'): Promise<number> {
+    if (payload?.version !== 1 || !['inkframe', 'chronoweave'].includes(payload.source) || typeof payload.updatedAt !== 'number' || !Number.isFinite(payload.updatedAt) || !Array.isArray(payload.rules) || typeof payload.stripInvisibleChars !== 'boolean') throw new Error('不支持的标签清洗同步数据');
+    const characterKey = scope === 'character' ? this.host.characterKey : null;
+    const existingRules = characterKey ? this.getEffectiveTagRules() : this.state.settings.tagRules;
+    const rules = fromSharedTagCleanRules(payload.rules, existingRules);
+    await this.applyTagCleanPreset({ id: 'sync', name: 'Inkframe 同步', stripInvisibleChars: payload.stripInvisibleChars, rules }, scope);
+    return rules.length;
+  }
+  async pullTagCleanRulesFromInkframe(scope: 'global' | 'character' = 'global'): Promise<{ count: number; mode: 'bridge' | 'settings' }> {
+    const { mode } = this.getInkframeTagCleanSyncStatus();
+    if (mode === 'none') throw new Error('未检测到 Inkframe，请先启用 Inkframe');
+    const payload = mode === 'bridge' ? getTagCleanBridge()!.inkframe!.exportRules() : readInkframeFallbackRules(this.host.extensionSettings);
+    if (!payload) throw new Error('Inkframe 尚无可同步的标签清洗规则');
+    const count = await this.importTagCleanRules(payload, scope);
+    this.toast('success', `已从 Inkframe 同步 ${count} 条标签清洗规则`);
+    return { count, mode };
+  }
+  async pushTagCleanRulesToInkframe(scope: 'global' | 'character' = 'global'): Promise<{ count: number; mode: 'bridge' | 'settings' }> {
+    const { mode } = this.getInkframeTagCleanSyncStatus();
+    if (mode === 'none') throw new Error('未检测到 Inkframe，请先启用 Inkframe');
+    const payload = this.exportTagCleanRules(scope);
+    const count = mode === 'bridge'
+      ? (await getTagCleanBridge()!.inkframe!.importRules(payload)).count
+      : writeInkframeFallbackRules(this.host.extensionSettings, payload);
+    if (mode === 'settings') this.host.saveSettings();
+    this.toast('success', `已向 Inkframe 同步 ${count} 条标签清洗规则`);
+    return { count, mode };
+  }
   previewTagCleaning(rawText: string, rulesOverride?: TagCleanRule[]): CleanResult { return cleanTags(rawText, rulesOverride ?? this.getEffectiveTagRules(), { stripInvisibleChars: this.state.settings.compatibility.stripInvisibleChars }); }
   private proseRulesKey(rules = this.getEffectiveTagRules()): string {
     return JSON.stringify([rules.filter(rule => rule.enabled).sort((a, b) => a.order - b.order), this.state.settings.compatibility.stripInvisibleChars]);
@@ -1864,6 +1936,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     return result;
   }
   dispose(): void {
+    const bridge = getTagCleanBridge();
+    if (bridge && bridge.chronoweave === this.tagCleanBridgePlugin) delete bridge.chronoweave;
     this.pendingAutoChapterCheck = false;
     this.disposed = true; this.refreshRevision++; this.cancelAllRecalls(); this.historicalGraphCache.clear();
     this.cancelSimulationOverrides();
