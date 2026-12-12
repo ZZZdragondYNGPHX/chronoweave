@@ -1842,6 +1842,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const local = buildLocalRecallContext({ latestUserText: queryText, recentTexts, latestAssistantText: turn.latestAssistantText,
       hasAwaitingCovenant: turn.hasAwaitingCovenant, truncationPlan: plan, deltas: turn.deltas, graph: localGraph });
     nextOptions.intent = turn.sanitized ? initialIntent : local.intent;
+    // A sanitized assistant turn can legitimately have no text on Swipe.
+    const silent = !!queryText.trim() && local.intent.primary === 'low_info' && local.queries.length === 0;
     let queries = local.queries, rewrittenQueries: string[] = [], plannerEntityIds: string[] = [], plannerLoopIds: string[] = [];
     let prepared: PreparedRecallCandidates | undefined;
     let decisionResult: RecallDecisionResult | undefined;
@@ -1874,7 +1876,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (plan.truncatedFloorIds.length > 0) {
       if (!await awaitPendingRefreshIfNeeded()) return null;
       const rewritePreset = settings.llmPresets.find(item => item.id === (settings.retrieval.queryRewritePresetId ?? settings.activeExtractPresetId));
-      if (plan.farTruncatedFloorIds.length > 0 && settings.retrieval.queryRewriteEnabled && rewritePreset) {
+      if (!silent && plan.farTruncatedFloorIds.length > 0 && settings.retrieval.queryRewriteEnabled && rewritePreset) {
         try {
           let plannerGraph = upperFloor === undefined ? graph : sliceProjectedGraphAsOfFloor(graph, upperFloor, {
             historical: authorityGraph.activeFloorSwipes.some(path => path.floorId > upperFloor)
@@ -1949,7 +1951,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         if (stale()) return null;
       }
       const request = { nextOptions, chapters, queryText, recentTexts, latestAssistantText: turn.latestAssistantText, hasAwaitingCovenant: turn.hasAwaitingCovenant,
-        queries, queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, truncationPlan: plan, budget: settings.budget };
+        queries, rewrittenQueries, usedQueryRewrite: rewrittenQueries.length > 0,
+        queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, truncationPlan: plan, budget: settings.budget };
       prepared = prepareRecallCandidates(graph, request);
       const rerankPreset = settings.rerankPresets.find(item => item.id === settings.activeRerankPresetId);
       if (plan.farTruncatedFloorIds.length > 0 && rerankPreset) {
@@ -1957,7 +1960,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         if (documents.length) {
           if (!await awaitPendingRefreshIfNeeded()) return null;
           try {
-            const scores = await this.rerank.rerank(rerankPreset, queries.join('\n'), documents.map(document => document.text), abort.signal);
+            const scores = await this.rerank.rerank(rerankPreset, prepared.queries.join('\n'), documents.map(document => document.text), abort.signal);
             if (stale()) return null;
             // top_n omits lower-ranked rows; treat these as rejected candidates.
             rerankScores = new Map(documents.map(document => [document.id, 0]));
@@ -1971,7 +1974,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         }
       }
       const decisionPreset = settings.llmPresets.find(p => p.id === (settings.retrieval.decisionPresetId ?? settings.activeExtractPresetId));
-      if (plan.farTruncatedFloorIds.length > 0 && settings.retrieval.decisionEnabled && decisionPreset) {
+      if (!silent && plan.farTruncatedFloorIds.length > 0 && settings.retrieval.decisionEnabled && decisionPreset) {
         const candidates = selectDecisionCandidates(graph, { ...request, rerankScores }, prepared, settings.retrieval.decisionMaxCandidates);
         if (candidates.events.length || candidates.chapters.length) {
           if (!await awaitPendingRefreshIfNeeded()) return null;
@@ -1979,7 +1982,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
             decisionResult = await decideRecallSelection(this.llm, decisionPreset, { queryText, recentTexts, activeEntityNames: [...new Set([
               ...local.activeEntityAnchors.map(anchor => anchor.entityId), ...plannerEntityIds,
             ])].flatMap(id => {
-              const entity = prepared!.entities.get(id);
+              const entity = prepared!.entities.get(id) ?? localGraph.entities.get(id);
               return entity ? [entity.name] : [];
             }), candidates }, abort.signal, this.logger);
             if (stale()) return null;

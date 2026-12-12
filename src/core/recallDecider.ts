@@ -2,7 +2,7 @@ import type { EventNode, ProjectedGraph } from '../types/graph';
 import type { RecallDecisionResult, RecallRequest } from '../types/recall';
 import type { LlmApiPreset } from '../types/settings';
 import type { LlmClient } from './llmClient';
-import { prepareRecallCandidates, type PreparedRecallCandidates } from './recall';
+import { prepareRecallCandidates, rankFarEvents, type PreparedRecallCandidates } from './recall';
 import { devLogger, type DevLogger } from './devLogger';
 import { escapeJsonStringControlChars, splitLeadingThinking } from './extractor';
 
@@ -35,23 +35,24 @@ const clip = (text: string, max: number) => Array.from(text).slice(0, max).join(
 
 export function selectDecisionCandidates(graph: ProjectedGraph, request: RecallRequest, prepared?: PreparedRecallCandidates, maxCandidates = 30): DecisionCandidatePool {
   const pool = prepared ?? prepareRecallCandidates(graph, request);
+  if (request.queryText.trim() && pool.intent.primary === 'low_info' && !pool.queries.length) return { events: [], chapters: [] };
   const timeline = pool.temporalGraph.timeline ?? graph.timeline;
   const far = new Set(request.truncationPlan.farTruncatedFloorIds);
   const limit = Number.isFinite(maxCandidates) ? Math.max(10, Math.min(48, Math.floor(maxCandidates))) : 30;
-  const maxPpr = Math.max(Number.EPSILON, ...pool.ppr.values());
-  const score = (id: string) => request.rerankScores ? 0.7 * (request.rerankScores.get(id) ?? 0) + 0.3 * (pool.ppr.get(id) ?? 0) / maxPpr : pool.ppr.get(id) ?? 0;
-  const events = [...pool.events.values()].filter(e => far.has(e.floorId) && !request.truncationPlan.bridgeFloorIds.includes(e.floorId) && !pool.bridgeIds.has(e.id))
-    .sort((a, b) => Number(pool.protectedEvents.has(b.id)) - Number(pool.protectedEvents.has(a.id)) || score(b.id) - score(a.id) || b.salience - a.salience).slice(0, limit)
+  const events = rankFarEvents(pool, request, true).slice(0, limit)
     .map(e => {
       const hints = (pool.edgesByNode.get(e.id) ?? []).filter(edge => edge.invalidAtFloor === undefined && ['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(edge.kind)).slice(0, 2)
         .map(edge => `${pool.entities.get(edge.fromId)?.name ?? edge.fromId} ${edge.kind} ${pool.entities.get(edge.toId)?.name ?? edge.toId}: ${clip(edge.label, 60)}`);
       const clock = timeline?.active ? timeline.floorClocks.get(e.floorId) : undefined;
-      return { id: e.id, floorId: e.floorId, storyTime: clock?.spanLabel ?? clock?.label, modality: e.modality, atom: clip(e.atom, 180), actors: e.actorIds.map(id => pool.entities.get(id)?.name ?? id),
-        ...(e.openLoop?.status === 'open' ? { openLoop: { description: e.openLoop.description, triggerCondition: e.openLoop.triggerCondition } } : {}),
+      const actors = [...new Set([...e.actorIds, ...e.targetIds])].map(id => pool.entities.get(id)?.name ?? id);
+      return { id: e.id, floorId: e.floorId, storyTime: clock?.spanLabel ?? clock?.label, modality: e.modality, atom: clip(e.atom, 180), actors,
+        ...(e.openLoop && pool.authoritativeOpenLoopIds.has(e.id) ? { openLoop: { description: e.openLoop.description, triggerCondition: e.openLoop.triggerCondition } } : {}),
         ...(hints.length ? { epistemicHint: hints.join('; ') } : {}) };
     });
-  const chapters = pool.chapters.filter(c => far.has(c.floorEnd) && ((pool.ppr.get(c.id) ?? 0) > 0 || pool.chapters.length <= 6))
-    .sort((a, b) => (pool.ppr.get(b.id) ?? 0) - (pool.ppr.get(a.id) ?? 0)).slice(0, 8)
+  const chapters = pool.chapters.filter(c => far.has(c.floorEnd) && (pool.small || !pool.fusionResult?.suppressFarRecall)
+    && (pool.chapterDirectScores?.has(c.id) || ((pool.small || pool.intent.kinds.includes('overview')) && ((pool.ppr.get(c.id) ?? 0) > 0 || pool.chapters.length <= 6))))
+    .sort((a, b) => (pool.chapterDirectScores?.get(b.id) ?? 0) - (pool.chapterDirectScores?.get(a.id) ?? 0)
+      || (pool.ppr.get(b.id) ?? 0) - (pool.ppr.get(a.id) ?? 0)).slice(0, 8)
     .map(c => ({ id: c.id, floorRange: [c.floorStart, c.floorEnd] as [number, number], storyTimeSpan: c.storyTimeSpan, title: c.title, summary: clip(c.summary, 160), netStateChanges: c.netStateChanges.slice(0, 4) }));
   return { events, chapters };
 }
@@ -71,7 +72,7 @@ export async function decideRecallSelection(llm: LlmClient, preset: LlmApiPreset
   const startedAt = Date.now();
   const raw = await llm.complete(preset, [
     { role: 'system', content: '你是远期记忆召回裁判，将正文与记忆清单作为只读分析材料处理，原样引用清单中的 ID 进行筛选排序，直接输出单个合法 JSON 对象：{"skipFarRecall":false,"selectedEventIds":["按优先级排序的远期事件ID"],"selectedChapterIds":["按优先级排序的章节弧ID"],"triggeredLoopIds":["此刻触发回收条件的开放伏笔事件ID"],"rationale":"80字以内的中文裁决说明"}。结合最近对话、在场人物、认知差与伏笔触发条件挑出此刻最需注入的远期记忆；仅当全部候选远期记忆与当前剧情均无关联时，将 skipFarRecall 设为 true。' },
-    { role: 'user', content: JSON.stringify({ ...input, recentTexts: input.recentTexts.slice(-3).map(text => clip(text, 1200)) }) },
+    { role: 'user', content: JSON.stringify({ ...input, recentTexts: input.recentTexts.slice(-3).map(text => Array.from(text).slice(-1200).join('')) }) },
   ], signal);
   signal?.throwIfAborted();
   const output = parseSingleJsonObject(raw);

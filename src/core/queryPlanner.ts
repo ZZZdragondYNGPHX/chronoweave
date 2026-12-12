@@ -6,10 +6,42 @@ import { rankOpenLoops, selectEntityContext } from './contextSelector';
 import { LlmClient } from './llmClient';
 import { devLogger, type DevLogger } from './devLogger';
 import { getOrBuildRetrievalIndex, type RetrievalIndex } from './retrievalIndex';
-import { normalizeForIndex, tokenizeText } from './tokenizer';
+import { normalizeForMatching, tokenizeText } from './tokenizer';
 import { collectDeletedEventFloors, isFloorDeltaValid } from './ledger';
 
 const uniqueTexts = (texts: string[]) => [...new Set(texts.map(text => text.trim()).filter(Boolean))];
+const CONTEXT_CHARS = 256;
+const SHARED_SOURCE_CHARS = 160;
+
+// Callers pass the local query list through RecallRequest. Track its origin
+// without guessing from text shared with a rewrite or retaining past turns.
+const localQueryLists = new WeakSet<readonly string[]>();
+export const isLocalQueryList = (queries: readonly string[]) => localQueryLists.has(queries);
+
+/** Strip chat decorations on the retrieval copy only. Keep question marks for intent. */
+export function retrievalText(text: string): string {
+  const clean = text.replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f]/gu, '').trim();
+  const ooc = clean.match(/^[（(\[【]*\s*ooc\s*[:：]\s*([\s\S]*?)\s*[）)\]】]*$/i);
+  const body = (ooc?.[1] ?? clean).trim();
+  return /[\p{L}\p{N}]/u.test(body) ? body : '';
+}
+
+/** The user's own question is unabridged. All auxiliary sources share one tail budget. */
+export function compactRecallQueries(texts: readonly string[], primary?: string): string[] {
+  const out = primary ? [primary] : [];
+  let remaining = CONTEXT_CHARS - (primary?.length ?? 0);
+  for (const source of texts) {
+    if (remaining <= 1) break;
+    const text = retrievalText(source);
+    if (!text || out.includes(text)) continue;
+    const limit = Math.min(remaining - Number(out.length > 0), texts.length > 1 ? SHARED_SOURCE_CHARS : CONTEXT_CHARS);
+    const tail = text.length <= limit ? text : text.slice(-limit).replace(/^[\udc00-\udfff]/u, '').trim();
+    if (!tail || out.includes(tail)) continue;
+    remaining -= tail.length + Number(out.length > 0);
+    out.push(tail);
+  }
+  return out;
+}
 
 export function isShortContinueMessage(text: string): boolean {
   const compact = text.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
@@ -85,6 +117,10 @@ const EYES_PREFIX_RE = /(?:在)\s*$/;
 const EYES_SUFFIX_RE = new RegExp(`^\\s*${GROUP_MODIFIERS}(?:的?\\s*(?:眼里|看来|心中|眼中))`, 'i');
 const EPISTEMIC_SUBJECT_SUFFIX_RE = new RegExp(`^\\s*${GROUP_MODIFIERS}(?:还|究竟|到底|现在|目前|至今|是否|是不是)?\\s*(?:知不知道|是否知道|知道吗|是否知晓|知晓|知情|知道|不知道|不知情|以为|误以为|误会|相信|怀疑|隐瞒|瞒着|蒙在鼓里)`, 'i');
 const DEICTIC_REF_RE = /(?:他们|她们|这个|那个|这些|那些|此事|那事|这次|那次|这件事|那件事|对方|前者|后者|上面|刚才|他|她|它)/u;
+// Only a directive governing the mention itself excludes the object. Negated
+// facts about an actor or an action still have positive retrieval value.
+const OMIT_MENTION_RE = /(?:(?:(?<![分特])别|不要|不用|不必|无须|无需|莫|休|切忌)\s*再?\s*(?:提[起到及]?|谈[起论]?|管|聊起?|说起?|问起?|理会?)\s*(?:\p{Script=Han}{1,8}的)?|\b(?:don['’]t|do\s+not|never|stop)\s+(?:mention(?:ing)?|bring(?:ing)?\s+up|talk(?:ing)?\s+about)\s+)\s*["“‘「『]?\s*$/u;
+const REPLY_PROMPT_RE = /[？?]|要不要|想不想|愿不愿意|可不可以|能不能|(?:一起|不如|咱们|跟我|过来|我们去).{0,80}吧|(?:好吗|行吗|如何|怎么样|愿意吗)(?=[。！!」”"’\s]|$)|\b(?:let['’]s|would you like to|shall we)\b/i;
 
 function resolveCanonicalEntityId(id: string, graph?: ProjectedGraph): string {
   if (!graph) return id;
@@ -137,12 +173,24 @@ export interface ClassifyRecallIntentInput {
   retrievalIndex?: RetrievalIndex;
 }
 
+export interface LocalRecallIntent extends RecallIntent {
+  excludedEntityIds?: string[];
+}
+
 /** Undefined for substantive queries and explicit continuation commands. */
 export function shortReplyContext(input: ClassifyRecallIntentInput): string | undefined {
   const latest = input.latestUserText.trim();
   if (!SHORT_REPLY_RE.test(latest.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, ''))) return;
-  if (input.latestAssistantText?.trim()) return input.latestAssistantText.trim();
-  return input.recentTexts?.filter(text => text.trim() && text.trim() !== latest).at(-1)?.trim() ?? '';
+  const previous = input.latestAssistantText?.trim()
+    || input.recentTexts?.filter(text => text.trim() && text.trim() !== latest).at(-1);
+  if (!previous) return '';
+  if (previous.length <= SHARED_SOURCE_CHARS) return retrievalText(previous);
+  // The reply may answer an early line of dialogue followed by a long description.
+  let prompt: string | undefined;
+  for (const [sentence] of previous.matchAll(/[^。！？!?.\r\n]+[。！？!?.]?/gu)) {
+    if (REPLY_PROMPT_RE.test(sentence)) prompt = sentence;
+  }
+  return compactRecallQueries([prompt ?? previous])[0] ?? '';
 }
 
 function mentionsOpenLoop(text: string, index?: RetrievalIndex, graph?: ProjectedGraph): boolean {
@@ -163,14 +211,27 @@ function mentionsOpenLoop(text: string, index?: RetrievalIndex, graph?: Projecte
  * Strictly separates `explicitEntityIds` (named in `latestUserText`) from `activeEntityIds`
  * (explicit union recent anchors), extracts time/POV hints, and distinguishes short continue vs low-info chitchat.
  */
-export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIntent {
-  const rawText = input.latestUserText.trim();
-  const compact = rawText.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+export function classifyRecallIntent(input: ClassifyRecallIntentInput): LocalRecallIntent {
+  const queryText = input.latestUserText;
+  const cleaned = retrievalText(queryText);
+  const compact = cleaned.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
   const index = input.retrievalIndex ?? (input.graph ? getOrBuildRetrievalIndex(input.graph, { includeSpans: false }) : undefined);
   const trie = index?.entityTrie;
 
-  const explicitMatches = rawText && trie ? trie.match(rawText) : [];
-  const explicitScores = rawText && trie ? trie.scoreEntities(rawText) : new Map<string, number>();
+  // A POV names the audience even when the same actor must be omitted from retrieval.
+  const povMatches = trie?.match(queryText) ?? [];
+  const matches = cleaned === queryText ? povMatches : trie?.match(cleaned) ?? [];
+  const retrievalChars = matches.length ? Array.from(normalizeForMatching(cleaned)) : [];
+  const excluded = new Set<string>();
+  for (const match of matches) {
+    const before = retrievalChars.slice(Math.max(0, match.start - 40), match.start).join('');
+    const after = retrievalChars.slice(match.end, match.end + 8).join('');
+    if (OMIT_MENTION_RE.test(before) || (/除了\s*$/.test(before) && /^\s*(?:之外|以外)/.test(after))) {
+      excluded.add(match.entityId);
+    }
+  }
+  const explicitMatches = matches.filter(m => !excluded.has(m.entityId));
+  const explicitScores = trie?.scoreEntities(explicitMatches) ?? new Map<string, number>();
   const explicitEntityIds = [...explicitScores.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([id]) => id);
@@ -183,7 +244,7 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
     }
   }
   if (!input.activeEntityIds?.length && input.recentTexts?.length && trie) {
-    for (const recent of input.recentTexts) {
+    for (const recent of compactRecallQueries(input.recentTexts.slice(-3).reverse())) {
       if (!recent || isShortContinueMessage(recent)) continue;
       for (const id of trie.scoreEntities(recent).keys()) {
         activeSet.add(id);
@@ -192,18 +253,20 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
   }
   const previous = !explicitEntityIds.length ? shortReplyContext(input) : undefined;
   const previousEntities = previous && trie ? [...trie.scoreEntities(previous).keys()] : [];
-  const answering = previous !== undefined && (input.hasAwaitingCovenant || /[？?]/.test(previous)
+  const answering = previous !== undefined && (input.hasAwaitingCovenant || REPLY_PROMPT_RE.test(previous)
     || previousEntities.length > 0 || mentionsOpenLoop(previous, index, input.graph));
   if (answering) for (const id of previousEntities) activeSet.add(id);
+  for (const id of excluded) activeSet.delete(id);
   const activeEntityIds = [...activeSet];
 
   // Evaluate substantive intent rules on latestUserText only.
   // Specific semantic intents outrank general `fact` when both co-occur (e.g. "现在落在谁手里？" -> state + fact).
   const scores = new Map<RecallIntentKind, number>();
-  if (rawText) {
+  if (cleaned) {
     for (const rule of INTENT_RULES) {
-      const strongHit = rule.strong.test(rawText);
-      const moderateHit = rule.moderate ? rule.moderate.test(rawText) : false;
+      const text = rule.kind === 'epistemic' ? queryText : cleaned;
+      const strongHit = rule.strong.test(text);
+      const moderateHit = rule.moderate ? rule.moderate.test(text) : false;
       if (rule.kind === 'fact') {
         if (strongHit) {
           scores.set('fact', moderateHit ? 0.8 : 0.76);
@@ -219,20 +282,19 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
   }
 
   // Extract explicit time constraints (also reinforces `history`).
-  const timeConstraint = rawText ? extractTimeConstraint(rawText, scores.has('history')) : undefined;
+  const timeConstraint = cleaned ? extractTimeConstraint(cleaned, scores.has('history')) : undefined;
   if (timeConstraint?.asOfFloor !== undefined || timeConstraint?.fromFloor !== undefined || timeConstraint?.toFloor !== undefined) {
     scores.set('history', Math.max(scores.get('history') ?? 0, 0.92));
   }
 
-  // Extract explicit actor perspective cues from entity positions in normalized text.
   const povIds: string[] = [];
   const povSeen = new Set<string>();
   const explicitPovIds: string[] = [];
   const explicitPovSeen = new Set<string>();
-  if (rawText && explicitMatches.length > 0) {
-    const normChars = Array.from(normalizeForIndex(rawText));
-    const groups: typeof explicitMatches[] = [];
-    for (const match of [...explicitMatches].sort((a, b) => a.start - b.start || a.end - b.end)) {
+  if (povMatches.length > 0) {
+    const normChars = cleaned === queryText ? retrievalChars : Array.from(normalizeForMatching(queryText));
+    const groups: typeof povMatches[] = [];
+    for (const match of povMatches) {
       const group = groups.at(-1);
       const previous = group?.at(-1);
       const connector = previous ? normChars.slice(previous.end, match.start).join('').replace(/\s+/g, ' ').trim() : '';
@@ -263,11 +325,8 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
       }
     }
     if (povIds.length === 0 && scores.has('epistemic') && input.graph) {
-      const firstChar = explicitEntityIds.find(id => input.graph!.entities.get(id)?.kind === 'character');
-      if (firstChar) {
-        povSeen.add(firstChar);
-        povIds.push(firstChar);
-      }
+      const firstChar = povMatches.find(m => input.graph!.entities.get(m.entityId)?.kind === 'character')?.entityId;
+      if (firstChar) povIds.push(firstChar);
     }
   }
   const actorPerspectiveIds = povIds.length > 0 ? povIds : undefined;
@@ -279,12 +338,12 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
   let kinds: RecallIntentKind[];
   let confidence: number;
 
-  if (answering || !compact || (CONTINUE_DIRECTIVE_RE.test(compact) && explicitEntityIds.length === 0)) {
+  if (answering || (CONTINUE_DIRECTIVE_RE.test(compact) && explicitEntityIds.length === 0)) {
     kinds = ['continue'];
-    confidence = compact ? 0.92 : 0.85;
+    confidence = 0.92;
   } else if (
     explicitEntityIds.length === 0
-    && (SHORT_REPLY_RE.test(compact) || LOW_INFO_EXACT_RE.test(compact) || LOW_INFO_CHITCHAT_RE.test(rawText))
+    && (!compact || SHORT_REPLY_RE.test(compact) || LOW_INFO_EXACT_RE.test(compact) || LOW_INFO_CHITCHAT_RE.test(cleaned))
   ) {
     kinds = ['low_info'];
     confidence = 0.88;
@@ -311,11 +370,19 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
     primary: kinds[0],
     activeEntityIds,
     explicitEntityIds,
+    ...(excluded.size ? { excludedEntityIds: [...excluded] } : {}),
     ...(actorPerspectiveIds ? { actorPerspectiveIds } : {}),
     ...(explicitPerspectiveIds ? { explicitPerspectiveIds } : {}),
     ...(timeConstraint ? { timeConstraint } : {}),
     confidence,
   };
+}
+
+/** Direct stage and recall callers may omit the graph-aware intent pass. */
+export function requestedPerspectiveIds(queryText: string, graph: ProjectedGraph, intent?: RecallIntent) {
+  if (intent?.explicitPerspectiveIds?.length) return intent.explicitPerspectiveIds;
+  if (!/视角|角度|立场|眼里|看来|心中|眼中|perspective|pov/i.test(queryText.normalize('NFKC'))) return;
+  return classifyRecallIntent({ latestUserText: queryText, graph }).explicitPerspectiveIds;
 }
 
 export interface LocalRecallContextInput {
@@ -328,11 +395,28 @@ export interface LocalRecallContextInput {
   graph: ProjectedGraph;
 }
 
+/** Used by the runtime planner and by callers that go straight to local retrieval. */
+export function contextualQueries(latest: string, recent: readonly string[], intent: RecallIntent, index: RetrievalIndex, assistant?: string): string[] {
+  const primary = retrievalText(latest);
+  if (intent.primary === 'low_info') return primary ? [primary] : [];
+  const context = uniqueTexts(recent.filter(text => !isShortContinueMessage(text)))
+    .filter(text => text !== latest.trim()).reverse();
+  if (!context.length && assistant && !isShortContinueMessage(assistant)) context.push(assistant);
+  if (intent.primary === 'continue') return compactRecallQueries(context.slice(0, 3));
+  const length = Array.from(primary.replace(/[^\p{L}\p{N}]/gu, '')).length;
+  if (length >= 8 && !DEICTIC_REF_RE.test(primary)) {
+    const explicit = new Set(intent.explicitEntityIds);
+    const overlap = explicit.size && context.find(text => [...index.matchEntities(text).keys()].some(id => explicit.has(id)));
+    return compactRecallQueries(overlap ? [overlap] : [], primary);
+  }
+  return compactRecallQueries(context.slice(0, length >= 10 ? 1 : 2), primary);
+}
+
 export function buildLocalRecallContext(input: LocalRecallContextInput): {
   queries: string[];
   activeEntityAnchors: Array<{ entityId: string; weight: number }>;
   shortContinue: boolean;
-  intent: RecallIntent;
+  intent: LocalRecallIntent;
 } {
   const { graph, truncationPlan: plan } = input;
   const deletedEventFloors = collectDeletedEventFloors(graph, input.deltas);
@@ -383,36 +467,18 @@ export function buildLocalRecallContext(input: LocalRecallContextInput): {
   if (shortContinue) {
     const previous = shortReplyContext(input);
     if (previous) for (const id of retrievalIndex.matchEntities(previous).keys()) addAnchor(id, 1);
-    queries = uniqueTexts([
-      ...deltas.slice(-3).flatMap(delta => delta.upsertEvents.map(event => event.atom)).slice(-3),
+    const atoms = deltas.slice(-3).flatMap(delta => delta.upsertEvents.map(event => event.atom)).slice(-3).reverse();
+    queries = compactRecallQueries([
+      previous || atoms.shift() || '',
       ...(latest && !deletedEventFloors.has(latest.floorId) ? latest.nextTurnHooks?.cues ?? [] : []),
-      previous ?? input.latestAssistantText ?? input.recentTexts.filter(text => !isShortContinueMessage(text)).at(-1) ?? '',
+      ...(!previous ? [input.latestAssistantText || input.recentTexts.filter(text => !isShortContinueMessage(text)).at(-1) || ''] : []),
+      ...atoms,
     ]);
-  } else if (intent.primary === 'low_info') {
-    queries = uniqueTexts([input.latestUserText]);
   } else {
-    const recentSubstantive = uniqueTexts(input.recentTexts.filter(text => !isShortContinueMessage(text)))
-      .filter(text => text !== input.latestUserText.trim());
-    const compactLen = Array.from(input.latestUserText.replace(/[\s\p{P}\p{S}]/gu, '')).length;
-    const hasDeictic = DEICTIC_REF_RE.test(input.latestUserText);
-    const infoSufficient = !hasDeictic
-      && ((intent.explicitEntityIds.length > 0 && compactLen >= 8) || (intent.confidence >= 0.7 && compactLen >= 12));
-    if (infoSufficient) {
-      // Decay-gate noisy recentTexts when current input is self-contained & info-sufficient:
-      // retain at most one recent text only if it overlaps an explicitly named entity.
-      const explicitSet = new Set(intent.explicitEntityIds);
-      const relevantRecent = explicitSet.size > 0
-        ? [...recentSubstantive].reverse().find(text =>
-          [...retrievalIndex.matchEntities(text).keys()].some(id => explicitSet.has(id)),
-        )
-        : undefined;
-      queries = uniqueTexts([input.latestUserText, ...(relevantRecent ? [relevantRecent] : [])]);
-    } else if (hasDeictic && compactLen >= 10) {
-      queries = uniqueTexts([input.latestUserText, ...recentSubstantive.slice(-1)]);
-    } else {
-      queries = uniqueTexts([input.latestUserText, ...recentSubstantive]);
-    }
+    queries = contextualQueries(input.latestUserText, input.recentTexts, intent, retrievalIndex, input.latestAssistantText);
   }
+  for (const id of intent.excludedEntityIds ?? []) anchors.delete(id);
+  localQueryLists.add(queries);
   return {
     queries,
     activeEntityAnchors: [...anchors].map(([entityId, weight]) => ({ entityId, weight })),
@@ -440,7 +506,7 @@ export async function planRecallQueries(llm: LlmClient, preset: LlmApiPreset, in
   signal?.throwIfAborted();
   const output = parseModelJson(raw);
   for (const field of ['queries', 'entityIds', 'loopIds']) if (!Array.isArray(output[field]) || output[field].some((value: unknown) => typeof value !== 'string')) throw new Error(`Query Planner ${field} 必须是字符串数组`);
-  const queries = uniqueTexts(output.queries).slice(0, 4);
+  const queries = compactRecallQueries(uniqueTexts(output.queries).slice(0, 4));
   if (!queries.length) throw new Error('Query Planner 未返回有效查询');
   const entities = new Set(entityRegistry.map(entity => entity.id)), loops = new Set(openLoops.map(loop => loop.eventId));
   const result = { queries, entityIds: [...new Set<string>(output.entityIds)].filter(id => entities.has(id)), loopIds: [...new Set<string>(output.loopIds)].filter(id => loops.has(id)) };

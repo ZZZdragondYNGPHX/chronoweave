@@ -1,17 +1,20 @@
 import type { GraphEdge, ProjectedGraph } from '../types/graph';
-import type { RecallDiagnostics, RecallExcludedItem, RecallIntent, RecallRequest, RecallSeedScore, RecallSnapshot } from '../types/recall';
-import { cosineSimilarity } from './bm25';
-import { classifyRecallIntent, shortReplyContext, type ClassifyRecallIntentInput } from './queryPlanner';
+import type { RecallDiagnostics, RecallExcludedItem, RecallRequest, RecallSeedScore, RecallSnapshot } from '../types/recall';
+import { classifyRecallIntent, compactRecallQueries, requestedPerspectiveIds, retrievalText, shortReplyContext, type ClassifyRecallIntentInput, type LocalRecallIntent } from './queryPlanner';
 import {
   allocateGatedSeeds,
+  CHANNEL_MIN_SIGNIFICANCE,
   collectDirectChannelScores,
   computeNodeVectorScores,
   fuseEventCandidates,
+  scoreEventEvidence,
+  selectEffectiveQueries,
+  STRONG_CONTENT_EVIDENCE,
   type EventFusionResult,
   type GatedSeedCandidate,
 } from './rankFusion';
 import { getOrBuildAssociativeIndex } from './associativeIndex';
-import { getOrBuildRetrievalIndexWithStatus } from './retrievalIndex';
+import { getOrBuildRetrievalIndexWithStatus, HUB_MIN_FLOORS } from './retrievalIndex';
 import { buildAdjacency, DEFAULT_PPR_DAMPING, directedPersonalizedPageRank, personalizedPageRank } from './ppr';
 import { reconstructBoundedEvidence, type ReconstructResult } from './reconstruct';
 import { buildRelationGraph } from './relationGraph';
@@ -35,9 +38,6 @@ export const DEFAULT_USE_PRF = false;
 
 type ContextualRecallRequest = RecallRequest & Pick<ClassifyRecallIntentInput, 'latestAssistantText' | 'hasAwaitingCovenant'>;
 
-const requestQueries = (request: RecallRequest) =>
-  [...new Set((request.queries?.length ? request.queries : [request.queryText, ...request.recentTexts]).map(text => text.trim()).filter(Boolean))];
-
 export function prepareRecallCandidates(graph: ProjectedGraph, request: ContextualRecallRequest) {
   const prepareStart = performance.now();
   const excludedItems: RecallExcludedItem[] = [];
@@ -50,6 +50,10 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   const lowerFloor = request.nextOptions?.asOfFloor === undefined ? timeConstraint?.fromFloor : undefined;
   const fromFloor = lowerFloor !== undefined && Number.isInteger(lowerFloor) && lowerFloor >= 0 ? lowerFloor : undefined;
   let authorityGraph: ProjectedGraph = request.nextOptions?.authorityGraph ?? graph;
+  const perspective = request.nextOptions?.perspective;
+  const audience = perspective ? undefined : requestedPerspectiveIds(request.queryText, authorityGraph, temporalIntent);
+  const effectivePerspective = audience?.length ? { mode: 'character' as const, entityIds: audience }
+    : perspective?.mode === 'character' || request.nextOptions?.useEpistemic !== false ? perspective : undefined;
   if (asOfFloor !== undefined) {
     const original = graph;
     const originalAuthority = authorityGraph;
@@ -75,6 +79,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     for (const id of allowed) if (id < fromFloor || (asOfFloor !== undefined && fromFloor > asOfFloor)) allowed.delete(id);
   }
   const sent = new Set(request.truncationPlan.sentFloorIds);
+  const currentFloor = asOfFloor ?? Math.max(-1, ...allowed, ...sent);
+  const farFloors = new Set(request.truncationPlan.farTruncatedFloorIds.filter(id => allowed.has(id) && !request.truncationPlan.bridgeFloorIds.includes(id)));
   let events = new Map([...graph.events].filter(([, e]) => allowed.has(e.floorId)).map(([id, e]) => {
     if (e.openLoop?.resolvedAtFloor !== undefined && sent.has(e.openLoop.resolvedAtFloor)) {
       const { resolvedAtFloor: _, ...loop } = e.openLoop;
@@ -91,7 +97,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     return false;
   }));
   const entityIds = new Set([...events.values()].flatMap(e => [...e.actorIds, ...e.targetIds]).concat([...spans.values()].flatMap(s => s.entityIds)));
-  let validEdges: GraphEdge[] = [...graph.edges.values()].filter(e => allowed.has(e.sourceFloor)).map(e => {
+  let validEdges: GraphEdge[] = [...graph.edges.values()].filter(e => allowed.has(e.sourceFloor) && e.validFromFloor <= currentFloor).map(e => {
     if (['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(e.kind)) {
       const invalidAtFloor = authorityGraph.edges.get(e.id)?.invalidAtFloor;
       if (invalidAtFloor !== undefined) return { ...e, invalidAtFloor };
@@ -122,11 +128,6 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   // Keep full epistemic evidence up to asOfFloor (including sent-floor edges) for access control,
   // while floor cropping (`allowed`) only determines which records may be recalled/emitted.
   const perspectiveGraph: ProjectedGraph = authorityGraph;
-  const effectivePerspective = request.nextOptions?.perspective
-    ? (request.nextOptions.perspective.mode === 'character' || request.nextOptions.useEpistemic !== false
-      ? request.nextOptions.perspective
-      : undefined)
-    : undefined;
   // Omniscient preparation is an identity view; its highlights are only used at injection.
   if (effectivePerspective?.mode === 'character') {
     const view = filterByPerspective(perspectiveGraph, effectivePerspective, {
@@ -149,9 +150,15 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   ];
   const queryEmbeddings = request.queryEmbeddings?.length ? request.queryEmbeddings : request.queryEmbedding ? [request.queryEmbedding] : [];
   const authoritativeOpenLoopIds = new Set<string>();
+  // Wire replays historical state. Search and trigger scoring use current status
+  // without importing unfiltered atoms, names or cues from the authority graph.
+  const searchEvents = new Map(events);
   for (const [id, event] of events) {
     const authEvent = authorityGraph.events.get(id) ?? graph.events.get(id) ?? event;
     if (authEvent.openLoop?.status === 'open') authoritativeOpenLoopIds.add(id);
+    if (event.openLoop && authEvent.openLoop?.status !== event.openLoop.status) {
+      searchEvents.set(id, { ...event, openLoop: authEvent.openLoop && { ...event.openLoop, status: authEvent.openLoop.status } });
+    }
   }
   const anchors = new Map<string, number>();
   for (const { entityId, weight } of request.activeEntityAnchors ?? []) if (entities.has(entityId) && Number.isFinite(weight) && weight > 0) anchors.set(entityId, Math.max(anchors.get(entityId) ?? 0, weight));
@@ -162,8 +169,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   }
 
   const lexicalNormalized = new Map<string, number>();
-  let intent: RecallIntent | undefined;
   let fusionResult: EventFusionResult | undefined;
+  let evidence: ReturnType<typeof scoreEventEvidence> | undefined;
   let prfResult: ReconstructResult | undefined;
   let spanDirectScores: Map<string, number> | undefined;
   let chapterDirectScores: Map<string, number> | undefined;
@@ -178,7 +185,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   const indexLookup = getOrBuildRetrievalIndexWithStatus(graph, {
     allowedFloors: allowed,
     entities,
-    events,
+    events: searchEvents,
     spans,
     chapters,
     bm25f: nextOpts?.bm25f,
@@ -186,41 +193,59 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     cueMode: nextOpts?.cueMode,
   });
   const retrievalIndex = indexLookup.index;
+  const small = retrievalIndex.totalEventFloors < HUB_MIN_FLOORS;
   indexCacheHit = indexLookup.cacheHit;
   // The initial pass can predate the assistant context or the covenant projection.
   const supplied = nextOpts?.intent;
   const local = supplied && supplied.primary !== 'low_info' ? supplied : classifyRecallIntent({
     ...context,
     graph: authorityGraph,
-    activeEntityIds: [...anchors.keys()].filter(id => entities.has(id)),
+    activeEntityIds: (request.activeEntityAnchors ?? []).map(a => a.entityId),
     retrievalIndex,
   });
-  const resolvedIntent = local.primary === 'continue' ? local : supplied ?? local;
-  intent = resolvedIntent;
+  const resolvedIntent: LocalRecallIntent = local.primary === 'continue' ? local : supplied ?? local;
   const previous = resolvedIntent.primary === 'continue' && shortReplyContext(context);
   if (previous) {
     for (const id of retrievalIndex.matchEntities(previous).keys()) if (entities.has(id)) anchors.set(id, 1);
-    if (!request.queries?.some(text => text.trim() && text.trim() !== request.queryText.trim())) {
+    if (!request.usedQueryRewrite && !request.rewrittenQueries?.length
+      && !request.queries?.some(text => text.trim() && text.trim() !== request.queryText.trim())) {
       request = { ...request, queries: [previous] };
     }
   }
-  const queries = requestQueries(request);
-  // Prospective trigger scoring must use authoritative open-loop status from `authorityGraph` (not reopened sent-floor loops).
-  const prospectiveEvents = new Map<string, typeof events extends Map<string, infer V> ? V : never>();
-  for (const id of events.keys()) {
-    const authoritative = authorityGraph.events.get(id) ?? graph.events.get(id);
-    if (authoritative) prospectiveEvents.set(id, authoritative);
+  const selection = selectEffectiveQueries(request, resolvedIntent, retrievalIndex);
+  const { queries, decaySecondary } = selection;
+  const nodeVectors = computeNodeVectorScores(documents, queryEmbeddings, selection);
+  const sceneIds = new Set((request.activeEntityAnchors ?? [])
+    .filter(a => a.weight >= 0.5 && authorityGraph.entities.has(a.entityId)).map(a => a.entityId));
+  if (!request.activeEntityAnchors?.length) {
+    for (const id of resolvedIntent.activeEntityIds) if (!resolvedIntent.explicitEntityIds.includes(id)) sceneIds.add(id);
   }
-  const prospectiveRecentTexts = resolvedIntent.primary === 'low_info' && resolvedIntent.explicitEntityIds.length === 0
-    ? []
-    : request.recentTexts;
+  // A newly arrived participant may have no document in the cropped index.
+  // Only supplement a scene that lacks any distinctive in-scope anchors.
+  if (effectivePerspective?.mode !== 'character' && sent.size && [...sceneIds].every(id => retrievalIndex.entityStats.get(id)?.isHub)) {
+    const latest = Math.max(...sent);
+    for (const event of authorityGraph.events.values()) {
+      if (!sent.has(event.floorId) || event.floorId < latest - 2) continue;
+      for (const id of [...event.actorIds, ...event.targetIds]) sceneIds.add(id);
+    }
+  }
+  for (const id of resolvedIntent.excludedEntityIds ?? []) {
+    anchors.delete(id);
+    sceneIds.delete(id);
+  }
   const prospectiveScores = nextOpts?.useProspective !== false
-    ? scoreProspectiveTriggers(buildProspectiveIndex({ ...filtered, events: prospectiveEvents }), {
-      queryText: request.queryText, recentTexts: prospectiveRecentTexts,
+    ? scoreProspectiveTriggers(buildProspectiveIndex({ ...filtered, events: searchEvents }), {
+      queryText: queries[0] ?? '', recentTexts: queries.slice(1), decaySecondary, retrievalIndex,
       activeEntityIds: resolvedIntent.activeEntityIds,
       eventIds: request.plannerLoopIds, loopIds: request.plannerLoopIds,
     }) : new Map<string, number>();
   const triggerWeight = resolvedIntent.kinds.includes('prospective') ? 1 : 0.5;
+  const explicit = new Set(resolvedIntent.explicitEntityIds);
+  const protectedKinds = new Set(['STATE', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS']);
+  const isCurrentEdge = (edge: GraphEdge) => edge.invalidAtFloor === undefined && authorityGraph.edges.get(edge.id)?.invalidAtFloor === undefined;
+  const canProtect = (id: string) => !evidence?.conflicts.has(id) && (!events.get(id)?.openLoop || authoritativeOpenLoopIds.has(id));
+  const targetsExplicit = (edge: GraphEdge) => protectedKinds.has(edge.kind)
+    && (explicit.has(edge.fromId) || explicit.has(edge.toId)) && canProtect(edge.fromId) && canProtect(edge.toId);
   const runPpr = (restart: Map<string, number>) => {
     const mode = nextOpts?.pprMode ?? 'relation';
     if (mode === 'none') return new Map<string, number>();
@@ -234,7 +259,6 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   };
 
   if (fusionMode === 'legacy_linear') {
-    const decaySecondary = !request.queries?.length;
     const bm25Scores = retrievalIndex.searchBm25fMulti(queries, decaySecondary);
     for (const [id, score] of prospectiveScores) bm25Scores.set(id, Math.max(bm25Scores.get(id) ?? 0, score * triggerWeight));
     const entityChannelScores = useEntityChannel
@@ -266,9 +290,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
 
     seedScores = documents.map(document => {
       const lexicalScore = lexicalNormalized.get(document.id) ?? 0;
-      const vectors = queryEmbeddings.filter(vector => vector.length > 0 && vector.length === document.embedding?.length);
-      const hasVector = vectors.length > 0;
-      const vectorScore = hasVector ? Math.max(0, ...vectors.map(vector => cosineSimilarity(vector, document.embedding!))) : 0;
+      const hasVector = nodeVectors.hasVector.has(document.id);
+      const vectorScore = nodeVectors.scores.get(document.id) ?? 0;
       return {
         nodeId: document.id, nodeType: document.type, lexicalScore, vectorScore,
         fusedSeedScore: hasVector ? 0.35 * lexicalScore + 0.65 * vectorScore : lexicalScore, pprScore: 0,
@@ -287,9 +310,10 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     for (const score of seedScores) score.pprScore = ppr.get(score.nodeId) ?? 0;
     seedScores.sort((a, b) => b.pprScore - a.pprScore || b.fusedSeedScore - a.fusedSeedScore);
   } else {
-    const nodeVectors = computeNodeVectorScores(documents, queryEmbeddings);
     const direct = collectDirectChannelScores({
       retrievalIndex,
+      selection,
+      openLoopIds: authoritativeOpenLoopIds,
       request,
       intent: resolvedIntent,
       events,
@@ -311,6 +335,30 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     }
     spanDirectScores = direct.spanDirectScores;
     chapterDirectScores = direct.chapterDirectScores;
+    if (nextOpts?.enableEmptyGating !== false) {
+      evidence = scoreEventEvidence({
+        index: retrievalIndex, selection, queryText: request.queryText, intent: resolvedIntent, direct, events, spans, entities: authorityGraph.entities,
+        sceneIds, farFloors, plannerEntityIds: request.plannerEntityIds, plannerLoopIds: request.plannerLoopIds,
+        prospective: prospectiveScores,
+      });
+      for (const id of evidence.conflicts) {
+        spanDirectScores.delete(id);
+        chapterDirectScores.delete(id);
+      }
+      for (const id of spanDirectScores.keys()) {
+        const span = spans.get(id)!;
+        if (!farFloors.has(span.floorId)) continue;
+        // A paired user quote may precede its assistant event by one floor.
+        if ((evidence.content.get(id) ?? 0) >= 0.5 && !span.eventIds.some(eventId => evidence!.conflicts.has(eventId))) continue;
+        if (span.eventIds.length ? !span.eventIds.some(eventId => evidence!.scores.has(eventId)) : !small) spanDirectScores.delete(id);
+      }
+      if (!small && !resolvedIntent.kinds.includes('overview')) {
+        for (const id of chapterDirectScores.keys()) {
+          if ((evidence.content.get(id) ?? 0) < 0.5 && !chapters.find(c => c.id === id)?.keyEntityIds
+            .some(entityId => resolvedIntent.explicitEntityIds.includes(entityId))) chapterDirectScores.delete(id);
+        }
+      }
+    }
 
     // Normalize per node type for diagnostic `lexicalScore` without cross-type suppression.
     const typeMax: Record<'chapter' | 'entity' | 'event' | 'span', number> = {
@@ -364,7 +412,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
       const vectorScore = hasVector ? (nodeVectors.scores.get(document.id) ?? 0) : 0;
       const fusedSeedScore = hasVector ? 0.35 * lexicalScore + 0.65 * vectorScore : lexicalScore;
 
-      gatedCandidates.push({
+      if (!evidence || (document.type === 'event' ? evidence.scores.has(document.id) : !evidence.conflicts.has(document.id))) gatedCandidates.push({
         nodeId: document.id,
         nodeType: document.type,
         rawLexicalScore,
@@ -384,13 +432,15 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
       };
     });
 
-    const hasPlannerAnchor = (request.plannerEntityIds?.length ?? 0) > 0 || (request.plannerLoopIds?.length ?? 0) > 0;
+    const hasPlannerAnchor = request.plannerEntityIds?.some(id => entities.has(id)) || request.plannerLoopIds?.some(id => authoritativeOpenLoopIds.has(id));
     const suppressAnchorsForLowInfo = (nextOpts?.enableEmptyGating ?? true)
       && resolvedIntent.primary === 'low_info'
       && resolvedIntent.confidence >= 0.8
       && resolvedIntent.explicitEntityIds.length === 0
       && !hasPlannerAnchor;
     const seedAlloc = allocateGatedSeeds(gatedCandidates, {
+      entityStats: retrievalIndex.entityStats,
+      explicitEntityIds: new Set(resolvedIntent.explicitEntityIds),
       anchors: suppressAnchorsForLowInfo ? undefined : anchors,
       minRawLexicalByType: {
         event: direct.dynamicThresholds.bm25f * 0.55,
@@ -453,8 +503,11 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
       }
     }
 
+    const hasStructuralEvidence = explicit.size > 0 && evidence?.scores.size === 0
+      && validEdges.some(edge => filtered.edges.has(edge.id) && isCurrentEdge(edge) && targetsExplicit(edge));
     const runFusion = (prfScores?: ReadonlyMap<string, number>) => fuseEventCandidates({
       intent: resolvedIntent,
+      evidence: evidence?.scores,
       events,
       channels: {
         bm25f: direct.bm25fEvents,
@@ -476,7 +529,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
       hasPlannerAnchor: hasPlannerAnchor || (resolvedIntent.primary === 'low_info'
         && resolvedIntent.confidence < 0.8 && anchors.size > 0),
       hasSignificantChapter: direct.chapterDirectScores.size > 0,
-      hasSignificantSpan: direct.spanDirectScores.size > 0,
+      hasStructuralEvidence,
+      hasSignificantSpan: [...direct.spanDirectScores.keys()].some(id => farFloors.has(spans.get(id)!.floorId)),
       fusionMode,
       rrfK: nextOpts?.rrfK,
       channelTopK: nextOpts?.channelTopK,
@@ -525,17 +579,42 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   const bridgeEvents = [...events.values()].filter(e => bridgeFloors.includes(e.floorId)).sort((a, b) => a.floorId - b.floorId);
   const bridgeIds = new Set(bridgeEvents.map(e => e.id));
   const activeEntities = new Set([...anchors.keys()].filter(id => entities.has(id)));
-  const gapKinds = new Set(['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS']);
-  const isAuthoritativelyOpenLoop = (id: string) => authoritativeOpenLoopIds.has(id);
-  const protectedEvents = new Set((request.plannerLoopIds ?? []).filter(isAuthoritativelyOpenLoop));
-  for (const event of events.values()) if (isAuthoritativelyOpenLoop(event.id) && [...event.actorIds, ...event.targetIds].some(id => activeEntities.has(id))) protectedEvents.add(event.id);
-  const protectedEdges = [...filtered.edges.values()].filter(edge => edge.invalidAtFloor === undefined && (edge.kind === 'STATE' || gapKinds.has(edge.kind)) && (activeEntities.has(edge.fromId) || activeEntities.has(edge.toId)));
-  for (const edge of filtered.edges.values()) {
-    if (edge.invalidAtFloor !== undefined) continue;
-    if (activeEntities.has(edge.fromId) && (gapKinds.has(edge.kind) || isAuthoritativelyOpenLoop(edge.toId))) protectedEvents.add(edge.toId);
-    if (activeEntities.has(edge.toId) && (gapKinds.has(edge.kind) || isAuthoritativelyOpenLoop(edge.fromId))) protectedEvents.add(edge.fromId);
+  const protectable = new Set([...activeEntities, ...explicit].filter(id => entities.has(id)
+    && (explicit.has(id) || (!retrievalIndex.entityStats.get(id)?.isHub && (small || (anchors.get(id) ?? 0) >= 0.5)))));
+  const protectedEvents = new Set((request.plannerLoopIds ?? []).filter(id => authoritativeOpenLoopIds.has(id) && !evidence?.conflicts.has(id)));
+  const relevantFloors = new Set<number>();
+  if (evidence) for (const id of evidence.scores.keys()) {
+    if ((evidence.content.get(id) ?? 0) >= STRONG_CONTENT_EVIDENCE || protectedEvents.has(id)) relevantFloors.add(events.get(id)!.floorId);
   }
-  for (const edge of protectedEdges) for (const id of [edge.fromId, edge.toId]) if (events.has(id)) protectedEvents.add(id);
+  const necessary = (id: string) => canProtect(id) && (!events.has(id) || small || !evidence || evidence.scores.has(id));
+  const protectedEdges: GraphEdge[] = [];
+  const loopCandidates = new Set<string>();
+  for (const edge of filtered.edges.values()) {
+    if (!isCurrentEdge(edge)) continue;
+    const ends = [edge.fromId, edge.toId];
+    if (!ends.some(id => protectable.has(id))) continue;
+    // The edge itself can be the only evidence. Its target need not mention
+    // the person kept unaware, or even be an event for a possession state.
+    const targeted = targetsExplicit(edge);
+    if (!targeted && !ends.every(necessary)) continue;
+    for (const id of ends) if (authoritativeOpenLoopIds.has(id)) loopCandidates.add(id);
+    if (!protectedKinds.has(edge.kind) || (!targeted && !small && !relevantFloors.has(edge.sourceFloor))) continue;
+    protectedEdges.push(edge);
+    for (const id of ends) if (events.has(id)) protectedEvents.add(id);
+  }
+  for (const id of authoritativeOpenLoopIds) {
+    const event = events.get(id)!;
+    if ([...event.actorIds, ...event.targetIds].some(pid => protectable.has(pid))) loopCandidates.add(id);
+  }
+  // Implicit participant matches are bounded. Explicit planner triggers never
+  // consume the ordinary loop quota or compete with it on salience alone.
+  const ordinary = [...loopCandidates].filter(id => !protectedEvents.has(id) && necessary(id)
+    && (small || relevantFloors.has(events.get(id)!.floorId)
+      || (prospectiveScores.get(id) ?? 0) * triggerWeight >= CHANNEL_MIN_SIGNIFICANCE.openLoop))
+    .sort((a, b) => (fusionResult?.candidateMap.get(b)?.fusionScore ?? 0) - (fusionResult?.candidateMap.get(a)?.fusionScore ?? 0)
+      || (prospectiveScores.get(b) ?? 0) - (prospectiveScores.get(a) ?? 0)
+      || events.get(b)!.floorId - events.get(a)!.floorId || a.localeCompare(b));
+  for (const id of ordinary.slice(0, 2)) protectedEvents.add(id);
   const historicalStates = new Map<string, GraphEdge[]>();
   for (const edge of filtered.edges.values()) if (edge.kind === 'STATE' && edge.invalidAtFloor !== undefined) {
     for (const id of new Set([edge.fromId, edge.toId])) if (entities.has(id)) {
@@ -544,14 +623,14 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     }
   }
   const fullStateHistory = request.nextOptions?.useTemporal !== false
-    && (intent?.kinds.includes('history') || intent?.timeConstraint?.historical === true);
+    && (resolvedIntent.kinds.includes('history') || resolvedIntent.timeConstraint?.historical === true);
   const recentStates = new Map([...historicalStates].map(([id, edges]) => {
     const ordered = edges.sort((a, b) => b.validFromFloor - a.validFromFloor || b.sourceFloor - a.sourceFloor);
     return [id, new Set((fullStateHistory ? ordered : ordered.slice(0, 3)).map(edge => edge.id))];
   }));
   if (fullStateHistory) for (const edge of filtered.edges.values()) {
-    if (edge.kind === 'STATE' && (activeEntities.has(edge.fromId) || activeEntities.has(edge.toId)
-      || intent?.explicitEntityIds.includes(edge.fromId) || intent?.explicitEntityIds.includes(edge.toId))) {
+    if (edge.kind === 'STATE' && [edge.fromId, edge.toId].some(id => protectable.has(id)
+      && (small || explicit.has(id) || relevantFloors.has(edge.sourceFloor))) && [edge.fromId, edge.toId].every(necessary)) {
       if (!protectedEdges.some(existing => existing.id === edge.id)) protectedEdges.push(edge);
       for (const id of [edge.fromId, edge.toId]) if (events.has(id)) protectedEvents.add(id);
     }
@@ -568,43 +647,57 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     ? new Map(seedScores.map(score => [score.nodeId, score.fusedSeedScore]))
     : ppr;
   const prepareMs = Math.max(0, Number((performance.now() - prepareStart).toFixed(2)));
-  return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, rankingScores, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent, fusionResult, prfResult, spanDirectScores, chapterDirectScores,
-    temporalGraph: graph, perspectiveGraph, authoritativeOpenLoopIds, excludedItems, asOfFloor, indexCacheHit, prepareMs, queries };
+  return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, rankingScores, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent: resolvedIntent, fusionResult, prfResult, spanDirectScores, chapterDirectScores, evidence, small,
+    temporalGraph: graph, perspectiveGraph, effectivePerspective, authoritativeOpenLoopIds, excludedItems, asOfFloor, indexCacheHit, prepareMs, queries,
+    usedEmbedding: nodeVectors.hasVector.size > 0 };
 }
 
 export type PreparedRecallCandidates = ReturnType<typeof prepareRecallCandidates>;
 
+/** The Decision model can inspect a wider pool on sparse graphs. On mature
+ * graphs, both remote stages share the same absolute admission boundary. */
+export function rankFarEvents(pool: PreparedRecallCandidates, request: RecallRequest, forDecision = false) {
+  const { events, bridgeIds, protectedEvents, rankingScores, fusionResult, evidence, small } = pool;
+  const sparseDecision = forDecision && small;
+  if (fusionResult?.suppressFarRecall && !sparseDecision) return [];
+  const far = new Set(request.truncationPlan.farTruncatedFloorIds);
+  const localScore = (id: string) => fusionResult
+    ? fusionResult.candidateMap.get(id)?.fusionScore ?? 0 : rankingScores.get(id) ?? 0;
+  const candidates = [...events.values()].filter(event => far.has(event.floorId) && !bridgeIds.has(event.id) && !evidence?.conflicts.has(event.id)
+    && !request.truncationPlan.bridgeFloorIds.includes(event.floorId)
+    && (protectedEvents.has(event.id) || localScore(event.id) > 0 || sparseDecision || (forDecision && evidence?.scores.has(event.id))));
+  const peak = Math.max(Number.EPSILON, ...candidates.map(event => localScore(event.id)));
+  const score = (id: string) => forDecision && request.rerankScores
+    ? 0.7 * (request.rerankScores.get(id) ?? 0) + 0.3 * localScore(id) / peak
+    : localScore(id);
+  return candidates.sort((a, b) =>
+    Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id)) || score(b.id) - score(a.id)
+    || (rankingScores.get(b.id) ?? 0) - (rankingScores.get(a.id) ?? 0) || b.salience - a.salience);
+}
+
+function hasSpanSupport(pool: PreparedRecallCandidates, id: string) {
+  if (pool.evidence?.conflicts.has(id)) return false;
+  if (pool.spanDirectScores?.has(id)) return true;
+  if ((pool.rankingScores.get(id) ?? 0) <= 0) return false;
+  return !pool.evidence || pool.small || pool.spans.get(id)!.eventIds.some(eventId =>
+    pool.evidence!.scores.has(eventId) || pool.protectedEvents.has(eventId));
+}
+
 /** Select remote rerank inputs before applying the final Wire budget. */
 export function selectRerankCandidates(graph: ProjectedGraph, request: ContextualRecallRequest, prepared?: PreparedRecallCandidates): Array<{ id: string; text: string }> {
-  const { events, spans, rankingScores: ppr, bridgeIds, protectedEvents, fusionResult, spanDirectScores } = prepared ?? prepareRecallCandidates(graph, request);
+  const pool = prepared ?? prepareRecallCandidates(graph, request);
+  const { spans, rankingScores, fusionResult, spanDirectScores } = pool;
   if (fusionResult?.suppressFarRecall) return [];
   const far = new Set(request.truncationPlan.farTruncatedFloorIds);
-  if (fusionResult) {
-    const candidates = [...events.values()]
-      .filter(event => far.has(event.floorId) && !bridgeIds.has(event.id) && ((fusionResult.candidateMap.get(event.id)?.fusionScore ?? 0) > 0 || protectedEvents.has(event.id)))
-      .sort((a, b) =>
-        Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id))
-        || (fusionResult.candidateMap.get(b.id)?.fusionScore ?? 0) - (fusionResult.candidateMap.get(a.id)?.fusionScore ?? 0)
-        || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)
-        || b.salience - a.salience,
-      )
-      .slice(0, 32);
-    return [
-      ...candidates.map(event => ({ id: event.id, text: `${event.atom} ${event.causalNotes ?? ''} ${event.verbatimQuotes.join(' ')}` })),
-      ...[...spans.values()]
-        .filter(span => far.has(span.floorId) && !request.truncationPlan.bridgeFloorIds.includes(span.floorId) && ((spanDirectScores?.get(span.id) ?? 0) > 0 || (ppr.get(span.id) ?? 0) > 0))
-        .sort((a, b) => ((spanDirectScores?.get(b.id) ?? 0) - (spanDirectScores?.get(a.id) ?? 0)) || ((ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)))
-        .map(span => ({ id: span.id, text: span.text })),
-    ];
-  }
-  const candidates = [...events.values()]
-    .filter(event => far.has(event.floorId) && !bridgeIds.has(event.id) && ((ppr.get(event.id) ?? 0) > 0 || protectedEvents.has(event.id)))
-    .sort((a, b) => Number(protectedEvents.has(b.id)) - Number(protectedEvents.has(a.id)) || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0) || b.salience - a.salience)
-    .slice(0, 32);
   return [
-    ...candidates.map(event => ({ id: event.id, text: `${event.atom} ${event.causalNotes ?? ''} ${event.verbatimQuotes.join(' ')}` })),
-    ...[...spans.values()].filter(span => far.has(span.floorId) && !request.truncationPlan.bridgeFloorIds.includes(span.floorId) && (ppr.get(span.id) ?? 0) > 0)
-      .sort((a, b) => (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)).map(span => ({ id: span.id, text: span.text })),
+    ...rankFarEvents(pool, request).slice(0, 32).map(event => ({
+      id: event.id, text: [event.atom, event.causalNotes ?? '', ...event.verbatimQuotes].join(' '),
+    })),
+    ...[...spans.values()]
+      .filter(span => far.has(span.floorId) && !request.truncationPlan.bridgeFloorIds.includes(span.floorId) && hasSpanSupport(pool, span.id))
+      .sort((a, b) => (spanDirectScores?.get(b.id) ?? 0) - (spanDirectScores?.get(a.id) ?? 0)
+        || (rankingScores.get(b.id) ?? 0) - (rankingScores.get(a.id) ?? 0))
+      .map(span => ({ id: span.id, text: span.text })),
   ];
 }
 
@@ -615,7 +708,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   const metadata = {
     usedDecision: Boolean(decision),
     ...(decision ? { decisionRationale: decision.rationale, decisionLatencyMs: decision.latencyMs } : {}),
-    effectiveQueryText: allowed.size ? '' : requestQueries(request).join('\n'), rewrittenQueries: request.rewrittenQueries ?? [],
+    effectiveQueryText: allowed.size ? '' : compactRecallQueries(request.queries ?? [], request.queries?.length ? undefined : retrievalText(request.queryText)).join('\n'), rewrittenQueries: request.rewrittenQueries ?? [],
     plannerEntityIds: request.plannerEntityIds ?? [], activeAnchorEntityIds: (request.activeEntityAnchors ?? []).map(anchor => anchor.entityId),
     usedQueryRewrite: request.usedQueryRewrite ?? false, usedRerank: request.rerankScores !== undefined,
     skipReason: (allowed.size === 0 ? 'no_truncated_floors' : request.truncationPlan.farTruncatedFloorIds.length === 0 ? 'bridge_only' : null) as RecallSnapshot['skipReason'],
@@ -631,17 +724,18 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   const preparedSupplied = prepared !== undefined;
   const resolvedPrepared = prepared ?? prepareRecallCandidates(graph, request);
   metadata.effectiveQueryText = resolvedPrepared.queries.join('\n');
-  const { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seeds, rankingScores: ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores, intent, fusionResult, spanDirectScores, chapterDirectScores,
-    temporalGraph, perspectiveGraph, authoritativeOpenLoopIds, excludedItems: preparedExclusions, asOfFloor, indexCacheHit, prepareMs } = resolvedPrepared;
+  const { chapters, events, spans, entities, filtered, edgesByNode, documents, seeds, rankingScores: ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores, intent, fusionResult, spanDirectScores, chapterDirectScores,
+    temporalGraph, perspectiveGraph, authoritativeOpenLoopIds, excludedItems: preparedExclusions, asOfFloor, indexCacheHit, prepareMs, evidence, small } = resolvedPrepared;
   graph = temporalGraph;
   const excludedItems = [...preparedExclusions];
   const seedScores = baseSeedScores.map(score => ({ ...score, ...(request.rerankScores?.has(score.nodeId) ? { rerankScore: request.rerankScores.get(score.nodeId) } : {}) }));
   const farFloors = new Set(request.truncationPlan.farTruncatedFloorIds);
   const protectedEvents = new Set(baseProtectedEvents);
   const isFarEvent = (id: string) => events.has(id) && farFloors.has(events.get(id)!.floorId) && !bridgeIds.has(id) && !request.truncationPlan.bridgeFloorIds.includes(events.get(id)!.floorId);
-  const decisionLoopSet = new Set((decision?.triggeredLoopIds ?? []).filter(id => isFarEvent(id) && authoritativeOpenLoopIds.has(id)));
-  const decisionEventSet = new Set([...decisionLoopSet, ...(decision?.selectedEventIds ?? []).filter(isFarEvent)]);
-  const decisionChapterSet = new Set((decision?.selectedChapterIds ?? []).filter(id => chapters.some(c => c.id === id && farFloors.has(c.floorEnd))));
+  const selectable = (id: string) => isFarEvent(id) && !evidence?.conflicts.has(id);
+  const decisionLoopSet = new Set((decision?.triggeredLoopIds ?? []).filter(id => selectable(id) && authoritativeOpenLoopIds.has(id)));
+  const decisionEventSet = new Set([...decisionLoopSet, ...(decision?.selectedEventIds ?? []).filter(selectable)]);
+  const decisionChapterSet = new Set((decision?.selectedChapterIds ?? []).filter(id => !evidence?.conflicts.has(id) && chapters.some(c => c.id === id && farFloors.has(c.floorEnd))));
   const decisionSkipFar = Boolean(decision && request.decisionAllowSkipRecall && decision.skipFarRecall && !decisionEventSet.size && !decisionChapterSet.size && !decisionLoopSet.size);
   const hasSelection = decisionEventSet.size > 0 || decisionChapterSet.size > 0;
   const skipFar = decisionSkipFar || Boolean(fusionResult?.suppressFarRecall && !hasSelection);
@@ -689,9 +783,22 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   const chosenEdges: GraphEdge[] = [];
   const chosenEdgeIds = new Set<string>();
   const isUnselectedFarEvent = (id: string) => isFarEvent(id) && !decisionEventSet.has(id);
+  const structuralKinds = new Set(['CAUSES', 'ENABLES', 'FULFILLS', 'CONTRADICTS']);
   const addEdge = (edge: GraphEdge) => {
+    if (evidence?.conflicts.has(edge.fromId) || evidence?.conflicts.has(edge.toId)) return;
     if (skipFar && (farFloors.has(edge.sourceFloor) || [edge.fromId, edge.toId].some(id => events.has(id) && !bridgeIds.has(id)))) return;
     if (hasSelection && [edge.fromId, edge.toId].some(isUnselectedFarEvent)) return;
+    if (evidence && !small && !hasSelection) {
+      for (const id of [edge.fromId, edge.toId]) {
+        if (!isFarEvent(id) || eventIds.has(id) || protectedEvents.has(id)) continue;
+        // A structural edge can cross scenes, but only from substantive evidence
+        // or an explicit causal request. Shared participants do not start chains.
+        const source = edge.fromId === id ? edge.toId : edge.fromId;
+        if (!structuralKinds.has(edge.kind) || !eventIds.has(source)) return;
+        if (initialEvents.has(source) && !intent.kinds.includes('causal')
+          && (evidence.content.get(source) ?? 0) < STRONG_CONTENT_EVIDENCE && !protectedEvents.has(source)) return;
+      }
+    }
     if (!chosenEdgeIds.has(edge.id)) { chosenEdges.push(edge); chosenEdgeIds.add(edge.id); }
   };
   const requiredKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS', 'STATE']);
@@ -700,7 +807,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   const initialEvents = new Set(eventIds);
   const mmrExcluded = new Set(useMmr ? sortedEvents.filter(event => !eventIds.has(event.id)).map(event => event.id) : []);
   const protectedIds = new Set(protectedEdges.map(edge => edge.id));
-  const semanticKinds = new Set(['CAUSES', 'ENABLES', 'FULFILLS', 'CONTRADICTS', ...requiredKinds]);
+  const semanticKinds = new Set([...structuralKinds, ...requiredKinds]);
   const epistemicKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS']);
   const selectedEventFloorsByEntity = new Map<string, Set<number>>();
   const recordEventFloors = (event: { floorId: number; actorIds: string[]; targetIds: string[] }) => {
@@ -773,11 +880,11 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
       ? s.eventIds.some(id => decisionEventSet.has(id))
       : (selectedFloors.has(s.floorId) || s.entityIds.some(id => selectedEntities.has(id)));
   const rankedSpans = [...spans.values()].filter(s => {
+    if (evidence?.conflicts.has(s.id)) return false;
     if (!farFloors.has(s.floorId)) return (ppr.get(s.id) ?? 0) > 0 && passesRerank(s.id, s.floorId);
     if (skipFar) return false;
     if (hasSelection) return decisionEventSet.size > 0 && alignedSpan(s);
-    if (fusionResult) return (((spanDirectScores?.get(s.id) ?? 0) > 0) || (ppr.get(s.id) ?? 0) > 0) && passesRerank(s.id, s.floorId);
-    return (ppr.get(s.id) ?? 0) > 0 && passesRerank(s.id, s.floorId);
+    return hasSpanSupport(resolvedPrepared, s.id) && passesRerank(s.id, s.floorId);
   }).sort((a, b) => {
     if (fusionResult && !request.rerankScores) {
       const directDiff = (spanDirectScores?.get(b.id) ?? 0) - (spanDirectScores?.get(a.id) ?? 0);
@@ -787,7 +894,10 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     if (Math.abs(rankDiff) > 1e-12) return rankDiff;
     return (spanDirectScores?.get(b.id) ?? 0) - (spanDirectScores?.get(a.id) ?? 0);
   });
-  const quotes = [...new Map([...rankedEvents, ...bridgeEvents].flatMap(e => e.verbatimQuotes.map(text => ({ floorId: e.floorId, text }))).concat(rankedSpans.map(s => ({ floorId: s.floorId, speaker: s.speaker, text: s.text }))).map(q => [`${q.floorId}:${q.text}`, q])).values()];
+  const quotes = [...new Map([
+    ...[...rankedEvents, ...bridgeEvents].flatMap(e => e.verbatimQuotes.map(text => ({ floorId: e.floorId, text }))),
+    ...rankedSpans.map(s => ({ floorId: s.floorId, speaker: s.speaker, text: s.text, spanId: s.id })),
+  ].map(q => [`${q.floorId}:${q.text}`, q])).values()];
   const rankedChapters = skipFar
     ? []
     : hasSelection
@@ -809,11 +919,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     chapters: rankedChapters, entities: [...entities.values()].filter(e => chosenEntityIds.has(e.id)), bridgeEvents,
     recalledEvents: rankedEvents, edges: chosenEdges, spans: rankedSpans, verbatimQuotes: quotes, protectedEvents, protectedEdges, asOfFloor, timeline: graph.timeline,
   };
-  const perspective = request.nextOptions?.perspective
-    ? (request.nextOptions.perspective.mode === 'character' || request.nextOptions.useEpistemic !== false
-      ? request.nextOptions.perspective
-      : undefined)
-    : undefined;
+  const perspective = resolvedPrepared.effectivePerspective;
   // Without an explicit perspective, no highlights are serialized.
   const view = perspective
     ? filterByPerspective(perspectiveGraph, perspective, injection) : injection;
@@ -821,11 +927,12 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   const candidateScores = new Map<string, number>();
   let hierarchyPlan: ReturnType<typeof coordinateHierarchy> | undefined;
   const wireEvents = [...view.bridgeEvents!, ...view.recalledEvents!];
-  const eventPeak = Math.max(Number.EPSILON, ...wireEvents.map(event => rank(event.id, event.floorId)));
+  const eventPeak = Math.max(Number.EPSILON, ...view.recalledEvents!.map(event => rank(event.id, event.floorId)));
   const chapterPeak = Math.max(Number.EPSILON, ...(view.chapters ?? []).map(chapter =>
     chapterDirectScores?.get(chapter.id) ?? ppr.get(chapter.id) ?? 0));
   const spanPeak = Math.max(Number.EPSILON, ...(view.spans ?? []).map(span => spanDirectScores?.get(span.id) ?? ppr.get(span.id) ?? 0));
-  for (const event of wireEvents) candidateScores.set(event.id, Math.max(
+  for (const score of seedScores) if (bridgeIds.has(score.nodeId)) candidateScores.set(score.nodeId, score.fusedSeedScore);
+  for (const event of view.recalledEvents!) candidateScores.set(event.id, Math.max(
     decisionEventSet.has(event.id) ? 1 + 1 / decisionRanks.get(event.id)! : 0,
     rank(event.id, event.floorId) / eventPeak,
   ));
@@ -857,7 +964,14 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
       (spanDirectScores?.get(span.id) ?? ppr.get(span.id) ?? 0) / spanPeak));
   }
   const wireProtectedEvents = new Set([...protectedEvents, ...decisionEventSet]);
-  const coreEvent = view.recalledEvents?.find(event => (candidateScores.get(event.id) ?? 0) > 0);
+  // Respect already mandatory knowledge/state dependencies, but an ordinary
+  // participant loop at the head of MMR must not take the core query slot.
+  const coreEvent = view.recalledEvents?.find(event => {
+    const relevance = candidateScores.get(event.id) ?? 0;
+    if (!small && evidence && (evidence.content.get(event.id) ?? 0) < STRONG_CONTENT_EVIDENCE
+      && ![...event.actorIds, ...event.targetIds].some(id => intent.explicitEntityIds.includes(id) || request.plannerEntityIds?.includes(id))) return false;
+    return relevance >= 1 || (relevance > 0 && !authoritativeOpenLoopIds.has(event.id));
+  });
   if (coreEvent && !skipFar && intent?.primary !== 'overview') wireProtectedEvents.add(coreEvent.id);
   const wireProtectedEdges = new Set([...protectedEdges.map(edge => edge.id),
     ...(view.edges ?? []).filter(edge => ['CAUSES', 'ENABLES', 'FULFILLS', 'CONTRADICTS'].includes(edge.kind)
@@ -898,5 +1012,5 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   return { id: `recall_${Date.now()}_${hashJson([graph.chatId, request.queryText])}`, timestamp: Date.now(), chatId: graph.chatId, queryText: request.queryText, ...metadata, diagnostics,
     ...(wire.budgetDiagnostics ? { budgetDiagnostics: wire.budgetDiagnostics } : {}),
     excludedItems: [...new Map(excludedItems.map(item => [`${item.nodeType}:${item.id}`, item])).values()].slice(0, 30),
-    usedEmbedding: documents.some(document => queryEmbeddings.some(vector => vector.length > 0 && document.embedding?.length === vector.length)), truncationPlan: { ...request.truncationPlan, bridgeFloorIds: bridgeFloors, farTruncatedFloorIds: [...allowed].filter(id => !bridgeFloors.includes(id)).sort((a, b) => a - b) }, totalCandidateCount: documents.length, seedScores: seedScores.sort((a, b) => (a.decisionRank ?? Infinity) - (b.decisionRank ?? Infinity)).slice(0, 60), activatedChapterIds: wire.includedChapterIds ?? [], activatedEntityIds: wire.includedEntityIds, activatedEventIds: [...includedEventIds], activatedEdgeIds: wire.includedEdgeIds, activatedSpanIds: (view.spans ?? []).filter(s => wire.wireText.includes(JSON.stringify(s.text))).map(s => s.id), bridgeEventIds: wire.includedBridgeEventIds, highlightedPaths: chosenEdges.filter(e => activatedEdges.has(e.id)).map(e => ({ edgeId: e.id, fromId: e.fromId, toId: e.toId, kind: e.kind, label: e.label, score: Math.max(ppr.get(e.fromId) ?? 0, ppr.get(e.toId) ?? 0) })), wireText: wire.wireText, humanReadableSummary: human.join('\n'), tokenUsage: wire.tokenUsage };
+    usedEmbedding: resolvedPrepared.usedEmbedding, truncationPlan: { ...request.truncationPlan, bridgeFloorIds: bridgeFloors, farTruncatedFloorIds: [...allowed].filter(id => !bridgeFloors.includes(id)).sort((a, b) => a - b) }, totalCandidateCount: documents.length, seedScores: seedScores.sort((a, b) => (a.decisionRank ?? Infinity) - (b.decisionRank ?? Infinity)).slice(0, 60), activatedChapterIds: wire.includedChapterIds ?? [], activatedEntityIds: wire.includedEntityIds, activatedEventIds: [...includedEventIds], activatedEdgeIds: wire.includedEdgeIds, activatedSpanIds: wire.includedSpanIds ?? [], bridgeEventIds: wire.includedBridgeEventIds, highlightedPaths: chosenEdges.filter(e => activatedEdges.has(e.id)).map(e => ({ edgeId: e.id, fromId: e.fromId, toId: e.toId, kind: e.kind, label: e.label, score: Math.max(ppr.get(e.fromId) ?? 0, ppr.get(e.toId) ?? 0) })), wireText: wire.wireText, humanReadableSummary: human.join('\n'), tokenUsage: wire.tokenUsage };
 }

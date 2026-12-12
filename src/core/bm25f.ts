@@ -9,6 +9,8 @@
 import {
   ENTITY_TOKEN_PREFIX,
   EntityTrie,
+  IDENTIFIER_RE,
+  SERIAL_TOKEN_RE,
   isSingleContentHanToken,
   tokenizeText,
 } from './tokenizer';
@@ -67,6 +69,8 @@ export interface Bm25fPosting {
   docIdx: number;
   field: Bm25fField;
   tf: number;
+  /** This field contains a full serial with this prefix, not just the word. */
+  serialPrefix?: boolean;
 }
 
 export const DEFAULT_BM25F_FIELDS: Record<Bm25fField, Bm25fFieldConfig> = {
@@ -209,8 +213,11 @@ export class BM25FIndex {
         nonEmptyCount[field]++;
 
         const tfMap = new Map<string, number>();
+        let serialPrefixes: Set<string> | undefined;
         for (const token of tokens) {
           tfMap.set(token, (tfMap.get(token) ?? 0) + 1);
+          const prefix = SERIAL_TOKEN_RE.exec(token)?.[1];
+          if (prefix) (serialPrefixes ??= new Set()).add(prefix);
         }
 
         for (const [token, tf] of tfMap) {
@@ -219,7 +226,9 @@ export class BM25FIndex {
             list = [];
             this.postings.set(token, list);
           }
-          list.push({ docId: doc.id, docIdx, field, tf });
+          const posting: Bm25fPosting = { docId: doc.id, docIdx, field, tf };
+          if (serialPrefixes?.has(token)) posting.serialPrefix = true;
+          list.push(posting);
           seenInDoc.add(token);
         }
       }
@@ -320,6 +329,7 @@ export class BM25FIndex {
 
     const { tokens } = tokenizeText(query, this.entityTrie, {
       emitEntityTokens: this.options.emitEntityTokens,
+      emitIdentifierParts: false,
     });
     if (tokens.length === 0) return new Map();
 
@@ -337,6 +347,9 @@ export class BM25FIndex {
         baseWeight = unigramWeight;
       } else if (token.startsWith(ENTITY_TOKEN_PREFIX)) {
         baseWeight = entityTokenWeight;
+      } else if (IDENTIFIER_RE.test(token)) {
+        // An exact compound identifier carries at least two independent parts.
+        baseWeight = 2.5;
       }
       if (baseWeight <= 0) continue;
       const qWeight = qtf > 1 ? baseWeight * (1 + 0.25 * Math.log(qtf)) : baseWeight;

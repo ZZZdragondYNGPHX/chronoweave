@@ -7,6 +7,7 @@ import type { RecallIntent, RecallPerspective, RecallSnapshot } from '../types/r
 import { isCovenantStageEnabledForChat, type CovenantStageSettings } from '../types/settings';
 import { isPlayerEntity, matchForegroundCovenant } from './covenantEngine';
 import { containsSecretText, filterByPerspective } from './epistemic';
+import { requestedPerspectiveIds } from './queryPlanner';
 import { sliceProjectedGraphAsOfFloor } from './temporal';
 import { resolveSimulationStage } from './tensionEngine';
 import { EntityTrie, normalizeForIndex, tokenizeText } from './tokenizer';
@@ -168,7 +169,7 @@ export function resolveTurnStageContext(input: TurnStageContextInput): TurnStage
   const drafted = findSpeaker(characters, input.draftedSpeakerName);
   const speaker = hasDraft ? drafted : findSpeaker(characters, input.characterName) ?? inferSpeaker(graph, floor, input.userName);
 
-  const explicit = initialIntent?.explicitPerspectiveIds;
+  const explicit = requestedPerspectiveIds(input.queryText, authorityGraph, initialIntent);
   const strict = (settings.epistemicGuardMode === 'strict' || settings.epistemicGuardMode === 'strict_speaker') && stageEnabled(settings, input.chatId);
   const perspective: RecallPerspective = strict && hasDraft ? { mode: 'character', entityIds: drafted ? [drafted.id] : [] }
     : explicit?.length ? { mode: 'character', entityIds: [...explicit] }

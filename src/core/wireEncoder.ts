@@ -246,11 +246,15 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
       if (quote) relevance = normalizedScore(`quote:${quote.floorId}:${quote.text}`, 0.5);
       relevance *= hierarchy?.scoreMultipliers.get(root.id) ?? 1;
       if (quote && hierarchy) relevance *= hierarchy.preferredGranularity === 'evidence' ? 1.2 : 0.7;
+      // Reserve only the contiguous suffix whose complete dependencies fit the
+      // bridge allocation. Older rows can still compete for unused pooled tokens.
+      const reservedBridge = channel === 'bridge' && meter.preview(lines).total - meter.headerTokens <= limits.bridge;
+      if (channel === 'bridge') relevance = Math.max(relevance, 0.3);
       const protectedPriority = edge && input.protectedEdgeIds?.has(root.id)
         ? edge.invalidAtFloor === undefined && (edge.kind === 'STATE' || epistemic.has(edge.kind)) ? 3 : 2
         : event && input.protectedEventIds?.has(root.id) ? 2
           : root.type === 'chapter' && hierarchy?.preferredGranularity === 'chapter' && relevance > 0 ? 2
-            : channel === 'bridge' ? 1 : 0;
+            : reservedBridge ? 1 : 0;
       const sceneId = event && hierarchy?.eventSceneIds.get(event.id);
       closureCandidates.push({
         id: `${root.type}:${root.id}`, channel, lines, relevance,
@@ -286,7 +290,11 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     for (const channel of ['graph', 'bridge', 'quote'] as const) attempt(channel, true);
   }
   const final = serialize(selected);
+  const includedSpanIds = quotes.flatMap((quote, index) =>
+    quote.spanId && selected.has('quote:' + index) ? [quote.spanId] : []);
   if (final.total !== meter.total || final.total > totalBudget) throw new Error('Wire token accounting invariant failed');
   const ids = (type: RecordLine['type'], predicate: (line: RecordLine) => boolean = () => true) => [...selected.values()].filter(line => line.type === type && predicate(line)).map(line => line.id!);
-  return { ...(budgetDiagnostics ? { budgetDiagnostics } : {}), wireText: final.text, humanReadableSummary: [...selected.values()].map(line => line.text).join('\n'), tokenUsage: { totalBudget, totalUsed: final.total, bridgeUsed: final.usage.bridge, graphUsed: final.usage.graph, quoteUsed: final.usage.quote, headerUsed: final.headerUsed }, ...(input.chapters?.length ? { includedChapterIds: ids('chapter') } : {}), includedEntityIds: ids('entity'), includedBridgeEventIds: ids('event', line => line.section === '@BRIDGE'), includedRecalledEventIds: ids('event', line => line.section !== '@BRIDGE'), includedEdgeIds: ids('edge') };
+  return { ...(budgetDiagnostics ? { budgetDiagnostics } : {}), wireText: final.text, humanReadableSummary: [...selected.values()].map(line => line.text).join('\n'), tokenUsage: { totalBudget, totalUsed: final.total, bridgeUsed: final.usage.bridge, graphUsed: final.usage.graph, quoteUsed: final.usage.quote, headerUsed: final.headerUsed },
+    ...(includedSpanIds.length ? { includedSpanIds } : {}),
+    ...(input.chapters?.length ? { includedChapterIds: ids('chapter') } : {}), includedEntityIds: ids('entity'), includedBridgeEventIds: ids('event', line => line.section === '@BRIDGE'), includedRecalledEventIds: ids('event', line => line.section !== '@BRIDGE'), includedEdgeIds: ids('edge') };
 }

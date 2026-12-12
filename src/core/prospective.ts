@@ -1,6 +1,8 @@
 import type { EventNode, ProjectedGraph } from '../types/graph';
 import { normalizeForIndex, tokenizeText } from './tokenizer';
 import { sliceProjectedGraphAsOfFloor } from './temporal';
+import { compactRecallQueries } from './queryPlanner';
+import { querySourceWeight, type RetrievalIndex } from './retrievalIndex';
 
 export interface ProspectiveOptions {
   asOfFloor?: number;
@@ -23,6 +25,8 @@ export interface ProspectiveIndex {
 export interface ProspectiveTriggerInput {
   queryText: string;
   recentTexts?: readonly string[];
+  decaySecondary?: boolean;
+  retrievalIndex?: RetrievalIndex;
   activeEntityIds?: Iterable<string>;
   sceneTag?: string;
   eventIds?: Iterable<string>;
@@ -46,17 +50,29 @@ export function buildProspectiveIndex(graph: ProjectedGraph, options: Prospectiv
 
 /** Scores are recommendations only. No authoritative loop state is mutated. */
 export function scoreProspectiveTriggers(index: ProspectiveIndex, input: ProspectiveTriggerInput): Map<string, number> {
-  const text = normalizeForIndex([input.queryText, ...(input.recentTexts ?? [])].join(' '));
-  const tokens = new Set(tokenizeText(text).tokens);
+  const sources = compactRecallQueries(input.recentTexts ?? [], input.queryText).map((text, i) => ({
+    tokens: new Set(tokenizeText(input.retrievalIndex?.entityTrie.withoutMentions(text) ?? text, undefined, { emitIdentifierParts: false }).tokens),
+    weight: querySourceWeight(i, input.decaySecondary ?? true, text),
+  }));
+  const text = normalizeForIndex(input.queryText);
   const activeIds = new Set(input.activeEntityIds ?? []);
-  for (const entity of index.graph.entities.values()) if ([entity.name, ...entity.aliases].some(name => name.length > 1 && text.includes(normalizeForIndex(name)))) activeIds.add(entity.id);
+  if (input.retrievalIndex) {
+    for (const id of input.retrievalIndex.matchEntities(text).keys()) activeIds.add(id);
+    for (const id of activeIds) if (input.retrievalIndex.entityStats.get(id)?.isHub) activeIds.delete(id);
+  } else {
+    for (const entity of index.graph.entities.values()) if ([entity.name, ...entity.aliases].some(name => name.length > 1 && text.includes(normalizeForIndex(name)))) activeIds.add(entity.id);
+  }
   const eventIds = new Set(input.eventIds ?? []), loopIds = new Set(input.loopIds ?? []);
   const scores = new Map<string, number>();
   const now = [...(index.graph.timeline?.floorClocks.values() ?? [])].sort((a, b) => b.floorId - a.floorId)[0];
   for (const entry of index.entries) {
-    let matches = 0;
-    for (const token of entry.tokens) if (tokens.has(token)) matches += token.length > 1 ? 1 : 0.15;
-    const lexical = matches / Math.max(1, Math.sqrt(entry.tokens.size));
+    let best = 0;
+    for (const { tokens, weight } of sources) {
+      let matches = 0;
+      for (const token of entry.tokens) if (tokens.has(token)) matches += token.length > 1 ? 1 : 0.15;
+      best = Math.max(best, matches * weight);
+    }
+    const lexical = best / Math.max(1, Math.sqrt(entry.tokens.size));
     const entityMatches = [...entry.entityIds].filter(id => activeIds.has(id)).length;
     const exact = eventIds.has(entry.eventId) || loopIds.has(entry.loopId);
     const scene = Boolean(entry.scene && (input.sceneTag === entry.scene || text.includes(normalizeForIndex(entry.scene))));

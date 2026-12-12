@@ -20,7 +20,9 @@ export const ENTITY_TOKEN_PREFIX = 'ent::';
 
 const HAN_CHAR_RE = /\p{Script=Han}/u;
 const ASCII_WORD_CHAR_RE = /^[a-z0-9_]$/;
-const TOKEN_RUN_RE = /[\p{Script=Han}]+|[a-z0-9_]+/gu;
+const TOKEN_RUN_RE = /[\p{Script=Han}]+|[a-z0-9_]+(?:-[a-z0-9_]+)*/gu;
+export const IDENTIFIER_RE = /^(?=[a-z0-9_-]*\d)(?=[a-z0-9_-]*[a-z])[a-z0-9_]+(?:-[a-z0-9_]+)+$/;
+export const SERIAL_TOKEN_RE = /^([a-z]+)-\d+$/;
 
 export function isHanChar(char: string): boolean {
   return char.length > 0 && HAN_CHAR_RE.test(char);
@@ -33,6 +35,16 @@ export function isAsciiWordChar(char: string): boolean {
 /** NFKC-normalize and lowercase a string strictly for derived indexing/matching. */
 export function normalizeForIndex(text: string): string {
   return text.normalize('NFKC').toLowerCase();
+}
+
+/** Keep lexical tokens, trie surfaces and offsets aligned. A space alone is
+ * ambiguous in prose, so only join short labels followed by multiple digits. */
+export function normalizeForMatching(text: string): string {
+  const normalized = normalizeForIndex(text);
+  if (!/\d/.test(normalized)) return normalized;
+  return normalized
+    .replace(/(?<![\w-])([a-z]+)(?:[ \t]*[_-][ \t]*)?(\d+)(?![\w-])/g, '$1-$2')
+    .replace(/(?<![\w-])([a-z]{1,4})[ \t]+(\d{2,})(?![\w-])/g, '$1-$2');
 }
 
 export interface EntityLexiconItem {
@@ -64,6 +76,8 @@ export interface EntityMatch {
 }
 
 export interface TokenizeOptions {
+  /** Keep parts in the index, but search a complete identifier as one term. */
+  emitIdentifierParts?: boolean;
   /** Emit canonical entity tokens (`ent::<entityId>`) alongside lexical tokens (default true). */
   emitEntityTokens?: boolean;
   /** Minimum match confidence required to emit canonical entity tokens (default 0.5). */
@@ -116,7 +130,7 @@ export class EntityTrie {
   }
 
   private addSurface(raw: string, entityId: string, canonicalName: string, isCanonical: boolean): void {
-    const normalized = normalizeForIndex(raw).trim();
+    const normalized = normalizeForMatching(raw).trim();
     if (!normalized) return;
     const chars = Array.from(normalized);
     if (chars.length === 0) return;
@@ -152,7 +166,7 @@ export class EntityTrie {
    */
   match(text: string): EntityMatch[] {
     if (!text || this._size === 0) return [];
-    const normalized = normalizeForIndex(text);
+    const normalized = normalizeForMatching(text);
     const chars = Array.from(normalized);
     const total = chars.length;
     const matches: EntityMatch[] = [];
@@ -203,10 +217,11 @@ export class EntityTrie {
   /**
    * Compute per-entity normalized match scores strictly in `[0, 1]`.
    */
-  scoreEntities(text: string): Map<string, number> {
+  scoreEntities(input: string | readonly EntityMatch[]): Map<string, number> {
+    const matches = typeof input === 'string' ? this.match(input) : input;
     const scores = new Map<string, number>();
     const counts = new Map<string, number>();
-    for (const m of this.match(text)) {
+    for (const m of matches) {
       const prevCount = counts.get(m.entityId) ?? 0;
       counts.set(m.entityId, prevCount + 1);
       const prevScore = scores.get(m.entityId) ?? 0;
@@ -214,6 +229,16 @@ export class EntityTrie {
       scores.set(m.entityId, boosted);
     }
     return scores;
+  }
+
+  /** Mask complete mentions before measuring content independent of participants. */
+  withoutMentions(text: string): string {
+    const normalized = normalizeForMatching(text);
+    const matches = this.match(normalized);
+    if (!matches.length) return normalized;
+    const chars = Array.from(normalized);
+    for (const { start, end } of matches) chars.fill(' ', start, end);
+    return chars.join('');
   }
 
   private evaluateCandidate(
@@ -229,6 +254,9 @@ export class EntityTrie {
     if (containsAsciiWordChar(chars, start, end)) {
       if (start > 0 && isAsciiWordChar(chars[start - 1])) return [];
       if (end + 1 < chars.length && isAsciiWordChar(chars[end + 1])) return [];
+      // A registered prefix must not turn every serial number into that entity.
+      if (chars[end + 1] === '-' && /\d/.test(chars[end + 2] ?? '')) return [];
+      if (chars[start - 1] === '-' && /\d/.test(chars[start]) && isAsciiWordChar(chars[start - 2] ?? '')) return [];
     }
 
     if (len >= 2) {
@@ -297,7 +325,7 @@ export function tokenizeText(
     return { tokens: [], matchedEntityIds: [], entityMatches: [] };
   }
 
-  const normalized = normalizeForIndex(text);
+  const normalized = normalizeForMatching(text);
   const tokens: string[] = [];
 
   for (const match of normalized.matchAll(TOKEN_RUN_RE)) {
@@ -333,6 +361,10 @@ export function tokenizeText(
           }
         }
       }
+    } else if (run.includes('-')) {
+      const identifier = IDENTIFIER_RE.test(run);
+      if (identifier) tokens.push(run);
+      if (!identifier || options.emitIdentifierParts !== false) tokens.push(...run.split('-'));
     } else {
       tokens.push(run);
     }

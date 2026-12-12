@@ -31,23 +31,100 @@ const genericTerms = /放在|在了|桌子|桌上|桌面|已经|正在|一个|�
 const distinctiveTerms = (text: string) => new Set([...terms(text.replace(genericTerms, ' '))]
   .filter(term => !/[的了是我你他她它们这那有和也就都而着把被让给个还吗呢吧啊呀]/.test(term)));
 
-function referencesSecret(secret: EventNode, event: EventNode, graph: ProjectedGraph): boolean {
+const restricts = (edge: GraphEdge, actorId: string, event: EventNode) => edge.kind === 'CONCEALS'
+  ? edge.fromId !== actorId && !event.actorIds.includes(actorId) : edge.fromId === actorId;
+
+function actorBackground(graph: ProjectedGraph, actorId: string, restrictions: Map<string, GraphEdge[]>, floorId: number) {
+  const familiar = new Set<string>();
+  for (const event of graph.events.values()) {
+    if (event.floorId > floorId) continue;
+    if (!event.actorIds.includes(actorId) && !event.targetIds.includes(actorId)) continue;
+    // This excludes the secret itself as well as other events hidden from this actor.
+    if (restrictions.get(event.id)?.some(edge => restricts(edge, actorId, event))) continue;
+    for (const id of [...event.actorIds, ...event.targetIds]) familiar.add(id);
+  }
+  for (const edge of graph.edges.values()) {
+    if (edge.sourceFloor > floorId || edge.validFromFloor > floorId) continue;
+    if (['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(edge.kind)) continue;
+    if (edge.fromId === actorId) familiar.add(edge.toId);
+    if (edge.toId === actorId) familiar.add(edge.fromId);
+  }
+  const names = new Set<string>();
+  for (const entity of graph.entities.values()) {
+    if ((entity.kind === 'item' || entity.kind === 'concept') && !familiar.has(entity.id)) continue;
+    for (const name of [entity.name, ...entity.aliases]) if (name.trim()) names.add(normalizeForIndex(name.trim()));
+  }
+  const longestFirst = [...names].sort((a, b) => b.length - a.length);
+  const strip = (text: string) => {
+    let result = normalizeForIndex(text);
+    for (const name of longestFirst) if (result.includes(name)) result = result.replaceAll(name, ' ');
+    return result;
+  };
+  return { familiar, strip };
+}
+
+function actorEvent(event: EventNode, actorId: string, graph: ProjectedGraph, strip: (text: string) => string): EventNode {
+  if (event.actorIds.length < 2) return event;
+  const clauses = event.atom.split(/[；;。\n]+/).map(part => part.trim()).filter(Boolean);
+  if (clauses.length < 2) return event;
+  const names = (id: string) => {
+    const entity = graph.entities.get(id);
+    return entity ? [entity.name, ...entity.aliases].map(name => normalizeForIndex(name.trim())).filter(Boolean) : [];
+  };
+  const ownNames = names(actorId), otherNames = event.actorIds.filter(id => id !== actorId).flatMap(names);
+  const own: string[] = [], others: string[] = [];
+  let hasExplicitOwn = false;
+  for (const part of clauses) {
+    const text = normalizeForIndex(part);
+    if (ownNames.some(name => text.includes(name))) {
+      hasExplicitOwn = true;
+      own.push(part);
+    } else if (otherNames.some(name => text.includes(name))) {
+      others.push(part);
+    } else {
+      own.push(part);
+    }
+  }
+  if (!hasExplicitOwn || !others.length) return event;
+
+  const atom = own.join('；');
+  if (!event.verbatimQuotes.length) return { ...event, atom };
+  const ownTerms = distinctiveTerms(strip(atom)), otherTerms = distinctiveTerms(strip(others.join('；')));
+  const verbatimQuotes = event.verbatimQuotes.filter(quote => {
+    const text = normalizeForIndex(quote);
+    if (ownNames.some(name => text.includes(name))) return true;
+    const quoteTerms = distinctiveTerms(strip(quote));
+    return overlap(quoteTerms, otherTerms) <= overlap(quoteTerms, ownTerms);
+  });
+  return { ...event, atom, verbatimQuotes };
+}
+
+function referencesSecret(secret: EventNode, event: EventNode, graph: ProjectedGraph, background: ReturnType<typeof actorBackground>): boolean {
+  const { familiar, strip } = background;
   // A narrative qualifier can describe a tentative guess, even when the extractor attached a quote.
   const tentative = uncertain.test(event.atom);
   const text = tentative ? event.atom : content(event);
   const normalized = normalize(text);
-  const phrases = [secret.atom, ...secret.verbatimQuotes].filter(phrase => Array.from(normalize(phrase)).length >= 5);
-  if (phrases.some(phrase => normalized.includes(normalize(phrase)) && distinctiveTerms(phrase).size > 0)) return true;
   for (const id of secret.targetIds) {
     const entity = graph.entities.get(id);
-    if (!entity || entity.kind === 'character') continue;
+    if (entity?.kind !== 'item' || familiar.has(id)) continue;
     if ([entity.name, ...entity.aliases].some(name => {
       const phrase = normalize(name);
       return phrase.length >= 3 && normalized.includes(phrase) && (event.targetIds.includes(id) || phrase.length >= 4);
     })) return true;
   }
+  const stripped = strip(text), normalizedText = normalize(stripped);
+  const source = new Set<string>();
+  for (const [index, phrase] of [secret.atom, ...secret.verbatimQuotes].entries()) {
+    const clean = strip(phrase), cleanNormalized = normalize(clean), tokens = distinctiveTerms(clean);
+    if (Array.from(cleanNormalized).length < 5) continue;
+    // An exact quoted code may have only one distinctive term. Never pool such weak fragments.
+    if (tokens.size < (index === 0 ? 2 : 1)) continue;
+    if (normalizedText.includes(cleanNormalized)) return true;
+    if (tokens.size >= 2) for (const token of tokens) source.add(token);
+  }
   if (tentative) return false;
-  const source = distinctiveTerms(phrases.join(' ')), hits = overlap(source, distinctiveTerms(text));
+  const hits = overlap(source, distinctiveTerms(stripped));
   if (/[?？]/.test(text) && hits < 5) return false;
   return hits >= 3 && (hits >= 5 || hits >= source.size * 0.45);
 }
@@ -100,6 +177,7 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
   }
   for (const edge of newEdges) if (edge.kind === 'KNOWS') addKnowledge(edge);
 
+  const backgrounds = new Map<string, ReturnType<typeof actorBackground>>();
   for (const [secretId, restrictions] of priorRestrictions) {
     const secret = pre.events.get(secretId);
     if (!secret) continue;
@@ -107,20 +185,25 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
       if (event.id === secretId) continue;
       for (const actor of event.actorIds) {
         if (known.get(actor)?.has(secretId)) continue;
-        const evidence = restrictions.filter(edge => edge.kind === 'CONCEALS'
-          ? edge.fromId !== actor && !secret.actorIds.includes(actor) : edge.fromId === actor);
-        if (!evidence.length || !referencesSecret(secret, event, pre)) continue;
+        const evidence = restrictions.filter(edge => restricts(edge, actor, secret));
+        if (!evidence.length) continue;
+        const background = backgrounds.get(actor) ?? actorBackground(pre, actor, priorRestrictions, floorId);
+        backgrounds.set(actor, background);
+        const scoped = actorEvent(event, actor, post, background.strip);
+        if (!referencesSecret(secret, scoped, pre, background)) continue;
         const transition = delta.upsertEvents.some(other => {
-          const text = content(other);
+          const attributed = other === event ? scoped
+            : other.actorIds.includes(actor) ? actorEvent(other, actor, post, background.strip) : other;
+          const text = content(attributed);
           if (uncertain.test(text) || /[?？]/.test(text)) return false;
           const recipient = (other.targetIds.includes(actor) || (!other.actorIds.includes(actor) && text.includes(name(actor)))) && disclosed.test(text);
           const witness = other.actorIds.includes(actor) && witnessed.test(text);
-          return (recipient || witness) && (other.targetIds.includes(secretId) || referencesSecret(secret, other, pre));
+          return (recipient || witness) && (other.targetIds.includes(secretId) || referencesSecret(secret, attributed, pre, background));
         });
         if (!transition) emit([actor, secretId, event.id], {
           kind: 'epistemic_leak', severity: 'high', title: '角色可能越权知情',
           summary: `${name(actor)}直接引用了尚未获知或曾误信的内容，本楼未见知情过渡。`,
-          evidence: `${content(secret)} → ${content(event)}`, involvedEntityIds: [actor],
+          evidence: `${content(secret)} → ${content(scoped)}`, involvedEntityIds: [actor],
           relatedEventIds: [secretId, event.id], relatedEdgeIds: evidence.map(edge => edge.id),
         });
       }

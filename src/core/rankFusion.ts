@@ -6,7 +6,7 @@
  * seed mass hijacking) and V5① (strong direct hits drowned out by PPR-only truncation).
  */
 
-import type { ChapterSummaryNode, EventNode, EvidenceSpan } from '../types/graph';
+import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan } from '../types/graph';
 import type {
   RecallChannelId,
   RecallFusionMode,
@@ -15,8 +15,9 @@ import type {
   RecallRequest,
 } from '../types/recall';
 import { cosineSimilarity } from './bm25';
-import { isShortContinueMessage } from './queryPlanner';
-import type { RetrievalIndex } from './retrievalIndex';
+import { compactRecallQueries, contextualQueries, isLocalQueryList, retrievalText, type LocalRecallIntent } from './queryPlanner';
+import { HUB_MIN_FLOORS, measureEntityFloors, querySourceWeight, searchQueries, type EntityFloorStats, type RetrievalIndex } from './retrievalIndex';
+import { ENTITY_TOKEN_PREFIX, IDENTIFIER_RE, SERIAL_TOKEN_RE, tokenizeText } from './tokenizer';
 
 export const CORE_RECALL_CHANNEL_IDS: readonly RecallChannelId[] = [
   'bm25f',
@@ -46,6 +47,8 @@ export const DEFAULT_CHANNEL_TOP_K = 35;
 export const DEFAULT_EVENT_POOL_SIZE = 80;
 export const DEFAULT_ENTITY_EXPAND_LIMIT = 12;
 export const CHAPTER_MIN_SIGNIFICANCE = 1.2;
+export const STRONG_CONTENT_EVIDENCE = 0.8;
+const VECTOR_BASELINE_SIZE = 6;
 
 export const CHANNEL_MIN_SIGNIFICANCE: Record<RecallChannelId, number> = {
   bm25f: 0.8,
@@ -126,8 +129,6 @@ const SECONDARY_BLEND_ELIGIBLE = new Set<RecallIntentKind>([
   'overview',
 ]);
 
-const DEICTIC_REF_RE = /(?:他们|她们|这个|那个|这些|那些|此事|那事|这次|那次|这件事|那件事|那天|那晚|当时|对方|前者|后者|上面|刚才|他|她|它)/u;
-
 function zeroChannelRecord(): Record<RecallChannelId, number> {
   return { bm25f: 0, entity: 0, concept: 0, openLoop: 0, vector: 0, ppr: 0, pmi: 0, prf: 0 };
 }
@@ -171,88 +172,28 @@ export interface EffectiveQuerySelection {
   usedRecentContext: boolean;
 }
 
-function uniqueTrimmed(texts: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of texts) {
-    const trimmed = raw.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
-  }
-  return out;
-}
+type QueryInput = Pick<RecallRequest, 'queryText' | 'recentTexts' | 'queries' | 'usedQueryRewrite' | 'rewrittenQueries'>;
 
-/**
- * Select effective queries for WP3 direct retrieval while preventing unrelated `recentTexts`
- * from triggering false positives on `low_info` or self-contained out-of-story queries.
- */
 export function selectEffectiveQueries(
-  request: Pick<RecallRequest, 'queryText' | 'recentTexts' | 'queries'>,
+  request: QueryInput & { latestAssistantText?: string },
   intent: RecallIntent,
   retrievalIndex: RetrievalIndex,
 ): EffectiveQuerySelection {
-  if (request.queries?.length) {
-    return {
-      queries: uniqueTrimmed(request.queries),
-      decaySecondary: false,
-      usedRecentContext: false,
-    };
-  }
-
-  const primary = request.queryText.trim();
-  const recentSubstantive = uniqueTrimmed(
-    request.recentTexts.filter(text => !isShortContinueMessage(text)),
-  ).filter(text => text !== primary);
-
-  if (intent.primary === 'low_info') {
-    return {
-      queries: primary ? [primary] : [],
-      decaySecondary: true,
-      usedRecentContext: false,
-    };
-  }
-
-  if (intent.primary === 'continue') {
-    const reversed = [...recentSubstantive].reverse().slice(0, 3);
-    return {
-      queries: reversed.length > 0 ? reversed : (primary ? [primary] : []),
-      decaySecondary: true,
-      usedRecentContext: reversed.length > 0,
-    };
-  }
-
-  const compactLen = Array.from(primary.replace(/[\s\p{P}\p{S}]/gu, '')).length;
-  const hasDeictic = DEICTIC_REF_RE.test(primary);
-
-  if (!hasDeictic && intent.explicitEntityIds.length > 0 && compactLen >= 8) {
-    const explicitSet = new Set(intent.explicitEntityIds);
-    const matchingRecent = [...recentSubstantive].reverse().find(text =>
-      [...retrievalIndex.matchEntities(text).keys()].some(id => explicitSet.has(id)),
-    );
-    return {
-      queries: uniqueTrimmed([primary, ...(matchingRecent ? [matchingRecent] : [])]),
-      decaySecondary: true,
-      usedRecentContext: Boolean(matchingRecent),
-    };
-  }
-
-  if (!hasDeictic && intent.explicitEntityIds.length === 0 && compactLen >= 6) {
-    return {
-      queries: primary ? [primary] : [],
-      decaySecondary: true,
-      usedRecentContext: false,
-    };
-  }
-
-  return {
-    queries: uniqueTrimmed([primary, ...[...recentSubstantive].reverse().slice(0, 2)]),
-    decaySecondary: true,
-    usedRecentContext: recentSubstantive.length > 0,
-  };
+  const primary = retrievalText(request.queryText);
+  const supplied = request.queries?.length ? request.queries : request.rewrittenQueries;
+  const local = !supplied?.length || (isLocalQueryList(supplied) && !request.usedQueryRewrite && !request.rewrittenQueries?.length);
+  const queries = !supplied?.length
+    ? contextualQueries(request.queryText, request.recentTexts, intent, retrievalIndex, request.latestAssistantText)
+    : retrievalText(supplied[0]) === primary
+      ? compactRecallQueries(supplied.slice(1), primary)
+      : compactRecallQueries(supplied);
+  return { queries, decaySecondary: local, usedRecentContext: local && (queries.length > 1 || queries[0] !== primary) };
 }
 
 export interface ExpandEntityChannelOptions {
+  entityStats?: ReadonlyMap<string, EntityFloorStats>;
+  explicitEntityIds?: ReadonlySet<string>;
+  openLoopIds?: ReadonlySet<string>;
   /** Max events expanded per matched entity to prevent high-degree protagonist flooding (default 12). */
   perEntityLimit?: number;
   /** Minimum entity match confidence to trigger expansion (default 0.25). */
@@ -284,41 +225,23 @@ export function expandEntityChannel(
 
   let maxFloor = 1;
   const entityToEvents = new Map<string, EventNode[]>();
-  const eventOverlapCount = new Map<string, number>();
+  const stats = options.entityStats ?? measureEntityFloors(events.values(), qualifiedEntities.keys()).entityStats;
+  const weight = (id: string) => options.explicitEntityIds?.has(id) ? 1 : stats.get(id)?.specificity ?? 1;
+  const isOpen = (event: EventNode) => options.openLoopIds?.has(event.id) ?? event.openLoop?.status === 'open';
+  const overlap = new Map<string, number>();
 
   for (const event of events.values()) {
-    if (event.floorId > maxFloor) maxFloor = event.floorId;
-    const seenInEvent = new Set<string>();
-    let overlap = 0;
-    for (const pid of event.actorIds) {
-      if (seenInEvent.has(pid)) continue;
-      seenInEvent.add(pid);
-      if (qualifiedEntities.has(pid)) {
-        overlap++;
-        let list = entityToEvents.get(pid);
-        if (!list) {
-          list = [];
-          entityToEvents.set(pid, list);
-        }
-        list.push(event);
-      }
+    maxFloor = Math.max(maxFloor, event.floorId);
+    let total = 0;
+    for (const id of new Set([...event.actorIds, ...event.targetIds])) {
+      const confidence = qualifiedEntities.get(id);
+      if (!confidence) continue;
+      total += confidence * weight(id);
+      let list = entityToEvents.get(id);
+      if (!list) entityToEvents.set(id, list = []);
+      list.push(event);
     }
-    for (const pid of event.targetIds) {
-      if (seenInEvent.has(pid)) continue;
-      seenInEvent.add(pid);
-      if (qualifiedEntities.has(pid)) {
-        overlap++;
-        let list = entityToEvents.get(pid);
-        if (!list) {
-          list = [];
-          entityToEvents.set(pid, list);
-        }
-        list.push(event);
-      }
-    }
-    if (overlap > 0) {
-      eventOverlapCount.set(event.id, overlap);
-    }
+    if (total) overlap.set(event.id, total);
   }
 
   const hitEntityCount = new Map<string, number>();
@@ -328,16 +251,14 @@ export function expandEntityChannel(
 
   for (const [entityId, conf] of sortedEntities) {
     const participating = entityToEvents.get(entityId);
-    if (!participating || participating.length === 0) continue;
-
-    const deg = participating.length;
-    const hubFactor = 1 / (1 + Math.log2(1 + Math.max(0, deg - 4) / 4));
+    if (!participating?.length) continue;
+    const hubFactor = weight(entityId);
 
     const ranked = [...participating]
       .sort((a, b) => {
-        const ovDiff = (eventOverlapCount.get(b.id) ?? 0) - (eventOverlapCount.get(a.id) ?? 0);
+        const ovDiff = overlap.get(b.id)! - overlap.get(a.id)!;
         if (ovDiff !== 0) return ovDiff;
-        const loopDiff = Number(b.openLoop?.status === 'open') - Number(a.openLoop?.status === 'open');
+        const loopDiff = Number(isOpen(b)) - Number(isOpen(a));
         if (loopDiff !== 0) return loopDiff;
         const salDiff = b.salience - a.salience;
         if (Math.abs(salDiff) > 1e-6) return salDiff;
@@ -349,11 +270,11 @@ export function expandEntityChannel(
     for (let i = 0; i < ranked.length; i++) {
       const event = ranked[i];
       const recency = maxFloor > 0 ? Math.max(0, event.floorId) / maxFloor : 0;
-      const openBonus = event.openLoop?.status === 'open' ? 0.08 : 0;
+      const openBonus = isOpen(event) ? 0.08 : 0;
       const rankDecay = 1 / (1 + 0.06 * i);
       const contrib = conf * hubFactor * rankDecay * (0.55 + 0.25 * event.salience + 0.12 * recency + openBonus);
       result.set(event.id, (result.get(event.id) ?? 0) + contrib);
-      hitEntityCount.set(event.id, (hitEntityCount.get(event.id) ?? 0) + 1);
+      if (!stats.get(entityId)?.isHub) hitEntityCount.set(event.id, (hitEntityCount.get(event.id) ?? 0) + 1);
     }
   }
 
@@ -382,6 +303,8 @@ export interface GatedSeedCandidate {
 }
 
 export interface GatedSeedAllocationOptions {
+  entityStats?: ReadonlyMap<string, EntityFloorStats>;
+  explicitEntityIds?: ReadonlySet<string>;
   topPerType?: number;
   minRawLexicalByType?: Partial<Record<SeedNodeType, number>>;
   refRawLexicalByType?: Partial<Record<SeedNodeType, number>>;
@@ -431,6 +354,12 @@ export function allocateGatedSeeds(
   const minVec = options.minVectorSignificance ?? CHANNEL_MIN_SIGNIFICANCE.vector;
   const refVec = Math.max(minVec + 1e-6, options.refVectorSignificance ?? 0.65);
   const anchorMassWeight = options.anchorMassWeight ?? 0.85;
+  const seedWeight = (id: string) => {
+    const stats = options.entityStats?.get(id);
+    if (!stats || options.explicitEntityIds?.has(id)) return 1;
+    // Even a tiny solitary hub restart would be normalized back to unit mass by PPR.
+    return stats.isHub ? 0 : stats.specificity;
+  };
 
   const seeds = new Map<string, number>();
   const groupMasses: Record<SeedNodeType | 'anchor', number> = {
@@ -459,8 +388,9 @@ export function allocateGatedSeeds(
     const rawItems: Array<{ nodeId: string; rawLex: number; vec: number; hasVector: boolean }> = [];
 
     for (const c of typed) {
-      const rawLex = Number.isFinite(c.rawLexicalScore) ? Math.max(0, c.rawLexicalScore) : 0;
-      const vec = c.hasVector && Number.isFinite(c.vectorScore) ? Math.max(0, c.vectorScore) : 0;
+      const factor = type === 'entity' ? seedWeight(c.nodeId) : 1;
+      const rawLex = Number.isFinite(c.rawLexicalScore) ? Math.max(0, c.rawLexicalScore) * factor : 0;
+      const vec = c.hasVector && Number.isFinite(c.vectorScore) ? Math.max(0, c.vectorScore) * factor : 0;
       if (rawLex > 0 || vec > 0) anyPositive = true;
       if (rawLex >= minLex && rawLex > peakRawLex) peakRawLex = rawLex;
       if (c.hasVector && vec >= minVec && vec > peakVec) peakVec = vec;
@@ -510,7 +440,8 @@ export function allocateGatedSeeds(
   if (options.anchors && options.anchors.size > 0) {
     let anchorSum = 0;
     let maxAnchor = 0;
-    for (const weight of options.anchors.values()) {
+    for (const [id, raw] of options.anchors) {
+      const weight = raw * seedWeight(id);
       if (Number.isFinite(weight) && weight > 0) {
         anchorSum += weight;
         if (weight > maxAnchor) maxAnchor = weight;
@@ -519,7 +450,8 @@ export function allocateGatedSeeds(
     if (anchorSum > 0) {
       const allocatedAnchorMass = anchorMassWeight * Math.min(1, maxAnchor);
       groupMasses.anchor = allocatedAnchorMass;
-      for (const [id, weight] of options.anchors) {
+      for (const [id, raw] of options.anchors) {
+        const weight = raw * seedWeight(id);
         if (!Number.isFinite(weight) || weight <= 0) continue;
         seeds.set(id, (seeds.get(id) ?? 0) + allocatedAnchorMass * (weight / anchorSum));
       }
@@ -548,37 +480,16 @@ export interface DirectChannelBundle {
 
 export interface CollectDirectChannelsInput {
   retrievalIndex: RetrievalIndex;
-  request: Pick<
-    RecallRequest,
-    'queryText' | 'recentTexts' | 'queries' | 'plannerEntityIds' | 'plannerLoopIds' | 'activeEntityAnchors' | 'nextOptions'
-  >;
-  intent: RecallIntent;
+  selection?: EffectiveQuerySelection;
+  openLoopIds?: ReadonlySet<string>;
+  request: QueryInput & Pick<RecallRequest, 'plannerEntityIds' | 'plannerLoopIds' | 'activeEntityAnchors' | 'nextOptions'>;
+  intent: LocalRecallIntent;
   events: ReadonlyMap<string, EventNode>;
   spans: ReadonlyMap<string, EvidenceSpan>;
   chapters: readonly ChapterSummaryNode[];
   queryEmbeddings: readonly number[][];
   nodeVectorScores: ReadonlyMap<string, number>;
   nodeHasVector: ReadonlySet<string>;
-}
-
-function searchMultiDecay(
-  queries: readonly string[],
-  decaySecondary: boolean,
-  searchFn: (query: string) => Map<string, number>,
-): Map<string, number> {
-  const merged = new Map<string, number>();
-  for (let i = 0; i < queries.length; i++) {
-    const q = queries[i];
-    if (!q) continue;
-    const factor = !decaySecondary || i === 0 ? 1.0 : Math.max(0.55, 0.82 - 0.08 * (i - 1));
-    for (const [id, score] of searchFn(q)) {
-      const weighted = score * factor;
-      if (weighted > (merged.get(id) ?? 0)) {
-        merged.set(id, weighted);
-      }
-    }
-  }
-  return merged;
 }
 
 /**
@@ -599,7 +510,7 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
   } = input;
 
   const entityChannelEnabled = request.nextOptions?.useEntityChannel ?? true;
-  const { queries: effectiveQueries, decaySecondary } = selectEffectiveQueries(request, intent, retrievalIndex);
+  const { queries: effectiveQueries, decaySecondary } = input.selection ?? selectEffectiveQueries(request, intent, retrievalIndex);
   const dynamicThresholds = computeDynamicLexicalThresholds(
     retrievalIndex.docTypes.size,
     effectiveQueries[0] ?? request.queryText,
@@ -613,6 +524,7 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
     if (raw > 0) bm25fEvents.set(eventId, raw);
   }
   const spanDirectScores = new Map<string, number>();
+  const runnersUp = new Map<string, number>();
   for (const span of spans.values()) {
     const sRaw = bm25RawByDoc.get(span.id) ?? 0;
     const sVec = nodeHasVector.has(span.id) ? (nodeVectorScores.get(span.id) ?? 0) : 0;
@@ -624,11 +536,13 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
       for (const evId of span.eventIds) {
         if (!events.has(evId)) continue;
         const prev = bm25fEvents.get(evId) ?? 0;
-        const combined = prev > 0 ? Math.max(prev, mapped) + 0.15 * Math.min(prev, mapped) : mapped;
-        bm25fEvents.set(evId, combined);
+        runnersUp.set(evId, Math.max(runnersUp.get(evId) ?? 0, Math.min(prev, mapped)));
+        bm25fEvents.set(evId, Math.max(prev, mapped));
       }
     }
   }
+  // A second supporting source contributes at most 15%, independent of traversal order.
+  for (const [id, second] of runnersUp) bm25fEvents.set(id, bm25fEvents.get(id)! + 0.15 * second);
 
   // 2. Entity channel: matched query entities + planner entities (+ activeEntityAnchors on `continue`)
   const entityConfById = entityChannelEnabled
@@ -647,13 +561,17 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
         }
       }
     }
+    // A secondary query or planner rewrite may mention an explicitly omitted entity again.
+    for (const id of intent.excludedEntityIds ?? []) entityConfById.delete(id);
   }
   const entityEvents = entityChannelEnabled
-    ? expandEntityChannel(entityConfById, events)
+    ? expandEntityChannel(entityConfById, events, {
+      entityStats: retrievalIndex.entityStats, explicitEntityIds: new Set(intent.explicitEntityIds), openLoopIds: input.openLoopIds,
+    })
     : new Map<string, number>();
 
   // 3. Concept channel
-  const conceptEvents = searchMultiDecay(effectiveQueries, decaySecondary, q => retrievalIndex.searchConcepts(q));
+  const conceptEvents = searchQueries(effectiveQueries, decaySecondary, retrievalIndex.searchConcepts);
 
   // 4. OpenLoop channel (only include background active entities for prospective / continue intents)
   const loopActiveEntities = new Set<string>([
@@ -664,25 +582,26 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
     for (const id of intent.activeEntityIds) loopActiveEntities.add(id);
     for (const { entityId } of request.activeEntityAnchors ?? []) loopActiveEntities.add(entityId);
   }
-  const openLoopEvents = searchMultiDecay(effectiveQueries, decaySecondary, q =>
+  for (const id of intent.excludedEntityIds ?? []) loopActiveEntities.delete(id);
+  const openLoopEvents = searchQueries(effectiveQueries, decaySecondary, q =>
     retrievalIndex.searchOpenLoops(q, loopActiveEntities.size > 0 ? loopActiveEntities : undefined),
   );
   for (const id of request.plannerLoopIds ?? []) {
-    if (events.get(id)?.openLoop?.status === 'open') {
+    if (input.openLoopIds?.has(id) ?? events.get(id)?.openLoop?.status === 'open') {
       openLoopEvents.set(id, Math.max(openLoopEvents.get(id) ?? 0, 4.0));
     }
   }
 
   // 5. Vector channel (direct event embeddings + span embeddings mapped to span.eventIds)
-  const hasVectorQuery = queryEmbeddings.some(v => v.length > 0);
+  const hasVectorQuery = queryEmbeddings.some(hasValidNorm);
   const vectorEvents = new Map<string, number>();
   let hasMatchingEventEmbeddings = false;
   if (hasVectorQuery) {
     for (const eventId of events.keys()) {
       if (!nodeHasVector.has(eventId)) continue;
       hasMatchingEventEmbeddings = true;
-      const score = nodeVectorScores.get(eventId) ?? 0;
-      if (score > 0) vectorEvents.set(eventId, score);
+      // Keep valid zero similarities in the distribution. Missing vectors get no vote.
+      vectorEvents.set(eventId, nodeVectorScores.get(eventId) ?? 0);
     }
     for (const span of spans.values()) {
       if (!nodeHasVector.has(span.id) || span.eventIds.length === 0) continue;
@@ -691,7 +610,7 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
         if (!events.has(evId)) continue;
         hasMatchingEventEmbeddings = true;
         const mapped = score * 0.95;
-        if (mapped > (vectorEvents.get(evId) ?? 0)) {
+        if (mapped > (vectorEvents.get(evId) ?? -1)) {
           vectorEvents.set(evId, mapped);
         }
       }
@@ -726,6 +645,190 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
   };
 }
 
+/** Independent multi-character matches in the existing postings, counted once per
+ * document and term. Mask names so an entity cannot vote again through its bigrams.
+ * Squared normalized IDF discounts repeated scene vocabulary even in long queries. */
+function contentCoverage(index: RetrievalIndex, text: string, minWeight: number): Map<string, number> {
+  const { bm25f, entityTrie } = index;
+  const maxIdf = Math.log((bm25f.size + 1) / 1.5);
+  const scores = new Map<string, number>();
+  const { tokens } = tokenizeText(entityTrie.withoutMentions(text), undefined, { emitIdentifierParts: false });
+  for (const token of new Set(tokens)) {
+    if (token.length < 2 || /^\d{1,2}$/.test(token)) continue;
+    const idf = bm25f.computeIdf(token);
+    if (!idf) continue;
+    const weight = IDENTIFIER_RE.test(token) ? 1 : Math.max(minWeight, (idf / maxIdf) ** 2);
+    let previous = -1;
+    for (const { docIdx, docId } of bm25f.getPostings(token)) {
+      if (docIdx === previous) continue;
+      previous = docIdx;
+      scores.set(docId, Math.min(1, (scores.get(docId) ?? 0) + weight));
+    }
+  }
+  return scores;
+}
+
+/** One observation per far event, after aligning spans and taking the best query match. */
+function standoutVectorThreshold(
+  vectors: ReadonlyMap<string, number>, events: ReadonlyMap<string, EventNode>, farFloors: ReadonlySet<number>,
+): number {
+  const samples: number[] = [];
+  for (const [id, score] of vectors) {
+    const event = events.get(id);
+    if (event && farFloors.has(event.floorId)) samples.push(score);
+  }
+  const n = samples.length;
+  if (!n) return Infinity;
+  if (n === 1) return 1 - 1e-6;
+  samples.sort((a, b) => a - b);
+  const p75 = samples[Math.floor(0.75 * (n - 1))];
+  const mean = samples.reduce((sum, x) => sum + x, 0) / n;
+  const std = Math.sqrt(samples.reduce((sum, x) => sum + (x - mean) ** 2, 0) / n);
+  // With fewer than six observations, lean towards an exact match while
+  // relaxing the two-sigma test, which a single peak cannot always reach.
+  const confidence = Math.min(1, (n - 1) / (VECTOR_BASELINE_SIZE - 1));
+  const minCosine = 0.72;
+  return Math.max(1 - (1 - minCosine) * confidence, p75 + 0.22, mean + 2 * confidence * std);
+}
+
+export function scoreEventEvidence(input: {
+  index: RetrievalIndex;
+  selection: EffectiveQuerySelection;
+  queryText: string;
+  intent: LocalRecallIntent;
+  direct: DirectChannelBundle;
+  events: ReadonlyMap<string, EventNode>;
+  spans: ReadonlyMap<string, EvidenceSpan>;
+  entities: ReadonlyMap<string, EntityNode>;
+  sceneIds: ReadonlySet<string>;
+  farFloors: ReadonlySet<number>;
+  plannerEntityIds?: readonly string[];
+  plannerLoopIds?: readonly string[];
+  prospective: ReadonlyMap<string, number>;
+}) {
+  const { index, selection, intent, direct, events, entities, sceneIds, farFloors } = input;
+  const explicit = new Set(intent.explicitEntityIds);
+  const planned = new Set(input.plannerEntityIds);
+  const loops = new Set(input.plannerLoopIds);
+  const isHub = (id: string) => index.entityStats.get(id)?.isHub === true;
+  const isCharacter = (id: string) => entities.get(id)?.kind === 'character';
+  const focus = new Set([...sceneIds].filter(id => !isHub(id)));
+  const namedActors = new Set([...explicit].filter(id => isCharacter(id) && (!isHub(id) || !sceneIds.has(id))));
+  const sceneActors = new Set([...focus].filter(isCharacter));
+  const overview = intent.kinds.includes('overview');
+  const small = index.totalEventFloors < HUB_MIN_FLOORS;
+  const vectorThreshold = intent.primary === 'low_info' || intent.primary === 'continue'
+    ? Infinity : standoutVectorThreshold(direct.vectorEvents, events, farFloors);
+  // In a tiny history a genuine phrase may occur in every document. Two
+  // distinct bigrams can corroborate an exact vector even when IDF vanishes.
+  // Check the original text too, without shifting embeddings for rewrites.
+  const tinyVectorPool = direct.hasMatchingEventEmbeddings && events.size < VECTOR_BASELINE_SIZE;
+  const contentQueries = tinyVectorPool && !selection.decaySecondary
+    ? [retrievalText(input.queryText), ...selection.queries] : selection.queries;
+  const content = searchQueries(contentQueries, selection.decaySecondary, query => contentCoverage(index, query, tinyVectorPool ? 0.125 : 0));
+  const conflicts = new Set<string>();
+  // A shared description can be rare enough to qualify on its own. Check the
+  // original request against full identifiers before admitting a prefix hit.
+  if (/[0-9０-９]/.test(input.queryText)) {
+    const byPrefix = new Map<string, Set<string>>();
+    for (const token of tokenizeText(input.queryText, undefined, { emitIdentifierParts: false }).tokens) {
+      const prefix = SERIAL_TOKEN_RE.exec(token)?.[1];
+      if (!prefix) continue;
+      let serials = byPrefix.get(prefix);
+      if (!serials) byPrefix.set(prefix, serials = new Set());
+      serials.add(token);
+    }
+    for (const [prefix, serials] of byPrefix) {
+      const matching = new Set<string>();
+      for (const serial of serials) {
+        for (const { docId } of index.bm25f.getPostings(serial)) matching.add(docId);
+      }
+      for (const posting of index.bm25f.getPostings(prefix)) {
+        if (posting.serialPrefix && !matching.has(posting.docId)) conflicts.add(posting.docId);
+      }
+    }
+  }
+  const excluded = new Set(intent.excludedEntityIds);
+  for (const pid of excluded) {
+    conflicts.add(pid);
+    for (const { docId } of index.bm25f.getPostings(ENTITY_TOKEN_PREFIX + pid)) conflicts.add(docId);
+  }
+  // A named object can occur in an atom without being an actor or target.
+  // Count each explicit entity once, even if it occurs in several fields.
+  const mentions = new Map<string, Set<string>>();
+  for (const pid of explicit) {
+    for (const { docId } of index.bm25f.getPostings(ENTITY_TOKEN_PREFIX + pid)) {
+      if (!events.has(docId)) continue;
+      let matched = mentions.get(docId);
+      if (!matched) mentions.set(docId, matched = new Set());
+      matched.add(pid);
+    }
+  }
+  for (const span of input.spans.values()) {
+    if (conflicts.has(span.id) || (excluded.size && span.entityIds.some(id => excluded.has(id)))) {
+      conflicts.add(span.id);
+      continue;
+    }
+    const support = content.get(span.id);
+    if (support) for (const id of span.eventIds) content.set(id, Math.max(content.get(id) ?? 0, support));
+  }
+  const scores = new Map<string, number>();
+  for (const event of events.values()) {
+    if (!farFloors.has(event.floorId)) continue;
+    const id = event.id;
+    const participants = [...event.actorIds, ...event.targetIds];
+    const lexical = content.get(id) ?? 0;
+    // Sharing just one name with a conjunction is weaker than matching the
+    // whole question. Both lexical evidence and causal edges can fill the gap.
+    let named = 0, targeted = false, recalledObject = false;
+    if (explicit.size) {
+      const matched = mentions.get(id) ?? new Set<string>();
+      for (const pid of participants) if (explicit.has(pid)) matched.add(pid);
+      named = Math.sqrt(matched.size / explicit.size);
+      for (const pid of matched) {
+        if (namedActors.has(pid)) targeted = true;
+        if (!isCharacter(pid) && !sceneIds.has(pid) && !isHub(pid)) recalledObject = true;
+      }
+    } else if (planned.size && participants.some(pid => planned.has(pid) && !isHub(pid))) named = 1;
+    const otherActor = participants.some(pid => isCharacter(pid) && !isHub(pid) && !sceneIds.has(pid) && !explicit.has(pid));
+    // A shared prop or a recurring supporting actor cannot substitute for the
+    // named character. A distinctive clue can still point outside the scene.
+    const missingCast = namedActors.size ? !targeted
+      : sceneActors.size ? event.actorIds.filter(pid => sceneActors.has(pid)).length * 2 < sceneActors.size
+        : !participants.some(pid => focus.has(pid));
+    const trigger = direct.openLoopEvents.get(id) ?? 0;
+    const requestedLoop = loops.has(id) && trigger > 0;
+    const castConflict = !overview && !requestedLoop && !recalledObject && lexical < STRONG_CONTENT_EVIDENCE
+      && otherActor && (namedActors.size > 0 || focus.size > 0) && missingCast;
+    if (excluded.size && participants.some(pid => excluded.has(pid))) conflicts.add(id);
+    // A different cast prevents an independent hit, but can still supply a
+    // real cause or an actor's knowledge gap. Explicit exclusions are absolute.
+    if (conflicts.has(id) || (!small && castConflict)) continue;
+
+    let contextual = 0;
+    for (const pid of participants) {
+      if (!focus.has(pid) || explicit.has(pid)) continue;
+      const confidence = direct.entityConfById.get(pid) ?? 0;
+      contextual = Math.max(contextual, confidence * (index.entityStats.get(pid)?.specificity ?? 1));
+    }
+    const bm25 = (direct.bm25fEvents.get(id) ?? 0) / direct.dynamicThresholds.bm25f;
+    const concept = (direct.conceptEvents.get(id) ?? 0) / direct.dynamicThresholds.concept;
+    const cosine = direct.vectorEvents.get(id) ?? 0;
+    const vector = Math.max(0, (cosine - CHANNEL_MIN_SIGNIFICANCE.vector) / (1 - CHANNEL_MIN_SIGNIFICANCE.vector));
+    const loop = trigger >= CHANNEL_MIN_SIGNIFICANCE.openLoop && (lexical >= 0.25 || input.prospective.has(id))
+      ? Math.min(1, trigger / 3) : 0;
+    const anchor = small && participants.some(pid => sceneIds.has(pid)) ? 0.5 : 0;
+    const directHit = Math.max(lexical, 0.65 * named, 0.75 * contextual, anchor, loop,
+      requestedLoop ? 1 : 0, overview ? 0.6 : 0,
+      small ? Math.min(1, Math.max(bm25, concept)) : 0);
+    // A standout can stand alone. Never count it twice as corroboration.
+    const semantic = !castConflict && cosine >= vectorThreshold ? cosine : 0;
+    const score = Math.max(semantic, directHit + 0.25 * vector + 0.2 * named * lexical);
+    if (score >= 0.5) scores.set(id, score);
+  }
+  return { scores, conflicts, content };
+}
+
 export interface FusedEventCandidate {
   eventId: string;
   fusionScore: number;
@@ -736,6 +839,8 @@ export interface FusedEventCandidate {
 
 export interface FuseEventCandidatesInput {
   intent: RecallIntent;
+  /** Qualified far roots and their absolute evidence, before any top-K or RRF. */
+  evidence?: ReadonlyMap<string, number>;
   events: ReadonlyMap<string, EventNode>;
   channels: {
     bm25f: ReadonlyMap<string, number>;
@@ -761,6 +866,8 @@ export interface FuseEventCandidatesInput {
   hasSignificantChapter?: boolean;
   /** Whether a standalone span passed direct significance gating (prevents suppressing exact span-only hits). */
   hasSignificantSpan?: boolean;
+  /** A current state or knowledge gap directly linked to a named entity. */
+  hasStructuralEvidence?: boolean;
   fusionMode?: Exclude<RecallFusionMode, 'legacy_linear'>;
   rrfK?: number;
   channelTopK?: number;
@@ -845,6 +952,7 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
 
     for (const [eventId, rawScore] of rawMap) {
       if (!events.has(eventId) || !Number.isFinite(rawScore) || rawScore <= 0) continue;
+      if (input.evidence && !input.evidence.has(eventId)) continue;
       if (rawScore > peak) peak = rawScore;
       entries.push({ eventId, rawScore });
     }
@@ -861,9 +969,9 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
 
     // Keep items that are meaningful relative to both minSig and the channel peak,
     // pruning long-tail single-character noise when a strong lexical/concept match exists.
-    const itemFloor = ch === 'ppr'
+    const itemFloor = ch === 'ppr' || ch === 'openLoop'
       ? minSig
-      : ch === 'bm25f' || ch === 'concept' || ch === 'openLoop'
+      : ch === 'bm25f' || ch === 'concept'
         ? Math.max(minSig * 0.45, peak * 0.2)
         : ch === 'pmi' || ch === 'prf'
           ? Math.max(minSig * 0.6, peak * 0.25)
@@ -885,6 +993,8 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
   // Empty / low-info gating (does NOT affect @BRIDGE or explicit short `continue`).
   // Secondary expansion channels (`ppr`, `pmi`, `prf`) never count as direct evidence.
   const hasExplicitAnchor = intent.explicitEntityIds.length > 0 || hasPlannerAnchor;
+  const structuralQuery = intent.explicitEntityIds.length > 0
+    && (input.hasStructuralEvidence || intent.kinds.includes('state') || intent.kinds.includes('epistemic'));
   const activeDirectChannels = activeChannels.filter(ch => ch !== 'ppr' && ch !== 'pmi' && ch !== 'prf');
   let suppressFarRecall = false;
   let suppressReason: string | null = null;
@@ -897,6 +1007,9 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
     ) {
       suppressFarRecall = true;
       suppressReason = 'low_info_no_anchor';
+    } else if (input.evidence?.size === 0 && !hasSignificantChapter && !hasSignificantSpan && !structuralQuery) {
+      suppressFarRecall = true;
+      suppressReason = 'no_qualified_far_evidence';
     } else if (
       intent.primary !== 'continue'
       && !hasExplicitAnchor
@@ -949,7 +1062,7 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
         };
         unionMap.set(eventId, entry);
       }
-      entry.fusionScore += weight / (rrfK + rank);
+      entry.fusionScore += weight * (input.evidence?.get(eventId) ?? 1) / (rrfK + rank);
       entry.channelRanks[ch] = rank;
       entry.fusionReasons.push(`${ch}#${rank}`);
       entry.channelCount++;
@@ -1022,28 +1135,35 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
   };
 }
 
-/**
- * Helper to compute document cosine similarity scores against query embeddings.
- */
+function hasValidNorm(vector: ArrayLike<number>): boolean {
+  let squared = 0;
+  for (let i = 0; i < vector.length; i++) squared += vector[i] ** 2;
+  return squared > 0 && Number.isFinite(squared);
+}
+
+/** Preserve zero similarities between valid vectors, including orthogonal pairs. */
 export function computeNodeVectorScores(
   documents: ReadonlyArray<{ id: string; embedding?: ArrayLike<number> }>,
   queryEmbeddings: readonly number[][],
+  selection?: EffectiveQuerySelection,
 ): { scores: Map<string, number>; hasVector: Set<string> } {
   const scores = new Map<string, number>();
   const hasVector = new Set<string>();
   if (queryEmbeddings.length === 0) return { scores, hasVector };
+  const weights = queryEmbeddings.map((q, i) => hasValidNorm(q)
+    ? querySourceWeight(i, selection?.decaySecondary ?? false, selection?.queries[i]) : 0);
 
   for (const doc of documents) {
     if (!doc.embedding) continue;
     const dim = doc.embedding.length;
-    if (dim === 0) continue;
+    if (!hasValidNorm(doc.embedding)) continue;
     let matched = false;
     let best = 0;
     for (let i = 0; i < queryEmbeddings.length; i++) {
       const q = queryEmbeddings[i];
-      if (q.length !== dim) continue;
+      if (!weights[i] || q.length !== dim) continue;
       matched = true;
-      const sim = cosineSimilarity(q, doc.embedding);
+      const sim = cosineSimilarity(q, doc.embedding) * weights[i];
       if (sim > best) best = sim;
     }
     if (matched) {

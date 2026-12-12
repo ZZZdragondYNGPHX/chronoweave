@@ -233,7 +233,7 @@ export interface WireEncodeInput {
   bridgeEvents: EventNode[];
   recalledEvents: EventNode[];
   edges: GraphEdge[];
-  verbatimQuotes: Array<{ floorId: number; speaker?: string; text: string }>;
+  verbatimQuotes: Array<{ floorId: number; speaker?: string; text: string; spanId?: string }>;
   budget: {
     totalTokens: number;
     bridgeRatio: number;
@@ -248,6 +248,7 @@ export type RecallExcludedItem = { id: string; nodeType: 'event' | 'edge' | 'spa
 export interface WireEncodeOutput {
   budgetDiagnostics?: WireBudgetDiagnostics;
   includedChapterIds?: string[];
+  includedSpanIds?: string[];
   wireText: string;
   humanReadableSummary: string;
   tokenUsage: WireTokenUsage;

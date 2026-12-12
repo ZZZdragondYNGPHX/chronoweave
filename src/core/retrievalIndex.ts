@@ -27,7 +27,7 @@ import {
   type Bm25fOptions,
   type Bm25fPartialOptions,
 } from './bm25f';
-import { EntityTrie, normalizeForIndex } from './tokenizer';
+import { EntityTrie, normalizeForIndex, tokenizeText } from './tokenizer';
 
 export type { RetrievalCueMode };
 
@@ -36,6 +36,63 @@ export const RETRIEVAL_INDEX_VERSION = 2;
 const MAX_CACHE_ENTRIES_PER_GRAPH = 8;
 
 export type RetrievalDocType = 'chapter' | 'entity' | 'event' | 'span';
+
+export const HUB_MIN_FLOORS = 16;
+
+export interface EntityFloorStats {
+  floorCount: number;
+  coverage: number;
+  specificity: number;
+  isHub: boolean;
+}
+
+/** Each event floor has one vote, regardless of atom count or repeated roles. */
+export function measureEntityFloors(events: Iterable<EventNode>, ids: Iterable<string>) {
+  const floors = new Set<number>();
+  const byEntity = new Map<string, Set<number>>();
+  for (const event of events) {
+    floors.add(event.floorId);
+    for (const id of [...event.actorIds, ...event.targetIds]) {
+      let seen = byEntity.get(id);
+      if (!seen) byEntity.set(id, seen = new Set());
+      seen.add(event.floorId);
+    }
+  }
+  const n = floors.size;
+  const rho = Math.min(1, Math.max(0, (n - 8) / 16));
+  const maxIdf = Math.log((n + 1) / 1.5);
+  const entityStats = new Map<string, EntityFloorStats>();
+  for (const id of ids) {
+    const floorCount = byEntity.get(id)?.size ?? 0;
+    const coverage = n ? floorCount / n : 0;
+    const idf = Math.log((n + 1) / (floorCount + 0.5));
+    const specificity = floorCount ? 1 - rho + rho * Math.sqrt(idf / maxIdf) : 1;
+    entityStats.set(id, { floorCount, coverage, specificity, isHub: n >= HUB_MIN_FLOORS && coverage >= 0.45 });
+  }
+  return { totalEventFloors: n, entityStats };
+}
+
+export function querySourceWeight(index: number, decaySecondary: boolean, text = ''): number {
+  if (!decaySecondary || index === 0) return 1;
+  // Long narrative tails offer more opportunities for incidental matches than
+  // a short preceding question. Apply the same discount to every channel.
+  return 0.55 * 0.8 ** (index - 1) / Math.sqrt(Math.max(1, text.length / 64));
+}
+
+export function searchQueries(
+  queries: readonly string[], decaySecondary: boolean, search: (text: string) => Map<string, number>,
+): Map<string, number> {
+  const merged = new Map<string, number>();
+  for (const [i, query] of queries.entries()) {
+    if (!query) continue;
+    const weight = querySourceWeight(i, decaySecondary, query);
+    for (const [id, score] of search(query)) {
+      const weighted = score * weight;
+      if (weighted > (merged.get(id) ?? 0)) merged.set(id, weighted);
+    }
+  }
+  return merged;
+}
 
 export interface RetrievalIndexOptions {
   /** Exact set of allowed floor IDs (e.g. recall truncated floors). */
@@ -67,6 +124,8 @@ export interface RetrievalIndex {
   readonly entityTrie: EntityTrie;
   readonly bm25f: BM25FIndex;
   readonly docTypes: ReadonlyMap<string, RetrievalDocType>;
+  readonly totalEventFloors: number;
+  readonly entityStats: ReadonlyMap<string, EntityFloorStats>;
   /** Match entities in a single query, returning normalized scores strictly in `[0, 1]`. */
   matchEntities(query: string): Map<string, number>;
   /** Match entities across multiple queries with optional decay on secondary context queries. */
@@ -622,6 +681,7 @@ function buildRetrievalIndexFromScope(
   scope: ResolvedScope,
 ): RetrievalIndex {
   const entityTrie = new EntityTrie(scope.entities.values());
+  const floorStats = measureEntityFloors(scope.events.values(), scope.entities.keys());
   const docTypes = new Map<string, RetrievalDocType>();
   const documents: Bm25fDocument[] = [];
   const conceptDocs: Bm25fDocument[] = [];
@@ -662,7 +722,6 @@ function buildRetrievalIndexFromScope(
       scope.entities,
       normalizedAtom,
     );
-    const allParticipantNames = resolveEntityNames(participantIds, scope.entities);
     const activeCues = resolveEventCues(event, scope.entities, scope.cueMode);
 
     const cueParts: string[] = [];
@@ -709,7 +768,6 @@ function buildRetrievalIndexFromScope(
             ...(event.openLoop.triggerCondition ? { openLoop: event.openLoop.triggerCondition } : {}),
             ...(event.openLoop.description ? { atom: event.openLoop.description } : {}),
             ...(loopCueText ? { cues: loopCueText } : {}),
-            ...(allParticipantNames ? { entityName: allParticipantNames } : {}),
           },
         });
       } else if (loopCombined) {
@@ -791,7 +849,6 @@ function buildRetrievalIndexFromScope(
         openLoop: { weight: 3.0, b: 0.45 },
         atom: { weight: 2.2, b: 0.5 },
         cues: { weight: 1.8, b: 0.5 },
-        entityName: { weight: 1.5, b: 0.4 },
       },
       highDfThreshold: 0.5,
       emitEntityTokens: true,
@@ -801,45 +858,13 @@ function buildRetrievalIndexFromScope(
 
   const matchEntities = (query: string): Map<string, number> => entityTrie.scoreEntities(query);
 
-  const matchEntitiesMulti = (
-    queries: readonly string[],
-    decaySecondary = true,
-  ): Map<string, number> => {
-    const merged = new Map<string, number>();
-    for (let i = 0; i < queries.length; i++) {
-      const q = queries[i];
-      if (!q) continue;
-      const factor = !decaySecondary || i === 0 ? 1.0 : Math.max(0.55, 0.82 - 0.08 * (i - 1));
-      for (const [entityId, score] of entityTrie.scoreEntities(q)) {
-        const weighted = Math.min(1, score * factor);
-        if (weighted > (merged.get(entityId) ?? 0)) {
-          merged.set(entityId, weighted);
-        }
-      }
-    }
-    return merged;
-  };
+  const matchEntitiesMulti = (queries: readonly string[], decaySecondary = true) =>
+    searchQueries(queries, decaySecondary, matchEntities);
 
   const searchBm25f = (query: string): Map<string, number> => bm25f.search(query);
 
-  const searchBm25fMulti = (
-    queries: readonly string[],
-    decaySecondary = true,
-  ): Map<string, number> => {
-    const merged = new Map<string, number>();
-    for (let i = 0; i < queries.length; i++) {
-      const q = queries[i];
-      if (!q) continue;
-      const factor = !decaySecondary || i === 0 ? 1.0 : Math.max(0.55, 0.82 - 0.08 * (i - 1));
-      for (const [docId, score] of bm25f.search(q)) {
-        const weighted = score * factor;
-        if (weighted > (merged.get(docId) ?? 0)) {
-          merged.set(docId, weighted);
-        }
-      }
-    }
-    return merged;
-  };
+  const searchBm25fMulti = (queries: readonly string[], decaySecondary = true) =>
+    searchQueries(queries, decaySecondary, searchBm25f);
 
   const searchConcepts = (query: string): Map<string, number> => {
     if (!query || conceptDocs.length === 0) return new Map();
@@ -853,7 +878,12 @@ function buildRetrievalIndexFromScope(
     const result = new Map<string, number>();
     if (openLoopParticipants.size === 0) return result;
     const trimmed = query.trim();
-    const lexScores = trimmed ? openLoopIndex.search(trimmed) : new Map<string, number>();
+    const terms = tokenizeText(entityTrie.withoutMentions(trimmed), undefined, { emitIdentifierParts: false }).tokens;
+    // A rare single character in a short loop description can otherwise dominate
+    // the entire channel, even when no part of the trigger is actually present.
+    const lexScores = openLoopIndex.searchWeightedTokens(new Map(
+      terms.filter(term => term.length > 1 || trimmed.length === 1).map(term => [term, 1]),
+    ));
     const queryEntities = trimmed ? entityTrie.scoreEntities(trimmed) : new Map<string, number>();
 
     for (const [eventId, participants] of openLoopParticipants) {
@@ -862,11 +892,11 @@ function buildRetrievalIndexFromScope(
       for (let i = 0; i < participants.length; i++) {
         const pid = participants[i];
         const qConf = queryEntities.get(pid) ?? 0;
-        if (qConf > 0) {
-          entityBonus += 1.2 * qConf;
-        } else if (activeEntityIds?.has(pid)) {
-          entityBonus += 0.75;
-        }
+        const stats = floorStats.entityStats.get(pid);
+        const strength = stats?.isHub ? 0 : stats?.specificity ?? 1;
+        // Participants are a prior, not proof that a promise has come due.
+        const confidence = qConf || (activeEntityIds?.has(pid) ? 0.6 : 0);
+        entityBonus = Math.max(entityBonus, strength * confidence);
       }
       if (lex > 0 || entityBonus > 0) {
         const combined = lex > 0 && entityBonus > 0 ? (lex + entityBonus) * 1.15 : lex + entityBonus;
@@ -881,6 +911,7 @@ function buildRetrievalIndexFromScope(
     fingerprint,
     cueMode: scope.cueMode,
     entityTrie,
+    ...floorStats,
     bm25f,
     docTypes,
     matchEntities,
