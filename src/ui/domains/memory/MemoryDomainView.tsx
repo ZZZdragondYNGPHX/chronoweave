@@ -41,6 +41,7 @@ export function MemoryDomainView({
         <GraphCanvas
           graph={state.projectedGraph}
           chapters={state.chapters}
+          projectedCovenants={state.projectedCovenants}
           theme={state.settings.theme}
           maxFloor={scrubberFloor}
           selection={selection}
@@ -69,6 +70,8 @@ export function MemoryDomainView({
           <NodeInspector
             selection={selection}
             graph={state.projectedGraph}
+            projectedCovenants={state.projectedCovenants}
+            continuityAlerts={state.continuityAlerts}
             controller={controller}
             onSelect={onSelect}
             onClose={() => onSelect(null)}
@@ -99,6 +102,7 @@ export function MemoryDomainView({
       <RecallXRayView
         chatId={state.chatId}
         lastRecall={state.lastRecall}
+        lastStageBriefing={state.lastStageBriefing}
         graph={state.projectedGraph}
         chapters={state.chapters}
         settings={state.settings}

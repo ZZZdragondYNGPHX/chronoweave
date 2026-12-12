@@ -6648,3 +6648,634 @@
     flex-wrap: wrap;
   }
 }
+
+/* ==========================================================================
+   Living Covenants, Cognitive Stage, Continuity Sentinel & Swipe Causal Diff
+   ========================================================================== */
+#memograph-root .mg-rail-count {
+  position: absolute;
+  top: -6px;
+  right: -9px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--mg-radius-pill);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  border: 1.5px solid var(--mg-surface);
+  color: #FBF7F0;
+  pointer-events: none;
+}
+
+#memograph-root .mg-rail-count--error {
+  background: var(--mg-danger);
+}
+
+#memograph-root .mg-rail-count--warn {
+  background: var(--mg-warning);
+}
+
+#memograph-root .mg-rail-count--loop {
+  background: var(--mg-loop);
+}
+
+#memograph-root .mg-subnav-count--loop {
+  background: var(--mg-loop);
+  color: #FBF7F0;
+}
+
+#memograph-root[data-mg-theme='night_study'] .mg-rail-count--error,
+#memograph-root[data-mg-theme='night_study'] .mg-rail-count--warn,
+#memograph-root[data-mg-theme='night_study'] .mg-rail-count--loop,
+#memograph-root[data-mg-theme='night_study'] .mg-subnav-count--error,
+#memograph-root[data-mg-theme='night_study'] .mg-subnav-count--warn,
+#memograph-root[data-mg-theme='night_study'] .mg-subnav-count--loop {
+  color: #1A1410;
+}
+
+/* Compact Switch Variant */
+#memograph-root .mg-switch--sm {
+  width: 32px;
+  height: 18px;
+}
+
+#memograph-root .mg-switch--sm .mg-switch-thumb {
+  width: 13px;
+  height: 13px;
+  transform: translateX(2px);
+}
+
+#memograph-root .mg-switch--sm.mg-switch--on .mg-switch-thumb {
+  transform: translateX(15px);
+}
+
+/* GraphCanvas Covenant & Cognitive Overlay Toggle */
+#memograph-root .mg-btn--covenant {
+  background: var(--mg-loop-soft);
+  border-color: var(--mg-loop);
+  color: var(--mg-ink);
+}
+
+#memograph-root .mg-btn--covenant:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mg-loop-soft) 140%, var(--mg-surface));
+  border-color: var(--mg-loop);
+}
+
+#memograph-root .mg-mobile-rail-btn--covenant {
+  background: var(--mg-loop-soft);
+  color: var(--mg-loop);
+}
+
+#memograph-root .mg-legend-covenant-line {
+  display: inline-block;
+  width: 14px;
+  height: 2.5px;
+  border-radius: 999px;
+  background: var(--mg-loop);
+  box-shadow: 0 0 0 2px var(--mg-loop-soft);
+}
+
+/* Covenant Stage Policy Card Accent */
+#memograph-root .mg-cov-policy-card {
+  border-color: var(--mg-loop-border);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--mg-loop-soft) 24%, var(--mg-surface)) 0%,
+    var(--mg-surface) 140px
+  );
+}
+
+/* CovenantStageView Top Bar */
+#memograph-root .mg-cov-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+#memograph-root .mg-cov-create-panel {
+  padding: 16px 18px;
+  border-color: var(--mg-loop-border);
+  background: color-mix(in srgb, var(--mg-loop-soft) 22%, var(--mg-surface));
+}
+
+#memograph-root .mg-cov-empty {
+  padding: 36px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Living Covenants Card Grid */
+#memograph-root .mg-cov-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+#memograph-root .mg-cov-card {
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+}
+
+#memograph-root .mg-cov-card--awaiting {
+  border-color: var(--mg-event-border);
+  box-shadow: 0 0 0 1px var(--mg-event-soft), var(--mg-shadow-sm);
+}
+
+#memograph-root .mg-cov-card--vetoed {
+  opacity: 0.62;
+  border-style: dashed;
+}
+
+#memograph-root .mg-cov-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#memograph-root .mg-cov-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#memograph-root .mg-cov-pending-banner {
+  padding: 9px 11px;
+  border-radius: var(--mg-radius-sm);
+  background: color-mix(in srgb, var(--mg-event-soft) 65%, var(--mg-surface));
+  border: 1px solid var(--mg-event-border);
+  font-size: 12.5px;
+  color: var(--mg-ink);
+}
+
+#memograph-root .mg-cov-signal-box {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: var(--mg-radius-sm);
+  background: color-mix(in srgb, var(--mg-loop-soft) 40%, var(--mg-bg));
+  border: 1px solid var(--mg-loop-border);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--mg-ink);
+}
+
+#memograph-root .mg-cov-signal-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--mg-loop);
+  background: var(--mg-surface);
+  border: 1px solid var(--mg-loop-border);
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#memograph-root .mg-cov-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+#memograph-root .mg-cov-section {
+  padding-top: 9px;
+  border-top: 1px dashed var(--mg-divider);
+}
+
+/* Per-Character Cognitive Source Pills */
+#memograph-root .mg-cov-participants {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#memograph-root .mg-cov-person-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--mg-radius-pill);
+  font-size: 11.5px;
+  line-height: 1.35;
+  border: 1px solid var(--mg-border);
+  background: var(--mg-surface-muted);
+  color: var(--mg-ink);
+  transition: transform 0.12s ease, border-color 0.14s ease, filter 0.14s ease;
+}
+
+#memograph-root .mg-cov-person-pill:hover {
+  filter: brightness(0.97);
+  border-color: var(--mg-border-strong);
+}
+
+#memograph-root .mg-cov-person-pill--originator {
+  background: var(--mg-entity-soft);
+  border-color: var(--mg-entity-border);
+  color: var(--mg-entity);
+}
+
+#memograph-root .mg-cov-person-pill--learned {
+  background: var(--mg-success-soft);
+  border-color: var(--mg-success);
+  color: var(--mg-success);
+}
+
+#memograph-root .mg-cov-person-pill--suspected {
+  background: var(--mg-loop-soft);
+  border-color: var(--mg-loop-border);
+  color: var(--mg-loop);
+}
+
+#memograph-root .mg-cov-person-pill--misunderstood {
+  background: var(--mg-tom-soft);
+  border-color: var(--mg-tom-border);
+  color: var(--mg-tom);
+}
+
+#memograph-root .mg-cov-person-pill--revoked {
+  background: var(--mg-surface-muted);
+  border-color: var(--mg-border);
+  color: var(--mg-ink-muted);
+  text-decoration: line-through;
+  opacity: 0.75;
+}
+
+#memograph-root .mg-cov-person-name {
+  font-weight: 600;
+}
+
+#memograph-root .mg-cov-person-status {
+  opacity: 0.92;
+}
+
+#memograph-root .mg-cov-person-floor {
+  font-size: 10.5px;
+  opacity: 0.78;
+}
+
+#memograph-root .mg-cov-person-init {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  font-size: 9.5px;
+  font-weight: 700;
+  background: var(--mg-event-soft);
+  color: var(--mg-event);
+  border: 1px solid var(--mg-event-border);
+}
+
+/* Covenant History Track */
+#memograph-root .mg-cov-history-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mg-ink-secondary);
+  padding: 2px 0;
+}
+
+#memograph-root .mg-cov-history-toggle:hover {
+  color: var(--mg-ink);
+}
+
+#memograph-root .mg-cov-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--mg-border-strong);
+}
+
+#memograph-root .mg-cov-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 9px;
+  border-radius: var(--mg-radius-xs);
+  background: var(--mg-bg);
+  border: 1px solid var(--mg-border);
+}
+
+#memograph-root .mg-cov-proactive-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+/* Cognitive Stage Live Panel */
+#memograph-root .mg-stage-meta-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 12px;
+}
+
+#memograph-root .mg-stage-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+#memograph-root .mg-stage-opportunity-card {
+  padding: 15px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-color: var(--mg-loop);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--mg-loop-soft) 55%, var(--mg-surface)) 0%,
+    var(--mg-surface) 100%
+  );
+}
+
+#memograph-root .mg-stage-directive {
+  padding: 10px 12px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-surface);
+  border-left: 3px solid var(--mg-event);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--mg-ink);
+}
+
+#memograph-root .mg-stage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+#memograph-root .mg-stage-lane-card {
+  padding: 10px 12px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-bg);
+  border: 1px solid var(--mg-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#memograph-root .mg-stage-lane-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--mg-divider);
+}
+
+#memograph-root .mg-stage-mini-item {
+  padding: 8px 10px;
+  border-radius: var(--mg-radius-xs);
+  background: var(--mg-bg);
+  border: 1px solid var(--mg-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Continuity Sentinel Panel */
+#memograph-root .mg-sentinel-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-left-width: 3px;
+}
+
+#memograph-root .mg-sentinel-card--high {
+  border-left-color: var(--mg-danger);
+}
+
+#memograph-root .mg-sentinel-card--medium {
+  border-left-color: var(--mg-warning);
+}
+
+#memograph-root .mg-sentinel-card--low {
+  border-left-color: var(--mg-entity);
+}
+
+#memograph-root .mg-sentinel-card--resolved {
+  opacity: 0.72;
+}
+
+#memograph-root .mg-sentinel-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 11px;
+  border-radius: var(--mg-radius-xs);
+  background: var(--mg-bg);
+  border: 1px solid var(--mg-border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--mg-ink-secondary);
+  word-break: break-word;
+}
+
+/* Swipe Causal Diff Panel */
+#memograph-root .mg-swipe-diff-dims {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#memograph-root .mg-swipe-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+#memograph-root .mg-swipe-branch-card {
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#memograph-root .mg-swipe-branch-card--active {
+  border-color: var(--mg-success);
+  box-shadow: 0 0 0 1px var(--mg-success-soft), var(--mg-shadow-sm);
+}
+
+#memograph-root .mg-swipe-prose-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--mg-radius-xs);
+  background: var(--mg-bg);
+  border: 1px solid var(--mg-border);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--mg-ink-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#memograph-root .mg-swipe-prose-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+#memograph-root .mg-swipe-dim-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--mg-divider);
+}
+
+#memograph-root .mg-swipe-change-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+#memograph-root .mg-swipe-change-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--mg-ink);
+  word-break: break-word;
+}
+
+#memograph-root .mg-swipe-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+#memograph-root .mg-swipe-tag--added {
+  background: var(--mg-success-soft);
+  color: var(--mg-success);
+  border: 1px solid var(--mg-success);
+}
+
+#memograph-root .mg-swipe-tag--modified {
+  background: var(--mg-loop-soft);
+  color: var(--mg-loop);
+  border: 1px solid var(--mg-loop-border);
+}
+
+#memograph-root .mg-swipe-tag--removed {
+  background: var(--mg-danger-soft);
+  color: var(--mg-danger);
+  border: 1px solid var(--mg-danger);
+}
+
+/* NodeInspector Covenant CTA & Linked Cards */
+#memograph-root .mg-inspector-covenant-cta {
+  padding: 11px 12px;
+  border-radius: var(--mg-radius-sm);
+  background: color-mix(in srgb, var(--mg-loop-soft) 36%, var(--mg-surface));
+  border: 1px solid var(--mg-loop-border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+#memograph-root .mg-inspector-link-card {
+  padding: 8px 10px;
+  border-radius: var(--mg-radius-xs);
+  background: var(--mg-bg);
+  border: 1px solid var(--mg-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#memograph-root .mg-inspector-link-card--alert-high {
+  border-left: 3px solid var(--mg-danger);
+}
+
+#memograph-root .mg-inspector-link-card--alert-medium {
+  border-left: 3px solid var(--mg-warning);
+}
+
+#memograph-root .mg-inspector-link-card--alert-low {
+  border-left: 3px solid var(--mg-entity);
+}
+
+/* RecallXRayView Cognitive Stage Preview Card */
+#memograph-root .mg-xray-stage-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-color: var(--mg-loop-border);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--mg-loop-soft) 20%, var(--mg-surface)) 0%,
+    var(--mg-surface) 110px
+  );
+}
+
+#memograph-root .mg-stage-opportunity-inline {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--mg-radius-xs);
+  background: color-mix(in srgb, var(--mg-loop-soft) 45%, var(--mg-bg));
+  border: 1px solid var(--mg-loop-border);
+  line-height: 1.5;
+  color: var(--mg-ink);
+}
+
+@media (max-width: 920px) {
+  #memograph-root .mg-cov-grid,
+  #memograph-root .mg-stage-grid,
+  #memograph-root .mg-stage-meta-grid,
+  #memograph-root .mg-swipe-diff-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  #memograph-root .mg-cov-topbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  #memograph-root .mg-cov-card,
+  #memograph-root .mg-sentinel-card,
+  #memograph-root .mg-swipe-branch-card {
+    padding: 12px 13px;
+  }
+
+  #memograph-root .mg-stage-opportunity-inline {
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  #memograph-root .mg-cov-proactive-toggle {
+    align-self: flex-start;
+  }
+}

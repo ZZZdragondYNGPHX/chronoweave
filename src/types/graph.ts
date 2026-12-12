@@ -1,4 +1,5 @@
 import type { SimulationExportSlice } from './simulation';
+import type { ContinuityAlert, CovenantDeltaUpdate, CovenantDraftInput, CovenantExportSlice } from './covenant';
 
 export type EntityKind = 'character' | 'item' | 'location' | 'faction' | 'concept';
 
@@ -145,6 +146,9 @@ export interface FloorDelta {
   upsertEntities: EntityNode[];
   upsertEvents: EventNode[];
   upsertEdges: GraphEdge[];
+  upsertCovenants?: CovenantDraftInput[];
+  covenantUpdates?: CovenantDeltaUpdate[];
+  continuityAlerts?: ContinuityAlert[];
   invalidateEdgeIds: Array<{ edgeId: string; invalidAtFloor: number }>;
   resolveLoopIds: Array<{
     eventId: string;
@@ -238,6 +242,7 @@ export interface ChapterSummaryNode {
 
 export interface GraphExportBundle {
   simulation?: SimulationExportSlice;
+  covenants?: CovenantExportSlice;
   version: 1;
   exportedAt: number;
   chatId: string;

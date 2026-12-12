@@ -1,6 +1,15 @@
 import type {
+  ActiveCovenantOpportunity,
+  ContinuityAlertKind,
+  ContinuityAlertResolution,
+  ContinuityAlertSeverity,
+  CovenantKind,
+  CovenantKnowledgeStatus,
+  CovenantLifecycle,
+  CovenantOutcomeKind,
   EdgeKind,
   EntityKind,
+  EpistemicGuardMode,
   EventModality,
   EventNode,
   FloorDeltaStatus,
@@ -12,6 +21,7 @@ import type {
   SimulationModulesConfig,
   SimulationSensitivity,
   SimulationVisibility,
+  SwipeBranchDiffReport,
   TagAction,
   TensionReason,
   ThinkingEffort,
@@ -233,6 +243,103 @@ export const TENSION_KIND_LABELS: Record<TensionReason['kind'], string> = {
   seed: '指令',
   cooldown: '冷却',
   routine: '日常',
+};
+
+export const COVENANT_KIND_LABELS: Record<CovenantKind, string> = {
+  secret_signal: '私密暗号',
+  shared_ritual: '共同仪式',
+  private_pact: '专属约定',
+  taboo_boundary: '禁忌边界',
+  code_phrase: '暗语口令',
+};
+
+export const COVENANT_LIFECYCLE_LABELS: Record<CovenantLifecycle, string> = {
+  dormant: '静默',
+  armed: '待机可触发',
+  awaiting_response: '等待回应',
+  answered: '已获回应',
+  intercepted: '已被第三方接手',
+  missed: '已错过',
+  broken: '已破裂',
+  retired: '已封存',
+};
+
+export const COVENANT_KNOWLEDGE_LABELS: Record<CovenantKnowledgeStatus, string> = {
+  originator: '原缔结者',
+  learned: '后续习得',
+  suspected: '心生疑虑',
+  misunderstood: '误解含义',
+  revoked: '已遗忘/退出',
+};
+
+export const COVENANT_OUTCOME_LABELS: Record<CovenantOutcomeKind, string> = {
+  initiated: '主动发起',
+  answered: '默契回应',
+  intercepted: '第三方接手',
+  missed: '错过未应',
+  refused: '当场回避',
+  modified: '改写约定',
+  learned: '习得暗号',
+  revoked: '解除默契',
+};
+
+export const COVENANT_OPPORTUNITY_MODE_LABELS: Record<
+  ActiveCovenantOpportunity['mode'],
+  string
+> = {
+  initiate: '主动发起契机',
+  respond: '待回应默契',
+  intercept: '第三方截胡契机',
+  aftermath_intercepted: '默契被截胡余波',
+  aftermath_missed: '默契落空余波',
+};
+
+export const ALERT_KIND_LABELS: Record<ContinuityAlertKind, string> = {
+  epistemic_leak: '认知越权穿帮',
+  canon_contradiction: '既成事实吃书',
+  covenant_breach: '默契越权回应',
+  covenant_missed: '默契发出未回应',
+  timeline_paradox: '时间线/结案异常',
+};
+
+export const ALERT_SEVERITY_LABELS: Record<ContinuityAlertSeverity, string> = {
+  high: '高危',
+  medium: '中危',
+  low: '低危',
+};
+
+export const ALERT_RESOLUTION_LABELS: Record<ContinuityAlertResolution, string> = {
+  open: '待裁决',
+  confirmed_retcon: '确认为新设定',
+  marked_guess: '标为角色猜测',
+  dismissed: '忽略误报',
+  resolved: '已手动修正',
+};
+
+export const EPISTEMIC_GUARD_MODE_OPTIONS: Record<
+  EpistemicGuardMode,
+  { label: string; desc: string }
+> = {
+  off: { label: '关闭', desc: '不在舞台注入额外认知边界提示' },
+  advisory: {
+    label: '建议防护（推荐）',
+    desc: '保留全知视野，同时在舞台简报中显式约束各在场角色的未知禁区与误信',
+  },
+  strict: {
+    label: '严格发言者隔离',
+    desc: '自动按当前回应角色（或群聊选定发言者）锁定三通道记忆与世界迷雾，彻底杜绝全知泄密',
+  },
+};
+
+export const SWIPE_DIFF_DIMENSION_LABELS: Record<
+  SwipeBranchDiffReport['divergences'][number],
+  string
+> = {
+  facts: '事实',
+  epistemic: '认知差',
+  states: '状态',
+  covenants: '默契',
+  simulation: '推演',
 };
 
 export function buildManualLoopPatch(

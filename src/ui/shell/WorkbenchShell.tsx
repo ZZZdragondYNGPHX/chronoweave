@@ -5,6 +5,7 @@ import {
   Cpu,
   Globe2,
   HardDrive,
+  KeyRound,
   Loader2,
   Moon,
   Orbit,
@@ -58,7 +59,7 @@ const DOMAIN_ITEMS: ReadonlyArray<{
   desc: string;
 }> = [
   { id: 'memory', label: '记忆', desc: '星图、楼层、召回与记忆规则' },
-  { id: 'simulation', label: '推演', desc: '世界沙盘、人物势力与事件推演' },
+  { id: 'simulation', label: '推演', desc: '世界沙盘、默契与舞台、人物势力与事件推演' },
   { id: 'general', label: '通用', desc: '模型渠道、防护、存储与日志' },
 ];
 
@@ -71,6 +72,7 @@ const MEMORY_SUBTABS: ReadonlyArray<{ id: MemorySubTab; label: string }> = [
 
 const SIMULATION_SUBTABS: ReadonlyArray<{ id: SimulationSubTab; label: string }> = [
   { id: 'sandbox', label: '世界沙盘' },
+  { id: 'covenants', label: '默契与舞台' },
   { id: 'cast', label: '人物与势力' },
   { id: 'events', label: '因果与事件' },
   { id: 'policy', label: '推演策略' },
@@ -98,6 +100,7 @@ function renderSubTabIcon(domain: WorkbenchDomain, tabId: string, size = 14) {
   }
   if (domain === 'simulation') {
     if (tabId === 'sandbox') return <Orbit size={size} />;
+    if (tabId === 'covenants') return <KeyRound size={size} />;
     if (tabId === 'cast') return <Users size={size} />;
     if (tabId === 'events') return <Zap size={size} />;
     return <Activity size={size} />;
@@ -130,6 +133,24 @@ export function WorkbenchShell({
   const simClockLabel = state.projectedSimulation?.effectiveClock?.label;
   const simAvail = getSimulationRunAvailability(state);
   const isLogsActive = state.activeDomain === 'general' && state.generalTab === 'logs';
+
+  const openAlerts = (state.continuityAlerts ?? []).filter((a) => a.resolution === 'open');
+  const openAlertsCount = openAlerts.length;
+  const hasHighSeverityAlert = openAlerts.some((a) => a.severity === 'high');
+  const awaitingCovenantsCount = state.projectedCovenants
+    ? [...state.projectedCovenants.covenants.values()].filter(
+        (c) => !c.vetoed && c.lifecycle === 'awaiting_response',
+      ).length
+    : 0;
+  const covenantAttentionCount = openAlertsCount + awaitingCovenantsCount;
+  const covenantBadgeTone =
+    openAlertsCount > 0 ? (hasHighSeverityAlert ? 'error' : 'warn') : 'loop';
+  const covenantAttentionTitle = [
+    openAlertsCount > 0 ? `${openAlertsCount} 条待裁决哨兵告警` : '',
+    awaitingCovenantsCount > 0 ? `${awaitingCovenantsCount} 条默契等待回应` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const activeSubTabs =
     state.activeDomain === 'memory'
@@ -293,7 +314,12 @@ export function WorkbenchShell({
                 (domain.id === 'memory' && isExtracting) ||
                 (domain.id === 'simulation' && Boolean(simJob));
               const hasSimReadyDot =
-                domain.id === 'simulation' && !simJob && simEnabledForChat;
+                domain.id === 'simulation' &&
+                !simJob &&
+                simEnabledForChat &&
+                covenantAttentionCount === 0;
+              const hasCovenantBadge =
+                domain.id === 'simulation' && !simJob && covenantAttentionCount > 0;
               const hasLogDot = domain.id === 'general' && devLogAlerts.total > 0;
 
               return (
@@ -302,7 +328,11 @@ export function WorkbenchShell({
                   type="button"
                   class={`mg-rail-item ${isActive ? 'mg-rail-item--active' : ''}`}
                   aria-current={isActive ? 'page' : undefined}
-                  title={`${domain.label} · ${domain.desc}`}
+                  title={
+                    hasCovenantBadge
+                      ? `${domain.label} · ${covenantAttentionTitle}`
+                      : `${domain.label} · ${domain.desc}`
+                  }
                   onClick={() => controller.setActiveDomain(domain.id)}
                 >
                   <span class="mg-rail-icon">
@@ -313,6 +343,14 @@ export function WorkbenchShell({
                           domain.id === 'simulation' ? 'mg-rail-dot--sim' : ''
                         }`}
                       />
+                    )}
+                    {hasCovenantBadge && (
+                      <span
+                        class={`mg-rail-count mg-mono mg-rail-count--${covenantBadgeTone}`}
+                        aria-label={covenantAttentionTitle}
+                      >
+                        {covenantAttentionCount > 99 ? '99+' : covenantAttentionCount}
+                      </span>
                     )}
                     {!isRunning && hasSimReadyDot && (
                       <span class="mg-rail-dot mg-rail-dot--ready" />
@@ -431,6 +469,16 @@ export function WorkbenchShell({
                 >
                   {renderSubTabIcon(state.activeDomain, tab.id, 14)}
                   <span>{tab.label}</span>
+                  {state.activeDomain === 'simulation' &&
+                    tab.id === 'covenants' &&
+                    covenantAttentionCount > 0 && (
+                      <span
+                        class={`mg-subnav-count mg-mono mg-subnav-count--${covenantBadgeTone}`}
+                        title={covenantAttentionTitle}
+                      >
+                        {covenantAttentionCount > 99 ? '99+' : covenantAttentionCount}
+                      </span>
+                    )}
                   {state.activeDomain === 'general' &&
                     tab.id === 'logs' &&
                     devLogAlerts.total > 0 && (
@@ -500,6 +548,15 @@ export function WorkbenchShell({
               >
                 {renderSubTabIcon(state.activeDomain, tab.id, 13)}
                 <span>{tab.label}</span>
+                {state.activeDomain === 'simulation' &&
+                  tab.id === 'covenants' &&
+                  covenantAttentionCount > 0 && (
+                    <span
+                      class={`mg-subnav-count mg-mono mg-subnav-count--${covenantBadgeTone}`}
+                    >
+                      {covenantAttentionCount > 99 ? '99+' : covenantAttentionCount}
+                    </span>
+                  )}
               </button>
             ))}
           </nav>
@@ -515,6 +572,8 @@ export function WorkbenchShell({
                 (domain.id === 'memory' && isExtracting) ||
                 (domain.id === 'simulation' && Boolean(simJob));
               const hasAlert = domain.id === 'general' && devLogAlerts.total > 0;
+              const hasCovenantBadge =
+                domain.id === 'simulation' && !simJob && covenantAttentionCount > 0;
               return (
                 <button
                   key={domain.id}
@@ -531,6 +590,13 @@ export function WorkbenchShell({
                           domain.id === 'simulation' ? 'mg-rail-dot--sim' : ''
                         }`}
                       />
+                    )}
+                    {hasCovenantBadge && (
+                      <span
+                        class={`mg-rail-count mg-mono mg-rail-count--${covenantBadgeTone}`}
+                      >
+                        {covenantAttentionCount > 99 ? '99+' : covenantAttentionCount}
+                      </span>
                     )}
                     {!isRunning && hasAlert && (
                       <span

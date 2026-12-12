@@ -6,18 +6,19 @@ import { rankOpenLoops, selectEntityContext } from './contextSelector';
 import { LlmClient } from './llmClient';
 import { devLogger, type DevLogger } from './devLogger';
 import { getOrBuildRetrievalIndex, type RetrievalIndex } from './retrievalIndex';
-import { normalizeForIndex } from './tokenizer';
+import { normalizeForIndex, tokenizeText } from './tokenizer';
 import { collectDeletedEventFloors, isFloorDeltaValid } from './ledger';
 
 const uniqueTexts = (texts: string[]) => [...new Set(texts.map(text => text.trim()).filter(Boolean))];
 
 export function isShortContinueMessage(text: string): boolean {
   const compact = text.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
-  return !compact || /^(继续|继续吧|接着|下一步|然后呢|嗯|好|好的|ok|continue|next|goon)$/.test(compact);
+  return !compact || CONTINUE_DIRECTIVE_RE.test(compact) || SHORT_REPLY_RE.test(compact);
 }
 
 const CONTINUE_DIRECTIVE_RE = /^(继续|继续吧|接着|接着说|接着写|往下|往下写|往下说|下一步|然后呢|后来呢|接下来|接下来呢|继续推进|continue|next|goon|keepgoing|proceed)$/;
-const LOW_INFO_EXACT_RE = /^(你好|您好|你好呀|嗨|哈喽|早安|早上好|午安|晚安|在吗|谢谢|谢谢啦|多谢|感谢|辛苦了|哈哈|哈哈哈|呵呵|嘿嘿|哇|哦|哦哦|嗯|嗯嗯|好|好的|好吧|好呀|行|行吧|可以|没问题|知道了|明白|收到|随便聊聊|闲聊|hi|hello|hey|thanks|thankyou|haha|lol|hmm|ok|okay|yes|no|sure|alright|goodmorning|goodnight)$/;
+const SHORT_REPLY_RE = /^(嗯|嗯嗯|好|好的|好吧|好呀|行|行吧|可以|没问题|知道了|明白|收到|是的|走吧|ok|okay|yes|sure|alright)$/;
+const LOW_INFO_EXACT_RE = /^(你好|您好|你好呀|嗨|哈喽|早安|早上好|午安|晚安|在吗|谢谢|谢谢啦|多谢|感谢|辛苦了|哈哈|哈哈哈|呵呵|嘿嘿|哇|哦|哦哦|随便聊聊|闲聊|hi|hello|hey|thanks|thankyou|haha|lol|hmm|no|goodmorning|goodnight)$/;
 const LOW_INFO_CHITCHAT_RE = /^(?:(?:今天|最近|这)?天气(?:真|很|挺|还)?(?:不错|好|冷|热|糟糕)|(?:你好|您好|嗨|哈喽|早安|早上好|晚安|谢谢|多谢|辛苦了|哈哈|呵呵|随便聊聊)(?:呀|啊|呢|吧|啦|哦|喔)?)[！!~。,.，？?\s]*$/i;
 
 const INTENT_TIE_PRIORITY: Record<RecallIntentKind, number> = {
@@ -67,7 +68,7 @@ const INTENT_RULES: readonly IntentRule[] = [
   },
   {
     kind: 'overview',
-    strong: /总结|概括|回顾一下|梳理|目前为止|至今|整体脉络|主线脉络|前情提要|简要说明|都发生了什么|发生了哪些事|\b(?:overview|summary|summarize|recap|timeline|so far)\b/i,
+    strong: /总结|概括|回顾一下|梳理(?:一下|下)?(?:剧情|前情|经过|脉络|关系|线索|时间线)|目前为止|至今为止.{0,8}(?:发生|经过|总结|回顾|梳理)|整体脉络|主线脉络|前情提要|简要说明|都发生了什么|发生了哪些事|\b(?:overview|summary|summarize|recap|timeline|so far)\b/i,
     moderate: /整体|大纲|脉络|主线/,
   },
   {
@@ -128,10 +129,33 @@ function extractTimeConstraint(text: string, hasHistorySignal: boolean): RecallI
 
 export interface ClassifyRecallIntentInput {
   latestUserText: string;
+  latestAssistantText?: string;
+  hasAwaitingCovenant?: boolean;
   recentTexts?: readonly string[];
   graph?: ProjectedGraph;
   activeEntityIds?: readonly string[];
   retrievalIndex?: RetrievalIndex;
+}
+
+/** Undefined for substantive queries and explicit continuation commands. */
+export function shortReplyContext(input: ClassifyRecallIntentInput): string | undefined {
+  const latest = input.latestUserText.trim();
+  if (!SHORT_REPLY_RE.test(latest.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, ''))) return;
+  if (input.latestAssistantText?.trim()) return input.latestAssistantText.trim();
+  return input.recentTexts?.filter(text => text.trim() && text.trim() !== latest).at(-1)?.trim() ?? '';
+}
+
+function mentionsOpenLoop(text: string, index?: RetrievalIndex, graph?: ProjectedGraph): boolean {
+  if (!text || !index || !graph) return false;
+  const terms = new Set(tokenizeText(text).tokens.filter(term => term.length > 1));
+  if (!terms.size) return false;
+  for (const id of index.searchOpenLoops(text).keys()) {
+    const event = graph.events.get(id);
+    if (event?.openLoop?.status !== 'open') continue;
+    const cues = [event.openLoop.description, event.openLoop.triggerCondition, ...(event.retrievalCues?.implicitCues ?? [])];
+    if (tokenizeText(cues.join(' ')).tokens.some(token => terms.has(token))) return true;
+  }
+  return false;
 }
 
 /**
@@ -166,6 +190,11 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
       }
     }
   }
+  const previous = !explicitEntityIds.length ? shortReplyContext(input) : undefined;
+  const previousEntities = previous && trie ? [...trie.scoreEntities(previous).keys()] : [];
+  const answering = previous !== undefined && (input.hasAwaitingCovenant || /[？?]/.test(previous)
+    || previousEntities.length > 0 || mentionsOpenLoop(previous, index, input.graph));
+  if (answering) for (const id of previousEntities) activeSet.add(id);
   const activeEntityIds = [...activeSet];
 
   // Evaluate substantive intent rules on latestUserText only.
@@ -250,12 +279,12 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): RecallIn
   let kinds: RecallIntentKind[];
   let confidence: number;
 
-  if (!compact || (CONTINUE_DIRECTIVE_RE.test(compact) && explicitEntityIds.length === 0)) {
+  if (answering || !compact || (CONTINUE_DIRECTIVE_RE.test(compact) && explicitEntityIds.length === 0)) {
     kinds = ['continue'];
     confidence = compact ? 0.92 : 0.85;
   } else if (
     explicitEntityIds.length === 0
-    && (LOW_INFO_EXACT_RE.test(compact) || LOW_INFO_CHITCHAT_RE.test(rawText))
+    && (SHORT_REPLY_RE.test(compact) || LOW_INFO_EXACT_RE.test(compact) || LOW_INFO_CHITCHAT_RE.test(rawText))
   ) {
     kinds = ['low_info'];
     confidence = 0.88;
@@ -293,6 +322,7 @@ export interface LocalRecallContextInput {
   latestUserText: string;
   recentTexts: string[];
   latestAssistantText?: string;
+  hasAwaitingCovenant?: boolean;
   truncationPlan: TruncationPlan;
   deltas: readonly FloorDelta[];
   graph: ProjectedGraph;
@@ -337,22 +367,26 @@ export function buildLocalRecallContext(input: LocalRecallContextInput): {
     for (const id of ids) addAnchor(id, weight);
   }
   for (const id of latest?.nextTurnHooks?.activeEntityIds ?? []) addAnchor(id, 1);
-  const shortContinue = isShortContinueMessage(input.latestUserText);
   const retrievalIndex = getOrBuildRetrievalIndex(graph, { includeSpans: false });
   const intent = classifyRecallIntent({
     latestUserText: input.latestUserText,
+    latestAssistantText: input.latestAssistantText,
+    hasAwaitingCovenant: input.hasAwaitingCovenant,
     recentTexts: input.recentTexts,
     graph,
     activeEntityIds: [...anchors.keys()],
     retrievalIndex,
   });
 
+  const shortContinue = intent.primary === 'continue';
   let queries: string[];
-  if (shortContinue || intent.primary === 'continue') {
+  if (shortContinue) {
+    const previous = shortReplyContext(input);
+    if (previous) for (const id of retrievalIndex.matchEntities(previous).keys()) addAnchor(id, 1);
     queries = uniqueTexts([
       ...deltas.slice(-3).flatMap(delta => delta.upsertEvents.map(event => event.atom)).slice(-3),
       ...(latest && !deletedEventFloors.has(latest.floorId) ? latest.nextTurnHooks?.cues ?? [] : []),
-      input.latestAssistantText ?? input.recentTexts.filter(text => !isShortContinueMessage(text)).at(-1) ?? '',
+      previous ?? input.latestAssistantText ?? input.recentTexts.filter(text => !isShortContinueMessage(text)).at(-1) ?? '',
     ]);
   } else if (intent.primary === 'low_info') {
     queries = uniqueTexts([input.latestUserText]);

@@ -11,6 +11,13 @@ export interface ActorKnowledge {
   rationale: string;
 }
 const cognitiveKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES']);
+const normalizeSecret = (text: string) => text.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase().replace(/ς/g, 'σ');
+
+export function containsSecretText(terms: ReadonlySet<string>, text: string): boolean {
+  const normalized = normalizeSecret(text);
+  for (const term of terms) if (normalized.includes(term)) return true;
+  return false;
+}
 const currentFloor = (graph: ProjectedGraph) => Math.max(0, ...graph.activeFloorSwipes.map(path => path.floorId),
   ...[...graph.events.values()].map(event => event.floorId), ...[...graph.edges.values()].map(edge => edge.sourceFloor));
 const active = (edge: GraphEdge, floor = Infinity) => edge.sourceFloor <= floor && edge.validFromFloor <= floor
@@ -98,7 +105,8 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     }
     return knowledge;
   };
-  const audience = actors.length ? actors : [...graph.entities.values()].filter(entity => entity.kind === 'character').map(entity => entity.id);
+  const audience = actors.length || perspective.mode === 'character' ? actors
+    : [...graph.entities.values()].filter(entity => entity.kind === 'character').map(entity => entity.id);
   for (const targetId of targets) {
     for (const actorId of audience) {
       const knowledge = knowledgeOf(actorId, targetId);
@@ -106,8 +114,10 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     }
   }
   const excludedItems: RecallExcludedItem[] = [];
-  if (perspective.mode === 'omniscient') return { ...input, excludedItems, epistemicHighlights };
+  if (perspective.mode === 'omniscient') return { ...input, excludedItems, epistemicHighlights,
+    secretTerms: new Set<string>(), secretFloors: new Set<number>() };
   const hidden = new Map<string, string>();
+  if (!actors.length) for (const id of graph.entities.keys()) hidden.set(id, 'character perspective has no audience');
   const denied = (targetId: string, event?: EventNode): string | undefined => {
     if (!actors.length) return 'character perspective has no audience';
     for (const actor of actors) {
@@ -145,7 +155,6 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     ...(event.mvuDiffNotes ?? []),
     event.mvuDiscrepancy ?? '',
   ].join(' ');
-  const normalizeSecret = (text: string) => text.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase().replace(/ς/g, 'σ');
   const secretTexts = new Set<string>();
   const triggerSecrets: Array<{ text: string; floorId: number }> = [];
   const addSecretTexts = (texts: string[]) => {
@@ -299,11 +308,17 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     return false;
   };
   const eventAllowed = (event: EventNode) => {
+    if (!actors.length) return exclude(event.id, 'event', 'character perspective has no audience');
     if (hidden.has(event.id)) return exclude(event.id, 'event', hidden.get(event.id)!);
     if (eventContainsSecret(event)) return exclude(event.id, 'event', 'event repeats inaccessible secret');
     return true;
   };
   const edgeAllowed = (edge: GraphEdge) => {
+    if (!actors.length) return exclude(edge.id, 'edge', 'character perspective has no audience');
+    if ((cognitiveKinds.has(edge.kind) || edge.kind === 'CONCEALS') && !actors.includes(edge.fromId)
+      && !actors.every(id => knowledgeOf(id, edge.id).status === 'KNOWN')) {
+      return exclude(edge.id, 'edge', 'third-party knowledge without personal evidence');
+    }
     const reason = hidden.get(edge.fromId) ?? hidden.get(edge.toId)
       ?? (secretFloors.has(edge.sourceFloor) ? 'edge sourced from inaccessible secret floor' : undefined)
       ?? (containsSecret(`${edge.label} ${edge.detail ?? ''}`) ? 'edge repeats inaccessible secret' : undefined);
@@ -315,7 +330,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     return !reason || exclude(span.id, 'span', 'span covers inaccessible secret');
   };
   const chapterAllowed = (chapter: ChapterSummaryNode) => {
-    const reason = chapter.milestoneEventIds.some(id => hidden.has(id)) || chapter.keyEntityIds.some(id => hidden.has(id))
+    const reason = !actors.length || chapter.milestoneEventIds.some(id => hidden.has(id)) || chapter.keyEntityIds.some(id => hidden.has(id))
       || secretEvents.some(event => event.floorId >= chapter.floorStart && event.floorId <= chapter.floorEnd)
       || containsSecret(`${chapter.title} ${chapter.storyTimeSpan ?? ''} ${chapter.summary} ${chapter.netStateChanges.join(' ')}`);
     return !reason || exclude(chapter.id, 'chapter', 'chapter covers inaccessible secret');
@@ -330,7 +345,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
         jump: secretFloor || containsSecret(clock.mark.jump ?? '') ? undefined : clock.mark.jump } } : {}),
     };
   };
-  let timeline = sourceTimeline;
+  let timeline = actors.length ? sourceTimeline : undefined;
   if (timeline) {
     const floorClocks = new Map([...timeline.floorClocks].map(([id, clock]) => [id, redactClock(clock)]));
     const milestones = timeline.milestones.map(redactClock);
@@ -353,24 +368,34 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       }
     }
   }
-  const redactEventQuotes = (event: EventNode): EventNode => ({ ...event,
+  const redactEvent = (event: EventNode): EventNode => ({ ...event,
+    ...(event.openLoop?.resolvedAtFloor !== undefined && secretFloors.has(event.openLoop.resolvedAtFloor)
+      ? { openLoop: { ...event.openLoop, status: 'open', resolvedAtFloor: undefined } } : {}),
     verbatimQuotes: secretFloors.has(event.floorId) ? [] : event.verbatimQuotes.filter(quote => !containsSecret(quote)),
   });
-  return { ...input, timeline,
-    events: input.events?.filter(eventAllowed).map(redactEventQuotes),
-    bridgeEvents: input.bridgeEvents?.filter(eventAllowed).map(redactEventQuotes),
-    recalledEvents: input.recalledEvents?.filter(eventAllowed).map(redactEventQuotes),
-    edges: input.edges?.filter(edgeAllowed),
+  const redactEdge = (edge: GraphEdge): GraphEdge => edge.kind === 'STATE' && edge.invalidAtFloor !== undefined
+    && secretFloors.has(edge.invalidAtFloor) ? { ...edge, invalidAtFloor: undefined } : edge;
+  const secretTerms = new Set([...secretTexts, ...triggerSecrets.map(item => item.text), ...deletedAtomSecrets.map(item => item.text)]);
+  const entities = input.entities?.filter(entity => actors.length && !hidden.has(entity.id)).map(entity => {
+    const name = containsSecret(entity.name) || secretFloors.has(entity.lastFloor) ? safeNames.get(entity.id) ?? entity.id : entity.name;
+    if (name !== entity.name && entity.name.trim()) secretTerms.add(normalizeSecret(entity.name));
+    return { ...entity, name, summary: '', aliases: [] };
+  });
+  return { ...input, timeline, secretTerms, secretFloors,
+    events: input.events?.filter(eventAllowed).map(redactEvent),
+    bridgeEvents: input.bridgeEvents?.filter(eventAllowed).map(redactEvent),
+    recalledEvents: input.recalledEvents?.filter(eventAllowed).map(redactEvent),
+    edges: input.edges?.filter(edgeAllowed).map(redactEdge),
     spans: input.spans?.filter(spanAllowed),
     chapters: input.chapters?.filter(chapterAllowed),
-    verbatimQuotes: input.verbatimQuotes?.filter((quote, index) => !(secretFloors.has(quote.floorId) || containsSecret(quote.text) || !!quote.speaker && containsSecret(quote.speaker))
+    verbatimQuotes: input.verbatimQuotes?.filter((quote, index) => (actors.length && !secretFloors.has(quote.floorId)
+      && !containsSecret(quote.text) && (!quote.speaker || !containsSecret(quote.speaker)))
       || exclude(`quote:${quote.floorId}:${index}`, 'span', 'quote covers inaccessible secret')),
     // Free-form entity summaries may themselves repeat secrets with no source link.
-    entities: input.entities?.filter(entity => !hidden.has(entity.id)).map(entity => ({ ...entity,
-      name: containsSecret(entity.name) || secretFloors.has(entity.lastFloor) ? safeNames.get(entity.id) ?? entity.id : entity.name,
-      summary: '', aliases: [] })),
-    protectedEvents: input.protectedEvents ? new Set([...input.protectedEvents].filter(id => !hidden.has(id) || exclude(id, 'event', hidden.get(id)!))) : undefined,
-    protectedEdges: input.protectedEdges?.filter(edgeAllowed),
+    entities,
+    protectedEvents: input.protectedEvents ? new Set([...input.protectedEvents].filter(id => (actors.length && !hidden.has(id))
+      || exclude(id, 'event', hidden.get(id) ?? 'character perspective has no audience'))) : undefined,
+    protectedEdges: input.protectedEdges?.filter(edgeAllowed).map(redactEdge),
     excludedItems,
     epistemicHighlights: epistemicHighlights.filter(item => !hidden.has(item.targetId)),
   };

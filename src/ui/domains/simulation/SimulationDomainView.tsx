@@ -4,6 +4,7 @@ import {
   type MemoGraphController,
   type MemoGraphRuntimeState,
 } from '../../../types';
+import { CovenantStageView } from './CovenantStageView';
 import { SimulationDisabledCard, type SimPerspective } from './SimulationEmptyState';
 import { SimulationPolicyView } from './SimulationPolicyView';
 import { WorldCastView } from './WorldCastView';
@@ -27,6 +28,10 @@ export function SimulationDomainView({ state, controller }: SimulationDomainView
         onGoModels={() => controller.setGeneralTab('models')}
       />
     );
+  }
+
+  if (state.simulationTab === 'covenants') {
+    return <CovenantStageView state={state} controller={controller} />;
   }
 
   if (!simEnabledForChat) {

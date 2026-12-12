@@ -5,11 +5,15 @@ import {
   CheckCircle2,
   ExternalLink,
   GitMerge,
+  KeyRound,
+  Loader2,
   Lock,
   Plus,
   Quote,
   RotateCcw,
   Save,
+  ShieldAlert,
+  Sparkles,
   Trash2,
   Unlock,
   X,
@@ -17,14 +21,21 @@ import {
 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
+  ContinuityAlert,
   EdgeKind,
   EntityKind,
   EventModality,
   MemoGraphController,
+  ProjectedCovenantState,
   ProjectedGraph,
 } from '../../types';
 import type { GraphSelection } from './GraphCanvas';
 import {
+  ALERT_KIND_LABELS,
+  ALERT_SEVERITY_LABELS,
+  COVENANT_KIND_LABELS,
+  COVENANT_KNOWLEDGE_LABELS,
+  COVENANT_LIFECYCLE_LABELS,
   EDGE_KIND_LABELS,
   ENTITY_KIND_LABELS,
   EVENT_MODALITY_LABELS,
@@ -35,6 +46,8 @@ import {
 interface NodeInspectorProps {
   selection: GraphSelection;
   graph: ProjectedGraph | null;
+  projectedCovenants?: ProjectedCovenantState | null;
+  continuityAlerts?: ContinuityAlert[];
   controller: MemoGraphController;
   onSelect: (sel: GraphSelection) => void;
   onClose: () => void;
@@ -43,6 +56,8 @@ interface NodeInspectorProps {
 export function NodeInspector({
   selection,
   graph,
+  projectedCovenants,
+  continuityAlerts,
   controller,
   onSelect,
   onClose,
@@ -51,8 +66,11 @@ export function NodeInspector({
   const [loopSaving, setLoopSaving] = useState(false);
   const [locking, setLocking] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [creatingCovenant, setCreatingCovenant] = useState(false);
+  const [covenantCreated, setCovenantCreated] = useState(false);
+  const [covenantError, setCovenantError] = useState<string | null>(null);
   const [loopError, setLoopError] = useState<string | null>(null);
-  const isBusy = saving || loopSaving || locking || deleting;
+  const isBusy = saving || loopSaving || locking || deleting || creatingCovenant;
 
   // Entity edit state
   const [entName, setEntName] = useState('');
@@ -200,6 +218,8 @@ export function NodeInspector({
     setNewAlias('');
     setNewQuote('');
     setLoopError(null);
+    setCovenantCreated(false);
+    setCovenantError(null);
   }, [selection?.kind, selection?.id]);
 
   useEffect(() => {
@@ -257,6 +277,55 @@ export function NodeInspector({
     const otherEdges = allEdges.filter((e) => !TOM_EDGE_KINDS.has(e.kind));
     return { events, tomEdges, otherEdges };
   }, [entity, graph]);
+
+  const relatedCovenantsAndAlerts = useMemo(() => {
+    const covenantsList = projectedCovenants ? [...projectedCovenants.covenants.values()] : [];
+    const openAlertsList = (continuityAlerts ?? []).filter((a) => a.resolution === 'open');
+    if (entity) {
+      return {
+        covenants: covenantsList.filter(
+          (c) =>
+            !c.vetoed &&
+            (c.initiatorIds.includes(entity.id) ||
+              c.participants.some((p) => p.entityId === entity.id)),
+        ),
+        alerts: openAlertsList.filter((a) => a.involvedEntityIds.includes(entity.id)),
+      };
+    }
+    if (event) {
+      return {
+        covenants: covenantsList.filter(
+          (c) =>
+            !c.vetoed &&
+            (c.sourceEventIds.includes(event.id) ||
+              c.id === `covenant::${event.id}` ||
+              c.participants.some((p) => p.sourceEventId === event.id) ||
+              c.history.some((h) => h.evidenceEventId === event.id)),
+        ),
+        alerts: openAlertsList.filter((a) => a.relatedEventIds.includes(event.id)),
+      };
+    }
+    return { covenants: [], alerts: [] };
+  }, [entity, event, projectedCovenants, continuityAlerts]);
+
+  const goToCovenantStage = () => {
+    controller.setActiveDomain('simulation');
+    controller.setSimulationTab('covenants');
+  };
+
+  const handleCreateCovenantFromEvent = async () => {
+    if (!event || !controller.createCovenantFromEvent || isBusy) return;
+    setCovenantError(null);
+    setCreatingCovenant(true);
+    try {
+      await controller.createCovenantFromEvent(event.id);
+      setCovenantCreated(true);
+    } catch (err) {
+      setCovenantError(err instanceof Error ? err.message : '缔结私人默契失败');
+    } finally {
+      setCreatingCovenant(false);
+    }
+  };
 
   if (!selection || !graph || (!entity && !event && !edge)) {
     return null;
@@ -678,6 +747,104 @@ export function NodeInspector({
               );
             })()}
 
+            {/* Related Covenants & Open Sentinel Alerts for Entity */}
+            {relatedCovenantsAndAlerts.covenants.length > 0 && (
+              <div class="mg-col" style={{ gap: '6px' }}>
+                <div class="mg-row-between">
+                  <span class="mg-label mg-row" style={{ gap: '5px' }}>
+                    <KeyRound size={12} />
+                    关联私人默契 ({relatedCovenantsAndAlerts.covenants.length})
+                  </span>
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--xs mg-btn--ghost"
+                    onClick={goToCovenantStage}
+                  >
+                    前往默契与舞台
+                    <ArrowRight size={11} />
+                  </button>
+                </div>
+                {relatedCovenantsAndAlerts.covenants.map((cov) => {
+                  const part = cov.participants.find((p) => p.entityId === entity.id);
+                  return (
+                    <div key={cov.id} class="mg-inspector-link-card">
+                      <div class="mg-row-between" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                        <strong class="mg-serif" style={{ fontSize: '12.5px' }}>
+                          {cov.title}
+                        </strong>
+                        <div class="mg-row" style={{ gap: '4px', flexWrap: 'wrap' }}>
+                          <span class="mg-badge mg-badge--loop">
+                            {COVENANT_KIND_LABELS[cov.kind]}
+                          </span>
+                          <span class="mg-badge">
+                            {COVENANT_LIFECYCLE_LABELS[cov.lifecycle]}
+                          </span>
+                        </div>
+                      </div>
+                      <div class="mg-hint" style={{ fontSize: '11.5px' }}>
+                        暗号：{cov.signal}
+                      </div>
+                      {part && (
+                        <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                          <span class={`mg-cov-person-pill mg-cov-person-pill--${part.status}`}>
+                            <span>{COVENANT_KNOWLEDGE_LABELS[part.status]}</span>
+                            <span class="mg-mono">@f{part.acquiredAtFloor}</span>
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {relatedCovenantsAndAlerts.alerts.length > 0 && (
+              <div class="mg-col" style={{ gap: '6px' }}>
+                <div class="mg-row-between">
+                  <span class="mg-label mg-row" style={{ gap: '5px', color: 'var(--mg-danger)' }}>
+                    <ShieldAlert size={12} />
+                    待裁决哨兵告警 ({relatedCovenantsAndAlerts.alerts.length})
+                  </span>
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--xs mg-btn--ghost"
+                    onClick={goToCovenantStage}
+                  >
+                    去裁决
+                    <ArrowRight size={11} />
+                  </button>
+                </div>
+                {relatedCovenantsAndAlerts.alerts.map((alert) => (
+                  <div
+                    key={alert.id}
+                    class={`mg-inspector-link-card mg-inspector-link-card--alert-${alert.severity}`}
+                  >
+                    <div class="mg-row-between" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                      <div class="mg-row" style={{ gap: '4px', flexWrap: 'wrap' }}>
+                        <span
+                          class={`mg-badge ${
+                            alert.severity === 'high'
+                              ? 'mg-badge--danger'
+                              : alert.severity === 'medium'
+                                ? 'mg-badge--warning'
+                                : 'mg-badge--entity'
+                          }`}
+                        >
+                          {ALERT_SEVERITY_LABELS[alert.severity]}
+                        </span>
+                        <span class="mg-badge">{ALERT_KIND_LABELS[alert.kind]}</span>
+                      </div>
+                      <span class="mg-mono mg-hint">#{alert.floorId}</span>
+                    </div>
+                    <div style={{ fontSize: '12px', fontWeight: 600 }}>{alert.title}</div>
+                    <div class="mg-hint" style={{ fontSize: '11.5px' }}>
+                      {alert.summary}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {/* Related Events */}
             <div class="mg-col" style={{ gap: '6px' }}>
               <span class="mg-label">关联事件 ({relatedForEntity.events.length})</span>
@@ -784,6 +951,126 @@ export function NodeInspector({
                     {loopError}
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Covenant Creation CTA & Linked Covenants / Alerts for Event */}
+            <div class="mg-inspector-covenant-cta">
+              <div class="mg-row-between" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                <div class="mg-row" style={{ gap: '6px', minWidth: 0 }}>
+                  <KeyRound size={14} style={{ color: 'var(--mg-loop)', flexShrink: 0 }} />
+                  <span style={{ fontSize: '12.5px', fontWeight: 600 }}>
+                    {relatedCovenantsAndAlerts.covenants.length > 0
+                      ? '已关联私人默契'
+                      : '将此事件升格为私人默契'}
+                  </span>
+                </div>
+                <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                  {controller.createCovenantFromEvent && (
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs mg-btn--accent"
+                      disabled={isBusy}
+                      onClick={() => void handleCreateCovenantFromEvent()}
+                    >
+                      {creatingCovenant ? (
+                        <Loader2 size={12} class="mg-spin" />
+                      ) : (
+                        <Sparkles size={12} />
+                      )}
+                      {creatingCovenant
+                        ? '缔结中…'
+                        : relatedCovenantsAndAlerts.covenants.length > 0
+                          ? '重新缔结默契'
+                          : '缔结为私人默契'}
+                    </button>
+                  )}
+                  {(covenantCreated || relatedCovenantsAndAlerts.covenants.length > 0) && (
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs"
+                      onClick={goToCovenantStage}
+                    >
+                      前往默契与舞台
+                      <ArrowRight size={11} />
+                    </button>
+                  )}
+                </div>
+              </div>
+              {covenantCreated && (
+                <div class="mg-hint" style={{ color: 'var(--mg-success)' }}>
+                  已从本事件缔结为私人默契，可点击「前往默契与舞台」细化暗号、参与人与触发语境。
+                </div>
+              )}
+              {covenantError && (
+                <div class="mg-hint" style={{ color: 'var(--mg-danger)' }} role="alert">
+                  {covenantError}
+                </div>
+              )}
+              {relatedCovenantsAndAlerts.covenants.map((cov) => (
+                <div key={cov.id} class="mg-inspector-link-card" style={{ marginTop: '4px' }}>
+                  <div class="mg-row-between" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                    <strong class="mg-serif" style={{ fontSize: '12.5px' }}>
+                      {cov.title}
+                    </strong>
+                    <div class="mg-row" style={{ gap: '4px' }}>
+                      <span class="mg-badge mg-badge--loop">
+                        {COVENANT_KIND_LABELS[cov.kind]}
+                      </span>
+                      <span class="mg-badge">{COVENANT_LIFECYCLE_LABELS[cov.lifecycle]}</span>
+                    </div>
+                  </div>
+                  <div class="mg-hint" style={{ fontSize: '11.5px' }}>
+                    暗号：{cov.signal}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {relatedCovenantsAndAlerts.alerts.length > 0 && (
+              <div class="mg-col" style={{ gap: '6px' }}>
+                <div class="mg-row-between">
+                  <span class="mg-label mg-row" style={{ gap: '5px', color: 'var(--mg-danger)' }}>
+                    <ShieldAlert size={12} />
+                    关联哨兵告警 ({relatedCovenantsAndAlerts.alerts.length})
+                  </span>
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--xs mg-btn--ghost"
+                    onClick={goToCovenantStage}
+                  >
+                    去裁决
+                    <ArrowRight size={11} />
+                  </button>
+                </div>
+                {relatedCovenantsAndAlerts.alerts.map((alert) => (
+                  <div
+                    key={alert.id}
+                    class={`mg-inspector-link-card mg-inspector-link-card--alert-${alert.severity}`}
+                  >
+                    <div class="mg-row-between" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                      <div class="mg-row" style={{ gap: '4px' }}>
+                        <span
+                          class={`mg-badge ${
+                            alert.severity === 'high'
+                              ? 'mg-badge--danger'
+                              : alert.severity === 'medium'
+                                ? 'mg-badge--warning'
+                                : 'mg-badge--entity'
+                          }`}
+                        >
+                          {ALERT_SEVERITY_LABELS[alert.severity]}
+                        </span>
+                        <span class="mg-badge">{ALERT_KIND_LABELS[alert.kind]}</span>
+                      </div>
+                      <span class="mg-mono mg-hint">#{alert.floorId}</span>
+                    </div>
+                    <div style={{ fontSize: '12px', fontWeight: 600 }}>{alert.title}</div>
+                    <div class="mg-hint" style={{ fontSize: '11.5px' }}>
+                      {alert.summary}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
 

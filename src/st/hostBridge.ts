@@ -24,6 +24,7 @@ export interface ConnectionService {
 }
 export interface StContext {
   chat?: ChatMessage[];
+  name1?: string;
   chatMetadata?: Record<string, unknown>;
   extensionSettings?: Record<string, unknown> & { chronoweave?: MemoGraphSettings; memograph?: MemoGraphSettings };
   eventSource?: EventSource;
@@ -59,6 +60,13 @@ export function getHostContext(): StContext | null {
 }
 
 const simulationPromptContexts = new WeakSet<object>();
+const stagePromptContexts = new WeakSet<object>();
+
+function promptHostTokens(context: StContext): object[] {
+  return [context.setExtensionPrompt, context.extensionSettings, context].filter(
+    (token): token is object => (typeof token === 'object' || typeof token === 'function') && token !== null,
+  );
+}
 
 export class HostBridge {
   private readonly standaloneSettings: Record<string, unknown> = {};
@@ -128,6 +136,7 @@ export class HostBridge {
   get characterName(): string {
     const ctx = this.getContext(); return ctx?.characters?.[ctx.characterId ?? -1]?.name ?? '';
   }
+  get userName(): string { return this.getContext()?.name1 ?? ''; }
   get chatId(): string | null {
     const ctx = this.getContext();
     if (!ctx || !this.chat.length || !this.accountId) return null;
@@ -164,17 +173,27 @@ export class HostBridge {
   setSimulationPrompt(text: string, settings: MemoGraphSettings): void {
     const context = this.getContext();
     if (!context) return;
-    const hostTokens = [context.setExtensionPrompt, context.extensionSettings, context].filter(
-      (token): token is object => (typeof token === 'object' || typeof token === 'function') && token !== null,
-    );
+    const hostTokens = promptHostTokens(context);
     // A never-enabled channel has no prompt to remove; preserve legacy host calls.
     if (!text && !hostTokens.some(token => simulationPromptContexts.has(token)) && !settings.simulation.enabled) return;
     for (const token of hostTokens) simulationPromptContexts.add(token);
     this.setPrompt('chronoweave_world', text, settings);
   }
+  setStagePrompt(text: string, settings: MemoGraphSettings): void {
+    const context = this.getContext();
+    if (!context?.setExtensionPrompt) return;
+    const hostTokens = promptHostTokens(context);
+    if (!text && !hostTokens.some(token => stagePromptContexts.has(token))) return;
+    this.setPrompt('chronoweave_stage', text, settings);
+    for (const token of hostTokens) {
+      if (text) stagePromptContexts.add(token);
+      else stagePromptContexts.delete(token);
+    }
+  }
   clearAllPrompts(settings: MemoGraphSettings): void {
     this.setMemoryPrompt('', settings);
     this.setSimulationPrompt('', settings);
+    this.setStagePrompt('', settings);
   }
   private setPrompt(key: string, text: string, settings: MemoGraphSettings): void {
     const ctx = this.getContext();

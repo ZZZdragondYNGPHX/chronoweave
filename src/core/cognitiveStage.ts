@@ -1,0 +1,469 @@
+import type {
+  ActionableLoopStatus, CharacterEpistemicLane, CognitiveStageSnapshot, CovenantRecord, ProjectedCovenantState,
+  ReconciledFactUpdate, RelationalTrajectory, StageDeliveryRecord,
+} from '../types/covenant';
+import type { EntityNode, ProjectedGraph } from '../types/graph';
+import type { RecallIntent, RecallPerspective, RecallSnapshot } from '../types/recall';
+import { isCovenantStageEnabledForChat, type CovenantStageSettings } from '../types/settings';
+import { isPlayerEntity, matchForegroundCovenant } from './covenantEngine';
+import { containsSecretText, filterByPerspective } from './epistemic';
+import { sliceProjectedGraphAsOfFloor } from './temporal';
+import { resolveSimulationStage } from './tensionEngine';
+import { EntityTrie, normalizeForIndex, tokenizeText } from './tokenizer';
+import { estimateTokens } from './wireEncoder';
+
+type StageSettings = CovenantStageSettings | (Omit<CovenantStageSettings, 'epistemicGuardMode'> & { epistemicGuardMode: 'strict_speaker' });
+
+export interface TurnStageContextInput {
+  chatId: string;
+  authorityGraph: ProjectedGraph;
+  truncatedGraph?: ProjectedGraph;
+  effectiveMaxFloor: number;
+  queryText: string;
+  recentTexts: readonly string[];
+  initialIntent?: RecallIntent;
+  covenantSettings: StageSettings;
+  covenants?: ProjectedCovenantState | null;
+  characterName?: string;
+  draftedSpeakerName?: string | null;
+  userName?: string;
+  currentFloorDeliveries?: readonly StageDeliveryRecord[];
+}
+
+export interface TurnStageContext {
+  effectiveMaxFloor: number;
+  speakerEntityId?: string;
+  speakerName?: string;
+  draftedSpeakerName?: string;
+  onstageEntityIds: string[];
+  perspective: RecallPerspective;
+  asOfFloor?: number;
+  epistemicHiddenIds: ReadonlySet<string>;
+  perspectiveView: StagePerspectiveView;
+  playerEntityIds: ReadonlySet<string>;
+  userName?: string;
+  currentFloorDeliveries?: readonly StageDeliveryRecord[];
+}
+
+export interface CompileCognitiveStageInput {
+  chatId: string;
+  turnContext: TurnStageContext;
+  authorityGraph: ProjectedGraph;
+  recallSnapshot?: RecallSnapshot | null;
+  covenants?: ProjectedCovenantState | null;
+  covenantSettings: StageSettings;
+  queryText: string;
+  recentTexts: readonly string[];
+  userName?: string;
+  currentFloorDeliveries?: readonly StageDeliveryRecord[];
+}
+
+const stageEnabled = (settings: StageSettings, chatId: string) => isCovenantStageEnabledForChat(
+  settings.epistemicGuardMode === 'strict_speaker' ? { ...settings, epistemicGuardMode: 'strict' } : settings, chatId);
+
+function findSpeaker(characters: EntityNode[], name?: string | null) {
+  if (!name?.trim()) return;
+  const key = normalizeForIndex(name.trim());
+  const exact = (value: string) => normalizeForIndex(value.trim()) === key;
+  const named = characters.filter(entity => exact(entity.name));
+  const matches = named.length ? named : characters.filter(entity => entity.aliases.some(exact));
+  if (matches.length === 1) return matches[0];
+}
+
+function inferSpeaker(graph: ProjectedGraph, floor: number, userName?: string) {
+  const recent = [...graph.events.values()].filter(event => event.floorId <= floor && event.floorId >= floor - 2)
+    .sort((a, b) => b.floorId - a.floorId);
+  const userSpeakers = new Set<string>(), userEvents = new Set<string>(), assistantEvents = new Set<string>();
+  for (const span of graph.spans.values()) {
+    if (span.floorId > floor || span.floorId < floor - 2) continue;
+    if (span.role === 'user') userSpeakers.add(normalizeForIndex(span.speaker.trim()));
+    const linked = span.role === 'user' ? userEvents : assistantEvents;
+    for (const id of span.eventIds) linked.add(id);
+  }
+  for (const event of recent) {
+    if (userEvents.has(event.id) && !assistantEvents.has(event.id)) continue;
+    for (const id of event.actorIds) {
+      const actor = graph.entities.get(id);
+      if (actor?.kind === 'character' && !isPlayerEntity(actor, userName)
+        && ![actor.name, ...actor.aliases].some(name => userSpeakers.has(normalizeForIndex(name.trim())))) return actor;
+    }
+  }
+}
+
+class StagePerspectiveView {
+  readonly excludedIds = new Set<string>();
+  readonly secretTerms: ReadonlySet<string>;
+  readonly secretFloors: ReadonlySet<number>;
+  readonly sanitizedEntities: Map<string, EntityNode>;
+  readonly events: ProjectedGraph['events'];
+  readonly edges: ProjectedGraph['edges'];
+  readonly timeline: ProjectedGraph['timeline'];
+
+  constructor(graph: ProjectedGraph, perspective: RecallPerspective, floor?: number) {
+    if (perspective.mode === 'omniscient') {
+      this.sanitizedEntities = graph.entities;
+      this.events = graph.events;
+      this.edges = graph.edges;
+      this.timeline = graph.timeline;
+      this.secretTerms = new Set();
+      this.secretFloors = new Set();
+      return;
+    }
+    const view = filterByPerspective(graph, perspective, {
+      events: [...graph.events.values()], edges: [...graph.edges.values()], entities: [...graph.entities.values()], asOfFloor: floor,
+    });
+    this.sanitizedEntities = new Map(view.entities!.map(entity => [entity.id, entity]));
+    this.events = new Map(view.events!.map(event => [event.id, event]));
+    this.edges = new Map(view.edges!.map(edge => [edge.id, edge]));
+    this.timeline = view.timeline;
+    this.secretTerms = view.secretTerms;
+    this.secretFloors = view.secretFloors;
+    for (const item of view.excludedItems) this.excludedIds.add(item.id);
+    for (const id of graph.manualOverrides.deletedEventIds) this.excludedIds.add(id);
+    // Entities and loop IDs are independent dependency keys in the world channel.
+    for (const id of graph.entities.keys()) if (!this.sanitizedEntities.has(id)) this.excludedIds.add(id);
+    for (const event of graph.events.values()) {
+      if (event.openLoop && !this.events.has(event.id)) this.excludedIds.add(event.openLoop.id);
+    }
+  }
+
+  get containsSecretText() {
+    return (text: string) => containsSecretText(this.secretTerms, text);
+  }
+}
+
+function graphAtFloor(graph: ProjectedGraph, floor?: number) {
+  return floor !== undefined && floor >= 0 && graph.activeFloorSwipes.some(path => path.floorId > floor)
+    ? sliceProjectedGraphAsOfFloor(graph, floor, { preserveDeletions: true }) : graph;
+}
+
+export function resolvePerspectiveView(graph: ProjectedGraph, perspective: RecallPerspective, floor?: number,
+  historical = graphAtFloor(graph, floor)) {
+  const view = new StagePerspectiveView(historical, perspective, floor);
+  if (perspective.mode === 'character' && historical !== graph) {
+    for (const id of graph.entities.keys()) if (!historical.entities.has(id)) view.excludedIds.add(id);
+    for (const id of graph.edges.keys()) if (!historical.edges.has(id)) view.excludedIds.add(id);
+    for (const event of graph.events.values()) if (!historical.events.has(event.id)) {
+      view.excludedIds.add(event.id);
+      if (event.openLoop) view.excludedIds.add(event.openLoop.id);
+    }
+  }
+  return view;
+}
+
+export function collectEpistemicHiddenIds(graph: ProjectedGraph, perspective: RecallPerspective, asOfFloor?: number): ReadonlySet<string> {
+  return resolvePerspectiveView(graph, perspective, asOfFloor).excludedIds;
+}
+
+export function resolveTurnStageContext(input: TurnStageContextInput): TurnStageContext {
+  const { authorityGraph, effectiveMaxFloor, initialIntent, covenantSettings: settings } = input;
+  const bound = initialIntent?.timeConstraint?.asOfFloor ?? initialIntent?.timeConstraint?.toFloor;
+  const asOfFloor = bound === undefined ? undefined : Math.min(effectiveMaxFloor, bound);
+  const floor = asOfFloor ?? effectiveMaxFloor;
+  const graph = graphAtFloor(authorityGraph, floor);
+  const cast = [...graph.entities.values()].filter(entity => entity.kind === 'character' && entity.firstFloor <= floor);
+  const playerEntityIds = new Set(cast.filter(entity => isPlayerEntity(entity, input.userName)).map(entity => entity.id));
+  const characters = cast.filter(entity => !playerEntityIds.has(entity.id));
+  const hasDraft = !!input.draftedSpeakerName?.trim();
+  const drafted = findSpeaker(characters, input.draftedSpeakerName);
+  const speaker = hasDraft ? drafted : findSpeaker(characters, input.characterName) ?? inferSpeaker(graph, floor, input.userName);
+
+  const explicit = initialIntent?.explicitPerspectiveIds;
+  const strict = (settings.epistemicGuardMode === 'strict' || settings.epistemicGuardMode === 'strict_speaker') && stageEnabled(settings, input.chatId);
+  const perspective: RecallPerspective = strict && hasDraft ? { mode: 'character', entityIds: drafted ? [drafted.id] : [] }
+    : explicit?.length ? { mode: 'character', entityIds: [...explicit] }
+    : speaker && strict && initialIntent?.primary !== 'overview'
+      ? { mode: 'character', entityIds: [speaker.id] } : { mode: 'omniscient' };
+  const perspectiveView = resolvePerspectiveView(authorityGraph, perspective, floor, graph);
+  // The current cast receives this turn's delivery. Only identities visible at the requested cut survive below.
+  const { onstageEntityIds } = resolveSimulationStage(authorityGraph, effectiveMaxFloor);
+  const mentions = new EntityTrie([...perspectiveView.sanitizedEntities.values()].filter(entity => entity.kind === 'character'))
+    .match([...input.recentTexts.slice(-2), input.queryText].join('\n'));
+  for (const match of mentions) onstageEntityIds.add(match.entityId);
+  if (speaker) onstageEntityIds.add(speaker.id);
+  const speakerName = speaker && perspectiveView.sanitizedEntities.get(speaker.id)?.name;
+  return {
+    effectiveMaxFloor, ...(speaker ? { speakerEntityId: speaker.id, speakerName } : {}),
+    ...(hasDraft ? { draftedSpeakerName: speakerName ?? input.draftedSpeakerName!.trim() } : {}),
+    onstageEntityIds: [...onstageEntityIds].filter(id => perspectiveView.sanitizedEntities.has(id)), perspective,
+    playerEntityIds, userName: input.userName, currentFloorDeliveries: input.currentFloorDeliveries,
+    ...(asOfFloor !== undefined ? { asOfFloor } : {}),
+    perspectiveView, epistemicHiddenIds: perspectiveView.excludedIds,
+  };
+}
+
+const compact = (text: string, max = 48) => {
+  const chars = Array.from(text.replace(/\s+/g, ' ').trim());
+  return chars.length > max ? chars.slice(0, max).join('') + '…' : chars.join('');
+};
+
+function visibleCovenants(input: CompileCognitiveStageInput, floor: number) {
+  const { covenants, turnContext: { perspective, epistemicHiddenIds: hidden } } = input;
+  if (!covenants || covenants.chatId !== input.chatId) return;
+  const viewers = perspective.mode === 'character' ? perspective.entityIds ?? [] : undefined;
+  const hiddenFloors = new Set(input.recallSnapshot?.truncationPlan.hiddenFloorIds);
+  const visibleFloor = (id: number) => id <= floor && !hiddenFloors.has(id);
+  const available = (record: CovenantRecord) => visibleFloor(record.source?.floorId ?? record.sourcePath?.at(-1)?.floorId ?? -1)
+    && !record.vetoed && record.lifecycle !== 'retired' && record.lifecycle !== 'broken'
+    && (!record.pendingOffer || (visibleFloor(record.pendingOffer.offeredAtFloor) && !hidden.has(record.pendingOffer.offeredByEntityId)))
+    && !record.sourceEventIds.some(id => hidden.has(id) || !visibleFloor(input.authorityGraph.events.get(id)?.floorId ?? -1))
+    && !record.requiredStateEdgeIds?.some(id => hidden.has(id))
+    && !record.history.some(entry => !visibleFloor(entry.floorId) || (entry.floorId === record.pendingOffer?.offeredAtFloor
+      && entry.outcome === 'initiated' && entry.evidenceEventId && hidden.has(entry.evidenceEventId)))
+    && (!viewers || (viewers.length > 0 && viewers.every(id => record.participants.some(person =>
+      person.entityId === id && person.acquiredAtFloor <= floor && (person.status === 'originator' || person.status === 'learned')))));
+  const records = new Map<string, CovenantRecord>();
+  for (const record of covenants.covenants.values()) {
+    if (!available(record)) continue;
+    // Offer expiry and delivery deduplication use the live turn, knowledge uses the requested cut.
+    records.set(record.id, floor === input.turnContext.effectiveMaxFloor ? record
+      : { ...record, participants: record.participants.filter(person => person.acquiredAtFloor <= floor) });
+  }
+  return { ...covenants, covenants: records };
+}
+
+interface Correction extends ReconciledFactUpdate {
+  sourceFloorId: number;
+  resolvedAtFloor: number;
+}
+function reconcileFacts(graph: ProjectedGraph, snapshot: RecallSnapshot | null | undefined, floor: number, turn: TurnStageContext) {
+  const updates: Correction[] = [];
+  if (!snapshot || snapshot.chatId !== graph.chatId) return updates;
+  const sent = new Set(snapshot.truncationPlan.sentFloorIds);
+  const truncated = new Set(snapshot.truncationPlan.truncatedFloorIds);
+  const hiddenFloors = new Set(snapshot.truncationPlan.hiddenFloorIds);
+  const knownFloors = turn.perspective.mode === 'character'
+    ? new Set([...graph.events.values()].filter(event => event.modality === 'FACT').map(event => event.floorId)) : undefined;
+  // Recall reopens only updates on sent floors. Correct exactly the records that reached the wire.
+  const changed = (source: number, end: number | undefined): end is number =>
+    end !== undefined && source < end && end <= floor && truncated.has(source) && sent.has(end) && !hiddenFloors.has(end)
+    && (!knownFloors || (knownFloors.has(end) && !turn.perspectiveView.secretFloors.has(end)));
+  for (const eventId of new Set([...snapshot.activatedEventIds, ...snapshot.bridgeEventIds])) {
+    const event = graph.events.get(eventId), loop = event?.openLoop;
+    if (!event || !loop || loop.status === 'open' || !changed(event.floorId, loop.resolvedAtFloor)) continue;
+    updates.push({ kind: loop.status === 'resolved' ? 'resolved_loop' : 'broken_loop', eventId, summary: compact(loop.description),
+      floorId: loop.resolvedAtFloor, sourceFloorId: event.floorId, resolvedAtFloor: loop.resolvedAtFloor });
+  }
+  for (const edgeId of new Set(snapshot.activatedEdgeIds)) {
+    const edge = graph.edges.get(edgeId);
+    if (edge?.kind !== 'STATE' || !changed(edge.sourceFloor, edge.invalidAtFloor)) continue;
+    updates.push({ kind: 'invalidated_state', edgeId, summary: compact(edge.label), floorId: edge.invalidAtFloor,
+      sourceFloorId: edge.sourceFloor, resolvedAtFloor: edge.invalidAtFloor });
+  }
+  return updates;
+}
+
+function correctionText({ kind, sourceFloorId, summary, resolvedAtFloor }: Correction) {
+  const fact = `f${sourceFloorId}「${summary}」已于 f${resolvedAtFloor}`;
+  if (kind === 'resolved_loop') return `已结案：${fact} 兑现，勿重复索要或重启`;
+  if (kind === 'broken_loop') return `已破局：${fact} 违约/失效`;
+  return `已变更：${fact} 结束，不再按旧状态演绎`;
+}
+
+function epistemicLanes(graph: ProjectedGraph, ids: string[], restricted: boolean, floor: number) {
+  const lanes: { lane: CharacterEpistemicLane; text: string }[] = [];
+  const targets = { MISBELIEVES: 'misbelievedEventIds', CONCEALS: 'concealedEventIds', UNAWARE_OF: 'unawareEventIds', KNOWS: 'knownEventIds' } as const;
+  const evidence = [...graph.edges.values()].filter(edge => edge.kind in targets && edge.sourceFloor <= floor
+    && edge.validFromFloor <= floor && (edge.invalidAtFloor === undefined || edge.invalidAtFloor > floor))
+    .sort((a, b) => b.sourceFloor - a.sourceFloor);
+  for (const entityId of ids) {
+    const actor = graph.entities.get(entityId);
+    if (actor?.kind !== 'character' || !actor.name || (actor.name === actor.id && /^E_[\da-f]{10}/i.test(actor.id))) continue;
+    const name = actor.name;
+    const lane: CharacterEpistemicLane = { entityId, name, knownEventIds: [], unawareEventIds: [],
+      misbelievedEventIds: [], concealedEventIds: [], evidenceEdgeIds: [] };
+    const mistaken: string[] = [], concealed: string[] = [], unaware: string[] = [];
+    for (const edge of evidence) {
+      if (edge.fromId !== entityId || (restricted && edge.kind === 'UNAWARE_OF')) continue;
+      const target = graph.events.get(edge.toId);
+      const key = targets[edge.kind as keyof typeof targets];
+      if (lane[key].includes(edge.toId)) continue;
+      lane[key].push(edge.toId);
+      lane.evidenceEdgeIds.push(edge.id);
+      if (edge.kind === 'KNOWS') continue;
+      const label = edge.label === edge.kind ? '' : edge.label;
+      const atom = target?.atom || graph.entities.get(edge.toId)?.name;
+      // MISBELIEVES may point to objective truth. Only the belief itself describes the actor's mistake.
+      const text = edge.kind === 'MISBELIEVES' && target?.modality !== 'BELIEF'
+        ? edge.detail || label || (!restricted && atom) : atom || label;
+      if (!text || text === edge.toId) continue;
+      if (edge.kind === 'MISBELIEVES') mistaken.push(`误信「${compact(text)}」`);
+      if (edge.kind === 'CONCEALS') concealed.push(`正隐瞒「${compact(text)}」`);
+      if (edge.kind === 'UNAWARE_OF') unaware.push(compact(text));
+    }
+    const parts = [...mistaken, ...concealed];
+    if (unaware.length) parts.push(`尚不知情（严禁在台词或内心表现出知晓）：${unaware.join('、')}`);
+    if (!restricted && !parts.length) continue;
+    const text = restricted ? `受限视角（${name}）：仅依据该角色已亲历或获报的记忆行动${parts.length ? '；' + parts.join('｜') : ''}`
+      : `${name}：${parts.join('｜')}`;
+    lanes.push({ lane, text });
+    if (lanes.length === 4) break;
+  }
+  return lanes;
+}
+
+interface StageLoop extends ActionableLoopStatus {
+  status: 'ready' | 'overdue' | 'maturing';
+  floorId: number;
+  reason: string;
+}
+function actionableLoops(graph: ProjectedGraph, input: CompileCognitiveStageInput, floor: number) {
+  const onstage = new Set(input.turnContext.onstageEntityIds);
+  const scene = [...graph.events.values()].filter(event => event.floorId === floor).map(event => event.sceneTag);
+  const text = normalizeForIndex([input.queryText, ...input.recentTexts.slice(-2), ...scene].join(' '));
+  const terms = new Set(tokenizeText(text).tokens.filter(token => token.length > 1));
+  const stageNames = new EntityTrie([...graph.entities.values()].filter(entity => onstage.has(entity.id)));
+  const clocks = graph.timeline?.floorClocks;
+  const now = clocks?.get(floor) ?? [...(clocks?.values() ?? [])].filter(clock => clock.floorId <= floor).sort((a, b) => b.floorId - a.floorId)[0];
+  const loops: StageLoop[] = [];
+  for (const event of graph.events.values()) {
+    const loop = event.openLoop;
+    if (!loop || loop.status !== 'open' || input.turnContext.epistemicHiddenIds.has(loop.id)) continue;
+    const condition = normalizeForIndex(loop.triggerCondition.trim());
+    const start = clocks?.get(event.floorId);
+    const absolute = condition.match(/(?:第|d)\s*(\d+)(?:天|日)?/);
+    const relative = condition.match(/(\d+)\s*[天日]后/);
+    const days = relative ? Number(relative[1]) : /明[天日]|次日/.test(condition) ? 1 : undefined;
+    const day = absolute ? Number(absolute[1]) : days !== undefined && start ? start.day + days : undefined;
+    let status: StageLoop['status'] = 'maturing', reason = '';
+    if (day !== undefined && now && (!start || start.phase === now.phase) && now.day >= day) {
+      status = now.day > day ? 'overdue' : 'ready';
+      reason = status === 'overdue' ? `期限 D${day}，当前 ${now.label}` : `当前 ${now.label}`;
+    } else if (!absolute && days === undefined) {
+      const anchor = graph.timeline?.currentAnchorLabel;
+      const named = stageNames.match(condition)[0];
+      const keyword = tokenizeText(condition).tokens.find(token => terms.has(token));
+      if (anchor && condition.includes(normalizeForIndex(anchor))) reason = `已到${anchor}`;
+      else if (now?.slot && condition.includes(now.slot)) reason = `当前 ${now.label}`;
+      else if (condition && text.includes(condition)) reason = compact(loop.triggerCondition);
+      else if (named) reason = `${named.canonicalName}在场`;
+      else if (keyword) reason = `场景提及「${keyword}」`;
+      if (reason) status = 'ready';
+    }
+    if (status === 'maturing' && ![...event.actorIds, ...event.targetIds].some(id => onstage.has(id))) continue;
+    const score = ({ ready: 3, overdue: 2, maturing: 1 })[status] + event.salience * 0.1;
+    loops.push({ eventId: event.id, loopId: loop.id, floorId: event.floorId, description: loop.description,
+      triggerCondition: loop.triggerCondition, status, reason, score });
+  }
+  let maturing = 0;
+  return loops.sort((a, b) => b.score - a.score || b.floorId - a.floorId || a.eventId.localeCompare(b.eventId))
+    .filter(loop => loop.status !== 'maturing' || ++maturing <= 2);
+}
+
+function loopText({ status, floorId, description, reason }: StageLoop) {
+  const fact = `f${floorId}「${compact(description)}」`;
+  if (status === 'ready') return `可自然兑现：${fact}（条件已触及：${reason}；保留玩家决定权）`;
+  if (status === 'overdue') return `已逾期未履：${fact}（${reason}；可自然流露落空或催促感）`;
+  return `临近铺垫：${fact}（仅可轻描淡写暗示，暂勿强行收束）`;
+}
+
+interface Milestone { floor: number; text: string; weight: number; eventId?: string; edgeId?: string }
+function trajectories(graph: ProjectedGraph, actors: string[], covenants: ProjectedCovenantState | undefined,
+  floor: number, restricted: boolean): RelationalTrajectory[] {
+  const order = new Map(actors.map((id, index) => [id, index]));
+  const pairs = new Map<string, { fromId: string; toId: string; points: Milestone[] }>();
+  const add = (ids: string[], point: Milestone) => {
+    const present = [...new Set(ids.filter(id => order.has(id)))].sort((a, b) => order.get(a)! - order.get(b)!);
+    for (let i = 0; i < present.length; i++) for (let j = i + 1; j < present.length; j++) {
+      const fromId = present[i], toId = present[j], key = JSON.stringify([fromId, toId]);
+      const pair = pairs.get(key) ?? { fromId, toId, points: [] };
+      pair.points.push(point);
+      pairs.set(key, pair);
+    }
+  };
+  for (const event of graph.events.values()) {
+    if (event.salience < 0.5 && !event.locked && !event.openLoop) continue;
+    add([...event.actorIds, ...event.targetIds], { floor: event.floorId, text: event.atom, weight: event.salience, eventId: event.id });
+  }
+  for (const edge of graph.edges.values()) {
+    if (edge.kind === 'STATE') add([edge.fromId, edge.toId], { floor: edge.sourceFloor, text: edge.label, weight: 1, edgeId: edge.id });
+  }
+  const outcomes = { initiated: '发起', answered: '回应', intercepted: '截胡', missed: '错过', refused: '拒绝', modified: '变更', learned: '习得', revoked: '解除' };
+  for (const record of covenants?.covenants.values() ?? []) for (const entry of record.history) {
+    if (entry.floorId > floor || !entry.actorId || !entry.responderId) continue;
+    if (restricted && (!entry.evidenceEventId || !graph.events.has(entry.evidenceEventId))) continue;
+    add([entry.actorId, entry.responderId], { floor: entry.floorId, text: `${outcomes[entry.outcome]}「${record.title}」`,
+      weight: 1, eventId: entry.evidenceEventId });
+  }
+  const result: RelationalTrajectory[] = [];
+  for (const { fromId, toId, points } of [...pairs.values()].sort((a, b) => order.get(a.fromId)! - order.get(b.fromId)!
+    || order.get(a.toId)! - order.get(b.toId)!)) {
+    const sorted = points.sort((a, b) => a.floor - b.floor || b.weight - a.weight)
+      .filter((point, i, all) => !i || point.floor !== all[i - 1].floor);
+    if (sorted.length < 2) continue;
+    const nodes = sorted.length <= 3 ? sorted
+      : [sorted[0], sorted.slice(1, -1).sort((a, b) => b.weight - a.weight)[0], sorted.at(-1)!];
+    const names = `${graph.entities.get(fromId)!.name}→${graph.entities.get(toId)!.name}`;
+    result.push({ fromId, toId, summary: `${names}：${nodes.map(p => `f${p.floor}${compact(p.text, 30)}`).join(' → ')}`,
+      eventIds: nodes.flatMap(p => p.eventId ? [p.eventId] : []), edgeIds: nodes.flatMap(p => p.edgeId ? [p.edgeId] : []) });
+    if (result.length === 3) break;
+  }
+  return result;
+}
+
+const HEADER = 'ChronoWeave Stage | 本轮叙事舞台与角色认知约束（纯客观参考，禁止替玩家做决定，禁止泄露角色未知信息）';
+
+interface CompiledStage extends CognitiveStageSnapshot {
+  actionableLoops: StageLoop[];
+  reconciledFacts: Correction[];
+}
+
+export function compileCognitiveStage(input: CompileCognitiveStageInput): CompiledStage {
+  const { chatId, turnContext: turn, covenantSettings: settings } = input;
+  const { effectiveMaxFloor, perspective, speakerEntityId, onstageEntityIds } = turn;
+  const snapshot: CompiledStage = {
+    chatId, floorId: effectiveMaxFloor, speakerEntityId, onstageEntityIds: [...onstageEntityIds], perspective,
+    lanes: [], trajectories: [], actionableLoops: [], reconciledFacts: [], opportunity: null, promptText: '', estimatedTokens: 0,
+  };
+  const budget = settings.injectTokenBudget;
+  if (!stageEnabled(settings, chatId) || !settings.stageBriefingEnabled || !(budget > estimateTokens(HEADER))) return snapshot;
+  const floor = turn.asOfFloor ?? effectiveMaxFloor;
+  const restricted = perspective.mode === 'character';
+  if (restricted && !perspective.entityIds?.length) return snapshot;
+  const view = turn.perspectiveView;
+  const graph = { ...input.authorityGraph, entities: view.sanitizedEntities, events: view.events, edges: view.edges, timeline: view.timeline };
+  const userName = input.userName ?? turn.userName;
+  const actors = [...new Set([speakerEntityId, ...onstageEntityIds])].filter((id): id is string =>
+    !!id && graph.entities.get(id)?.kind === 'character');
+  const covenants = visibleCovenants(input, floor);
+  // A snapshot is also a delivery receipt. Only admit records with their complete headings and lines.
+  let section = '';
+  const containsSecret = restricted ? view.containsSecretText : undefined;
+  const add = (heading: string, text: string) => {
+    if (containsSecret?.(text)) return false;
+    const candidate = (snapshot.promptText || HEADER) + (section === heading ? '' : '\n' + heading) + '\n' + text;
+    const tokens = estimateTokens(candidate);
+    if (tokens > budget) return false;
+    section = heading;
+    snapshot.promptText = candidate;
+    snapshot.estimatedTokens = tokens;
+    return true;
+  };
+  if (covenants?.covenants.size && (!turn.draftedSpeakerName || speakerEntityId)) {
+    const soleSpeaker = actors.filter(id => !turn.playerEntityIds.has(id) && !isPlayerEntity(graph.entities.get(id)!, userName)).length === 1;
+    const opportunity = matchForegroundCovenant({
+      graph, covenants, currentFloor: effectiveMaxFloor, perspective, onstageEntityIds: onstageEntityIds.filter(id => graph.entities.has(id)),
+      userName, playerEntityIds: turn.playerEntityIds, currentFloorDeliveries: input.currentFloorDeliveries ?? turn.currentFloorDeliveries,
+      epistemicHiddenIds: turn.epistemicHiddenIds,
+      speakerEntityId: restricted || turn.draftedSpeakerName || soleSpeaker ? speakerEntityId : undefined,
+      queryText: input.queryText, recentTexts: input.recentTexts, proactiveInitiation: settings.proactiveInitiation,
+    });
+    if (opportunity && add('@COVENANT_STAGE', opportunity.directiveText)) snapshot.opportunity = opportunity;
+  }
+  for (const fact of reconcileFacts(graph, input.recallSnapshot, floor, turn)) {
+    if (add('@TRUTH_SYNC', correctionText(fact))) snapshot.reconciledFacts.push(fact);
+  }
+  if (settings.epistemicGuardMode !== 'off' && (restricted || settings.epistemicGuardMode === 'advisory')) {
+    const audience = restricted ? [...new Set(perspective.entityIds)] : actors;
+    for (const { lane, text } of epistemicLanes(graph, audience, restricted, floor)) {
+      if (add('@EPISTEMIC_LANES', text)) snapshot.lanes.push(lane);
+    }
+  }
+  for (const loop of actionableLoops(graph, input, floor)) {
+    if (add('@LOOPS_NOW', loopText(loop))) snapshot.actionableLoops.push(loop);
+  }
+  for (const path of trajectories(graph, actors, covenants, floor, restricted)) {
+    if (add('@RELATIONS', path.summary)) snapshot.trajectories.push(path);
+  }
+  return snapshot;
+}

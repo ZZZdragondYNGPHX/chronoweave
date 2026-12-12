@@ -9,6 +9,10 @@ import type {
   ProjectedGraph,
 } from './graph';
 import type { RecallSnapshot, TruncationPlan } from './recall';
+import type {
+  CognitiveStageSnapshot, ContinuityAlert, ContinuityAlertResolution, CovenantAction,
+  ProjectedCovenantState, SwipeBranchDiffReport,
+} from './covenant';
 import type { ProjectedSimulation, SimulationInjectionSnapshot, SimulationMode, SimulationOverrideAction, TensionReason, TensionState } from './simulation';
 import type {
   CleanResult,
@@ -23,7 +27,7 @@ import type {
 export type WorkbenchTab = 'atlas' | 'chronicle' | 'xray' | 'atelier';
 export type WorkbenchDomain = 'memory' | 'simulation' | 'general';
 export type MemorySubTab = 'atlas' | 'chronicle' | 'xray' | 'rules';
-export type SimulationSubTab = 'sandbox' | 'cast' | 'events' | 'policy';
+export type SimulationSubTab = 'sandbox' | 'cast' | 'events' | 'policy' | 'covenants';
 export type GeneralSubTab = 'models' | 'compat' | 'storage' | 'logs';
 
 export interface SimulationJobInfo {
@@ -79,6 +83,8 @@ export type DevLogScope =
   | 'embed'
   | 'extract'
   | 'simulation'
+  | 'covenant'
+  | 'stage'
   | 'recall'
   | 'mvu'
   | 'truncator'
@@ -129,6 +135,10 @@ export interface MemoGraphRuntimeState {
   settings: MemoGraphSettings;
   projectedGraph: ProjectedGraph | null;
   projectedSimulation: ProjectedSimulation | null;
+  projectedCovenants?: ProjectedCovenantState | null;
+  lastStageBriefing?: CognitiveStageSnapshot | null;
+  continuityAlerts?: ContinuityAlert[];
+  draftedSpeakerName?: string | null;
   lastSimulationInjection: SimulationInjectionSnapshot | null;
   lastTensionPreview: TensionPreview | null;
   simulationJob: SimulationJobInfo | null;
@@ -209,6 +219,12 @@ export interface MemoGraphController {
   resetCurrentChatSimulation(): Promise<void>;
   runSimulationInjectionPreview(): Promise<SimulationInjectionSnapshot | null>;
   toggleSimulationForCurrentChat(enabled: boolean): Promise<void>;
+  applyCovenantAction?(action: CovenantAction): Promise<void>;
+  createCovenantFromEvent?(eventId: string): Promise<void>;
+  resolveContinuityAlert?(alertId: string, resolution: ContinuityAlertResolution, note?: string): Promise<void>;
+  previewCognitiveStage?(queryOverride?: string): Promise<CognitiveStageSnapshot | null>;
+  computeSwipeDiff?(floorId: number): Promise<SwipeBranchDiffReport | null>;
+  resetCovenants?(): Promise<void>;
 
   syncTruncationRegexNow(): Promise<void>;
   runRecallPreview(queryOverride?: string): Promise<RecallSnapshot | null>;

@@ -150,8 +150,50 @@ export type TruncationMode = 'regex' | 'interceptor' | 'disabled';
 export type TriggerMode = 'manual_qr' | 'auto_async';
 export type ManuscriptTheme = 'warm_parchment' | 'night_study';
 
+export type EpistemicGuardMode = 'off' | 'advisory' | 'strict';
+export interface CovenantStageSettings {
+  enabled: boolean;
+  disabledChatIds: string[];
+  autoExtractCovenants: boolean;
+  proactiveInitiation: boolean;
+  stageBriefingEnabled: boolean;
+  epistemicGuardMode: EpistemicGuardMode;
+  continuityAuditEnabled: boolean;
+  injectTokenBudget: number;
+}
+
+export function createDefaultCovenantStageSettings(): CovenantStageSettings {
+  return {
+    enabled: true, disabledChatIds: [], autoExtractCovenants: true, proactiveInitiation: true,
+    stageBriefingEnabled: true, epistemicGuardMode: 'advisory', continuityAuditEnabled: true, injectTokenBudget: 480,
+  };
+}
+
+export function normalizeCovenantStageSettings(raw: unknown): CovenantStageSettings {
+  const settings = createDefaultCovenantStageSettings();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return settings;
+  const value = raw as Record<string, unknown>;
+  for (const key of ['enabled', 'autoExtractCovenants', 'proactiveInitiation', 'stageBriefingEnabled', 'continuityAuditEnabled'] as const) {
+    if (typeof value[key] === 'boolean') settings[key] = value[key];
+  }
+  if (Array.isArray(value.disabledChatIds)) {
+    settings.disabledChatIds = [...new Set(value.disabledChatIds.filter((id): id is string => typeof id === 'string' && !!id.trim()))];
+  }
+  const mode = value.epistemicGuardMode;
+  if (mode === 'off' || mode === 'advisory' || mode === 'strict') settings.epistemicGuardMode = mode;
+  if (typeof value.injectTokenBudget === 'number' && Number.isFinite(value.injectTokenBudget)) {
+    settings.injectTokenBudget = Math.max(0, Math.floor(value.injectTokenBudget));
+  }
+  return settings;
+}
+
+export function isCovenantStageEnabledForChat(settings: CovenantStageSettings, chatId: string | null): boolean {
+  return settings.enabled && !!chatId && !settings.disabledChatIds.includes(chatId);
+}
+
 export interface MemoGraphSettings {
   simulation: SimulationSettings;
+  covenant: CovenantStageSettings;
   quickButtons: { extract: boolean; reextract: boolean; simulate: boolean };
   enabled: boolean;
   theme: ManuscriptTheme;
@@ -404,6 +446,7 @@ export function createDefaultRerankPreset(id = 'preset-default-rerank'): RerankA
 export function createDefaultSettings(): MemoGraphSettings {
   return {
     simulation: createDefaultSimulationSettings(),
+    covenant: createDefaultCovenantStageSettings(),
     quickButtons: { extract: true, reextract: true, simulate: true },
     enabled: true,
     theme: 'warm_parchment',

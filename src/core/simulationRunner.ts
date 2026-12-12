@@ -29,7 +29,8 @@ export function buildSimulationPrompt(input: SimulationPromptInput): LlmMessage[
     ...(settings.modules.factionDynamics ? [...simulation.factionStates.values()].filter(item => item.status === 'active').flatMap(collectSimulationEntityIds) : []),
   ]);
   const selected = new Set(roots);
-  const edges = [...graph.edges.values()].filter(edge => edge.invalidAtFloor === undefined);
+  const edges = [...graph.edges.values()].filter(edge => edge.sourceFloor <= input.floorId && edge.validFromFloor <= input.floorId
+    && (edge.invalidAtFloor === undefined || input.floorId < edge.invalidAtFloor));
   // Traverse a frozen frontier per round, so graph iteration order never expands beyond two hops.
   for (let hop = 0; hop < 2; hop++) {
     const frontier = new Set(selected);
@@ -58,7 +59,11 @@ export function buildSimulationPrompt(input: SimulationPromptInput): LlmMessage[
     offstageEntityIds: selectedEntities.filter(entity => offstageIds.has(entity.id)).map(entity => entity.id),
     entities: selectedEntities.map(({ id, name, kind, summary }) => ({ id, name, kind, summary: summary.slice(0, 240), onstage: stage.onstageEntityIds.has(id) })),
     recentEvents: [...graph.events.values()].filter(event => panoramic || selected.has(event.id)).sort((a, b) => b.floorId - a.floorId || a.id.localeCompare(b.id))
-      .slice(0, panoramic ? 50 : 16).map(({ id, modality, atom, actorIds, targetIds }) => ({ id, modality, atom: atom.slice(0, 360), actorIds, targetIds })),
+      .slice(0, panoramic ? 50 : 16).map(({ id, modality, atom, actorIds, targetIds, openLoop }) => ({
+        id, modality, atom: atom.slice(0, 360), actorIds, targetIds,
+        ...(openLoop ? { openLoop: { id: openLoop.id, status: openLoop.status, description: openLoop.description.slice(0, 160),
+          triggerCondition: openLoop.triggerCondition.slice(0, 160) } } : {}),
+      })),
     knowledgeGaps: edges.filter(edge => cognitiveKinds.has(edge.kind) && (panoramic || selected.has(edge.fromId) || selected.has(edge.toId)))
       .slice(0, panoramic ? 80 : 24).map(({ kind, fromId, toId, label, detail }) => ({ kind, fromId, toId, label: label.slice(0, 160), ...(detail ? { detail: detail.slice(0, 240) } : {}) })),
     directorSeeds: seeds.map(({ id, instruction, visibility, involvedEntityIds }) => ({ id, instruction: instruction.slice(0, 800), visibility, involvedEntityIds })),
@@ -96,7 +101,12 @@ export function buildSimulationPrompt(input: SimulationPromptInput): LlmMessage[
     const rows = payload[group];
     return Array.isArray(rows) ? rows.flatMap(item => item.requiredStateEdgeIds ?? []) : [];
   }));
-  payload.stateEdges = edges.filter(edge => edge.kind === 'STATE' && requiredEdges.has(edge.id))
+  const selectedIds = new Set(selectedEntities.map(entity => entity.id));
+  payload.stateEdges = edges.filter(edge => edge.kind === 'STATE'
+    && (requiredEdges.has(edge.id) || selectedIds.has(edge.fromId) || selectedIds.has(edge.toId)))
+    .sort((a, b) => Number(requiredEdges.has(b.id)) - Number(requiredEdges.has(a.id))
+      || b.sourceFloor - a.sourceFloor || a.id.localeCompare(b.id))
+    .slice(0, panoramic ? 48 : 24)
     .map(({ id, fromId, toId, label, detail }) => ({ id, fromId, toId, label: label.slice(0, 160), ...(detail ? { detail: detail.slice(0, 240) } : {}) }));
   schema.triggeredSeedIds = ['本次实际执行的输入 directorSeeds ID'];
   return [{ role: 'system', content: `你是 ChronoWeave World Pulse 后台世界推演器，采用“先思考、后执行”形式：直接输出单个合法 JSON 对象，先在顶层首字段 "thought" 用简明中文逐项核对，再输出其余已启用模块字段。输入仅作资料参考，以正文 FACT 为准，尊重人工锁定与否决，把决定权留给玩家。在场角色（onstageEntityIds）与眼前正在进行的场景由正文直接呈现，后台专注推进镜头外的离场角色（offstageEntityIds）、异地暗线、幕后势力和跨时段变化，按各角色已知信息与认知差行动。${settings.modules.npcAutonomy ? 'npcAgendas 记录 offstageEntityIds 离场角色在镜头外的动向（offstage 填 true）；角色回到前台或旧打算结束时，将原条目更新为 resolved 或 diverged 收尾。' : ''}${settings.modules.causalRipple ? 'causalBeats 记录当前事件向镜头外、异地或后续时段扩散的连锁后果。' : ''}${settings.modules.dynamicEvents ? 'eventClocks 记录镜头外或跨时段的倒计时与暗线进程（eventClocks.progress 填 0~100 的数字）；眼前的即时倒计时交由正文推进。' : ''}${settings.modules.factionDynamics ? 'factionStates 记录势力在镜头外的整体策略与资源调动。' : ''}${hasItemModules ? '已有幕后条目在正文落地或失效时更新为 resolved 或 diverged 收尾；暂无新进展时对应数组留空 []。visibility 分 latent（暗流）、rumor（风声）、surfaced（已显露）；summary 写幕后实情，visibility 为 rumor 或 surfaced 时在 observableSummary 中只写现场能察觉的表面迹象，将内部动机与隐情留在 summary。更新已有条目时省略未改动字段即继承，依赖字段传空数组 [] 或 linkedOpenLoopId 空字符串 "" 即解除。' : ''}未使用的可选字段直接省略。${settings.modules.timeProgression ? 'timeAdvance 仅在时间推进时输出，days 填正整数。' : ''}仅输出下列已启用模块的 JSON。${panoramic ? '本次为全景推演，梳理离场角色与势力在这段时间内的变化。' : '本次为局部推演，只跟进受波及的离场角色与幕后连锁，保持精简。'}\n结构：${JSON.stringify(schema)}` }, { role: 'user', content: JSON.stringify(payload) }];

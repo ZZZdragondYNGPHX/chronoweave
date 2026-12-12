@@ -2,6 +2,7 @@ import type { ChapterSummaryNode, FloorDelta, ManualGraphOverrides } from '../ty
 import { createEmptyManualOverrides } from '../types/graph';
 import type { RecallSnapshot } from '../types/recall';
 import { devLogger } from './devLogger';
+import { hashChatId } from './hash';
 
 export const DELTA_BUCKET_SIZE = 100;
 export const VECTOR_BUCKET_SIZE = 50;
@@ -29,6 +30,7 @@ export interface ChatStorageManifest {
   vectorChunks: Record<string, string>;
   simMetaFile?: string | null;
   simChunks?: Record<string, string>;
+  covenantMetaFile?: string | null;
 }
 
 export interface ChatMetaPayload {
@@ -161,6 +163,11 @@ export function deltaChunkFileName(chatHash: string, bucket: string, revision: n
 
 export function simMetaFileName(chatHash: string, revision: number, nonce: string): string {
   const name = `memograph_${chatHash}_sim_meta_r${revision}_${nonce}.json`;
+  validateFileName(name);
+  return name;
+}
+export function covenantMetaFileName(chatHash: string, revision: number, nonce: string): string {
+  const name = `memograph_${chatHash}_cov_meta_r${revision}_${nonce}.json`;
   validateFileName(name);
   return name;
 }
@@ -461,24 +468,34 @@ export function parseManifest(bytes: Uint8Array, expectedChatId: string): ChatSt
   if (typeof obj.updatedAt !== 'number' || !Number.isFinite(obj.updatedAt)) {
     throw new Error('本地记忆 Manifest updatedAt 无效');
   }
-  const metaFile = obj.metaFile === null ? null : typeof obj.metaFile === 'string' ? normalizeServerPath(obj.metaFile) : undefined;
-  if (metaFile === undefined) {
-    throw new Error('本地记忆 Manifest metaFile 无效');
-  }
+  // Cleanup can delete a referenced file without reading its contents. Check the
+  // owner, shard kind and bucket against the same names used by the writer.
+  const hash = hashChatId(expectedChatId);
+  const shardPath = (value: unknown, label: string, name: (revision: number, nonce: string) => string): string => {
+    if (typeof value !== 'string') throw new Error(`本地记忆 Manifest ${label} 路径无效`);
+    const path = normalizeServerPath(value);
+    const suffix = /_r(\d+)_([\w-]+)\.(?:json|bin)$/.exec(path);
+    if (!suffix || path !== SERVER_PREFIX + name(Number(suffix[1]), suffix[2])) {
+      throw new Error(`本地记忆 Manifest ${label} 归属无效`);
+    }
+    return path;
+  };
+  const metaFile = obj.metaFile === null ? null : shardPath(obj.metaFile, 'metaFile', metaFileName.bind(null, hash));
+  const simMetaFile = obj.simMetaFile == null ? obj.simMetaFile : shardPath(obj.simMetaFile, 'simMetaFile', simMetaFileName.bind(null, hash));
+  const covenantMetaFile = obj.covenantMetaFile == null ? obj.covenantMetaFile
+    : shardPath(obj.covenantMetaFile, 'covenantMetaFile', covenantMetaFileName.bind(null, hash));
 
-  const simMetaFile = obj.simMetaFile == null ? obj.simMetaFile : typeof obj.simMetaFile === 'string' ? normalizeServerPath(obj.simMetaFile) : undefined;
-  if (obj.simMetaFile !== undefined && simMetaFile === undefined) throw new Error('本地推演 Manifest simMetaFile 无效');
-
-  const parseChunkMap = (value: unknown, label: string): Record<string, string> => {
+  const chunkNames = { deltaChunks: deltaChunkFileName, vectorChunks: vectorChunkFileName, simChunks: simChunkFileName };
+  const parseChunkMap = (value: unknown, label: keyof typeof chunkNames): Record<string, string> => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throw new Error(`本地记忆 Manifest ${label} 无效`);
     }
     const result: Record<string, string> = {};
     for (const [bucket, path] of Object.entries(value as Record<string, unknown>)) {
-      if (typeof path !== 'string' || (label === 'simChunks' && !/^(0|[1-9]\d*)$/.test(bucket))) {
+      if (!/^(0|[1-9]\d*)$/.test(bucket) && !(label === 'vectorChunks' && bucket === CHAPTER_VECTOR_BUCKET)) {
         throw new Error(`本地记忆 Manifest ${label}[${bucket}] 路径无效`);
       }
-      result[bucket] = normalizeServerPath(path);
+      result[bucket] = shardPath(path, `${label}[${bucket}]`, chunkNames[label].bind(null, hash, bucket));
     }
     return result;
   };
@@ -491,8 +508,9 @@ export function parseManifest(bytes: Uint8Array, expectedChatId: string): ChatSt
     metaFile,
     deltaChunks: parseChunkMap(obj.deltaChunks, 'deltaChunks'),
     vectorChunks: parseChunkMap(obj.vectorChunks, 'vectorChunks'),
-    ...(simMetaFile !== undefined ? { simMetaFile: simMetaFile as string | null } : {}),
+    ...(simMetaFile !== undefined ? { simMetaFile } : {}),
     ...(obj.simChunks !== undefined ? { simChunks: parseChunkMap(obj.simChunks, 'simChunks') } : {}),
+    ...(covenantMetaFile !== undefined ? { covenantMetaFile } : {}),
   };
 }
 

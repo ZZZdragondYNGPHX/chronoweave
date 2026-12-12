@@ -1,4 +1,5 @@
 import { parseFloorTimeMark } from './timeline';
+import type { CovenantDeltaUpdate, CovenantDraftInput, CovenantKind, CovenantOutcomeKind, CovenantRecord } from '../types/covenant';
 import type { EntityNode, EventNode, EvidenceSpan, FloorDelta, GraphEdge, ProjectedGraph, RetrievalCuesV1 } from '../types/graph';
 import type { EmbeddingApiPreset, LlmApiPreset } from '../types/settings';
 import { hashInput, hashJson, hashPairedUser, hashText } from './hash';
@@ -47,9 +48,27 @@ export interface ExtractionInput {
   previousDelta?: FloorDelta;
   role: 'user' | 'assistant'; speaker: string;
   pairedUserMessage?: { floorId: number; speaker: string; cleanedProse: string };
+  extractCovenants?: boolean;
+  activeCovenants?: readonly CovenantRecord[];
 }
+const covenantPrompt = `
+
+可选默契字段（仅在本楼明确缔结、学习、发起、回应、截胡、拒绝、改写或解除私人暗号/仪式/专属约定时输出，常规剧情省略）：
+- covenants:[{"id":"临时ID","title":"默契名","kind":"secret_signal|shared_ritual|private_pact|taboo_boundary|code_phrase","signal":"可观察暗号或动作","meaning":"真实含义","expectedResponse":"约定回应","triggerContext":"适用情境","sceneCues":["情境触发词"],"initiatorIds":["可发起实体ID"],"participantIds":["知情实体ID"],"sourceEventId":"关联事件ID","originQuote":"原话"}]（只收录正文明确形成的专属暗号、私下约定、共同仪式或禁忌边界，禁止臆造普通寒暄）。
+- covenantUpdates:[{"covenantId":"已有默契ID","outcome":"initiated|answered|intercepted|missed|refused|modified|learned|revoked","actorId":"触发或学习角色ID","responderId":"回应或截胡角色ID","evidenceEventId":"关联事件ID","detail":"可选说明","signalText":"改写后的新暗号（仅 modified 时填写）","newKnowledgeStatus":"learned|suspected|misunderstood|revoked"}]（对照输入 activeCovenants，仅在正文有明确证据时输出；answered/intercepted 必须提供合法 actorId 或 responderId；第三方通过听闻/录音/目击得知约定时填 outcome:"learned" 或 newKnowledgeStatus:"misunderstood"）。`;
+
+function activeCovenants(input: ExtractionInput) {
+  if (!input.extractCovenants) return [];
+  return (input.activeCovenants ?? []).filter(record => !record.vetoed && record.lifecycle !== 'retired' && record.lifecycle !== 'broken')
+    .sort((a, b) => Number(b.lifecycle === 'awaiting_response') - Number(a.lifecycle === 'awaiting_response')
+      || (b.lastTriggeredFloor ?? -1) - (a.lastTriggeredFloor ?? -1)).slice(0, 24);
+}
+
 export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
   const context = selectExtractionContext(input.graph, input);
+  // Callers predating the option use the original compact registry schema.
+  const includeHistoryDetails = input.extractCovenants !== undefined;
+  const records = activeCovenants(input);
   const openLoops = context.events
     .filter(event => event.openLoop?.status === 'open')
     .slice(0, 30)
@@ -65,8 +84,14 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
     swipeId: input.swipeId,
     previousProse: input.previousProse.slice(-2),
     ...(openLoops.length ? { openLoops } : {}),
-    entityRegistry: context.entities.map(({ id, name, aliases, kind }) => ({ id, name, aliases, kind })),
-    existingEvents: context.events.map(({ id, floorId, atom }) => ({ id, floorId, atom })),
+    entityRegistry: context.entities.map(({ id, name, aliases, kind, summary }) => ({
+      id, name, aliases, kind, ...(includeHistoryDetails && summary?.trim() ? { summary: summary.slice(0, 80) } : {}),
+    })),
+    existingEvents: context.events.map(({ id, floorId, modality, atom }) => ({ id, floorId, ...(includeHistoryDetails ? { modality } : {}), atom })),
+    ...(records.length ? { activeCovenants: records.map(({ id, title, kind, signal, meaning, expectedResponse, lifecycle, initiatorIds, participants }) => ({
+      id, title, kind, signal, meaning, expectedResponse, lifecycle, initiatorIds,
+      participants: participants.map(({ entityId, status }) => ({ entityId, status })),
+    })) } : {}),
     existingEdges: context.edges.map(({ id, kind, fromId, toId, label, sourceFloor, detail }) => ({ id, kind, fromId, toId, label, sourceFloor, ...(detail ? { detail } : {}) })),
     currentProse: input.cleanedProse,
     ...(input.pairedUserMessage ? { pairedUserMessage: input.pairedUserMessage } : {}),
@@ -84,13 +109,14 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
 
 【执行规则】
 - 抽取与粒度：专注抽取 currentProse（含 pairedUserMessage）带来的新增结果、关系或立场转折、持久状态净变化、关键决策、秘密认知差与伏笔；用 previousProse 消解指代，将同一场景（日常/移动/战斗/对话/亲密/情绪）连续互动收束为 1 条结果事件。单楼常规 1~3 条事件，多个独立转折/承诺/认知变化时相应增加；纯铺垫或重复互动可输出 0~1 条或仅更新 STATE。
-- 模态与引文：已发生记 FACT，口头宣称记 CLAIM，主观判断记 BELIEF，未落地打算记 PLAN；pairedUserMessage 行动本楼落地记 FACT，筹划记 PLAN/BELIEF。verbatimQuotes 逐字摘自 currentProse，仅支撑关键承诺/反转/披露（每条 0~1 句，普通留空 []）；MVU 只读对照，冲突写 mvuDiscrepancy。salience：0.8~1.0 主线转折/持久状态/关键秘密伏笔，0.5~0.7 常规推进，0.4 以下并入结果事件。
+- 模态与引文：已发生记 FACT，口头宣称记 CLAIM，主观判断记 BELIEF，未落地打算记 PLAN；pairedUserMessage 行动本楼落地记 FACT，筹划记 PLAN/BELIEF。verbatimQuotes 逐字摘自 currentProse${input.pairedUserMessage?.cleanedProse.trim() ? ' 或 pairedUserMessage.cleanedProse' : ''}，仅支撑关键承诺/反转/披露（每条 0~1 句，普通留空 []）；MVU 只读对照，冲突写 mvuDiscrepancy。salience：0.8~1.0 主线转折/持久状态/关键秘密伏笔，0.5~0.7 常规推进，0.4 以下并入结果事件。
 - 实体与时间：实体收录跨回合持续参与剧情的对象，已有对象复用 entityRegistry 的 id；实体 name 填唯一专有规范名，aliases 仅填唯一专有别称/字号（如“崇祯”“路易”“闯将”），多人共用的官职/头衔/泛称写进 summary 或边。事件自身保持无时间字段；回忆/倒叙在 atom 注明背景，时钟仅随本楼实际剧情向前走。顶层可选 timeMark：{"days":正整数,"slot":"晨|午|暮|夜","jump":"模糊大跨度","anchor":"纯历法日期"}，仅楼尾相对 storyClock 实际推进或首次确立时段/历法时输出，未推进省略，跨多时段记楼尾净推进；days 仅填相对 storyClock 新跨过的正整数天（次日填 1），开场首日及同日仅变时段（D3·晨→D3·午）只写 {"slot":"午"}，省略 days；anchor 仅首次确立或历法变更时填正文原样纯历法日期（如 "崇祯七年七月初六"），原样保留纪年体系，省略时钟前缀；未变省略。atom/openLoop 相对时间据当前时钟锚定。
 - 伏笔与关系边：跨楼待解的悬念/承诺/期限/危机在事件上写 openLoop（含具体 description 与可判定 triggerCondition），并严格按 thought ② 的核对结论填写 resolveLoopIds。状态/位置变迁连 STATE，因果连 CAUSES/ENABLES/FULFILLS/CONTRADICTS。UNAWARE_OF/MISBELIEVES/CONCEALS 连人物与事件，仅记楼尾仍成立的认知差（已向某方揭露的事实时，仅对仍蒙在鼓里的其他角色连 UNAWARE_OF；仍在继续隐瞒的秘密才连 CONCEALS）。KNOWS 仅在正文明确交代角色在场目击或获报并知晓完整事实时建立；异地/切视角段落（如 <平行世界>）仅对实际在场或获报角色建 KNOWS，其余按实际认知连 UNAWARE_OF 或留空。状态/位置变更或真相揭露/误解消除/隐瞒败露使 existingEdges 中旧边过期时，将对应旧边 id 填入 invalidateEdgeIds（格式 {"edgeId":"旧边id"}），以时间区间保留历史。
 
 结构：{"thought":"①时间... ②伏笔核对... ③实体... ④事件... ⑤边与失效...","entities":[{"id":"临时/已有ID","name":"专有规范名","kind":"character|item|location|faction|concept","aliases":[],"summary":"核心特征"}],"events":[{"id":"临时ID","modality":"FACT|CLAIM|BELIEF|PLAN","actorIds":[],"targetIds":[],"atom":"指代消解后结果事件","causalNotes":"动机/条件/结果","sceneTag":"场景","verbatimQuotes":[],"openLoop":{"id":"临时ID","description":"伏笔","triggerCondition":"回收条件","status":"open"},"salience":0.8,"mvuDiffNotes":[],"mvuDiscrepancy":"可选冲突"}],"edges":[{"id":"临时ID","kind":"STATE|CAUSES|ENABLES|FULFILLS|CONTRADICTS|KNOWS|UNAWARE_OF|MISBELIEVES|CONCEALS|SYNONYM","fromId":"节点ID","toId":"节点ID","label":"紧凑关系","detail":"可选细节","weight":1}],"invalidateEdgeIds":[{"edgeId":"边ID"}],"resolveLoopIds":[{"eventId":"事件ID","status":"resolved|broken"}]}
 可选事件字段：retrievalCues:{"version":1,"concepts":[],"searchAliases":[],"implicitCues":[],"contextHint":""}（仅作检索线索，非事实陈述；前三类各最多5条，contextHint简短提示，无需要时省略）。
 可选顶层字段：timeMark（推进时输出）、nextTurnHooks:{"activeEntityIds":["实体ID"],"cues":["下轮线索"]}（cues 最多 6 条）；无新增实体/事件/边时对应数组保留 []，仅省略未使用的可选字段。` }, { role: 'user', content: '' }];
+  if (input.extractCovenants) messages[0].content += covenantPrompt;
   messages[1].content = JSON.stringify(payload);
   return messages;
 }
@@ -291,6 +317,92 @@ export function sanitizeRetrievalCues(
   }
   return hasContent ? cleaned : undefined;
 }
+
+const covenantKinds = new Set<CovenantKind>(['secret_signal', 'shared_ritual', 'private_pact', 'taboo_boundary', 'code_phrase']);
+const covenantOutcomes = new Set<CovenantOutcomeKind>(['initiated', 'answered', 'intercepted', 'missed', 'refused', 'modified', 'learned', 'revoked']);
+const textField = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+
+function extractCovenantChanges(input: ExtractionInput, output: Record<string, unknown>, ids: Map<string, string>,
+  entities: Map<string, EntityNode>, events: EventNode[], previous: FloorDelta | undefined, logger: DevLogger): Pick<FloorDelta, 'upsertCovenants' | 'covenantUpdates'> {
+  if (!input.extractCovenants) return {};
+  const upsertCovenants: CovenantDraftInput[] = [], covenantUpdates: CovenantDeltaUpdate[] = [];
+  const covenantIds = new Map((input.activeCovenants ?? []).map(record => [record.id, record.id]));
+  const priorDrafts = previous?.upsertCovenants ?? [];
+  const eventIds = new Set(events.map(event => event.id));
+  const resolve = (raw: unknown) => ids.get(textField(raw)) ?? textField(raw);
+  const entity = (raw: unknown) => {
+    const id = resolve(raw);
+    return id && (entities.get(id) ?? input.graph.entities.get(id))?.kind === 'character' ? id : undefined;
+  };
+  const event = (raw: unknown) => {
+    const id = resolve(raw);
+    return eventIds.has(id) || input.graph.events.has(id) ? id : undefined;
+  };
+  const entityList = (raw: unknown) => {
+    if (!Array.isArray(raw) || !raw.every(id => entity(id))) return;
+    return [...new Set(raw.map(resolve))];
+  };
+  const parseRows = (field: string, accept: (row: Record<string, any>) => boolean) => {
+    const rows = output[field];
+    if (rows === undefined) return;
+    if (!Array.isArray(rows)) {
+      logger.log('warn', 'extract', '丢弃非法默契列表', { floorId: input.floorId, field });
+      return;
+    }
+    rows.forEach((value, index) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value) || !accept(value)) {
+        logger.log('warn', 'extract', '丢弃非法默契记录或未知引用', { floorId: input.floorId, field, index });
+      }
+    });
+  };
+  parseRows('covenants', row => {
+    const title = textField(row.title), signal = textField(row.signal), meaning = textField(row.meaning);
+    const initiatorIds = entityList(row.initiatorIds), participantIds = entityList(row.participantIds);
+    const sourceEventId = event(row.sourceEventId), tempId = textField(row.id);
+    if (!title || !signal || !meaning || !covenantKinds.has(row.kind) || !initiatorIds || !participantIds
+      || (!initiatorIds.length && !participantIds.length) || (row.sourceEventId && !sourceEventId)) return false;
+    const parties = new Set([...initiatorIds, ...participantIds]);
+    const candidates = priorDrafts.filter(old => !upsertCovenants.some(current => current.id === old.id));
+    const sameSource = sourceEventId ? candidates.filter(old => old.sourceEventId === sourceEventId) : [];
+    const prior = (sameSource.length ? sameSource : candidates).find(old => {
+      if (old.kind !== row.kind || orderedSimilarity(normalizeAtom(old.signal), normalizeAtom(signal)) < 0.8) return false;
+      const original = new Set([...old.initiatorIds, ...old.participantIds]);
+      return [...parties].filter(person => original.has(person)).length >= 0.8 * Math.max(original.size, parties.size);
+    }) ?? (sameSource.length === 1 ? sameSource[0] : undefined);
+    const id = prior?.id ?? `cov_${input.floorId}_${input.swipeId}_${hashJson([row.kind, title, signal, [...initiatorIds].sort(), [...participantIds].sort()]).slice(0, 12)}`;
+    if ((tempId && tempId !== prior?.id && covenantIds.has(tempId)) || (!prior && covenantIds.has(id))) return false;
+    covenantIds.set(id, id);
+    if (tempId) covenantIds.set(tempId, id);
+    const originQuote = textField(row.originQuote);
+    const sceneCues = Array.isArray(row.sceneCues) ? [...new Set(row.sceneCues.map(textField).filter(Boolean))] : [];
+    upsertCovenants.push({
+      id, title, signal, meaning, kind: row.kind, initiatorIds, participantIds,
+      expectedResponse: textField(row.expectedResponse), triggerContext: textField(row.triggerContext),
+      ...(sourceEventId ? { sourceEventId } : {}), ...(sceneCues.length ? { sceneCues } : {}),
+      ...(originQuote && includesQuote(input, originQuote) ? { originQuote } : {}),
+    });
+    return true;
+  });
+  parseRows('covenantUpdates', row => {
+    const covenantId = covenantIds.get(textField(row.covenantId));
+    const actorId = entity(row.actorId), responderId = entity(row.responderId), evidenceEventId = event(row.evidenceEventId);
+    const { outcome, newKnowledgeStatus } = row;
+    if (!covenantId || !covenantOutcomes.has(outcome) || (row.actorId && !actorId) || (row.responderId && !responderId)
+      || (row.evidenceEventId && !evidenceEventId) || (newKnowledgeStatus != null && !['learned', 'suspected', 'misunderstood', 'revoked'].includes(newKnowledgeStatus))
+      || ((newKnowledgeStatus || ['answered', 'intercepted', 'learned', 'revoked'].includes(outcome)) && !actorId && !responderId)) return false;
+    const detail = textField(row.detail), signalText = textField(row.signalText);
+    covenantUpdates.push({ covenantId, outcome, ...(actorId ? { actorId } : {}), ...(responderId ? { responderId } : {}),
+      ...(evidenceEventId ? { evidenceEventId } : {}), ...(newKnowledgeStatus ? { newKnowledgeStatus } : {}),
+      ...(detail ? { detail } : {}), ...(signalText ? { signalText } : {}) });
+    return true;
+  });
+  return { ...(upsertCovenants.length ? { upsertCovenants } : {}), ...(covenantUpdates.length ? { covenantUpdates } : {}) };
+}
+
+function includesQuote(input: ExtractionInput, quote: string) {
+  return !!quote.trim() && (input.cleanedProse.includes(quote) || !!input.pairedUserMessage?.cleanedProse.includes(quote));
+}
+
 export function createFloorDelta(input: ExtractionInput, raw: string, previousDelta = input.previousDelta, logger: DevLogger = devLogger, sentOpenLoops?: Array<{ eventId: string; floorId: number; description: string; triggerCondition: string }>): FloorDelta {
   const { outerThought } = splitLeadingThinking(raw);
   const parsedOutput = parseModelJson(raw);
@@ -339,7 +451,7 @@ export function createFloorDelta(input: ExtractionInput, raw: string, previousDe
     ids.set(requiredText(value.id, '实体 ID'), id);
     return { id, name: canonicalName, kind, aliases, summary: typeof value.summary === 'string' ? value.summary : '', firstFloor: existing?.firstFloor ?? input.floorId, lastFloor: input.floorId };
   });
-  const previous = previousDelta?.floorId === input.floorId && previousDelta.swipeId === input.swipeId ? previousDelta : undefined;
+  const previous = previousDelta?.chatId === input.chatId && previousDelta.floorId === input.floorId && previousDelta.swipeId === input.swipeId ? previousDelta : undefined;
   const reserved = new Set([...(previous?.upsertEvents.map(e => e.id) ?? []), ...(previous?.upsertEdges.map(e => e.id) ?? []), ...input.graph.events.keys(), ...input.graph.edges.keys()]);
   const freshId = (kind: string, content: unknown): string => {
     const base = `${kind}_${prefix}_${hashJson(content).slice(0, 12)}`;
@@ -380,7 +492,7 @@ export function createFloorDelta(input: ExtractionInput, raw: string, previousDe
   const events: EventNode[] = output.events.map((item: unknown, index: number) => {
     const value = object(item, '事件');
     if (!['FACT', 'CLAIM', 'BELIEF', 'PLAN'].includes(value.modality)) throw new Error('事件 modality 无效');
-    const event: EventNode = { id: ids.get(value.id)!, floorId: input.floorId, swipeId: input.swipeId, modality: value.modality, actorIds: stringList(value.actorIds ?? [], 'actorIds').map(reference), targetIds: stringList(value.targetIds ?? [], 'targetIds').map(reference), atom: requiredText(value.atom, 'atom'), verbatimQuotes: stringList(value.verbatimQuotes ?? [], '原句').filter(quote => input.cleanedProse.includes(quote)), salience: typeof value.salience === 'number' && Number.isFinite(value.salience) ? Math.max(0, Math.min(1, value.salience)) : 0.5 };
+    const event: EventNode = { id: ids.get(value.id)!, floorId: input.floorId, swipeId: input.swipeId, modality: value.modality, actorIds: stringList(value.actorIds ?? [], 'actorIds').map(reference), targetIds: stringList(value.targetIds ?? [], 'targetIds').map(reference), atom: requiredText(value.atom, 'atom'), verbatimQuotes: stringList(value.verbatimQuotes ?? [], '原句').filter(quote => includesQuote(input, quote)), salience: typeof value.salience === 'number' && Number.isFinite(value.salience) ? Math.max(0, Math.min(1, value.salience)) : 0.5 };
     for (const field of ['causalNotes', 'sceneTag', 'mvuDiscrepancy'] as const) if (typeof value[field] === 'string') event[field] = value[field];
     if (value.mvuDiffNotes != null) event.mvuDiffNotes = stringList(value.mvuDiffNotes, 'mvuDiffNotes');
     if (value.openLoop) {
@@ -442,13 +554,22 @@ export function createFloorDelta(input: ExtractionInput, raw: string, previousDe
   }
   const spanEntities = [...upsertEntities, ...referencedHistorical.values()];
   const evidenceSpans: EvidenceSpan[] = [];
-  const chars = Array.from(input.cleanedProse);
-  for (let index = 0; index < chars.length; index += 200) {
-    const text = chars.slice(index, index + 200).join('');
-    const entityIds = spanEntities.filter(e => [e.name, ...e.aliases, ...(input.graph.entities.get(e.id)?.aliases ?? [])].some(name => name && text.includes(name))).map(e => e.id);
-    const matchedEntitySet = new Set(entityIds);
-    const eventIds = events.filter(e => e.verbatimQuotes.some(q => text.includes(q)) || [...e.actorIds, ...e.targetIds].some(id => matchedEntitySet.has(id))).map(e => e.id);
-    evidenceSpans.push({ id: `SP_${prefix}_${index / 200}`, floorId: input.floorId, swipeId: input.swipeId, role: input.role, speaker: input.speaker, text, entityIds, eventIds });
+  const appendSpans = (prose: string, role: EvidenceSpan['role'], speaker: string, idPrefix: string, floorId: number) => {
+    const chars = Array.from(prose);
+    for (let index = 0; index < chars.length; index += 200) {
+      const text = chars.slice(index, index + 200).join('');
+      const entityIds = spanEntities.filter(e => [e.name, ...e.aliases, ...(input.graph.entities.get(e.id)?.aliases ?? [])].some(name => name && text.includes(name))).map(e => e.id);
+      const matchedEntitySet = new Set(entityIds);
+      const eventIds = events.filter(e => e.verbatimQuotes.some(q => text.includes(q)) || [...e.actorIds, ...e.targetIds].some(id => matchedEntitySet.has(id))).map(e => e.id);
+      evidenceSpans.push({ id: `${idPrefix}_${prefix}_${index / 200}`, floorId, swipeId: input.swipeId, role, speaker, text, entityIds, eventIds });
+    }
+  };
+  appendSpans(input.cleanedProse, input.role, input.speaker, 'SP', input.floorId);
+  const paired = input.pairedUserMessage;
+  if (paired?.cleanedProse.trim()) {
+    appendSpans(paired.cleanedProse, 'user', paired.speaker, 'span_u', paired.floorId);
+    // Recall attributes every event quote to the event floor. Paired quotes belong only to their own linked spans.
+    for (const event of events) event.verbatimQuotes = event.verbatimQuotes.filter(quote => input.cleanedProse.includes(quote));
   }
   let nextTurnHooks: FloorDelta['nextTurnHooks'];
   if (output.nextTurnHooks != null) {
@@ -506,7 +627,8 @@ export function createFloorDelta(input: ExtractionInput, raw: string, previousDe
     ...(timeMark ? { timeMark } : {}),
     output: executionOutput,
   });
-  return { ...(timeMark ? { timeMark } : {}), ...(nextTurnHooks ? { nextTurnHooks } : {}), key: `${input.chatId}::${input.floorId}::${input.swipeId}`, chatId: input.chatId, floorId: input.floorId, swipeId: input.swipeId, inputHash: hashInput(input.cleanedProse, input.mvuSnapshot, pairedUserHash), ...(input.role === 'assistant' ? { pairedUserProseHash: pairedUserHash ?? '' } : {}), proseHash: hashText(input.cleanedProse), mvuHash: hashJson(input.mvuSnapshot ?? null), extractedAt: Date.now(), status: 'ok', upsertEntities, upsertEvents: events, upsertEdges: edges, evidenceSpans, invalidateEdgeIds, resolveLoopIds };
+  return { ...(timeMark ? { timeMark } : {}), ...(nextTurnHooks ? { nextTurnHooks } : {}), key: `${input.chatId}::${input.floorId}::${input.swipeId}`, chatId: input.chatId, floorId: input.floorId, swipeId: input.swipeId, inputHash: hashInput(input.cleanedProse, input.mvuSnapshot, pairedUserHash), ...(input.role === 'assistant' ? { pairedUserProseHash: pairedUserHash ?? '' } : {}), proseHash: hashText(input.cleanedProse), mvuHash: hashJson(input.mvuSnapshot ?? null), extractedAt: Date.now(), status: 'ok', upsertEntities, upsertEvents: events, upsertEdges: edges,
+    ...extractCovenantChanges(input, output, ids, mergedEntities, events, previous, logger), evidenceSpans, invalidateEdgeIds, resolveLoopIds };
 }
 export class Extractor {
   constructor(private readonly llm = new LlmClient(), private readonly embeddings = new EmbeddingClient(), private readonly logger: DevLogger = devLogger) {}

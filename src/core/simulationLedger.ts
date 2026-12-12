@@ -11,6 +11,7 @@ function matchesPath(path: SimulationSource[] | undefined, active: ReadonlyMap<n
 /** Memory facts always win, including over manual locks and edits. */
 export function reconcileSimulationItem<T extends SimulationItem>(item: T, graph: ProjectedGraph): T {
   if (item.status === 'vetoed') return item;
+  if (item.sourceEventIds?.some(id => graph.manualOverrides.deletedEventIds.includes(id))) return { ...item, status: 'diverged' };
   const loopEvent = item.linkedOpenLoopId ? [...graph.events.values()].find(event => event.openLoop?.id === item.linkedOpenLoopId || event.id === item.linkedOpenLoopId) : undefined;
   if (loopEvent?.openLoop?.status === 'resolved') return { ...item, status: 'resolved' };
   const related = new Set([item.id, ...(item.sourceEventIds ?? []), ...('causeEventIds' in item ? (item.causeEventIds as string[] | undefined) ?? [] : [])]);

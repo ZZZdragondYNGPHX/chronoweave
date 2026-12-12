@@ -1,7 +1,7 @@
 import type { GraphEdge, ProjectedGraph } from '../types/graph';
 import type { RecallDiagnostics, RecallExcludedItem, RecallIntent, RecallRequest, RecallSeedScore, RecallSnapshot } from '../types/recall';
 import { cosineSimilarity } from './bm25';
-import { classifyRecallIntent } from './queryPlanner';
+import { classifyRecallIntent, shortReplyContext, type ClassifyRecallIntentInput } from './queryPlanner';
 import {
   allocateGatedSeeds,
   collectDirectChannelScores,
@@ -33,10 +33,17 @@ import { getProjectionSource } from './ledger';
 export const DEFAULT_USE_PMI = false;
 export const DEFAULT_USE_PRF = false;
 
-export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRequest) {
+type ContextualRecallRequest = RecallRequest & Pick<ClassifyRecallIntentInput, 'latestAssistantText' | 'hasAwaitingCovenant'>;
+
+const requestQueries = (request: RecallRequest) =>
+  [...new Set((request.queries?.length ? request.queries : [request.queryText, ...request.recentTexts]).map(text => text.trim()).filter(Boolean))];
+
+export function prepareRecallCandidates(graph: ProjectedGraph, request: ContextualRecallRequest) {
   const prepareStart = performance.now();
   const excludedItems: RecallExcludedItem[] = [];
-  const temporalIntent = request.nextOptions?.intent ?? classifyRecallIntent({ latestUserText: request.queryText, recentTexts: request.recentTexts });
+  const context = { latestUserText: request.queryText, recentTexts: request.recentTexts,
+    latestAssistantText: request.latestAssistantText, hasAwaitingCovenant: request.hasAwaitingCovenant };
+  const temporalIntent = request.nextOptions?.intent ?? classifyRecallIntent(context);
   const timeConstraint = request.nextOptions?.useTemporal !== false ? temporalIntent?.timeConstraint : undefined;
   const asOfFloor = request.nextOptions?.useTemporal !== false
     ? request.nextOptions?.asOfFloor ?? timeConstraint?.asOfFloor ?? timeConstraint?.toFloor : undefined;
@@ -67,7 +74,6 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
     for (const chapter of request.chapters ?? []) if (chapter.floorStart < fromFloor) excludedItems.push({ id: chapter.id, nodeType: 'chapter', reason: `before fromFloor ${fromFloor}` });
     for (const id of allowed) if (id < fromFloor || (asOfFloor !== undefined && fromFloor > asOfFloor)) allowed.delete(id);
   }
-  const queries = [...new Set((request.queries?.length ? request.queries : [request.queryText, ...request.recentTexts]).map(text => text.trim()).filter(Boolean))];
   const sent = new Set(request.truncationPlan.sentFloorIds);
   let events = new Map([...graph.events].filter(([, e]) => allowed.has(e.floorId)).map(([id, e]) => {
     if (e.openLoop?.resolvedAtFloor !== undefined && sent.has(e.openLoop.resolvedAtFloor)) {
@@ -181,14 +187,24 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
   });
   const retrievalIndex = indexLookup.index;
   indexCacheHit = indexLookup.cacheHit;
-  const resolvedIntent = nextOpts?.intent ?? classifyRecallIntent({
-    latestUserText: request.queryText,
-    recentTexts: request.recentTexts,
-    graph: filtered,
+  // The initial pass can predate the assistant context or the covenant projection.
+  const supplied = nextOpts?.intent;
+  const local = supplied && supplied.primary !== 'low_info' ? supplied : classifyRecallIntent({
+    ...context,
+    graph: authorityGraph,
     activeEntityIds: [...anchors.keys()].filter(id => entities.has(id)),
     retrievalIndex,
   });
+  const resolvedIntent = local.primary === 'continue' ? local : supplied ?? local;
   intent = resolvedIntent;
+  const previous = resolvedIntent.primary === 'continue' && shortReplyContext(context);
+  if (previous) {
+    for (const id of retrievalIndex.matchEntities(previous).keys()) if (entities.has(id)) anchors.set(id, 1);
+    if (!request.queries?.some(text => text.trim() && text.trim() !== request.queryText.trim())) {
+      request = { ...request, queries: [previous] };
+    }
+  }
+  const queries = requestQueries(request);
   // Prospective trigger scoring must use authoritative open-loop status from `authorityGraph` (not reopened sent-floor loops).
   const prospectiveEvents = new Map<string, typeof events extends Map<string, infer V> ? V : never>();
   for (const id of events.keys()) {
@@ -553,13 +569,13 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: RecallRe
     : ppr;
   const prepareMs = Math.max(0, Number((performance.now() - prepareStart).toFixed(2)));
   return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seedScores, seeds, ppr, rankingScores, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent, fusionResult, prfResult, spanDirectScores, chapterDirectScores,
-    temporalGraph: graph, perspectiveGraph, authoritativeOpenLoopIds, excludedItems, asOfFloor, indexCacheHit, prepareMs };
+    temporalGraph: graph, perspectiveGraph, authoritativeOpenLoopIds, excludedItems, asOfFloor, indexCacheHit, prepareMs, queries };
 }
 
 export type PreparedRecallCandidates = ReturnType<typeof prepareRecallCandidates>;
 
 /** Select remote rerank inputs before applying the final Wire budget. */
-export function selectRerankCandidates(graph: ProjectedGraph, request: RecallRequest, prepared?: PreparedRecallCandidates): Array<{ id: string; text: string }> {
+export function selectRerankCandidates(graph: ProjectedGraph, request: ContextualRecallRequest, prepared?: PreparedRecallCandidates): Array<{ id: string; text: string }> {
   const { events, spans, rankingScores: ppr, bridgeIds, protectedEvents, fusionResult, spanDirectScores } = prepared ?? prepareRecallCandidates(graph, request);
   if (fusionResult?.suppressFarRecall) return [];
   const far = new Set(request.truncationPlan.farTruncatedFloorIds);
@@ -592,15 +608,14 @@ export function selectRerankCandidates(graph: ProjectedGraph, request: RecallReq
   ];
 }
 
-export function recall(graph: ProjectedGraph, request: RecallRequest, logger: DevLogger = devLogger, prepared?: PreparedRecallCandidates): RecallSnapshot {
+export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, logger: DevLogger = devLogger, prepared?: PreparedRecallCandidates): RecallSnapshot {
   const recallStart = performance.now();
   const allowed = new Set(request.truncationPlan.truncatedFloorIds.filter(id => !request.truncationPlan.sentFloorIds.includes(id)));
-  const queries = [...new Set((request.queries?.length ? request.queries : [request.queryText, ...request.recentTexts]).map(text => text.trim()).filter(Boolean))];
   const decision = request.decisionResult;
   const metadata = {
     usedDecision: Boolean(decision),
     ...(decision ? { decisionRationale: decision.rationale, decisionLatencyMs: decision.latencyMs } : {}),
-    effectiveQueryText: queries.join('\n'), rewrittenQueries: request.rewrittenQueries ?? [],
+    effectiveQueryText: allowed.size ? '' : requestQueries(request).join('\n'), rewrittenQueries: request.rewrittenQueries ?? [],
     plannerEntityIds: request.plannerEntityIds ?? [], activeAnchorEntityIds: (request.activeEntityAnchors ?? []).map(anchor => anchor.entityId),
     usedQueryRewrite: request.usedQueryRewrite ?? false, usedRerank: request.rerankScores !== undefined,
     skipReason: (allowed.size === 0 ? 'no_truncated_floors' : request.truncationPlan.farTruncatedFloorIds.length === 0 ? 'bridge_only' : null) as RecallSnapshot['skipReason'],
@@ -615,6 +630,7 @@ export function recall(graph: ProjectedGraph, request: RecallRequest, logger: De
   };
   const preparedSupplied = prepared !== undefined;
   const resolvedPrepared = prepared ?? prepareRecallCandidates(graph, request);
+  metadata.effectiveQueryText = resolvedPrepared.queries.join('\n');
   const { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, seeds, rankingScores: ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores, intent, fusionResult, spanDirectScores, chapterDirectScores,
     temporalGraph, perspectiveGraph, authoritativeOpenLoopIds, excludedItems: preparedExclusions, asOfFloor, indexCacheHit, prepareMs } = resolvedPrepared;
   graph = temporalGraph;

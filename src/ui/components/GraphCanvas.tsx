@@ -16,6 +16,7 @@ import {
   Eye,
   EyeOff,
   Filter,
+  KeyRound,
   Layers,
   Minus,
   Orbit,
@@ -30,14 +31,21 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
   ChapterSummaryNode,
+  CovenantHistoryEntry,
+  CovenantKnowledgeStatus,
+  CovenantLifecycle,
+  CovenantParticipantKnowledge,
+  CovenantRecord,
   EdgeKind,
   EntityKind,
   EntityNode,
   EventNode,
   GraphEdge,
   ManuscriptTheme,
+  ProjectedCovenantState,
   ProjectedGraph,
   RecallSnapshot,
+  SimulationSource,
 } from '../../types';
 import {
   computeStrataZMap,
@@ -61,7 +69,7 @@ import {
   type Node3DInput,
   type ProjectedNode3D,
 } from './graph3d';
-import { ENTITY_KIND_LABELS, TOM_GAP_EDGE_KINDS } from './labels';
+import { COVENANT_KNOWLEDGE_LABELS, ENTITY_KIND_LABELS, TOM_GAP_EDGE_KINDS } from './labels';
 
 export type GraphSelection =
   | { kind: 'entity'; id: string }
@@ -136,6 +144,18 @@ interface SimLink extends SimulationLinkDatum<SimNode> {
   curveOffset: number;
 }
 
+interface CovenantCanvasArc {
+  id: string;
+  covenantId: string;
+  title: string;
+  sourceId: string;
+  targetId: string;
+  status: Exclude<CovenantKnowledgeStatus, 'revoked'>;
+  acquiredAtFloor: number;
+  isAwaiting: boolean;
+  curveOffset: number;
+}
+
 interface CanvasPalette {
   bg: string;
   dot: string;
@@ -152,6 +172,9 @@ interface CanvasPalette {
   invalid: string;
   xray: string;
   xrayGlow: string;
+  covenant: string;
+  covenantGlow: string;
+  covenantPillBg: string;
   edgeDefault: string;
   selectionRing: string;
 }
@@ -174,6 +197,9 @@ function getPalette(theme: ManuscriptTheme): CanvasPalette {
       invalid: 'rgba(168, 153, 132, 0.36)',
       xray: '#F0B94D',
       xrayGlow: 'rgba(240, 185, 77, 0.42)',
+      covenant: '#F0B64A',
+      covenantGlow: 'rgba(240, 182, 74, 0.34)',
+      covenantPillBg: '#2E2518',
       edgeDefault: 'rgba(208, 195, 174, 0.56)',
       selectionRing: '#EDE3D2',
     };
@@ -194,6 +220,9 @@ function getPalette(theme: ManuscriptTheme): CanvasPalette {
     invalid: 'rgba(117, 100, 82, 0.42)',
     xray: '#D49424',
     xrayGlow: 'rgba(212, 148, 36, 0.36)',
+    covenant: '#C9821E',
+    covenantGlow: 'rgba(214, 146, 36, 0.3)',
+    covenantPillBg: '#FBF4E4',
     edgeDefault: 'rgba(65, 49, 35, 0.48)',
     selectionRing: '#2B2118',
   };
@@ -202,6 +231,7 @@ function getPalette(theme: ManuscriptTheme): CanvasPalette {
 interface GraphCanvasProps {
   graph: ProjectedGraph | null;
   chapters?: ChapterSummaryNode[];
+  projectedCovenants?: ProjectedCovenantState | null;
   theme: ManuscriptTheme;
   maxFloor: number | null;
   selection: GraphSelection;
@@ -322,6 +352,10 @@ function render3DCanvas(
   xray: {
     enabled: boolean;
     sets: { seeds: Set<string>; activeNodes: Set<string>; activeEdges: Set<string> };
+  },
+  covenantLayer: {
+    enabled: boolean;
+    arcs: CovenantCanvasArc[];
   },
 ): {
   projectedNodes: ProjectedNode3DRender[];
@@ -803,6 +837,44 @@ function render3DCanvas(
     ctx.restore();
   }
 
+  // 4b. Draw Covenant & Cognitive Overlay Arcs in 3D when toggled
+  if (covenantLayer.enabled && covenantLayer.arcs.length > 0) {
+    for (const arc of covenantLayer.arcs) {
+      const ps = projById.get(arc.sourceId);
+      const pt = projById.get(arc.targetId);
+      if (!ps || !pt || !ps.visible || !pt.visible || arc.sourceId === arc.targetId) continue;
+      if (arc.isAwaiting) hasVisibleAnimation = true;
+      const depthScale = clamp((ps.scale + pt.scale) * 0.5, 0.4, 1.7);
+      const [cx, cy] = computeControlPoint(ps.sx, ps.sy, pt.sx, pt.sy, arc.curveOffset * depthScale);
+      ctx.save();
+      ctx.globalAlpha = clamp(Math.max(ps.depthAlpha, pt.depthAlpha), 0.55, 0.96);
+      ctx.beginPath();
+      ctx.moveTo(ps.sx, ps.sy);
+      ctx.quadraticCurveTo(cx, cy, pt.sx, pt.sy);
+      ctx.strokeStyle = pal.covenantGlow;
+      ctx.lineWidth = (5.5 + (arc.isAwaiting ? pulse * 2.2 : 0)) * depthScale;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(ps.sx, ps.sy);
+      ctx.quadraticCurveTo(cx, cy, pt.sx, pt.sy);
+      ctx.strokeStyle = pal.covenant;
+      if (arc.status === 'learned') {
+        ctx.setLineDash([10, 5]);
+        ctx.lineWidth = 2.0 * depthScale;
+      } else if (arc.status === 'suspected' || arc.status === 'misunderstood') {
+        ctx.setLineDash([2.5, 4.5]);
+        ctx.lineWidth = 1.85 * depthScale;
+      } else {
+        ctx.lineWidth = 2.3 * depthScale;
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+
   // 5. Draw Nodes Back-to-Front
   const sortedNodes = sortNodesBackToFront(projectedNodes);
   const labelCandidates: LabelCandidate3D[] = [];
@@ -1089,9 +1161,637 @@ function assignDeterministicRingPositions(
   }
 }
 
+interface CovenantBranchSliceContext {
+  activeSwipeMap: Map<number, number>;
+  activeHashMap: Map<number, string>;
+  knowsByEventId: Map<string, GraphEdge[]>;
+  contradictionsByEventId: Map<string, Array<{ atFloor: number; invalidAtFloor?: number }>>;
+}
+
+interface ResolvedCovenantParticipant {
+  entityId: string;
+  status: Exclude<CovenantKnowledgeStatus, 'revoked'>;
+  acquiredAtFloor: number;
+}
+
+interface ResolvedCovenantTimeSlice {
+  participants: ResolvedCovenantParticipant[];
+  isAwaiting: boolean;
+}
+
+function matchesCovenantBranchPath(
+  path: readonly SimulationSource[] | undefined,
+  activeSwipeMap: ReadonlyMap<number, number>,
+  activeHashMap: ReadonlyMap<number, string>,
+): boolean {
+  if (!path) return true;
+  return path.every(({ floorId, swipeId, proseHash }) => {
+    const activeHash = activeHashMap.get(floorId);
+    return (
+      activeSwipeMap.get(floorId) === swipeId &&
+      (!proseHash || activeHash === undefined || activeHash === proseHash)
+    );
+  });
+}
+
+function getCovenantOpFloor(
+  sourcePath: readonly SimulationSource[] | undefined,
+  fallbackFloor: number,
+): number {
+  if (!sourcePath || sourcePath.length === 0) return fallbackFloor;
+  let maxF = -1;
+  for (const source of sourcePath) {
+    if (source.floorId > maxF) maxF = source.floorId;
+  }
+  return maxF;
+}
+
+function getHistoryTargetEntityId(entry: CovenantHistoryEntry): string | undefined {
+  return entry.responderId?.trim() || entry.actorId?.trim() || undefined;
+}
+
+function buildCovenantBranchSliceContext(
+  projectedCovenants: ProjectedCovenantState,
+  graph: ProjectedGraph,
+): CovenantBranchSliceContext {
+  const activeSwipeMap = new Map<number, number>();
+  const activeHashMap = new Map<number, string>();
+  for (const source of projectedCovenants.activeFloorSwipes ?? []) {
+    activeSwipeMap.set(source.floorId, source.swipeId);
+    const hash = source.proseHash ?? graph.floorProseHashes?.get(source.floorId);
+    if (hash !== undefined) activeHashMap.set(source.floorId, hash);
+  }
+
+  const relevantSourceEventIds = new Set<string>();
+  for (const cov of projectedCovenants.covenants.values()) {
+    for (const evId of cov.sourceEventIds) {
+      relevantSourceEventIds.add(evId);
+    }
+  }
+
+  const knowsByEventId = new Map<string, GraphEdge[]>();
+  const contradictionsByEventId = new Map<
+    string,
+    Array<{ atFloor: number; invalidAtFloor?: number }>
+  >();
+
+  if (relevantSourceEventIds.size > 0) {
+    for (const edge of graph.edges.values()) {
+      if (edge.kind === 'KNOWS' && relevantSourceEventIds.has(edge.toId)) {
+        const list = knowsByEventId.get(edge.toId);
+        if (list) list.push(edge);
+        else knowsByEventId.set(edge.toId, [edge]);
+      } else if (edge.kind === 'CONTRADICTS') {
+        const from = graph.events.get(edge.fromId);
+        const to = graph.events.get(edge.toId);
+        if (
+          from?.modality === 'FACT' &&
+          to &&
+          from.floorId >= to.floorId &&
+          relevantSourceEventIds.has(to.id)
+        ) {
+          const item = {
+            atFloor: Math.max(edge.validFromFloor, from.floorId),
+            invalidAtFloor: edge.invalidAtFloor,
+          };
+          const list = contradictionsByEventId.get(to.id);
+          if (list) list.push(item);
+          else contradictionsByEventId.set(to.id, [item]);
+        }
+        if (
+          to?.modality === 'FACT' &&
+          from &&
+          to.floorId > from.floorId &&
+          relevantSourceEventIds.has(from.id)
+        ) {
+          const item = {
+            atFloor: Math.max(edge.validFromFloor, to.floorId),
+            invalidAtFloor: edge.invalidAtFloor,
+          };
+          const list = contradictionsByEventId.get(from.id);
+          if (list) list.push(item);
+          else contradictionsByEventId.set(from.id, [item]);
+        }
+      }
+    }
+  }
+
+  return { activeSwipeMap, activeHashMap, knowsByEventId, contradictionsByEventId };
+}
+
+function isCovenantActiveAtFloor(
+  cov: CovenantRecord,
+  graph: ProjectedGraph,
+  projectedCovenants: ProjectedCovenantState,
+  maxFloor: number | null,
+  ctx: CovenantBranchSliceContext | null,
+): { active: boolean; creationFloor: number; creationRecord?: CovenantRecord } {
+  if (cov.vetoed) return { active: false, creationFloor: 0 };
+  if (maxFloor === null) {
+    return {
+      active: cov.lifecycle !== 'retired' && cov.lifecycle !== 'broken',
+      creationFloor: cov.source?.floorId ?? 0,
+    };
+  }
+
+  const overrides = projectedCovenants.manualOverrides;
+  const activeSwipeMap = ctx?.activeSwipeMap ?? new Map<number, number>();
+  const activeHashMap = ctx?.activeHashMap ?? new Map<number, string>();
+  const matches = (path?: readonly SimulationSource[]) =>
+    matchesCovenantBranchPath(path, activeSwipeMap, activeHashMap);
+
+  const creationRecord = (overrides?.creations ?? [])
+    .filter((c) => c.id === cov.id && matches(c.sourcePath) && (!c.source || matches([c.source])))
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .at(-1);
+
+  const sourceEventFloors = cov.sourceEventIds
+    .map((evId) => graph.events.get(evId)?.floorId)
+    .filter((f): f is number => f !== undefined);
+  const nonRevokedParticipantFloors = cov.participants
+    .filter((p) => p.status !== 'revoked')
+    .map((p) => p.acquiredAtFloor);
+  const historyFloors = cov.history.map((h) => h.floorId);
+
+  const creationFloor =
+    cov.source?.floorId ??
+    creationRecord?.source?.floorId ??
+    (sourceEventFloors.length > 0
+      ? Math.min(...sourceEventFloors)
+      : nonRevokedParticipantFloors.length > 0
+        ? Math.min(...nonRevokedParticipantFloors)
+        : historyFloors.length > 0
+          ? Math.min(...historyFloors)
+          : 0);
+
+  if (creationFloor > maxFloor) {
+    return { active: false, creationFloor, creationRecord };
+  }
+
+  const lifecycleOps: Array<{ floorId: number; createdAt: number; lifecycle: CovenantLifecycle }> =
+    [];
+  for (const op of overrides?.patches ?? []) {
+    if (op.id !== cov.id || !op.patch.lifecycle || !matches(op.sourcePath)) continue;
+    lifecycleOps.push({
+      floorId: getCovenantOpFloor(op.sourcePath, -1),
+      createdAt: op.createdAt,
+      lifecycle: op.patch.lifecycle,
+    });
+  }
+
+  let lockedAtOrBeforeMax = false;
+  const lockOps = (overrides?.locks ?? [])
+    .filter((op) => op.id === cov.id && matches(op.sourcePath))
+    .sort((a, b) => a.createdAt - b.createdAt);
+  for (const op of lockOps) {
+    const opFloor = getCovenantOpFloor(op.sourcePath, -1);
+    if (opFloor <= maxFloor) {
+      lockedAtOrBeforeMax = op.locked;
+    }
+    if (op.locked && op.snapshot && matches(op.snapshot.sourcePath)) {
+      lifecycleOps.push({
+        floorId: opFloor,
+        createdAt: op.createdAt,
+        lifecycle: op.snapshot.lifecycle,
+      });
+    }
+  }
+  lifecycleOps.sort((a, b) => a.floorId - b.floorId || a.createdAt - b.createdAt);
+
+  let manualLifecycleAtMax: CovenantLifecycle | undefined;
+  let hasLaterInactiveManualOp = false;
+  for (const op of lifecycleOps) {
+    if (op.floorId <= maxFloor) {
+      manualLifecycleAtMax = op.lifecycle;
+    } else if (op.lifecycle === 'retired' || op.lifecycle === 'broken') {
+      hasLaterInactiveManualOp = true;
+    }
+  }
+
+  if (manualLifecycleAtMax === 'retired' || manualLifecycleAtMax === 'broken') {
+    return { active: false, creationFloor, creationRecord };
+  }
+
+  let brokenAtMax = false;
+  let brokenAfterMax = false;
+  if (!lockedAtOrBeforeMax) {
+    for (const edgeId of cov.requiredStateEdgeIds ?? []) {
+      const edge = graph.edges.get(edgeId);
+      if (!edge || edge.kind !== 'STATE') {
+        brokenAtMax = true;
+      } else if (edge.invalidAtFloor !== undefined) {
+        if (edge.invalidAtFloor <= maxFloor) brokenAtMax = true;
+        else brokenAfterMax = true;
+      }
+    }
+    for (const evId of cov.sourceEventIds) {
+      for (const item of ctx?.contradictionsByEventId.get(evId) ?? []) {
+        if (
+          item.atFloor <= maxFloor &&
+          (item.invalidAtFloor === undefined || item.invalidAtFloor > maxFloor)
+        ) {
+          brokenAtMax = true;
+        } else if (item.atFloor > maxFloor && item.invalidAtFloor === undefined) {
+          brokenAfterMax = true;
+        }
+      }
+    }
+  }
+
+  if (brokenAtMax) {
+    return { active: false, creationFloor, creationRecord };
+  }
+
+  if (cov.lifecycle === 'retired' || cov.lifecycle === 'broken') {
+    const explainedAfterMax =
+      hasLaterInactiveManualOp || (cov.lifecycle === 'broken' && brokenAfterMax);
+    if (!explainedAfterMax) {
+      return { active: false, creationFloor, creationRecord };
+    }
+  }
+
+  return { active: true, creationFloor, creationRecord };
+}
+
+function resolveCovenantTimeSlice(
+  cov: CovenantRecord,
+  graph: ProjectedGraph,
+  projectedCovenants: ProjectedCovenantState,
+  maxFloor: number | null,
+  ctx: CovenantBranchSliceContext | null,
+): ResolvedCovenantTimeSlice | null {
+  const { active, creationFloor, creationRecord } = isCovenantActiveAtFloor(
+    cov,
+    graph,
+    projectedCovenants,
+    maxFloor,
+    ctx,
+  );
+  if (!active) return null;
+
+  if (maxFloor === null) {
+    const participants: ResolvedCovenantParticipant[] = [];
+    for (const p of cov.participants) {
+      if (p.status === 'revoked' || !graph.entities.has(p.entityId)) continue;
+      participants.push({
+        entityId: p.entityId,
+        status: p.status,
+        acquiredAtFloor: p.acquiredAtFloor,
+      });
+    }
+    return {
+      participants,
+      isAwaiting: Boolean(cov.pendingOffer && cov.lifecycle === 'awaiting_response'),
+    };
+  }
+
+  const overrides = projectedCovenants.manualOverrides;
+  const activeSwipeMap = ctx?.activeSwipeMap ?? new Map<number, number>();
+  const activeHashMap = ctx?.activeHashMap ?? new Map<number, string>();
+  const matches = (path?: readonly SimulationSource[]) =>
+    matchesCovenantBranchPath(path, activeSwipeMap, activeHashMap);
+
+  const manualPartUpdates = (overrides?.participantUpdates ?? []).filter(
+    (op) =>
+      op.covenantId === cov.id && matches(op.sourcePath) && matches(op.participant.sourcePath),
+  );
+  const activeLockSnapshots = (overrides?.locks ?? []).filter(
+    (op) =>
+      op.id === cov.id &&
+      op.locked &&
+      op.snapshot &&
+      matches(op.sourcePath) &&
+      matches(op.snapshot.sourcePath),
+  );
+
+  const currentByEntity = new Map<string, CovenantParticipantKnowledge>();
+  const candidateIds: string[] = [];
+  const seenCandidates = new Set<string>();
+  const addCandidate = (id?: string) => {
+    const trimmed = id?.trim();
+    if (!trimmed || seenCandidates.has(trimmed)) return;
+    seenCandidates.add(trimmed);
+    candidateIds.push(trimmed);
+  };
+  for (const p of cov.participants) {
+    currentByEntity.set(p.entityId, p);
+    addCandidate(p.entityId);
+  }
+  if (creationRecord) {
+    for (const p of creationRecord.participants) addCandidate(p.entityId);
+  }
+  for (const entry of cov.history) {
+    if (entry.outcome === 'initiated') {
+      addCandidate(entry.actorId);
+    } else if (
+      entry.outcome === 'learned' ||
+      entry.outcome === 'revoked' ||
+      entry.outcome === 'answered' ||
+      entry.outcome === 'intercepted'
+    ) {
+      addCandidate(getHistoryTargetEntityId(entry));
+    }
+  }
+  for (const op of manualPartUpdates) addCandidate(op.participant.entityId);
+
+  const sourceEventParticipantIds = new Set<string>();
+  for (const evId of cov.sourceEventIds) {
+    const ev = graph.events.get(evId);
+    if (!ev || ev.floorId > maxFloor) continue;
+    for (const id of ev.actorIds) sourceEventParticipantIds.add(id);
+    for (const id of ev.targetIds) sourceEventParticipantIds.add(id);
+  }
+
+  const participants: ResolvedCovenantParticipant[] = [];
+
+  for (const entityId of candidateIds) {
+    const entity = graph.entities.get(entityId);
+    if (!entity || entity.firstFloor > maxFloor) continue;
+
+    const curP = currentByEntity.get(entityId);
+    const hasLaterHistoryWithinMax =
+      curP !== undefined &&
+      cov.history.some((entry) => {
+        if (entry.floorId <= curP.acquiredAtFloor || entry.floorId > maxFloor) return false;
+        if (entry.outcome !== 'learned' && entry.outcome !== 'revoked') return false;
+        return getHistoryTargetEntityId(entry) === entityId;
+      });
+
+    if (curP && curP.acquiredAtFloor <= maxFloor && !hasLaterHistoryWithinMax) {
+      if (curP.status !== 'revoked') {
+        participants.push({
+          entityId,
+          status: curP.status,
+          acquiredAtFloor: curP.acquiredAtFloor,
+        });
+      }
+      continue;
+    }
+
+    let knowledgeState: { status: CovenantKnowledgeStatus; acquiredAtFloor: number } | null = null;
+
+    let earliestRevokeFloor =
+      curP && curP.status === 'revoked' ? curP.acquiredAtFloor : Infinity;
+    let earliestNonOriginatorAcq = Infinity;
+    for (const entry of cov.history) {
+      const targetId = getHistoryTargetEntityId(entry);
+      if (targetId !== entityId) continue;
+      if (entry.outcome === 'revoked' && entry.floorId < earliestRevokeFloor) {
+        earliestRevokeFloor = entry.floorId;
+      }
+      if (
+        (entry.outcome === 'learned' || entry.outcome === 'intercepted') &&
+        entry.floorId < earliestNonOriginatorAcq
+      ) {
+        earliestNonOriginatorAcq = entry.floorId;
+      }
+    }
+    for (const evId of cov.sourceEventIds) {
+      for (const edge of ctx?.knowsByEventId.get(evId) ?? []) {
+        if (edge.fromId !== entityId) continue;
+        const knowsFloor = Math.max(edge.validFromFloor, edge.sourceFloor);
+        if (knowsFloor < earliestNonOriginatorAcq) {
+          earliestNonOriginatorAcq = knowsFloor;
+        }
+      }
+    }
+    let hasManualUpdateAfterMax = false;
+    for (const op of manualPartUpdates) {
+      if (op.participant.entityId !== entityId) continue;
+      if (op.participant.acquiredAtFloor > maxFloor) {
+        hasManualUpdateAfterMax = true;
+      }
+      if (
+        op.participant.status !== 'revoked' &&
+        op.participant.acquiredAtFloor < earliestNonOriginatorAcq
+      ) {
+        earliestNonOriginatorAcq = op.participant.acquiredAtFloor;
+      }
+    }
+
+    // 1. Creation baseline (explicit creation snapshot, or originator overwritten later)
+    if (creationRecord) {
+      const origP = creationRecord.participants.find((p) => p.entityId === entityId);
+      if (origP && origP.acquiredAtFloor <= maxFloor) {
+        knowledgeState = { status: origP.status, acquiredAtFloor: origP.acquiredAtFloor };
+      }
+    } else if (
+      earliestRevokeFloor < Infinity &&
+      earliestNonOriginatorAcq > earliestRevokeFloor
+    ) {
+      // Revoked without any prior non-originator acquisition -> must have been an originator at creation
+      knowledgeState = { status: 'originator', acquiredAtFloor: creationFloor };
+    } else if (
+      (earliestRevokeFloor < Infinity || hasManualUpdateAfterMax) &&
+      (cov.initiatorIds.includes(entityId) || sourceEventParticipantIds.has(entityId)) &&
+      earliestNonOriginatorAcq > creationFloor
+    ) {
+      knowledgeState = { status: 'originator', acquiredAtFloor: creationFloor };
+    }
+
+    // 2. Graph KNOWS edge sync as of maxFloor
+    if (knowledgeState === null) {
+      let earliestKnowsValidFrom = Infinity;
+      for (const evId of cov.sourceEventIds) {
+        for (const edge of ctx?.knowsByEventId.get(evId) ?? []) {
+          if (edge.fromId !== entityId) continue;
+          if (Math.max(edge.validFromFloor, edge.sourceFloor) > maxFloor) continue;
+          if (edge.invalidAtFloor !== undefined && edge.invalidAtFloor <= maxFloor) continue;
+          if (edge.validFromFloor < earliestKnowsValidFrom) {
+            earliestKnowsValidFrom = edge.validFromFloor;
+          }
+        }
+      }
+      if (earliestKnowsValidFrom <= maxFloor) {
+        knowledgeState = { status: 'learned', acquiredAtFloor: earliestKnowsValidFrom };
+      }
+    }
+
+    // 3. Chronological replay of history + active-branch manual participant updates/locks <= maxFloor
+    type ReplayStep =
+      | {
+          kind: 'history';
+          floorId: number;
+          createdAt: number;
+          seq: number;
+          entry: CovenantHistoryEntry;
+        }
+      | {
+          kind: 'manual';
+          floorId: number;
+          createdAt: number;
+          seq: number;
+          participant: CovenantParticipantKnowledge;
+        };
+
+    const steps: ReplayStep[] = [];
+    let seq = 0;
+
+    for (const entry of cov.history) {
+      if (entry.floorId > maxFloor) continue;
+      const targetId = getHistoryTargetEntityId(entry);
+      const actorId = entry.actorId?.trim();
+      if (targetId === entityId || actorId === entityId) {
+        steps.push({
+          kind: 'history',
+          floorId: entry.floorId,
+          createdAt: entry.createdAt,
+          seq: seq++,
+          entry,
+        });
+      }
+    }
+
+    for (const op of manualPartUpdates) {
+      if (op.participant.entityId !== entityId) continue;
+      if (op.participant.acquiredAtFloor > maxFloor) continue;
+      steps.push({
+        kind: 'manual',
+        floorId: op.participant.acquiredAtFloor,
+        createdAt: op.createdAt,
+        seq: seq++,
+        participant: op.participant,
+      });
+    }
+
+    for (const op of activeLockSnapshots) {
+      const opFloor = getCovenantOpFloor(op.sourcePath, -1);
+      if (opFloor > maxFloor) continue;
+      const snapP = op.snapshot?.participants.find((p) => p.entityId === entityId);
+      if (!snapP || snapP.acquiredAtFloor > maxFloor) continue;
+      steps.push({
+        kind: 'manual',
+        floorId: opFloor,
+        createdAt: op.createdAt,
+        seq: seq++,
+        participant: snapP,
+      });
+    }
+
+    steps.sort(
+      (a, b) =>
+        a.floorId - b.floorId ||
+        a.createdAt - b.createdAt ||
+        (a.kind === 'history' ? 0 : 1) - (b.kind === 'history' ? 0 : 1) ||
+        a.seq - b.seq,
+    );
+
+    for (const step of steps) {
+      if (step.kind === 'manual') {
+        knowledgeState = {
+          status: step.participant.status,
+          acquiredAtFloor: step.participant.acquiredAtFloor,
+        };
+        continue;
+      }
+      const { entry } = step;
+      const targetId = getHistoryTargetEntityId(entry);
+      if (entry.outcome === 'learned' && targetId === entityId) {
+        if (knowledgeState?.status !== 'originator') {
+          knowledgeState = { status: 'learned', acquiredAtFloor: entry.floorId };
+        }
+      } else if (entry.outcome === 'revoked' && targetId === entityId) {
+        knowledgeState = { status: 'revoked', acquiredAtFloor: entry.floorId };
+      } else if (entry.outcome === 'initiated' && entry.actorId?.trim() === entityId) {
+        if (!knowledgeState || knowledgeState.status === 'revoked') {
+          knowledgeState = {
+            status: cov.initiatorIds.includes(entityId) ? 'originator' : 'learned',
+            acquiredAtFloor: cov.initiatorIds.includes(entityId)
+              ? Math.min(creationFloor, entry.floorId)
+              : entry.floorId,
+          };
+        }
+      } else if (entry.outcome === 'answered' && targetId === entityId) {
+        if (!knowledgeState || knowledgeState.status === 'revoked') {
+          knowledgeState = {
+            status: 'originator',
+            acquiredAtFloor: Math.min(creationFloor, entry.floorId),
+          };
+        }
+      } else if (entry.outcome === 'intercepted' && targetId === entityId) {
+        if (!knowledgeState || knowledgeState.status === 'revoked') {
+          knowledgeState = { status: 'learned', acquiredAtFloor: entry.floorId };
+        }
+      }
+    }
+
+    if (
+      knowledgeState &&
+      knowledgeState.status !== 'revoked' &&
+      knowledgeState.acquiredAtFloor <= maxFloor
+    ) {
+      participants.push({
+        entityId,
+        status: knowledgeState.status,
+        acquiredAtFloor: knowledgeState.acquiredAtFloor,
+      });
+    }
+  }
+
+  // Only show awaiting highlight when pendingOffer exists at <= maxFloor and wasn't closed at <= maxFloor
+  const isAwaiting = (() => {
+    const offer = cov.pendingOffer;
+    if (!offer || offer.offeredAtFloor > maxFloor) return false;
+
+    let initIdx = -1;
+    let initCreatedAt = -Infinity;
+    for (let i = cov.history.length - 1; i >= 0; i -= 1) {
+      const entry = cov.history[i];
+      if (entry.outcome === 'initiated' && entry.floorId === offer.offeredAtFloor) {
+        initIdx = i;
+        initCreatedAt = entry.createdAt;
+        break;
+      }
+    }
+
+    for (let i = 0; i < cov.history.length; i += 1) {
+      const entry = cov.history[i];
+      if (entry.floorId > maxFloor) continue;
+      if (
+        entry.outcome !== 'answered' &&
+        entry.outcome !== 'intercepted' &&
+        entry.outcome !== 'missed' &&
+        entry.outcome !== 'refused'
+      ) {
+        continue;
+      }
+      if (
+        entry.floorId > offer.offeredAtFloor ||
+        (entry.floorId === offer.offeredAtFloor && (initIdx < 0 || i > initIdx))
+      ) {
+        return false;
+      }
+    }
+
+    for (const op of overrides?.patches ?? []) {
+      if (
+        op.id !== cov.id ||
+        !op.patch.lifecycle ||
+        op.patch.lifecycle === 'awaiting_response'
+      ) {
+        continue;
+      }
+      if (!matches(op.sourcePath)) continue;
+      const opFloor = getCovenantOpFloor(op.sourcePath, -1);
+      if (
+        opFloor <= maxFloor &&
+        (opFloor > offer.offeredAtFloor ||
+          (opFloor === offer.offeredAtFloor && op.createdAt >= initCreatedAt))
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  })();
+
+  return { participants, isAwaiting };
+}
+
 export function GraphCanvas({
   graph,
   chapters,
+  projectedCovenants,
   theme,
   maxFloor,
   selection,
@@ -1112,6 +1812,7 @@ export function GraphCanvas({
   const [dimensionMode, setDimensionMode] = useState<DimensionMode>('2d');
   const [layout3dMode, setLayout3dMode] = useState<Graph3DLayoutMode>('strata');
   const [show3dHint, setShow3dHint] = useState(true);
+  const [covenantOverlay, setCovenantOverlay] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<GraphViewMode>('auto');
   const [layoutVersion, setLayoutVersion] = useState(0);
@@ -1185,6 +1886,92 @@ export function GraphCanvas({
     }
     return { seeds, activeNodes, activeEdges };
   }, [xrayOverlay, lastRecall]);
+
+  const covenantBranchContext = useMemo(() => {
+    if (!projectedCovenants || !graph || maxFloor === null || projectedCovenants.covenants.size === 0) {
+      return null;
+    }
+    return buildCovenantBranchSliceContext(projectedCovenants, graph);
+  }, [projectedCovenants, graph, maxFloor]);
+
+  const activeCovenantCount = useMemo(() => {
+    if (!projectedCovenants) return 0;
+    if (!graph) {
+      let count = 0;
+      for (const c of projectedCovenants.covenants.values()) {
+        if (!c.vetoed && c.lifecycle !== 'retired' && c.lifecycle !== 'broken') count += 1;
+      }
+      return count;
+    }
+    let count = 0;
+    for (const c of projectedCovenants.covenants.values()) {
+      if (isCovenantActiveAtFloor(c, graph, projectedCovenants, maxFloor, covenantBranchContext).active) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [projectedCovenants, graph, maxFloor, covenantBranchContext]);
+
+  const covenantLayerData = useMemo(() => {
+    const arcs: CovenantCanvasArc[] = [];
+    const nodeIds = new Set<string>();
+    if (!covenantOverlay || !projectedCovenants || !graph) {
+      return { arcs, nodeIds };
+    }
+    const pairCounts = new Map<string, number>();
+    for (const cov of projectedCovenants.covenants.values()) {
+      const slice = resolveCovenantTimeSlice(
+        cov,
+        graph,
+        projectedCovenants,
+        maxFloor,
+        covenantBranchContext,
+      );
+      if (!slice || slice.participants.length === 0) continue;
+
+      const validParticipants = slice.participants;
+
+      const validSourceEventId = cov.sourceEventIds.find((evId) => {
+        const ev = graph.events.get(evId);
+        return Boolean(ev && (maxFloor === null || ev.floorId <= maxFloor));
+      });
+
+      const fallbackAnchorEntityId =
+        validParticipants.find((p) => p.status === 'originator')?.entityId ??
+        cov.initiatorIds.find((id) => validParticipants.some((p) => p.entityId === id)) ??
+        validParticipants[0].entityId;
+
+      const anchorId = validSourceEventId ?? fallbackAnchorEntityId;
+      const isAwaiting = slice.isAwaiting;
+
+      for (const participant of validParticipants) {
+        if (participant.entityId === anchorId) continue;
+        const pairKey =
+          anchorId < participant.entityId
+            ? `${anchorId}::${participant.entityId}`
+            : `${participant.entityId}::${anchorId}`;
+        const idx = pairCounts.get(pairKey) ?? 0;
+        pairCounts.set(pairKey, idx + 1);
+        const sign = idx % 2 === 0 ? 1 : -1;
+        const curveOffset = sign * (32 + Math.floor(idx / 2) * 24);
+
+        nodeIds.add(anchorId);
+        nodeIds.add(participant.entityId);
+        arcs.push({
+          id: `cov-arc::${cov.id}::${anchorId}::${participant.entityId}`,
+          covenantId: cov.id,
+          title: cov.title,
+          sourceId: anchorId,
+          targetId: participant.entityId,
+          status: participant.status,
+          acquiredAtFloor: participant.acquiredAtFloor,
+          isAwaiting,
+          curveOffset,
+        });
+      }
+    }
+    return { arcs, nodeIds };
+  }, [covenantOverlay, projectedCovenants, graph, maxFloor, covenantBranchContext]);
 
   // Only re-run graph projection on selection change when in ego mode
   const egoSelection = viewMode === 'ego' ? selection : null;
@@ -1413,6 +2200,13 @@ export function GraphCanvas({
 
       if (xrayOverlay) {
         for (const id of xrayForcedIds) {
+          if (graph.entities.has(id)) keptEntityIds.add(id);
+          if (graph.events.has(id)) keptEventIds.add(id);
+        }
+      }
+
+      if (covenantOverlay) {
+        for (const id of covenantLayerData.nodeIds) {
           if (graph.entities.has(id)) keptEntityIds.add(id);
           if (graph.events.has(id)) keptEventIds.add(id);
         }
@@ -1655,6 +2449,8 @@ export function GraphCanvas({
     egoSelection,
     xrayOverlay,
     xraySets,
+    covenantOverlay,
+    covenantLayerData,
     showEntities,
     showEvents,
     showInvalidEdges,
@@ -1735,10 +2531,21 @@ export function GraphCanvas({
   themeRef.current = theme;
   const xrayRef = useRef({ enabled: xrayOverlay, sets: xraySets });
   xrayRef.current = { enabled: xrayOverlay, sets: xraySets };
+  const covenantLayerRef = useRef({
+    enabled: covenantOverlay,
+    arcs: covenantLayerData.arcs,
+    nodeIds: covenantLayerData.nodeIds,
+  });
+  covenantLayerRef.current = {
+    enabled: covenantOverlay,
+    arcs: covenantLayerData.arcs,
+    nodeIds: covenantLayerData.nodeIds,
+  };
 
-  // Reset viewMode to auto when switching chats
+  // Reset viewMode & covenantOverlay when switching chats
   useEffect(() => {
     setViewMode('auto');
+    setCovenantOverlay(false);
   }, [graph?.chatId]);
 
   const handleChangeViewMode = (nextMode: GraphViewMode) => {
@@ -2209,10 +3016,21 @@ export function GraphCanvas({
     }
   }, [dimensionMode, layout3dMode, visibleNodes, visibleLinks, chapters, maxFloor, layoutVersion]);
 
-  // Trigger redraw on theme/selection/hover/xray/dimension change
+  // Trigger redraw on theme/selection/hover/xray/covenant/dimension change
   useEffect(() => {
     requestDraw();
-  }, [theme, selection, hoveredId, hoveredKind, xrayOverlay, lastRecall, dimensionMode, layout3dMode]);
+  }, [
+    theme,
+    selection,
+    hoveredId,
+    hoveredKind,
+    xrayOverlay,
+    lastRecall,
+    covenantOverlay,
+    covenantLayerData,
+    dimensionMode,
+    layout3dMode,
+  ]);
 
   // ResizeObserver & On-Demand High-DPI Canvas Renderer (0% idle spin)
   useEffect(() => {
@@ -2324,6 +3142,7 @@ export function GraphCanvas({
           sel,
           hov,
           xray,
+          covenantLayerRef.current,
         );
         projected3dRef.current = {
           nodes: res3d.projectedNodes,
@@ -2572,6 +3391,126 @@ export function GraphCanvas({
         ctx.restore();
       }
 
+      // 4b. Draw Living Covenants & Epistemic Knowledge Arcs (2D Golden/Amber Layer)
+      const covLayer = covenantLayerRef.current;
+      if (covLayer.enabled && covLayer.arcs.length > 0) {
+        const nodeById = new Map<string, SimNode>();
+        for (const n of nodesRef.current) {
+          nodeById.set(n.id, n);
+        }
+
+        for (const arc of covLayer.arcs) {
+          const s = nodeById.get(arc.sourceId);
+          const t = nodeById.get(arc.targetId);
+          if (
+            !s ||
+            !t ||
+            s.x === undefined ||
+            s.y === undefined ||
+            t.x === undefined ||
+            t.y === undefined ||
+            s.id === t.id
+          ) {
+            continue;
+          }
+
+          const curvePad = Math.abs(arc.curveOffset) + 16;
+          if (
+            Math.max(s.x, t.x) + curvePad < viewMinX ||
+            Math.min(s.x, t.x) - curvePad > viewMaxX ||
+            Math.max(s.y, t.y) + curvePad < viewMinY ||
+            Math.min(s.y, t.y) - curvePad > viewMaxY
+          ) {
+            continue;
+          }
+
+          if (arc.isAwaiting) {
+            hasVisibleAnimation = true;
+          }
+
+          const [cx, cy] = computeControlPoint(s.x, s.y, t.x, t.y, arc.curveOffset);
+          const isEndpointFocused =
+            (sel !== null &&
+              sel.kind !== 'edge' &&
+              (sel.id === arc.sourceId || sel.id === arc.targetId)) ||
+            (hov.kind === 'node' &&
+              (hov.id === arc.sourceId || hov.id === arc.targetId));
+
+          ctx.save();
+          ctx.globalAlpha = isEndpointFocused ? 0.98 : 0.88;
+
+          // Warm amber halo wash
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.quadraticCurveTo(cx, cy, t.x, t.y);
+          ctx.strokeStyle = pal.covenantGlow;
+          ctx.lineWidth = (isEndpointFocused ? 7.5 : 5.5) + (arc.isAwaiting ? pulse * 2.4 : 0);
+          ctx.lineCap = 'round';
+          ctx.stroke();
+
+          // Primary golden/amber arc by participant cognitive status
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.quadraticCurveTo(cx, cy, t.x, t.y);
+          ctx.strokeStyle = pal.covenant;
+          if (arc.status === 'originator') {
+            ctx.setLineDash([]);
+            ctx.lineWidth = isEndpointFocused ? 2.8 : 2.4;
+          } else if (arc.status === 'learned') {
+            ctx.setLineDash([10, 5]);
+            ctx.lineWidth = isEndpointFocused ? 2.5 : 2.15;
+          } else {
+            ctx.setLineDash([2.5, 4.5]);
+            ctx.lineWidth = isEndpointFocused ? 2.3 : 1.95;
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Golden nib arrow pointing toward participant
+          const [ax, ay] = quadPoint(s.x, s.y, cx, cy, t.x, t.y, 0.86);
+          const angle = Math.atan2(t.y - cy, t.x - cx);
+          const arrowLen = isEndpointFocused ? 8.5 : 7.2;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(
+            ax - arrowLen * Math.cos(angle - Math.PI / 6),
+            ay - arrowLen * Math.sin(angle - Math.PI / 6),
+          );
+          ctx.lineTo(
+            ax - arrowLen * Math.cos(angle + Math.PI / 6),
+            ay - arrowLen * Math.sin(angle + Math.PI / 6),
+          );
+          ctx.closePath();
+          ctx.fillStyle = pal.covenant;
+          ctx.fill();
+
+          // Midpoint cognitive status pill when zoomed in or focused
+          if (isEndpointFocused || (!isZoomedOutLod && cam.k >= 0.72)) {
+            const [lx, ly] = quadPoint(s.x, s.y, cx, cy, t.x, t.y, 0.5);
+            const pillText = `${truncateText(arc.title, 9)} · ${COVENANT_KNOWLEDGE_LABELS[arc.status]} @f${arc.acquiredAtFloor}`;
+            ctx.font = `600 10px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif`;
+            const tw = ctx.measureText(pillText).width;
+            const px = 6;
+            const ph = 16;
+            ctx.fillStyle = pal.covenantPillBg;
+            ctx.globalAlpha = 0.94;
+            ctx.beginPath();
+            ctx.roundRect(lx - tw * 0.5 - px, ly - ph * 0.5, tw + px * 2, ph, 5);
+            ctx.fill();
+            ctx.strokeStyle = pal.covenant;
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
+
+            ctx.fillStyle = pal.covenant;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(pillText, lx, ly + 0.5);
+          }
+
+          ctx.restore();
+        }
+      }
+
       // 5. Draw Nodes (with frustum culling & zoom LOD)
       for (const node of nodesRef.current) {
         if (node.x === undefined || node.y === undefined) continue;
@@ -2641,6 +3580,18 @@ export function GraphCanvas({
           ctx.globalAlpha = alpha * (0.45 + pulse * 0.45);
           ctx.lineWidth = 1.8;
           ctx.setLineDash([4, 4]);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Covenant layer golden ring highlight on participating nodes
+        if (covLayer.enabled && covLayer.nodeIds.has(node.id)) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, node.radius + 4.5, 0, Math.PI * 2);
+          ctx.strokeStyle = pal.covenant;
+          ctx.globalAlpha = Math.max(alpha, 0.85);
+          ctx.lineWidth = 1.9;
           ctx.stroke();
           ctx.restore();
         }
@@ -3534,6 +4485,15 @@ export function GraphCanvas({
             <span class="mg-legend-dot" style={{ background: 'var(--mg-loop)' }} />
             未决伏笔
           </span>
+          {covenantOverlay && (
+            <span
+              class="mg-legend-item"
+              title="实线=原缔结者 · 长虚线=后续习得 · 点线=疑虑/误解（随时间轴动态演进）"
+            >
+              <span class="mg-legend-covenant-line" />
+              默契认知层 <strong class="mg-mono">{covenantLayerData.arcs.length}</strong>
+            </span>
+          )}
         </div>
 
         {/* Mobile Top-Left Compact Search & Filter Pill + Popover (<= 768px) */}
@@ -3786,6 +4746,22 @@ export function GraphCanvas({
 
           <button
             type="button"
+            class={`mg-btn mg-btn--sm ${covenantOverlay ? 'mg-btn--covenant' : ''}`}
+            disabled={activeCovenantCount === 0 && !covenantOverlay}
+            aria-pressed={covenantOverlay}
+            title={
+              activeCovenantCount > 0
+                ? '在画布上叠加私人默契弧线（实线=原缔结 · 长虚线=习得 · 点线=疑虑/误解，联动底部时间轴）'
+                : '当前对话尚无有效私人默契，请先在事件检查器或「默契与舞台」缔结'
+            }
+            onClick={() => setCovenantOverlay((v) => !v)}
+          >
+            <KeyRound size={14} />
+            默契与认知层{covenantOverlay ? ' · 已开启' : ''}
+          </button>
+
+          <button
+            type="button"
             class={`mg-btn mg-btn--sm ${xrayOverlay ? 'mg-btn--xray' : ''}`}
             disabled={!lastRecall}
             title={
@@ -3873,6 +4849,20 @@ export function GraphCanvas({
           </button>
         </div>
         <div class="mg-mobile-rail-sep" />
+        <button
+          type="button"
+          class={`mg-mobile-rail-btn ${covenantOverlay ? 'mg-mobile-rail-btn--covenant' : ''}`}
+          disabled={activeCovenantCount === 0 && !covenantOverlay}
+          title={
+            activeCovenantCount > 0
+              ? '切换默契与认知层弧线叠加'
+              : '当前尚无有效私人默契'
+          }
+          aria-label="切换默契与认知层"
+          onClick={() => setCovenantOverlay((v) => !v)}
+        >
+          <KeyRound size={15} />
+        </button>
         <button
           type="button"
           class={`mg-mobile-rail-btn ${xrayOverlay ? 'mg-mobile-rail-btn--xray' : ''}`}

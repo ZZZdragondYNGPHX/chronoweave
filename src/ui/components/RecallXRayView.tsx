@@ -7,8 +7,10 @@ import {
   FileCode2,
   GitBranch,
   Info,
+  KeyRound,
   Loader2,
   Radar,
+  Radio,
   SlidersHorizontal,
   Sparkles,
   Zap,
@@ -17,6 +19,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { detectMemoryMode, getMemoryModeLabel } from '../../core/memoryMode';
 import type {
   ChapterSummaryNode,
+  CognitiveStageSnapshot,
   MemoGraphController,
   MemoGraphSettings,
   ProjectedGraph,
@@ -25,7 +28,11 @@ import type {
   RecallSnapshot,
   WireBudgetDiagnostics,
 } from '../../types';
-import { EDGE_KIND_LABELS, TOM_GAP_EDGE_KINDS } from './labels';
+import {
+  COVENANT_OPPORTUNITY_MODE_LABELS,
+  EDGE_KIND_LABELS,
+  TOM_GAP_EDGE_KINDS,
+} from './labels';
 
 const INTENT_LABELS: Record<RecallIntentKind, string> = {
   continue: '续写推进',
@@ -61,6 +68,7 @@ const BUDGET_REASON_LABELS: Record<WireBudgetDiagnostics['reason'], string> = {
 interface RecallXRayViewProps {
   chatId: string | null;
   lastRecall: RecallSnapshot | null;
+  lastStageBriefing?: CognitiveStageSnapshot | null;
   graph: ProjectedGraph | null;
   chapters: ChapterSummaryNode[];
   settings?: MemoGraphSettings;
@@ -72,6 +80,7 @@ interface RecallXRayViewProps {
 export function RecallXRayView({
   chatId,
   lastRecall,
+  lastStageBriefing,
   graph,
   chapters,
   settings,
@@ -84,10 +93,14 @@ export function RecallXRayView({
   const [copied, setCopied] = useState(false);
   const [mobileTab, setMobileTab] = useState<'paths' | 'wire'>('paths');
   const [queryExpanded, setQueryExpanded] = useState(false);
+  const [stageRefreshing, setStageRefreshing] = useState(false);
+  const [stageRawExpanded, setStageRawExpanded] = useState(false);
+  const [stageCopied, setStageCopied] = useState(false);
 
   useEffect(() => {
     setQueryInput('');
     setQueryExpanded(false);
+    setStageRawExpanded(false);
   }, [chatId]);
 
   useEffect(() => {
@@ -121,6 +134,40 @@ export function RecallXRayView({
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     }
+  };
+
+  const handleRefreshStage = async () => {
+    if (!controller.previewCognitiveStage || stageRefreshing) return;
+    setStageRefreshing(true);
+    try {
+      const trimmed = queryInput.trim();
+      await controller.previewCognitiveStage(trimmed || undefined);
+    } finally {
+      setStageRefreshing(false);
+    }
+  };
+
+  const handleCopyStage = async () => {
+    if (!lastStageBriefing?.promptText) return;
+    try {
+      await navigator.clipboard.writeText(lastStageBriefing.promptText);
+      setStageCopied(true);
+      setTimeout(() => setStageCopied(false), 1600);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = lastStageBriefing.promptText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      setStageCopied(true);
+      setTimeout(() => setStageCopied(false), 1600);
+    }
+  };
+
+  const handleGoCovenantStage = () => {
+    controller.setActiveDomain('simulation');
+    controller.setSimulationTab('covenants');
   };
 
   const chapterById = useMemo(() => {
@@ -972,6 +1019,119 @@ export function RecallXRayView({
           </div>
         </>
       )}
+
+      {/* Cognitive Stage & Living Covenants Briefing Preview Block */}
+      <div class="mg-card mg-xray-stage-card">
+        <div class="mg-row-between" style={{ gap: '10px', flexWrap: 'wrap' }}>
+          <div class="mg-row" style={{ gap: '7px', flexWrap: 'wrap' }}>
+            <KeyRound size={15} style={{ color: 'var(--mg-loop)' }} />
+            <h3 class="mg-panel-title" style={{ margin: 0 }}>
+              本轮认知舞台与默契简报
+            </h3>
+            {lastStageBriefing && (
+              <span class="mg-badge mg-badge--entity mg-mono">
+                占用 {lastStageBriefing.estimatedTokens} /{' '}
+                {settings?.covenant.injectTokenBudget ?? 480} tokens
+              </span>
+            )}
+          </div>
+
+          <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              class="mg-btn mg-btn--xs mg-btn--accent"
+              disabled={stageRefreshing || !chatId || !controller.previewCognitiveStage}
+              onClick={() => void handleRefreshStage()}
+            >
+              {stageRefreshing ? <Loader2 size={12} class="mg-spin" /> : <Radio size={12} />}
+              {stageRefreshing ? '刷新中…' : '刷新舞台预览'}
+            </button>
+            <button
+              type="button"
+              class="mg-btn mg-btn--xs"
+              onClick={handleGoCovenantStage}
+            >
+              前往默契与舞台
+              <ArrowRight size={12} />
+            </button>
+          </div>
+        </div>
+
+        {!lastStageBriefing ? (
+          <div class="mg-hint">
+            尚未生成本轮认知舞台快照。点击「刷新舞台预览」即可预览与召回并行的{' '}
+            <code>chronoweave_stage</code> 认知边界与默契契机简报。
+          </div>
+        ) : (
+          <div class="mg-col" style={{ gap: '10px' }}>
+            <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+              <span class="mg-badge mg-mono">基准 #{lastStageBriefing.floorId}</span>
+              <span class="mg-badge mg-badge--event">
+                发言者：
+                {lastStageBriefing.speakerEntityId
+                  ? resolveName(lastStageBriefing.speakerEntityId)
+                  : '自动推断'}
+              </span>
+              <span
+                class={`mg-badge ${
+                  lastStageBriefing.perspective.mode === 'character'
+                    ? 'mg-badge--tom'
+                    : 'mg-badge--entity'
+                }`}
+              >
+                {lastStageBriefing.perspective.mode === 'character' ? '角色受限视角' : '全知视野'}
+              </span>
+              <span class="mg-badge">在场角色 {lastStageBriefing.onstageEntityIds.length}</span>
+              <span class="mg-badge">认知边界 {lastStageBriefing.lanes.length}</span>
+              <span class="mg-badge">结案校正 {lastStageBriefing.reconciledFacts.length}</span>
+              <span class="mg-badge">到期伏笔 {lastStageBriefing.actionableLoops.length}</span>
+              <span class="mg-badge">关系脉络 {lastStageBriefing.trajectories.length}</span>
+            </div>
+
+            {lastStageBriefing.opportunity && (
+              <div class="mg-stage-opportunity-inline">
+                <span class="mg-badge mg-badge--loop">
+                  {COVENANT_OPPORTUNITY_MODE_LABELS[lastStageBriefing.opportunity.mode]}
+                </span>
+                <span style={{ fontSize: '12.5px' }}>
+                  {lastStageBriefing.opportunity.directiveText}
+                </span>
+              </div>
+            )}
+
+            <div class="mg-row-between" style={{ gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                class="mg-btn mg-btn--xs mg-btn--ghost"
+                aria-expanded={stageRawExpanded}
+                onClick={() => setStageRawExpanded((v) => !v)}
+              >
+                {stageRawExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                {stageRawExpanded ? '收起注入原文' : '展开注入原文（chronoweave_stage）'}
+              </button>
+              {stageRawExpanded && lastStageBriefing.promptText && (
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--xs"
+                  onClick={() => void handleCopyStage()}
+                >
+                  {stageCopied ? <Check size={12} /> : <Copy size={12} />}
+                  {stageCopied ? '已复制' : '复制舞台原文'}
+                </button>
+              )}
+            </div>
+
+            {stageRawExpanded &&
+              (lastStageBriefing.promptText ? (
+                <pre class="mg-wire-pre" style={{ maxHeight: '260px' }}>
+                  {renderWireLines(lastStageBriefing.promptText)}
+                </pre>
+              ) : (
+                <div class="mg-hint">本轮认知舞台未产生需注入的文本。</div>
+              ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

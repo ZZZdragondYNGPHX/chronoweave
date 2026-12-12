@@ -32,7 +32,7 @@ export interface TensionReason {
   delta: number; description: string; entityIds?: string[];
 }
 export interface TensionState { value: number; lastLlmFloorId?: number; reasons: TensionReason[] }
-export interface SimulationSource { floorId: number; swipeId: number }
+export interface SimulationSource { floorId: number; swipeId: number; proseHash?: string }
 export interface SimulationItem {
   id: string;
   summary: string;
