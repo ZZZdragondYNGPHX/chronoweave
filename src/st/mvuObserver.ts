@@ -12,19 +12,27 @@ interface MvuEventContext { revision: number; chatId: string; floor: MvuEventFlo
 interface MvuRescan { message: ChatMessage; nextAt: number; scan: () => void }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const isEmptyRecord = (value: unknown): boolean => record(value) && !Object.keys(value).length;
-const isEmptyApiMvu = (value: unknown): boolean => value == null || isEmptyRecord(value) || (record(value) && 'stat_data' in value && isEmptyRecord(value.stat_data));
+const MVU_SHELL_KEYS = new Set(['display_data', 'delta_data', 'initialized_lorebooks', 'schema']);
+function isEmptyMvuContainer(value: unknown): boolean {
+  if (value == null || isEmptyRecord(value)) return true;
+  if (!record(value)) return false;
+  if ('stat_data' in value) return value.stat_data == null || isEmptyRecord(value.stat_data);
+  const keys = Object.keys(value);
+  return keys.length > 0 && keys.every(key => MVU_SHELL_KEYS.has(key));
+}
 export async function readMvuSnapshot(floorId: number, message: ChatMessage, logger: DevLogger = devLogger): Promise<MvuSnapshot> {
   const mvu = (globalThis as typeof globalThis & { Mvu?: MvuApi }).Mvu;
   try {
-    const apiValue = await mvu?.getMvuData?.({ type: 'message', message_id: floorId });
+    const hasApi = typeof mvu?.getMvuData === 'function';
+    const apiValue = hasApi ? await mvu.getMvuData!({ type: 'message', message_id: floorId }) : undefined;
     let value = apiValue;
-    if (isEmptyApiMvu(apiValue)) {
+    if (isEmptyMvuContainer(apiValue)) {
       const msgValue = Array.isArray(message.variables) ? message.variables[message.swipe_id ?? 0] : message.variables;
-      if (typeof mvu?.getMvuData === 'function' ? !record(msgValue) || !('stat_data' in msgValue) : msgValue == null || isEmptyRecord(msgValue)) return { detected: false, valid: false, value: null, hash: hashJson(null) };
+      if (isEmptyMvuContainer(msgValue) || !record(msgValue) || !('stat_data' in msgValue)) return { detected: false, valid: false, value: null, hash: hashJson(null) };
       value = msgValue;
     }
     if (record(value) && 'stat_data' in value) value = value.stat_data;
-    if (!record(value) || !Object.keys(value).length) return { detected: true, valid: false, value: null, hash: hashJson(null), warning: 'MVU 数据为空或格式无效' };
+    if (!record(value) || !Object.keys(value).length) return { detected: true, valid: false, value: null, hash: hashJson(null), warning: 'MVU 数据格式无效' };
     const snapshot = structuredClone(value);
     return { detected: true, valid: true, value: snapshot, hash: hashJson(snapshot) };
   } catch (error) { logger.log('warn', 'mvu', 'MVU 快照读取失败', { floorId, error }); return { detected: true, valid: false, value: null, hash: hashJson(null), warning: `MVU 读取失败: ${String(error)}`, warningLogged: true }; }
