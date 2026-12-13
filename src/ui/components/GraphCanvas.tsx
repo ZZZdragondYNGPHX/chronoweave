@@ -36,10 +36,7 @@ import type {
   CovenantLifecycle,
   CovenantParticipantKnowledge,
   CovenantRecord,
-  EdgeKind,
   EntityKind,
-  EntityNode,
-  EventNode,
   GraphEdge,
   ManuscriptTheme,
   ProjectedCovenantState,
@@ -69,15 +66,20 @@ import {
   type Node3DInput,
   type ProjectedNode3D,
 } from './graph3d';
-import { COVENANT_KNOWLEDGE_LABELS, ENTITY_KIND_LABELS, TOM_GAP_EDGE_KINDS } from './labels';
+import { COVENANT_KNOWLEDGE_LABELS, ENTITY_KIND_LABELS } from './labels';
+import {
+  AUTO_FOCUS_THRESHOLD,
+  computeVisibleGraphElements,
+  resolveRequestedViewMode,
+  type EdgeFilterKind,
+  type GraphSelection,
+  type GraphViewMode,
+  type VisibleLinkData,
+  type VisibleNodeData,
+} from './graphVisibility';
 
-export type GraphSelection =
-  | { kind: 'entity'; id: string }
-  | { kind: 'event'; id: string }
-  | { kind: 'edge'; id: string }
-  | null;
+export type { GraphSelection };
 
-type GraphViewMode = 'auto' | 'focused' | 'entities' | 'ego' | 'all';
 type DimensionMode = '2d' | '3d';
 
 interface ProjectedNode3DRender extends ProjectedNode3D {
@@ -110,9 +112,6 @@ interface FocusAnim3D {
   toZ: number;
 }
 
-const AUTO_FOCUS_THRESHOLD = 250;
-const FOCUSED_RECENT_FLOORS = 40;
-const FOCUSED_TOP_ENTITIES = 60;
 const ALL_VIEW_WARN_THRESHOLD = 400;
 const LARGE_GRAPH_SIM_THRESHOLD = 120;
 const PREWARM_TICKS_PER_FRAME = 7;
@@ -120,29 +119,9 @@ const PREWARM_MAX_TICKS = 42;
 const ANIMATION_INTERVAL_MS = 66;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
-interface SimNode extends SimulationNodeDatum {
-  id: string;
-  nodeType: 'entity' | 'event';
-  label: string;
-  sublabel?: string;
-  radius: number;
-  degree: number;
-  locked: boolean;
-  entity?: EntityNode;
-  event?: EventNode;
-  hasOpenLoop: boolean;
-}
+interface SimNode extends VisibleNodeData, SimulationNodeDatum {}
 
-interface SimLink extends SimulationLinkDatum<SimNode> {
-  id: string;
-  edge?: GraphEdge;
-  sourceId: string;
-  targetId: string;
-  isInvalid: boolean;
-  isTomGap: boolean;
-  isParticipation?: boolean;
-  curveOffset: number;
-}
+interface SimLink extends VisibleLinkData, SimulationLinkDatum<SimNode> {}
 
 interface CovenantCanvasArc {
   id: string;
@@ -1821,7 +1800,7 @@ export function GraphCanvas({
   const [showEntities, setShowEntities] = useState(true);
   const [showEvents, setShowEvents] = useState(true);
   const [showInvalidEdges, setShowInvalidEdges] = useState(true);
-  const [edgeFilter, setEdgeFilter] = useState<'all' | 'causal' | 'tom' | 'state'>('all');
+  const [edgeFilter, setEdgeFilter] = useState<EdgeFilterKind>('all');
   const [entityKindFilter, setEntityKindFilter] = useState<EntityKind | 'all'>('all');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [hoveredKind, setHoveredKind] = useState<'node' | 'edge' | null>(null);
@@ -1863,6 +1842,17 @@ export function GraphCanvas({
   const prevNodeCountRef = useRef(0);
   const prevChatIdRef = useRef<string | null>(null);
   const userInteractedCameraRef = useRef(false);
+  const lastCanvasSelectionKeyRef = useRef<string | null>(null);
+  const pendingExternalFocusRef = useRef<GraphSelection>(null);
+
+  const getSelectionKey = (sel: GraphSelection): string | null =>
+    sel ? `${sel.kind}:${sel.id}` : null;
+
+  const selectFromCanvas = (next: GraphSelection) => {
+    lastCanvasSelectionKeyRef.current = getSelectionKey(next);
+    pendingExternalFocusRef.current = null;
+    onSelect(next);
+  };
 
   const requestDraw = () => {
     needsDrawRef.current = true;
@@ -1973,480 +1963,65 @@ export function GraphCanvas({
     return { arcs, nodeIds };
   }, [covenantOverlay, projectedCovenants, graph, maxFloor, covenantBranchContext]);
 
-  // Only re-run graph projection on selection change when in ego mode
-  const egoSelection = viewMode === 'ego' ? selection : null;
+  // In 'all' (and 'entities') mode without search, avoid rebuilding visible nodes or restarting d3-force on selection change
+  const totalGraphNodes = graph ? graph.entities.size + graph.events.size : 0;
+  const { requestedMode: requestedViewMode } = resolveRequestedViewMode(totalGraphNodes, viewMode);
+  const selectionForVisibility =
+    requestedViewMode === 'focused' ||
+    requestedViewMode === 'ego' ||
+    searchQuery.trim().length > 0
+      ? selection
+      : null;
 
-  // Build filtered visible nodes & links
+  // Build filtered visible nodes & links via single source of truth
   const { visibleNodes, visibleLinks, stats, viewMeta } = useMemo(() => {
-    if (!graph) {
-      return {
-        visibleNodes: [] as SimNode[],
-        visibleLinks: [] as SimLink[],
-        stats: { entities: 0, events: 0, edges: 0, invalidEdges: 0 },
-        viewMeta: {
-          totalGraphNodes: 0,
-          requestedMode: 'all' as Exclude<GraphViewMode, 'auto'>,
-          activeMode: 'all' as Exclude<GraphViewMode, 'auto'>,
-          isAutoFocused: false,
-          egoFallback: false,
-          maxVisibleFloor: 0,
-        },
-      };
-    }
-
-    const totalGraphNodes = graph.entities.size + graph.events.size;
-    const isAutoFocused = viewMode === 'auto' && totalGraphNodes > AUTO_FOCUS_THRESHOLD;
-    const requestedMode: Exclude<GraphViewMode, 'auto'> =
-      viewMode === 'auto' ? (isAutoFocused ? 'focused' : 'all') : viewMode;
-
-    const isEdgeAllowed = (edge: GraphEdge): { allowed: boolean; isInvalid: boolean } => {
-      if (maxFloor !== null && edge.validFromFloor > maxFloor) {
-        return { allowed: false, isInvalid: false };
-      }
-      const isInvalid =
-        edge.invalidAtFloor !== undefined &&
-        (maxFloor === null || edge.invalidAtFloor <= maxFloor);
-      if (isInvalid && !showInvalidEdges) {
-        return { allowed: false, isInvalid: true };
-      }
-      if (edgeFilter === 'causal') {
-        if (!['CAUSES', 'ENABLES', 'FULFILLS', 'CONTRADICTS'].includes(edge.kind)) {
-          return { allowed: false, isInvalid };
-        }
-      } else if (edgeFilter === 'tom') {
-        if (!['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(edge.kind)) {
-          return { allowed: false, isInvalid };
-        }
-      } else if (edgeFilter === 'state') {
-        if (edge.kind !== 'STATE') {
-          return { allowed: false, isInvalid };
-        }
-      }
-      return { allowed: true, isInvalid };
-    };
-
-    const isEventLoopOpen = (ev: EventNode): boolean =>
-      ev.openLoop?.status === 'open' ||
-      (ev.openLoop !== undefined &&
-        maxFloor !== null &&
-        ev.openLoop.resolvedAtFloor !== undefined &&
-        ev.openLoop.resolvedAtFloor > maxFloor);
-
-    const q = searchQuery.trim().toLowerCase();
-    const entityMatchesQuery = (entity: EntityNode): boolean =>
-      entity.name.toLowerCase().includes(q) ||
-      entity.id.toLowerCase().includes(q) ||
-      entity.summary.toLowerCase().includes(q) ||
-      entity.aliases.some((a) => a.toLowerCase().includes(q));
-
-    const getEventFloorClock = (ev: EventNode) =>
-      graph.timeline?.active ? graph.timeline.floorClocks.get(ev.floorId) : undefined;
-
-    const eventMatchesQuery = (ev: EventNode): boolean => {
-      const floorClock = getEventFloorClock(ev);
-      const clockText = floorClock?.spanLabel ?? floorClock?.label;
-      return (
-        ev.atom.toLowerCase().includes(q) ||
-        ev.id.toLowerCase().includes(q) ||
-        (ev.sceneTag?.toLowerCase().includes(q) ?? false) ||
-        (clockText?.toLowerCase().includes(q) ?? false) ||
-        ev.verbatimQuotes.some((quote) => quote.toLowerCase().includes(q))
-      );
-    };
-
-    // Resolve ego seed nodes when ego mode is requested
-    const egoSeedIds: string[] = [];
-    if (requestedMode === 'ego' && egoSelection) {
-      if (egoSelection.kind === 'entity') {
-        const entity = graph.entities.get(egoSelection.id);
-        if (entity && (maxFloor === null || entity.firstFloor <= maxFloor)) {
-          egoSeedIds.push(entity.id);
-        }
-      } else if (egoSelection.kind === 'event') {
-        const ev = graph.events.get(egoSelection.id);
-        if (ev && (maxFloor === null || ev.floorId <= maxFloor)) {
-          egoSeedIds.push(ev.id);
-        }
-      } else if (egoSelection.kind === 'edge') {
-        const edge = graph.edges.get(egoSelection.id);
-        if (edge && (maxFloor === null || edge.validFromFloor <= maxFloor)) {
-          const fromEntity = graph.entities.get(edge.fromId);
-          const fromEvent = graph.events.get(edge.fromId);
-          if (
-            (fromEntity && (maxFloor === null || fromEntity.firstFloor <= maxFloor)) ||
-            (fromEvent && (maxFloor === null || fromEvent.floorId <= maxFloor))
-          ) {
-            egoSeedIds.push(edge.fromId);
-          }
-          const toEntity = graph.entities.get(edge.toId);
-          const toEvent = graph.events.get(edge.toId);
-          if (
-            (toEntity && (maxFloor === null || toEntity.firstFloor <= maxFloor)) ||
-            (toEvent && (maxFloor === null || toEvent.floorId <= maxFloor))
-          ) {
-            egoSeedIds.push(edge.toId);
-          }
-        }
-      }
-    }
-
-    const egoFallback = requestedMode === 'ego' && egoSeedIds.length === 0;
-    const activeMode: Exclude<GraphViewMode, 'auto'> = egoFallback ? 'focused' : requestedMode;
-
-    // Compute maxVisibleFloor across time-valid events
-    let maxVisibleFloor = -Infinity;
-    for (const ev of graph.events.values()) {
-      if (maxFloor !== null && ev.floorId > maxFloor) continue;
-      if (ev.floorId > maxVisibleFloor) maxVisibleFloor = ev.floorId;
-    }
-    if (maxVisibleFloor === -Infinity) {
-      maxVisibleFloor = maxFloor ?? 0;
-    }
-
-    // Collect X-Ray forced node IDs (active nodes, seeds, and endpoints of active edges)
-    const xrayForcedIds = new Set<string>();
-    if (xrayOverlay) {
-      for (const id of xraySets.seeds) xrayForcedIds.add(id);
-      for (const id of xraySets.activeNodes) xrayForcedIds.add(id);
-      for (const edgeId of xraySets.activeEdges) {
-        const edge = graph.edges.get(edgeId);
-        if (edge) {
-          xrayForcedIds.add(edge.fromId);
-          xrayForcedIds.add(edge.toId);
-        }
-      }
-    }
-
-    // Compute allowed node subset for focused / ego modes
-    let allowedNodeIds: Set<string> | null = null;
-
-    if (activeMode === 'focused') {
-      const keptEventIds = new Set<string>();
-      const keptEntityIds = new Set<string>();
-      const recentCutoff = maxVisibleFloor - FOCUSED_RECENT_FLOORS;
-      const entityRankDegree = new Map<string, number>();
-
-      for (const ev of graph.events.values()) {
-        if (maxFloor !== null && ev.floorId > maxFloor) continue;
-        for (const eid of ev.actorIds) {
-          if (graph.entities.has(eid)) {
-            entityRankDegree.set(eid, (entityRankDegree.get(eid) ?? 0) + 1);
-          }
-        }
-        for (const eid of ev.targetIds) {
-          if (graph.entities.has(eid)) {
-            entityRankDegree.set(eid, (entityRankDegree.get(eid) ?? 0) + 1);
-          }
-        }
-
-        const shouldKeepEvent =
-          isEventLoopOpen(ev) ||
-          ev.floorId >= recentCutoff ||
-          (q.length > 0 && eventMatchesQuery(ev)) ||
-          (xrayOverlay && xrayForcedIds.has(ev.id));
-
-        if (shouldKeepEvent) {
-          keptEventIds.add(ev.id);
-          for (const eid of ev.actorIds) {
-            if (graph.entities.has(eid)) keptEntityIds.add(eid);
-          }
-          for (const eid of ev.targetIds) {
-            if (graph.entities.has(eid)) keptEntityIds.add(eid);
-          }
-        }
-      }
-
-      for (const edge of graph.edges.values()) {
-        const { allowed } = isEdgeAllowed(edge);
-        if (!allowed) continue;
-        const fromIsEntity = graph.entities.has(edge.fromId);
-        const toIsEntity = graph.entities.has(edge.toId);
-        if (fromIsEntity) {
-          entityRankDegree.set(edge.fromId, (entityRankDegree.get(edge.fromId) ?? 0) + 1);
-        }
-        if (toIsEntity) {
-          entityRankDegree.set(edge.toId, (entityRankDegree.get(edge.toId) ?? 0) + 1);
-        }
-        if (keptEventIds.has(edge.fromId) && toIsEntity) {
-          keptEntityIds.add(edge.toId);
-        } else if (keptEventIds.has(edge.toId) && fromIsEntity) {
-          keptEntityIds.add(edge.fromId);
-        }
-      }
-
-      const candidateEntities: Array<{ id: string; deg: number; floor: number }> = [];
-      for (const entity of graph.entities.values()) {
-        if (maxFloor !== null && entity.firstFloor > maxFloor) continue;
-        if (entityKindFilter !== 'all' && entity.kind !== entityKindFilter) continue;
-        candidateEntities.push({
-          id: entity.id,
-          deg: entityRankDegree.get(entity.id) ?? 0,
-          floor: entity.firstFloor,
-        });
-      }
-      candidateEntities.sort(
-        (a, b) => b.deg - a.deg || b.floor - a.floor || a.id.localeCompare(b.id),
-      );
-      for (let i = 0; i < Math.min(FOCUSED_TOP_ENTITIES, candidateEntities.length); i += 1) {
-        keptEntityIds.add(candidateEntities[i].id);
-      }
-
-      if (q.length > 0) {
-        for (const entity of graph.entities.values()) {
-          if (maxFloor !== null && entity.firstFloor > maxFloor) continue;
-          if (entityMatchesQuery(entity)) keptEntityIds.add(entity.id);
-        }
-      }
-
-      if (xrayOverlay) {
-        for (const id of xrayForcedIds) {
-          if (graph.entities.has(id)) keptEntityIds.add(id);
-          if (graph.events.has(id)) keptEventIds.add(id);
-        }
-      }
-
-      if (covenantOverlay) {
-        for (const id of covenantLayerData.nodeIds) {
-          if (graph.entities.has(id)) keptEntityIds.add(id);
-          if (graph.events.has(id)) keptEventIds.add(id);
-        }
-      }
-
-      allowedNodeIds = new Set<string>();
-      for (const id of keptEntityIds) allowedNodeIds.add(id);
-      for (const id of keptEventIds) allowedNodeIds.add(id);
-    } else if (activeMode === 'ego') {
-      const fullAdj = new Map<string, Set<string>>();
-      const addAdj = (a: string, b: string) => {
-        if (a === b) return;
-        let sa = fullAdj.get(a);
-        if (!sa) {
-          sa = new Set<string>();
-          fullAdj.set(a, sa);
-        }
-        sa.add(b);
-        let sb = fullAdj.get(b);
-        if (!sb) {
-          sb = new Set<string>();
-          fullAdj.set(b, sb);
-        }
-        sb.add(a);
-      };
-
-      for (const edge of graph.edges.values()) {
-        const { allowed } = isEdgeAllowed(edge);
-        if (!allowed) continue;
-        addAdj(edge.fromId, edge.toId);
-      }
-      for (const ev of graph.events.values()) {
-        if (maxFloor !== null && ev.floorId > maxFloor) continue;
-        for (const eid of ev.actorIds) {
-          if (graph.entities.has(eid)) addAdj(ev.id, eid);
-        }
-        for (const eid of ev.targetIds) {
-          if (graph.entities.has(eid)) addAdj(ev.id, eid);
-        }
-      }
-
-      const egoNodes = new Set<string>(egoSeedIds);
-      const hop1 = new Set<string>();
-      for (const seed of egoSeedIds) {
-        for (const nb of fullAdj.get(seed) ?? []) {
-          egoNodes.add(nb);
-          hop1.add(nb);
-        }
-      }
-      for (const n1 of hop1) {
-        for (const nb of fullAdj.get(n1) ?? []) {
-          egoNodes.add(nb);
-        }
-      }
-      allowedNodeIds = egoNodes;
-    }
-
-    const effectiveShowEntities = showEntities;
-    const effectiveShowEvents = activeMode === 'entities' ? false : showEvents;
-
-    const nodeMap = new Map<string, SimNode>();
-    const rawLinks: SimLink[] = [];
-    const degreeMap = new Map<string, number>();
-
-    let entityCount = 0;
-    let eventCount = 0;
-
-    if (effectiveShowEntities) {
-      for (const entity of graph.entities.values()) {
-        if (maxFloor !== null && entity.firstFloor > maxFloor) continue;
-        if (allowedNodeIds && !allowedNodeIds.has(entity.id)) continue;
-        if (entityKindFilter !== 'all' && entity.kind !== entityKindFilter) continue;
-        if (q && !entityMatchesQuery(entity)) continue;
-        entityCount += 1;
-        nodeMap.set(entity.id, {
-          id: entity.id,
-          nodeType: 'entity',
-          label: entity.name,
-          sublabel: ENTITY_KIND_LABELS[entity.kind],
-          radius: 17,
-          degree: 0,
-          locked: Boolean(entity.locked),
-          entity,
-          hasOpenLoop: false,
-        });
-      }
-    }
-
-    if (effectiveShowEvents) {
-      for (const ev of graph.events.values()) {
-        if (maxFloor !== null && ev.floorId > maxFloor) continue;
-        if (allowedNodeIds && !allowedNodeIds.has(ev.id)) continue;
-        if (q && !eventMatchesQuery(ev)) continue;
-        eventCount += 1;
-        const floorClock = getEventFloorClock(ev);
-        nodeMap.set(ev.id, {
-          id: ev.id,
-          nodeType: 'event',
-          label: truncateText(ev.atom, 18),
-          sublabel: floorClock ? `#${ev.floorId} · ${floorClock.label}` : `#${ev.floorId}`,
-          radius: 15,
-          degree: 0,
-          locked: Boolean(ev.locked),
-          event: ev,
-          hasOpenLoop: isEventLoopOpen(ev),
-        });
-      }
-    }
-
-    let invalidEdgesCount = 0;
-    const pairBuckets = new Map<string, SimLink[]>();
-    const explicitPairs = new Set<string>();
-
-    for (const edge of graph.edges.values()) {
-      if (maxFloor !== null && edge.validFromFloor > maxFloor) continue;
-      if (!nodeMap.has(edge.fromId) || !nodeMap.has(edge.toId)) continue;
-
-      const pairKey =
-        edge.fromId < edge.toId
-          ? `${edge.fromId}::${edge.toId}`
-          : `${edge.toId}::${edge.fromId}`;
-      explicitPairs.add(pairKey);
-
-      const { allowed, isInvalid } = isEdgeAllowed(edge);
-      if (isInvalid) {
-        invalidEdgesCount += 1;
-      }
-      if (!allowed) continue;
-
-      degreeMap.set(edge.fromId, (degreeMap.get(edge.fromId) ?? 0) + 1);
-      degreeMap.set(edge.toId, (degreeMap.get(edge.toId) ?? 0) + 1);
-
-      const link: SimLink = {
-        id: edge.id,
-        edge,
-        source: edge.fromId,
-        target: edge.toId,
-        sourceId: edge.fromId,
-        targetId: edge.toId,
-        isInvalid,
-        isTomGap: TOM_GAP_EDGE_KINDS.has(edge.kind),
-        curveOffset: 16,
-      };
-      rawLinks.push(link);
-
-      const bucket = pairBuckets.get(pairKey) ?? [];
-      bucket.push(link);
-      pairBuckets.set(pairKey, bucket);
-    }
-
-    // Fan out parallel edges between the same node pair cleanly
-    for (const bucket of pairBuckets.values()) {
-      const n = bucket.length;
-      bucket.forEach((link, idx) => {
-        if (n === 1) {
-          link.curveOffset = 18;
-        } else {
-          const spread = (idx - (n - 1) / 2) * 34;
-          link.curveOffset = spread === 0 ? 12 : spread;
-        }
-      });
-    }
-
-    const explicitEdgeCount = rawLinks.length;
-
-    // Add lightweight read-only participation links between visible events and their visible
-    // actors/targets when no explicit GraphEdge connects the pair
-    const participationLinks: SimLink[] = [];
-    const participationPairs = new Set<string>();
-    if (effectiveShowEvents && effectiveShowEntities) {
-      for (const node of nodeMap.values()) {
-        if (node.nodeType !== 'event' || !node.event) continue;
-        const ev = node.event;
-        const participantIds = [...ev.actorIds, ...ev.targetIds];
-        for (const entityId of participantIds) {
-          if (!entityId || entityId === ev.id) continue;
-          const entityNode = nodeMap.get(entityId);
-          if (!entityNode || entityNode.nodeType !== 'entity') continue;
-
-          const pairKey =
-            ev.id < entityId ? `${ev.id}::${entityId}` : `${entityId}::${ev.id}`;
-          if (explicitPairs.has(pairKey) || participationPairs.has(pairKey)) continue;
-          participationPairs.add(pairKey);
-
-          participationLinks.push({
-            id: `mg-part::${ev.id}::${entityId}`,
-            source: entityId,
-            target: ev.id,
-            sourceId: entityId,
-            targetId: ev.id,
-            isInvalid: false,
-            isTomGap: false,
-            isParticipation: true,
-            curveOffset: 0,
-          });
-        }
-      }
-    }
-
-    const nodes = Array.from(nodeMap.values()).map((n) => {
-      const deg = degreeMap.get(n.id) ?? 0;
-      n.degree = deg;
-      n.radius =
-        n.nodeType === 'entity'
-          ? Math.min(28, 15 + Math.sqrt(deg) * 3.4)
-          : Math.min(22, 13 + (n.event?.salience ?? 0.5) * 6);
-      const cached = posCacheRef.current.get(n.id);
-      if (cached) {
-        n.x = cached.x;
-        n.y = cached.y;
-        if (cached.fx !== undefined) n.fx = cached.fx;
-        if (cached.fy !== undefined) n.fy = cached.fy;
-      }
-      return n;
+    const result = computeVisibleGraphElements({
+      graph,
+      maxFloor,
+      searchQuery,
+      viewMode,
+      selection: selectionForVisibility,
+      xrayOverlay,
+      xraySets,
+      covenantOverlay,
+      covenantNodeIds: covenantLayerData.nodeIds,
+      showEntities,
+      showEvents,
+      showInvalidEdges,
+      edgeFilter,
+      entityKindFilter,
     });
+
+    const nodes: SimNode[] = result.nodes.map((node) => {
+      const simNode: SimNode = { ...node };
+      const cached = posCacheRef.current.get(node.id);
+      if (cached) {
+        simNode.x = cached.x;
+        simNode.y = cached.y;
+        if (cached.fx !== undefined) simNode.fx = cached.fx;
+        if (cached.fy !== undefined) simNode.fy = cached.fy;
+      }
+      return simNode;
+    });
+
+    const links: SimLink[] = result.links.map((link) => ({
+      ...link,
+      source: link.sourceId,
+      target: link.targetId,
+    }));
 
     return {
       visibleNodes: nodes,
-      visibleLinks: [...participationLinks, ...rawLinks],
-      stats: {
-        entities: entityCount,
-        events: eventCount,
-        edges: explicitEdgeCount,
-        invalidEdges: invalidEdgesCount,
-      },
-      viewMeta: {
-        totalGraphNodes,
-        requestedMode,
-        activeMode,
-        isAutoFocused,
-        egoFallback,
-        maxVisibleFloor,
-      },
+      visibleLinks: links,
+      stats: result.stats,
+      viewMeta: result.viewMeta,
     };
   }, [
     graph,
     maxFloor,
     searchQuery,
     viewMode,
-    egoSelection,
+    selectionForVisibility,
     xrayOverlay,
     xraySets,
     covenantOverlay,
@@ -2648,17 +2223,71 @@ export function GraphCanvas({
     requestDraw();
   };
 
-  const focusOn3DPoint = (tx: number, ty: number, tz: number) => {
+  const getUnobstructedCenter = (
+    w: number,
+    h: number,
+    assumeInspectorOpen: boolean,
+  ): { cx: number; cy: number } => {
+    const wrapRect = wrapRef.current?.getBoundingClientRect();
+    const inspectorEl = wrapRef.current?.parentElement?.querySelector<HTMLElement>('.mg-inspector');
+    if (wrapRect && inspectorEl) {
+      const insRect = inspectorEl.getBoundingClientRect();
+      if (insRect.width >= wrapRect.width * 0.7 && insRect.top > wrapRect.top) {
+        const visibleH = Math.max(0, Math.min(wrapRect.bottom, insRect.top) - wrapRect.top);
+        return { cx: w * 0.5, cy: visibleH * 0.5 };
+      }
+      if (insRect.left > wrapRect.left && insRect.left < wrapRect.right) {
+        const visibleW = Math.max(0, insRect.left - wrapRect.left);
+        return { cx: visibleW * 0.5, cy: Math.max(48, (h - 50) * 0.5) };
+      }
+    }
+    if (assumeInspectorOpen && typeof window !== 'undefined') {
+      if (window.innerWidth <= 768) {
+        const visibleH = Math.max(0, h - window.innerHeight * 0.48);
+        return { cx: w * 0.5, cy: visibleH * 0.5 };
+      }
+      const drawerW = Math.min(390, w * 0.92);
+      const visibleW = Math.max(0, w - drawerW);
+      return { cx: visibleW * 0.5, cy: Math.max(48, (h - 50) * 0.5) };
+    }
+    return { cx: w * 0.5, cy: Math.max(48, (h - 50) * 0.5) };
+  };
+
+  const focusOn3DPoint = (
+    tx: number,
+    ty: number,
+    tz: number,
+    options?: { instant?: boolean; useUnobstructedCenter?: boolean },
+  ) => {
     userInteractedCameraRef.current = true;
+    hasFitted3DRef.current = true;
     dismiss3dHint();
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const cam = camera3dRef.current;
+    let targetX = tx;
+    let targetY = ty;
+    let targetZ = tz;
+    if (options?.useUnobstructedCenter) {
+      const { w, h } = sizeRef.current;
+      if (w > 0 && h > 0) {
+        const { cx, cy } = getUnobstructedCenter(w, h, true);
+        const shifted = panCamera3D(
+          { ...cam, targetX: tx, targetY: ty, targetZ: tz },
+          cx - w * 0.5,
+          cy - h * 0.5,
+        );
+        targetX = shifted.targetX;
+        targetY = shifted.targetY;
+        targetZ = shifted.targetZ;
+      }
+    }
+    const reducedMotion =
+      options?.instant ||
+      (typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     if (reducedMotion) {
       focusAnim3dRef.current = null;
-      camera3dRef.current = { ...cam, targetX: tx, targetY: ty, targetZ: tz };
+      camera3dRef.current = { ...cam, targetX, targetY, targetZ };
       requestDraw();
       return;
     }
@@ -2668,9 +2297,9 @@ export function GraphCanvas({
       fromX: cam.targetX,
       fromY: cam.targetY,
       fromZ: cam.targetZ,
-      toX: tx,
-      toY: ty,
-      toZ: tz,
+      toX: targetX,
+      toY: targetY,
+      toZ: targetZ,
     };
     requestDraw();
   };
@@ -2702,6 +2331,7 @@ export function GraphCanvas({
 
   // Fit viewport to current nodes
   const fitToView = () => {
+    pendingExternalFocusRef.current = null;
     if (dimensionModeRef.current === '3d') {
       fitCamera3DToNodes(true);
       return;
@@ -2745,6 +2375,7 @@ export function GraphCanvas({
   const zoomBy = (factor: number) => {
     const { w, h } = sizeRef.current;
     if (w <= 0 || h <= 0) return;
+    pendingExternalFocusRef.current = null;
     userInteractedCameraRef.current = true;
     if (dimensionModeRef.current === '3d') {
       focusAnim3dRef.current = null;
@@ -2766,22 +2397,137 @@ export function GraphCanvas({
     requestDraw();
   };
 
-  const focusOnWorldPoint = (wx: number, wy: number, targetScale?: number) => {
+  const focusOnWorldPoint = (
+    wx: number,
+    wy: number,
+    targetScale?: number,
+    useUnobstructedCenter = false,
+  ) => {
     const { w, h } = sizeRef.current;
     userInteractedCameraRef.current = true;
+    hasCenteredRef.current = true;
     const k = targetScale ?? Math.max(cameraRef.current.k, 1.15);
+    const { cx, cy } = useUnobstructedCenter
+      ? getUnobstructedCenter(w, h, true)
+      : { cx: w * 0.5, cy: (h - 50) * 0.5 };
     cameraRef.current = {
-      x: w * 0.5 - wx * k,
-      y: (h - 50) * 0.5 - wy * k,
+      x: cx - wx * k,
+      y: cy - wy * k,
       k,
     };
     requestDraw();
   };
 
+  const tryFocusOnExternalSelection = (
+    sel: GraphSelection,
+    requireCachedPos = false,
+    instant = false,
+  ): boolean => {
+    if (!sel) return false;
+    const { w, h } = sizeRef.current;
+    if (w <= 0 || h <= 0) return false;
+
+    const isNodeReady = (node: SimNode | undefined): node is SimNode & { x: number; y: number } =>
+      Boolean(
+        node &&
+          node.x !== undefined &&
+          node.y !== undefined &&
+          Number.isFinite(node.x) &&
+          Number.isFinite(node.y) &&
+          (!requireCachedPos || posCacheRef.current.has(node.id)),
+      );
+
+    let targetX: number | null = null;
+    let targetY: number | null = null;
+    let targetZ: number | null = null;
+
+    if (sel.kind === 'entity' || sel.kind === 'event') {
+      const node = nodesRef.current.find((n) => n.id === sel.id);
+      if (!isNodeReady(node)) return false;
+      targetX = node.x;
+      targetY = node.y;
+      if (dimensionModeRef.current === '3d') {
+        if (!zMapRef.current.has(node.id)) return false;
+        targetZ = zMapRef.current.get(node.id) ?? 0;
+      }
+    } else if (sel.kind === 'edge') {
+      const link = linksRef.current.find((l) => !l.isParticipation && l.id === sel.id);
+      if (!link) return false;
+      const src = nodesRef.current.find((n) => n.id === link.sourceId);
+      const dst = nodesRef.current.find((n) => n.id === link.targetId);
+      if (!isNodeReady(src) || !isNodeReady(dst)) return false;
+      targetX = (src.x + dst.x) * 0.5;
+      targetY = (src.y + dst.y) * 0.5;
+      if (dimensionModeRef.current === '3d') {
+        if (!zMapRef.current.has(src.id) || !zMapRef.current.has(dst.id)) return false;
+        targetZ =
+          ((zMapRef.current.get(src.id) ?? 0) + (zMapRef.current.get(dst.id) ?? 0)) * 0.5;
+      }
+    }
+
+    if (targetX === null || targetY === null) return false;
+
+    if (dimensionModeRef.current === '3d') {
+      focusOn3DPoint(targetX, targetY, targetZ ?? 0, {
+        instant,
+        useUnobstructedCenter: true,
+      });
+    } else {
+      focusOnWorldPoint(targetX, targetY, Math.max(cameraRef.current.k, 1.05), true);
+    }
+    return true;
+  };
+
+  const flushPendingExternalFocus = (keepPending = false): boolean => {
+    const pending = pendingExternalFocusRef.current;
+    if (!pending) return false;
+    const focused = tryFocusOnExternalSelection(pending, false, keepPending);
+    if (!keepPending && (focused || (sizeRef.current.w > 0 && sizeRef.current.h > 0))) {
+      pendingExternalFocusRef.current = null;
+    }
+    return focused;
+  };
+
+  // Focus camera when selection changes externally (e.g. from NodeInspector or GraphSearchModal),
+  // while leaving direct canvas clicks undisturbed. Must run before d3-force layout effect so
+  // auto-fit respects pending external focus on the same render.
+  useEffect(() => {
+    const nextKey = getSelectionKey(selection);
+    if (!selection) {
+      lastCanvasSelectionKeyRef.current = null;
+      pendingExternalFocusRef.current = null;
+      return;
+    }
+    if (lastCanvasSelectionKeyRef.current === nextKey) {
+      lastCanvasSelectionKeyRef.current = null;
+      pendingExternalFocusRef.current = null;
+      return;
+    }
+    lastCanvasSelectionKeyRef.current = null;
+    const isTargetVisible =
+      selection.kind === 'edge'
+        ? visibleLinks.some((l) => !l.isParticipation && l.id === selection.id)
+        : visibleNodes.some((n) => n.id === selection.id);
+    if (!isTargetVisible) {
+      pendingExternalFocusRef.current = null;
+      return;
+    }
+    const willRestartLayout = nodesRef.current !== visibleNodes;
+    const isSimSettling = Boolean(
+      simRef.current && simRef.current.alpha() > simRef.current.alphaMin(),
+    );
+    if (!willRestartLayout && !isSimSettling && tryFocusOnExternalSelection(selection, true, false)) {
+      pendingExternalFocusRef.current = null;
+    } else {
+      pendingExternalFocusRef.current = selection;
+    }
+  }, [selection]);
+
   // Setup / update d3-force simulation
   useEffect(() => {
     const currentChatId = graph?.chatId ?? null;
     if (prevChatIdRef.current !== currentChatId) {
+      const isRealChatSwitch = prevChatIdRef.current !== null;
       prevChatIdRef.current = currentChatId;
       posCacheRef.current.clear();
       zMapRef.current.clear();
@@ -2793,6 +2539,10 @@ export function GraphCanvas({
       hasFitted3DRef.current = false;
       prevNodeCountRef.current = 0;
       userInteractedCameraRef.current = false;
+      if (isRealChatSwitch) {
+        pendingExternalFocusRef.current = null;
+        lastCanvasSelectionKeyRef.current = null;
+      }
     }
 
     cancelPrewarmRef.current?.();
@@ -2800,6 +2550,17 @@ export function GraphCanvas({
 
     nodesRef.current = visibleNodes;
     linksRef.current = visibleLinks;
+
+    const pending = pendingExternalFocusRef.current;
+    if (pending) {
+      const isPendingVisible =
+        pending.kind === 'edge'
+          ? visibleLinks.some((l) => !l.isParticipation && l.id === pending.id)
+          : visibleNodes.some((n) => n.id === pending.id);
+      if (!isPendingVisible) {
+        pendingExternalFocusRef.current = null;
+      }
+    }
 
     if (simRef.current) {
       simRef.current.stop();
@@ -2857,6 +2618,11 @@ export function GraphCanvas({
             });
           }
         }
+        flushPendingExternalFocus(true);
+        requestDraw();
+      })
+      .on('end', () => {
+        flushPendingExternalFocus(false);
         requestDraw();
       });
 
@@ -2878,18 +2644,30 @@ export function GraphCanvas({
         hasPrewarmedRef.current = true;
         hasCenteredRef.current = false;
         userInteractedCameraRef.current = false;
+        flushPendingExternalFocus(sim.alpha() > sim.alphaMin());
       }
 
-      if (dimensionModeRef.current === '2d' && !hasCenteredRef.current && sizeRef.current.w > 0 && sizeRef.current.h > 0) {
+      if (
+        dimensionModeRef.current === '2d' &&
+        !hasCenteredRef.current &&
+        !pendingExternalFocusRef.current &&
+        sizeRef.current.w > 0 &&
+        sizeRef.current.h > 0
+      ) {
         fitToView();
         hasCenteredRef.current = true;
       }
 
-      if (dimensionModeRef.current === '2d' && (isFreshGraph || !hasCenteredRef.current)) {
+      if (
+        dimensionModeRef.current === '2d' &&
+        !pendingExternalFocusRef.current &&
+        (isFreshGraph || !hasCenteredRef.current)
+      ) {
         settleFitTimer = window.setTimeout(() => {
           if (
             dimensionModeRef.current === '2d' &&
             !userInteractedCameraRef.current &&
+            !pendingExternalFocusRef.current &&
             nodesRef.current.length > 0 &&
             sizeRef.current.w > 0 &&
             sizeRef.current.h > 0
@@ -2903,7 +2681,13 @@ export function GraphCanvas({
       // Large graph (> 120 nodes): never block main thread; chunked rAF micro-step prewarm
       const shouldChunkPrewarm = isFreshGraph || uncachedCount > 20;
 
-      if (dimensionModeRef.current === '2d' && !hasCenteredRef.current && sizeRef.current.w > 0 && sizeRef.current.h > 0) {
+      if (
+        dimensionModeRef.current === '2d' &&
+        !hasCenteredRef.current &&
+        !pendingExternalFocusRef.current &&
+        sizeRef.current.w > 0 &&
+        sizeRef.current.h > 0
+      ) {
         fitToView();
         hasCenteredRef.current = true;
       }
@@ -2939,6 +2723,7 @@ export function GraphCanvas({
                 });
               }
             }
+            flushPendingExternalFocus(true);
             requestDraw();
           }
 
@@ -2949,6 +2734,7 @@ export function GraphCanvas({
             cancelPrewarmRef.current = null;
             if (
               !userInteractedCameraRef.current &&
+              !pendingExternalFocusRef.current &&
               nodesRef.current.length > 0 &&
               sizeRef.current.w > 0 &&
               sizeRef.current.h > 0
@@ -2967,6 +2753,7 @@ export function GraphCanvas({
               sim.alphaMin(0.03).restart();
             } else {
               sim.stop();
+              flushPendingExternalFocus(false);
             }
           }
         };
@@ -3009,7 +2796,17 @@ export function GraphCanvas({
 
     sync3DCoordinates(visibleNodes, visibleLinks, layout3dMode, chapters, maxFloor);
 
-    if ((!hasFitted3DRef.current || layoutChanged) && sizeRef.current.w > 0 && sizeRef.current.h > 0) {
+    const isSimSettling = Boolean(
+      simRef.current && simRef.current.alpha() > simRef.current.alphaMin(),
+    );
+    const focusedPending = flushPendingExternalFocus(isSimSettling);
+    if (
+      !focusedPending &&
+      !pendingExternalFocusRef.current &&
+      (!hasFitted3DRef.current || layoutChanged) &&
+      sizeRef.current.w > 0 &&
+      sizeRef.current.h > 0
+    ) {
       fitCamera3DToNodes(true, layout3dMode);
     } else {
       requestDraw();
@@ -3070,7 +2867,12 @@ export function GraphCanvas({
       canvas.height = Math.max(1, Math.floor(h * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (w > 0 && h > 0) {
-        if (dimensionModeRef.current === '3d') {
+        const isSimSettling = Boolean(
+          simRef.current && simRef.current.alpha() > simRef.current.alphaMin(),
+        );
+        if (flushPendingExternalFocus(isSimSettling) || pendingExternalFocusRef.current) {
+          // External focus already positioned camera or will track layout convergence
+        } else if (dimensionModeRef.current === '3d') {
           if (!hasFitted3DRef.current && nodesRef.current.length > 0) {
             fitCamera3DToNodes(true);
           }
@@ -3949,6 +3751,7 @@ export function GraphCanvas({
 
     // Second finger landed: switch immediately into multi-touch pinch-to-zoom + centroid pan
     if (activePointersRef.current.size >= 2) {
+      pendingExternalFocusRef.current = null;
       focusAnim3dRef.current = null;
       restoreUnmovedDraggedNode();
       setIsDraggingCanvas(false);
@@ -4049,6 +3852,7 @@ export function GraphCanvas({
       const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
       const prev = pinchRef.current;
       if (prev) {
+        pendingExternalFocusRef.current = null;
         userInteractedCameraRef.current = true;
         if (dimensionModeRef.current === '3d') {
           dismiss3dHint();
@@ -4084,6 +3888,7 @@ export function GraphCanvas({
           return;
         }
         p.moved = true;
+        pendingExternalFocusRef.current = null;
         userInteractedCameraRef.current = true;
         dismiss3dHint();
       }
@@ -4104,6 +3909,7 @@ export function GraphCanvas({
           return;
         }
         p.moved = true;
+        pendingExternalFocusRef.current = null;
       }
       cancelPrewarmRef.current?.();
       cancelPrewarmRef.current = null;
@@ -4124,6 +3930,7 @@ export function GraphCanvas({
       const panThreshold = p.pointerType === 'touch' ? 6 : 4;
       if (Math.hypot(sx - p.startX, sy - p.startY) > panThreshold) {
         p.moved = true;
+        pendingExternalFocusRef.current = null;
         userInteractedCameraRef.current = true;
       }
       cameraRef.current.x += dx;
@@ -4208,11 +4015,11 @@ export function GraphCanvas({
       if (!p.moved && p.mode === 'orbit3d') {
         const hit = hitTest3D(sx, sy, isTouch);
         if (hit?.kind === 'node') {
-          onSelect({ kind: hit.node.nodeType, id: hit.node.id });
+          selectFromCanvas({ kind: hit.node.nodeType, id: hit.node.id });
         } else if (hit?.kind === 'edge') {
-          onSelect({ kind: 'edge', id: hit.link.id });
+          selectFromCanvas({ kind: 'edge', id: hit.link.id });
         } else {
-          onSelect(null);
+          selectFromCanvas(null);
         }
       }
       resetPointerState();
@@ -4233,16 +4040,16 @@ export function GraphCanvas({
             fy: p.origFy,
           });
         }
-        onSelect({ kind: p.node.nodeType, id: p.node.id });
+        selectFromCanvas({ kind: p.node.nodeType, id: p.node.id });
       }
     } else if (p.mode === 'pan') {
       setIsDraggingCanvas(false);
       if (!p.moved) {
         const hit = hitTest(sx, sy, isTouch);
         if (hit?.kind === 'edge') {
-          onSelect({ kind: 'edge', id: hit.link.id });
+          selectFromCanvas({ kind: 'edge', id: hit.link.id });
         } else if (!hit) {
-          onSelect(null);
+          selectFromCanvas(null);
         }
       }
     }
@@ -4337,7 +4144,7 @@ export function GraphCanvas({
       if (hit?.kind === 'node' && hit.node.x !== undefined && hit.node.y !== undefined) {
         const tz = zMapRef.current.get(hit.node.id) ?? 0;
         focusOn3DPoint(hit.node.x, hit.node.y, tz);
-        onSelect({ kind: hit.node.nodeType, id: hit.node.id });
+        selectFromCanvas({ kind: hit.node.nodeType, id: hit.node.id });
       } else {
         fitToView();
       }
@@ -4346,7 +4153,7 @@ export function GraphCanvas({
     const hit = hitTest(sx, sy);
     if (hit?.kind === 'node' && hit.node.x !== undefined && hit.node.y !== undefined) {
       focusOnWorldPoint(hit.node.x, hit.node.y, Math.max(cameraRef.current.k, 1.3));
-      onSelect({ kind: hit.node.nodeType, id: hit.node.id });
+      selectFromCanvas({ kind: hit.node.nodeType, id: hit.node.id });
     } else {
       fitToView();
     }
@@ -4356,6 +4163,7 @@ export function GraphCanvas({
     e.preventDefault();
     const canvas = canvasRef.current;
     if (!canvas) return;
+    pendingExternalFocusRef.current = null;
     userInteractedCameraRef.current = true;
     if (dimensionModeRef.current === '3d') {
       focusAnim3dRef.current = null;
@@ -4381,6 +4189,7 @@ export function GraphCanvas({
   };
 
   const handleResetLayout = () => {
+    pendingExternalFocusRef.current = null;
     userInteractedCameraRef.current = false;
     posCacheRef.current.clear();
     zMapRef.current.clear();
@@ -4848,6 +4657,21 @@ export function GraphCanvas({
                   重置筛选
                 </button>
               </div>
+
+              <div class="mg-edge-legend mg-edge-legend--mobile" aria-label="画布连线图例">
+                <span class="mg-edge-legend-item">
+                  <span class="mg-edge-swatch mg-edge-swatch--solid" aria-hidden="true" />
+                  实线：状态 / 因果 / 知情
+                </span>
+                <span class="mg-edge-legend-item">
+                  <span class="mg-edge-swatch mg-edge-swatch--tom" aria-hidden="true" />
+                  紫虚线：认知差
+                </span>
+                <span class="mg-edge-legend-item">
+                  <span class="mg-edge-swatch mg-edge-swatch--part" aria-hidden="true" />
+                  灰点线：事件参与
+                </span>
+              </div>
             </div>
           )}
         </div>
@@ -5037,9 +4861,9 @@ export function GraphCanvas({
         </button>
       </div>
 
-      {/* Bottom-Left Compact Canvas Fit & Relayout Controls (Desktop) */}
+      {/* Bottom-Left Compact Canvas Fit & Relayout Controls + Edge Line Legend (Desktop) */}
       <div class="mg-carto-bar">
-        <div class="mg-carto-panel mg-carto-panel--compact">
+        <div class="mg-carto-panel mg-carto-panel--compact mg-carto-toolbar">
           <div class="mg-row" style={{ gap: '6px' }}>
             <button
               type="button"
@@ -5057,6 +4881,21 @@ export function GraphCanvas({
             >
               <RotateCcw size={14} />
             </button>
+          </div>
+          <div class="mg-edge-legend-sep" aria-hidden="true" />
+          <div class="mg-edge-legend" aria-label="画布连线图例">
+            <span class="mg-edge-legend-item">
+              <span class="mg-edge-swatch mg-edge-swatch--solid" aria-hidden="true" />
+              实线：状态 / 因果 / 知情
+            </span>
+            <span class="mg-edge-legend-item">
+              <span class="mg-edge-swatch mg-edge-swatch--tom" aria-hidden="true" />
+              紫虚线：认知差
+            </span>
+            <span class="mg-edge-legend-item">
+              <span class="mg-edge-swatch mg-edge-swatch--part" aria-hidden="true" />
+              灰点线：事件参与
+            </span>
           </div>
         </div>
       </div>

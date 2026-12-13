@@ -15,6 +15,22 @@ export function rankEntitiesByFrequency(graph: ProjectedGraph): EntityNode[] {
 
 const normalizeName = (name: string) => name.normalize('NFKC').toLowerCase().replace(/[\p{P}\s]/gu, '');
 
+const locationSubspaceUnit = /^(?:[一二三四五六七八九十百\d]+(?:号房|号楼|号院|楼|层|号|室|班|区|栋|座|单元)|卧室|客厅|走廊|书房|厨房|卫生间|洗手间|浴室|阳台|露台|玄关|餐厅|饭厅|阁楼|地下室|储藏室|杂物间|茶水间|休息室|活动室|会议室|办公室|教室|讲台|操场|礼堂|食堂|宿舍|房间|厢房|偏房|正厅|偏厅|大厅|前厅|后厅|中庭|庭院|后院|前院|院子|花园|天台|楼顶|屋顶|楼梯间?|楼道|过道|门厅|门口|大门|正门|后门|侧门|铁门|窗边|墙角|柜台|吧台|前台|后台|内室|外室|密室|暗室|地牢|牢房|帐篷|营帐|包厢|雅间|隔间|座位|工位|床边|[东西南北中前后左右](?:侧门厅|侧门口|侧门|侧|翼|厢|楼|院|门厅|门口|门|厅|角|区|段|端|头|边)?|上下|上侧|下侧)/;
+
+function isLocationSubspacePair(shortName: string, longName: string): boolean {
+  if (shortName.length < 2 || longName.length <= shortName.length || !longName.startsWith(shortName)) return false;
+  let rest = longName.slice(shortName.length);
+  let consumed = 0;
+  while (rest) {
+    const trimmed = rest.startsWith('的') ? rest.slice(1) : rest;
+    const match = locationSubspaceUnit.exec(trimmed);
+    if (!match) return false;
+    consumed += 1;
+    rest = trimmed.slice(match[0].length);
+  }
+  return consumed > 0;
+}
+
 function nameGrams(name: string) {
   const chars = Array.from(name), grams = new Map<string, number>();
   for (let i = 1; i < chars.length; i++) {
@@ -69,6 +85,7 @@ export function findDuplicateEntitySuggestions(
     const a = prepared[i], b = prepared[j];
     for (const name of a.names) if (b.names.has(name)) { score = 0.96; reason = '名称或别名重合'; break; }
     const short = a.length <= b.length ? a : b, long = a.length <= b.length ? b : a;
+    if (!score && target.kind === 'location' && isLocationSubspacePair(short.name, long.name)) continue;
     if (short.length >= 2 && long.name.includes(short.name)) {
       const containment = 0.82 + 0.1 * short.length / long.length;
       if (containment > score) { score = containment; reason = '名称包含关系'; }

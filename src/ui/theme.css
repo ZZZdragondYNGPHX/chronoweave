@@ -1233,7 +1233,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: 310px;
+  max-width: calc(100% - 32px);
 }
 
 #memograph-root .mg-carto-panel {
@@ -8065,6 +8065,63 @@
 
 #memograph-root .mg-carto-panel--compact {
   padding: 6px;
+}
+
+#memograph-root .mg-carto-toolbar {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 6px 6px;
+}
+
+#memograph-root .mg-edge-legend-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--mg-border-strong);
+  flex-shrink: 0;
+}
+
+#memograph-root .mg-edge-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--mg-ink-muted);
+}
+
+#memograph-root .mg-edge-legend--mobile {
+  padding-top: 8px;
+  margin-top: 2px;
+  border-top: 1px solid var(--mg-border);
+  gap: 6px 10px;
+}
+
+#memograph-root .mg-edge-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+#memograph-root .mg-edge-swatch {
+  display: inline-block;
+  width: 16px;
+  height: 0;
+  flex-shrink: 0;
+}
+
+#memograph-root .mg-edge-swatch--solid {
+  border-top: 2px solid color-mix(in srgb, var(--mg-ink) 62%, transparent);
+}
+
+#memograph-root .mg-edge-swatch--tom {
+  border-top: 2px dashed var(--mg-tom);
+}
+
+#memograph-root .mg-edge-swatch--part {
+  border-top: 2px dotted var(--mg-ink-muted);
 }
 
 /* --- Responsive Adaptation (<= 768px) --- */
