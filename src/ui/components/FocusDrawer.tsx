@@ -1,5 +1,6 @@
 import { X } from 'lucide-preact';
 import type { ComponentChildren } from 'preact';
+import { createPortal } from 'preact/compat';
 import { useEffect, useRef } from 'preact/hooks';
 
 export interface FocusDrawerProps {
@@ -32,8 +33,10 @@ export function FocusDrawer({
 }: FocusDrawerProps) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const pointerDownInsidePanelRef = useRef(false);
 
   useEffect(() => {
+    pointerDownInsidePanelRef.current = false;
     if (!open) return;
     const id = nextDrawerId++;
     openDrawerStack.push(id);
@@ -60,15 +63,25 @@ export function FocusDrawer({
 
   if (!open) return null;
 
-  return (
+  const portalTarget =
+    typeof document !== 'undefined'
+      ? document.querySelector('#memograph-root .mg-workbench')
+      : null;
+
+  const drawer = (
     <div
       class="mg-drawer-backdrop"
       data-mg-focus-drawer="true"
       role="dialog"
       aria-modal="true"
       aria-label={title}
+      onPointerDown={(e) => {
+        pointerDownInsidePanelRef.current = e.target !== e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        const startedInsidePanel = pointerDownInsidePanelRef.current;
+        pointerDownInsidePanelRef.current = false;
+        if (!startedInsidePanel && e.target === e.currentTarget) {
           onClose();
         }
       }}
@@ -102,4 +115,6 @@ export function FocusDrawer({
       </aside>
     </div>
   );
+
+  return portalTarget ? createPortal(drawer, portalTarget) : drawer;
 }

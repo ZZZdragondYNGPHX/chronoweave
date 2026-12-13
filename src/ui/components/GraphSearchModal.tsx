@@ -1,4 +1,5 @@
 import { Bookmark, CheckCircle2, Search, X } from 'lucide-preact';
+import { createPortal } from 'preact/compat';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { EntityNode, EventNode, MemoGraphController, ProjectedGraph } from '../../types';
 import type { GraphSelection } from './GraphCanvas';
@@ -73,6 +74,7 @@ export function GraphSearchModal({
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [resolveError, setResolveError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const pointerDownInsideDialogRef = useRef(false);
 
   useEffect(() => {
     setQuery('');
@@ -82,6 +84,7 @@ export function GraphSearchModal({
   }, [chatId]);
 
   useEffect(() => {
+    pointerDownInsideDialogRef.current = false;
     if (open) {
       inputRef.current?.focus();
     } else {
@@ -248,14 +251,24 @@ export function GraphSearchModal({
     }
   };
 
-  return (
+  const portalTarget =
+    typeof document !== 'undefined'
+      ? document.querySelector('#memograph-root .mg-workbench')
+      : null;
+
+  const modal = (
     <div
       class="mg-search-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="检索记忆图谱"
+      onPointerDown={(e) => {
+        pointerDownInsideDialogRef.current = e.target !== e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        const startedInsideDialog = pointerDownInsideDialogRef.current;
+        pointerDownInsideDialogRef.current = false;
+        if (!startedInsideDialog && e.target === e.currentTarget) {
           onClose();
         }
       }}
@@ -525,4 +538,6 @@ export function GraphSearchModal({
       </div>
     </div>
   );
+
+  return portalTarget ? createPortal(modal, portalTarget) : modal;
 }
