@@ -53,7 +53,10 @@ export function captureLockedSnapshot<T extends LockNode>(kind: LockKind, node: 
 }
 
 export interface ProjectionOptions {
+  /** Live text identifies redacted prose even after a floor moves. */
   currentProseHashes?: ReadonlyMap<number, string>;
+  /** Extracted branch identity remains stable until re-extraction. */
+  branchProseHashes?: ReadonlyMap<number, string>;
   currentPairedUserProseHashes?: ReadonlyMap<number, string>;
   hiddenFloorIds?: ReadonlySet<number>;
   entityOnlyFloors?: ReadonlySet<number>;
@@ -171,15 +174,23 @@ export function buildEventRedaction(event: EventNode, proseHash?: string): Delet
   };
 }
 
+// A shifted deletion follows both the live message and its still-projected extraction.
+export function floorMatchesRedactionHash(
+  floorId: number, redactionHash: string | undefined, liveHashes: ReadonlyMap<number, string> | undefined,
+  branchHashes: ReadonlyMap<number, string> | undefined, delta: FloorDelta | undefined,
+): boolean {
+  return !!redactionHash && (liveHashes?.get(floorId) === redactionHash || branchHashes?.get(floorId) === redactionHash
+    || delta?.proseHash === redactionHash);
+}
+
 export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonly FloorDelta[] = [], currentProseHashes?: ReadonlyMap<number, string>): Set<number> {
   const paths = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
   const overrides = graph.manualOverrides, deletedIds = new Set(overrides.deletedEventIds), floors = new Set<number>();
   const effectiveProseHashes = currentProseHashes ?? getProjectionSource(graph)?.options.currentProseHashes ?? graph.floorProseHashes;
-  const latest = new Map<number, FloorDelta>(), latestNonempty = new Map<number, FloorDelta>();
+  const latest = new Map<number, FloorDelta>();
   for (const delta of deltas) {
     if (delta.chatId !== graph.chatId || paths.get(delta.floorId) !== delta.swipeId) continue;
     if (!latest.has(delta.floorId) || latest.get(delta.floorId)!.extractedAt <= delta.extractedAt) latest.set(delta.floorId, delta);
-    if (delta.proseHash && (!latestNonempty.has(delta.floorId) || latestNonempty.get(delta.floorId)!.extractedAt <= delta.extractedAt)) latestNonempty.set(delta.floorId, delta);
   }
   for (const delta of latest.values()) {
     if (delta.proseHash !== '' && delta.upsertEvents.some(event => deletedIds.has(event.id))) floors.add(delta.floorId);
@@ -203,7 +214,7 @@ export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonl
       if (paths.has(redaction.floorId) && paths.get(redaction.floorId) === (redaction.swipeId ?? paths.get(redaction.floorId))) floors.add(redaction.floorId);
     } else if (redaction.proseHash) {
       for (const floorId of paths.keys()) {
-        if ((effectiveProseHashes?.get(floorId) ?? latestNonempty.get(floorId)?.proseHash) === redaction.proseHash) floors.add(floorId);
+        if (floorMatchesRedactionHash(floorId, redaction.proseHash, effectiveProseHashes, graph.floorProseHashes, latest.get(floorId))) floors.add(floorId);
       }
     }
   }
@@ -254,8 +265,7 @@ export function collectRedactedEventIds(
       if (redaction.proseHash !== undefined) {
         if (redaction.proseHash === '') return false;
         if (effectiveProseHashes !== undefined || deltas.length > 0) {
-          const floorHash = effectiveProseHashes?.get(event.floorId) ?? latest.get(event.floorId)?.proseHash;
-          return !!floorHash && floorHash === redaction.proseHash;
+          return floorMatchesRedactionHash(event.floorId, redaction.proseHash, effectiveProseHashes, graph.floorProseHashes, latest.get(event.floorId));
         }
         return deletedFloors.has(event.floorId);
       }
@@ -328,11 +338,12 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   }
   const activePaths = new Map(activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
   const branchPaths = options.branchFloorSwipes ? new Map(options.branchFloorSwipes.map(path => [path.floorId, path.swipeId])) : activePaths;
+  const branchProseHashes = options.branchProseHashes ?? options.currentProseHashes;
   const floorProseHashes = new Map<number, string>(), blockedFloors = new Set<number>();
   for (const path of graph.activeFloorSwipes) {
     const delta = newest.get(`${path.floorId}:${path.swipeId}`);
     if (delta?.proseHash === '') blockedFloors.add(path.floorId);
-    const proseHash = options.currentProseHashes?.get(path.floorId) ?? (delta?.proseHash || undefined);
+    const proseHash = branchProseHashes?.get(path.floorId) ?? (delta?.proseHash || undefined);
     if (proseHash) floorProseHashes.set(path.floorId, proseHash);
   }
   graph.floorProseHashes = floorProseHashes;
@@ -342,8 +353,8 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     const key = `${floorId}:${swipeId}`;
     const deltaHash = newest.get(key)?.proseHash ?? options.branchDeltaHashes?.get(key);
     if (deltaHash === '') return false;
-    const hash = floorProseHashes.get(floorId) ?? (options.currentProseHashes ? options.currentProseHashes.get(floorId) : deltaHash);
-    return !proseHash || (hash === undefined ? options.currentProseHashes === undefined : hash === proseHash);
+    const hash = floorProseHashes.get(floorId) ?? (branchProseHashes ? branchProseHashes.get(floorId) : deltaHash);
+    return !proseHash || (hash === undefined ? branchProseHashes === undefined : hash === proseHash);
   });
   const additions = new Map(Object.entries(manualOverrides.addedEdges ?? {}));
   const activeAlertGrants = new Map<string, AlertKnowledgeGrant>();
@@ -369,7 +380,8 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
       const delta = newest.get(`${edge.sourceFloor}:${edge.sourceSwipeId}`);
       const hidden = options.hiddenFloorIds;
       if (hidden?.has(edge.sourceFloor) || !isFloorDeltaValid(delta) || delta.proseHash !== floorProseHashes.get(edge.sourceFloor)) continue;
-      if (delta.pairedUserProseHash && (!activePaths.has(delta.floorId - 1) || hidden?.has(delta.floorId - 1))) continue;
+      if (delta.pairedUserProseHash && (!activePaths.has(delta.floorId - 1) || hidden?.has(delta.floorId - 1)
+        || (options.currentPairedUserProseHashes !== undefined && options.currentPairedUserProseHashes.get(delta.floorId) !== delta.pairedUserProseHash))) continue;
       if (hidden?.size && delta.evidenceSpans.some(span => span.role === 'user' && hidden.has(span.floorId))) continue;
       const alert = delta.continuityAlerts?.find(item => item.kind === 'epistemic_leak'
         && item.floorId === edge.sourceFloor && item.swipeId === edge.sourceSwipeId

@@ -43,10 +43,16 @@ const TEXT_DECODER = new TextDecoder();
 
 export { parseManifest };
 
-type SimulationMutator = (current: ManualSimulationOverrides) => ManualSimulationOverrides | void;
-type CovenantMutation = ManualCovenantOverrides | void | false;
-interface CovenantMutationContext {
+interface DeltaMutationContext {
   loadDeltas: () => Promise<FloorDelta[]>;
+}
+type GraphUpdater = (current: ManualGraphOverrides) => void;
+type LockedGraphUpdater = (current: ManualGraphOverrides, context: DeltaMutationContext) => void | Promise<void>;
+type GraphCommit = { overrides: ManualGraphOverrides; committed: boolean };
+type SimulationMutation = ManualSimulationOverrides | void | false;
+type SimulationMutator = (current: ManualSimulationOverrides, context: DeltaMutationContext) => SimulationMutation | Promise<SimulationMutation>;
+type CovenantMutation = ManualCovenantOverrides | void | false;
+interface CovenantMutationContext extends DeltaMutationContext {
   loadOverrides: () => Promise<ManualGraphOverrides>;
   updateOverrides: (updater: (current: ManualGraphOverrides) => void) => Promise<ManualGraphOverrides>;
 }
@@ -1076,8 +1082,10 @@ export class GraphStorage {
       if (shouldProceed && !shouldProceed()) return current;
       let overrides: ManualSimulationOverrides;
       if (typeof change === 'function') {
-        const draft = shouldProceed ? structuredClone(current) : current;
-        const result = change(draft);
+        const draft = structuredClone(current);
+        const result = await change(draft, { loadDeltas: () => this.readAllDeltasUnlocked(chatId, manifest, signal) });
+        signal?.throwIfAborted();
+        if (result === false) return current;
         overrides = result === undefined ? draft : result;
         validateSimulationSlice({ deltas: [], overrides, injectionSnapshot }, chatId);
         overrides = structuredClone(overrides);
@@ -1903,23 +1911,27 @@ export class GraphStorage {
     });
   }
 
-  async updateOverrides(chatId: string, updater: (current: ManualGraphOverrides) => void, staged?: ChatMetaPayload): Promise<ManualGraphOverrides> {
+  updateOverrides(chatId: string, updater: GraphUpdater, staged?: ChatMetaPayload): Promise<ManualGraphOverrides>;
+  updateOverrides(chatId: string, updater: LockedGraphUpdater, staged: undefined, shouldProceed: (() => boolean) | undefined): Promise<GraphCommit>;
+  async updateOverrides(chatId: string, ...args: [GraphUpdater, ChatMetaPayload?] | [LockedGraphUpdater, undefined, (() => boolean) | undefined]): Promise<ManualGraphOverrides | GraphCommit> {
     // The enclosing covenant mutation publishes the staged graph and resolution together.
-    if (staged) {
-      updater(staged.overrides);
-      return structuredClone(staged.overrides);
+    if (args[1]) {
+      await args[0](args[1].overrides);
+      return structuredClone(args[1].overrides);
     }
+    const [updater, , shouldProceed] = args;
     return withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       const meta = await this.readMetaUnlocked(chatId, manifest);
       const current = structuredClone(meta.overrides);
-      updater(current);
-      await this.commitChatChangesUnlocked({
-        chatId,
+      await updater(current, { loadDeltas: () => this.readAllDeltasUnlocked(chatId, manifest) });
+      const committed = await this.commitChatChangesUnlocked({
+        chatId, shouldProceed,
         baseManifest: manifest,
         nextMeta: { ...meta, overrides: current },
       });
-      return structuredClone(current);
+      const overrides = structuredClone(committed ? current : meta.overrides);
+      return args.length === 3 ? { overrides, committed: !!committed } : overrides;
     });
   }
 

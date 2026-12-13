@@ -1,6 +1,6 @@
 import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorClockInfo, GraphEdge, ProjectedGraph, ProjectedTimeline } from '../types/graph';
 import type { RecallExcludedItem, RecallPerspective, WireEncodeInput } from '../types/recall';
-import { buildEventRedaction, collectDeletedEventFloors, getProjectionSource, isFloorDeltaValid, normalizeEventAtom, resolveSourceEvent } from './ledger';
+import { buildEventRedaction, collectDeletedEventFloors, floorMatchesRedactionHash, getProjectionSource, isFloorDeltaValid, normalizeEventAtom, resolveSourceEvent } from './ledger';
 
 export type KnowledgeStatus = 'KNOWN' | 'BELIEVED' | 'MISBELIEVED' | 'UNAWARE' | 'UNKNOWN' | 'CONFLICTED';
 export interface ActorKnowledge {
@@ -231,7 +231,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
         ? redaction.proseHash === ''
           ? []
           : effectiveProseHashes !== undefined || latest.size > 0
-            ? [...activePaths.keys()].filter(floorId => (effectiveProseHashes?.get(floorId) ?? latest.get(floorId)?.proseHash) === redaction.proseHash)
+            ? [...activePaths.keys()].filter(floorId => floorMatchesRedactionHash(floorId, redaction.proseHash, effectiveProseHashes, graph.floorProseHashes, latest.get(floorId)))
             : [...deletedFloors]
         : [...deletedFloors];
     if (!redactionFloors.length) continue;

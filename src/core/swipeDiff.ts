@@ -17,6 +17,7 @@ export interface SwipeBranchDiffInput extends Pick<CovenantProjectionInput, 'hid
   chatId: string;
   floorId: number;
   activeFloorSwipes: SimulationSource[];
+  currentPairedUserProseHashes?: ReadonlyMap<number, string>;
   /** Cleaned prose, in host Swipe order, using the same text as extraction. */
   swipes: string[];
   deltas: FloorDelta[];
@@ -53,7 +54,8 @@ function projectBranch(input: SwipeBranchDiffInput, path: SimulationSource[], ne
   }
   // This uses projectGraph and also trims imported future resolutions, invalidations and locks.
   const graph = projectGraphAsOfFloor(chatId, path, deltas, through, input.manualOverrides, {
-    currentProseHashes: hashes, hiddenFloorIds: input.hiddenFloorIds, preserveDeletions: true,
+    currentProseHashes: hashes, currentPairedUserProseHashes: input.currentPairedUserProseHashes,
+    hiddenFloorIds: input.hiddenFloorIds, preserveDeletions: true,
     historical: input.activeFloorSwipes.some(source => source.floorId > input.floorId),
   });
   const projected = projectCovenants({ graph, deltas, activeFloorSwipes: path, manualOverrides: input.manualCovenantOverrides,
