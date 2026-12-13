@@ -307,7 +307,7 @@
    Non-blocking Pill Toasts & Background Job Capsule
    ========================================================================== */
 #memograph-root .mg-floating-layer {
-  position: fixed;
+  position: absolute;
   right: 20px;
   bottom: 20px;
   z-index: 2147483640;
@@ -5356,7 +5356,14 @@
   /* Quick Graph Search Modal (Mobile Safe-Area & Single-Hand Scroll) */
   #memograph-root .mg-search-modal-backdrop {
     position: fixed;
-    inset: 0;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100vw;
+    max-width: none;
+    height: 100vh;
+    height: 100dvh;
     z-index: 60;
     padding: calc(10px + env(safe-area-inset-top, 0px)) 10px
       calc(10px + env(safe-area-inset-bottom, 0px));
@@ -8133,10 +8140,18 @@
   /* FocusDrawer becomes a bottom rounded Sheet on mobile */
   #memograph-root .mg-drawer-backdrop {
     position: fixed;
-    inset: 0;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100vw;
+    max-width: none;
+    height: 100vh;
+    height: 100dvh;
     z-index: 45;
     align-items: flex-end;
     justify-content: stretch;
+    backdrop-filter: none;
   }
 
   #memograph-root .mg-drawer-panel,
@@ -8146,6 +8161,7 @@
     width: 100%;
     max-width: 100%;
     height: auto;
+    max-height: 88vh;
     max-height: 88dvh;
     border-left: none;
     border-top: 1px solid var(--mg-border-strong);

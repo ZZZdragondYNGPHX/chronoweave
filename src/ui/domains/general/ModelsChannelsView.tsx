@@ -40,6 +40,7 @@ import {
   buildLlmModelsFingerprint,
   buildLlmTestFingerprint,
 } from '../../presetFingerprint';
+import { reportControllerError } from '../../runtimeGuards';
 
 interface ModelsChannelsViewProps {
   settings: MemoGraphSettings;
@@ -65,6 +66,8 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
   } | null>(null);
   const [llmModelFilter, setLlmModelFilter] = useState('');
   const [advancedParamsOpen, setAdvancedParamsOpen] = useState(false);
+  const [savingLlm, setSavingLlm] = useState(false);
+  const [llmSavedFeedback, setLlmSavedFeedback] = useState(false);
 
   // Per-row quick test state (strictly bound to saved preset config fingerprint)
   const [rowTestingId, setRowTestingId] = useState<string | null>(null);
@@ -75,14 +78,32 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
   const mountedRef = useRef(true);
   const llmFetchSeqRef = useRef(0);
   const llmTestSeqRef = useRef(0);
+  const llmSaveSeqRef = useRef(0);
+  const llmSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const llmDraftRef = useRef<LlmApiPreset | null>(llmDraft);
+  llmDraftRef.current = llmDraft;
   const rowTestSeqRef = useRef(0);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+
+  const clearLlmSavedTimer = () => {
+    if (llmSavedTimerRef.current !== null) {
+      clearTimeout(llmSavedTimerRef.current);
+      llmSavedTimerRef.current = null;
+    }
+  };
+
+  const editLlmDraft = (next: LlmApiPreset) => {
+    clearLlmSavedTimer();
+    setLlmSavedFeedback(false);
+    setLlmDraft(next);
+  };
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearLlmSavedTimer();
     };
   }, []);
 
@@ -109,8 +130,12 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
     setLlmDraft(targetPreset ? { ...targetPreset } : null);
     llmFetchSeqRef.current += 1;
     llmTestSeqRef.current += 1;
+    llmSaveSeqRef.current += 1;
+    clearLlmSavedTimer();
     setFetchingLlmModels(false);
     setTestingLlm(false);
+    setSavingLlm(false);
+    setLlmSavedFeedback(false);
     setLlmFetchError(null);
     setLlmTestResult(null);
     setLlmModels([]);
@@ -194,11 +219,44 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
   };
 
   const handleSaveLlmDraft = async () => {
-    if (!llmDraft) return;
-    const savedCopy: LlmApiPreset = { ...llmDraft };
-    await controller.saveLlmPreset(savedCopy);
-    if (mountedRef.current && currentLlmIdRef.current === savedCopy.id) {
-      setLlmDraft((curr) => (curr && curr.id === savedCopy.id ? { ...curr } : curr));
+    if (!llmDraft || savingLlm) return;
+    const submittedDraft = llmDraft;
+    const savedCopy: LlmApiPreset = { ...submittedDraft };
+    const seq = ++llmSaveSeqRef.current;
+    clearLlmSavedTimer();
+    setSavingLlm(true);
+    setLlmSavedFeedback(false);
+    try {
+      await controller.saveLlmPreset(savedCopy);
+      if (
+        !mountedRef.current ||
+        llmSaveSeqRef.current !== seq ||
+        currentLlmIdRef.current !== savedCopy.id
+      ) {
+        return;
+      }
+      if (llmDraftRef.current === submittedDraft) {
+        setLlmDraft((curr) => (curr && curr.id === savedCopy.id ? { ...curr } : curr));
+        setLlmSavedFeedback(true);
+        llmSavedTimerRef.current = setTimeout(() => {
+          llmSavedTimerRef.current = null;
+          if (mountedRef.current && llmSaveSeqRef.current === seq) {
+            setLlmSavedFeedback(false);
+          }
+        }, 1800);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        reportControllerError(controller, err);
+      }
+    } finally {
+      if (
+        mountedRef.current &&
+        llmSaveSeqRef.current === seq &&
+        currentLlmIdRef.current === savedCopy.id
+      ) {
+        setSavingLlm(false);
+      }
     }
   };
 
@@ -873,10 +931,25 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                 <button
                   type="button"
                   class="mg-btn mg-btn--primary"
-                  onClick={handleSaveLlmDraft}
+                  disabled={savingLlm}
+                  onClick={() => void handleSaveLlmDraft()}
                 >
-                  <Save size={14} />
-                  保存渠道预设
+                  {savingLlm ? (
+                    <>
+                      <Loader2 size={14} class="mg-spin" />
+                      保存中…
+                    </>
+                  ) : llmSavedFeedback ? (
+                    <>
+                      <CheckCircle2 size={14} />
+                      已保存
+                    </>
+                  ) : (
+                    <>
+                      <Save size={14} />
+                      保存渠道预设
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -955,7 +1028,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                   class="mg-input"
                   value={llmDraft.name}
                   onInput={(e) =>
-                    setLlmDraft({ ...llmDraft, name: (e.target as HTMLInputElement).value })
+                    editLlmDraft({ ...llmDraft, name: (e.target as HTMLInputElement).value })
                   }
                 />
               </div>
@@ -966,7 +1039,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                   class="mg-select"
                   value={llmDraft.protocol}
                   onChange={(e) =>
-                    setLlmDraft({
+                    editLlmDraft({
                       ...llmDraft,
                       protocol: (e.target as HTMLSelectElement).value as ApiProtocol,
                     })
@@ -986,7 +1059,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                     class="mg-select"
                     value={llmDraft.stProfileId ?? ''}
                     onChange={(e) =>
-                      setLlmDraft({
+                      editLlmDraft({
                         ...llmDraft,
                         stProfileId: (e.target as HTMLSelectElement).value || undefined,
                       })
@@ -1010,7 +1083,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                   placeholder="https://api.openai.com/v1"
                   value={llmDraft.baseUrl}
                   onInput={(e) =>
-                    setLlmDraft({ ...llmDraft, baseUrl: (e.target as HTMLInputElement).value })
+                    editLlmDraft({ ...llmDraft, baseUrl: (e.target as HTMLInputElement).value })
                   }
                 />
               </div>
@@ -1024,7 +1097,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                     placeholder="sk-..."
                     value={llmDraft.apiKey}
                     onInput={(e) =>
-                      setLlmDraft({ ...llmDraft, apiKey: (e.target as HTMLInputElement).value })
+                      editLlmDraft({ ...llmDraft, apiKey: (e.target as HTMLInputElement).value })
                     }
                   />
                   <button
@@ -1050,7 +1123,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                     placeholder="输入模型名或点击右侧拉取"
                     value={llmDraft.model}
                     onInput={(e) =>
-                      setLlmDraft({ ...llmDraft, model: (e.target as HTMLInputElement).value })
+                      editLlmDraft({ ...llmDraft, model: (e.target as HTMLInputElement).value })
                     }
                   />
                   <button
@@ -1088,7 +1161,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                         class="mg-select mg-mono"
                         value={llmDraft.model}
                         onChange={(e) =>
-                          setLlmDraft({
+                          editLlmDraft({
                             ...llmDraft,
                             model: (e.target as HTMLSelectElement).value,
                           })
@@ -1146,7 +1219,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                             value={llmDraft.temperature === null ? '' : llmDraft.temperature}
                             onInput={(e) => {
                               const raw = (e.target as HTMLInputElement).value.trim();
-                              setLlmDraft({
+                              editLlmDraft({
                                 ...llmDraft,
                                 temperature: raw === '' ? null : Number(raw),
                               });
@@ -1163,7 +1236,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                             class="mg-input mg-mono"
                             value={llmDraft.maxTokens}
                             onInput={(e) =>
-                              setLlmDraft({
+                              editLlmDraft({
                                 ...llmDraft,
                                 maxTokens: Math.max(
                                   128,
@@ -1183,7 +1256,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                             class="mg-input mg-mono"
                             value={llmDraft.timeoutSec}
                             onInput={(e) =>
-                              setLlmDraft({
+                              editLlmDraft({
                                 ...llmDraft,
                                 timeoutSec: Math.max(
                                   5,
@@ -1200,7 +1273,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                             class="mg-select"
                             value={llmDraft.thinkingEffort}
                             onChange={(e) =>
-                              setLlmDraft({
+                              editLlmDraft({
                                 ...llmDraft,
                                 thinkingEffort: (e.target as HTMLSelectElement)
                                   .value as ThinkingEffort,
@@ -1229,7 +1302,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                               aria-checked={llmDraft.stream}
                               class={`mg-switch ${llmDraft.stream ? 'mg-switch--on' : ''}`}
                               onClick={() =>
-                                setLlmDraft({ ...llmDraft, stream: !llmDraft.stream })
+                                editLlmDraft({ ...llmDraft, stream: !llmDraft.stream })
                               }
                             >
                               <span class="mg-switch-thumb" />
@@ -1248,7 +1321,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                             placeholder="temperature, reasoning_effort, thinking"
                             value={llmDraft.excludedParams}
                             onInput={(e) =>
-                              setLlmDraft({
+                              editLlmDraft({
                                 ...llmDraft,
                                 excludedParams: (e.target as HTMLInputElement).value,
                               })

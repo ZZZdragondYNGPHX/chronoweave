@@ -43,6 +43,7 @@ import {
   buildRerankModelsFingerprint,
   buildRerankTestFingerprint,
 } from '../../presetFingerprint';
+import { reportControllerError } from '../../runtimeGuards';
 
 interface RetrievalRulesSectionProps {
   settings: MemoGraphSettings;
@@ -77,6 +78,8 @@ export function RetrievalRulesSection({
   const [embFetchError, setEmbFetchError] = useState<string | null>(null);
   const [testingEmb, setTestingEmb] = useState(false);
   const [embTestResult, setEmbTestResult] = useState<PresetTestResult | null>(null);
+  const [savingEmb, setSavingEmb] = useState(false);
+  const [embSavedFeedback, setEmbSavedFeedback] = useState(false);
 
   // Rerank preset editor state
   const [selectedRerankId, setSelectedRerankId] = useState<string | null>(
@@ -89,17 +92,53 @@ export function RetrievalRulesSection({
   const [rerankFetchError, setRerankFetchError] = useState<string | null>(null);
   const [testingRerank, setTestingRerank] = useState(false);
   const [rerankTestResult, setRerankTestResult] = useState<PresetTestResult | null>(null);
+  const [savingRerank, setSavingRerank] = useState(false);
+  const [rerankSavedFeedback, setRerankSavedFeedback] = useState(false);
 
   const mountedRef = useRef(true);
   const embFetchSeqRef = useRef(0);
   const embTestSeqRef = useRef(0);
+  const embSaveSeqRef = useRef(0);
+  const embSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const embDraftRef = useRef<EmbeddingApiPreset | null>(embDraft);
+  embDraftRef.current = embDraft;
   const rerankFetchSeqRef = useRef(0);
   const rerankTestSeqRef = useRef(0);
+  const rerankSaveSeqRef = useRef(0);
+  const rerankSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearEmbSavedTimer = () => {
+    if (embSavedTimerRef.current !== null) {
+      clearTimeout(embSavedTimerRef.current);
+      embSavedTimerRef.current = null;
+    }
+  };
+
+  const clearRerankSavedTimer = () => {
+    if (rerankSavedTimerRef.current !== null) {
+      clearTimeout(rerankSavedTimerRef.current);
+      rerankSavedTimerRef.current = null;
+    }
+  };
+
+  const editEmbDraft = (next: EmbeddingApiPreset) => {
+    clearEmbSavedTimer();
+    setEmbSavedFeedback(false);
+    setEmbDraft(next);
+  };
+
+  const editRerankDraft = (next: RerankApiPreset) => {
+    clearRerankSavedTimer();
+    setRerankSavedFeedback(false);
+    setRerankDraft(next);
+  };
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearEmbSavedTimer();
+      clearRerankSavedTimer();
     };
   }, []);
 
@@ -130,8 +169,12 @@ export function RetrievalRulesSection({
     setEmbDraft(isEmbDrawerOpen && target ? { ...target } : null);
     embFetchSeqRef.current += 1;
     embTestSeqRef.current += 1;
+    embSaveSeqRef.current += 1;
+    clearEmbSavedTimer();
     setFetchingEmbModels(false);
     setTestingEmb(false);
+    setSavingEmb(false);
+    setEmbSavedFeedback(false);
     setEmbFetchError(null);
     setEmbTestResult(null);
     setEmbModels([]);
@@ -191,8 +234,12 @@ export function RetrievalRulesSection({
     setRerankDraft(isRerankDrawerOpen && target ? { ...target } : null);
     rerankFetchSeqRef.current += 1;
     rerankTestSeqRef.current += 1;
+    rerankSaveSeqRef.current += 1;
+    clearRerankSavedTimer();
     setFetchingRerankModels(false);
     setTestingRerank(false);
+    setSavingRerank(false);
+    setRerankSavedFeedback(false);
     setRerankFetchError(null);
     setRerankTestResult(null);
     setRerankModels([]);
@@ -343,8 +390,44 @@ export function RetrievalRulesSection({
   };
 
   const handleSaveEmbDraft = async () => {
-    if (!embDraft) return;
-    await controller.saveEmbeddingPreset(embDraft);
+    if (!embDraft || savingEmb) return;
+    const submittedDraft = embDraft;
+    const savedCopy: EmbeddingApiPreset = { ...submittedDraft };
+    const seq = ++embSaveSeqRef.current;
+    clearEmbSavedTimer();
+    setSavingEmb(true);
+    setEmbSavedFeedback(false);
+    try {
+      await controller.saveEmbeddingPreset(savedCopy);
+      if (
+        !mountedRef.current ||
+        embSaveSeqRef.current !== seq ||
+        currentEmbIdRef.current !== savedCopy.id
+      ) {
+        return;
+      }
+      if (embDraftRef.current === submittedDraft) {
+        setEmbSavedFeedback(true);
+        embSavedTimerRef.current = setTimeout(() => {
+          embSavedTimerRef.current = null;
+          if (mountedRef.current && embSaveSeqRef.current === seq) {
+            setEmbSavedFeedback(false);
+          }
+        }, 1800);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        reportControllerError(controller, err);
+      }
+    } finally {
+      if (
+        mountedRef.current &&
+        embSaveSeqRef.current === seq &&
+        currentEmbIdRef.current === savedCopy.id
+      ) {
+        setSavingEmb(false);
+      }
+    }
   };
 
   const handleFetchEmbModels = async () => {
@@ -440,9 +523,10 @@ export function RetrievalRulesSection({
   };
 
   const handleSaveRerankDraft = async () => {
-    if (!rerankDraft) return;
+    if (!rerankDraft || savingRerank) return;
     const submittedDraft = rerankDraft;
     const startedSession = rerankDrawerSessionRef.current;
+    const seq = ++rerankSaveSeqRef.current;
     const normalized: RerankApiPreset = {
       ...submittedDraft,
       topN: Math.max(1, Math.round(Number.isFinite(submittedDraft.topN) ? submittedDraft.topN : 20)),
@@ -458,14 +542,46 @@ export function RetrievalRulesSection({
         Math.round(Number.isFinite(submittedDraft.timeoutSec) ? submittedDraft.timeoutSec : 30),
       ),
     };
-    await controller.saveRerankPreset(normalized);
-    if (
-      mountedRef.current &&
-      rerankDrawerSessionRef.current === startedSession &&
-      currentRerankIdRef.current === normalized.id &&
-      rerankDraftRef.current === submittedDraft
-    ) {
-      setRerankDraft(normalized);
+    clearRerankSavedTimer();
+    setSavingRerank(true);
+    setRerankSavedFeedback(false);
+    try {
+      await controller.saveRerankPreset(normalized);
+      if (
+        !mountedRef.current ||
+        rerankSaveSeqRef.current !== seq ||
+        rerankDrawerSessionRef.current !== startedSession ||
+        currentRerankIdRef.current !== normalized.id
+      ) {
+        return;
+      }
+      if (rerankDraftRef.current === submittedDraft) {
+        setRerankDraft(normalized);
+        setRerankSavedFeedback(true);
+        rerankSavedTimerRef.current = setTimeout(() => {
+          rerankSavedTimerRef.current = null;
+          if (
+            mountedRef.current &&
+            rerankSaveSeqRef.current === seq &&
+            rerankDrawerSessionRef.current === startedSession
+          ) {
+            setRerankSavedFeedback(false);
+          }
+        }, 1800);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        reportControllerError(controller, err);
+      }
+    } finally {
+      if (
+        mountedRef.current &&
+        rerankSaveSeqRef.current === seq &&
+        rerankDrawerSessionRef.current === startedSession &&
+        currentRerankIdRef.current === normalized.id
+      ) {
+        setSavingRerank(false);
+      }
     }
   };
 
@@ -926,10 +1042,25 @@ export function RetrievalRulesSection({
               <button
                 type="button"
                 class="mg-btn mg-btn--primary"
-                onClick={handleSaveEmbDraft}
+                disabled={savingEmb}
+                onClick={() => void handleSaveEmbDraft()}
               >
-                <Save size={14} />
-                保存 Embedding 预设
+                {savingEmb ? (
+                  <>
+                    <Loader2 size={14} class="mg-spin" />
+                    保存中…
+                  </>
+                ) : embSavedFeedback ? (
+                  <>
+                    <CheckCircle2 size={14} />
+                    已保存
+                  </>
+                ) : (
+                  <>
+                    <Save size={14} />
+                    保存 Embedding 预设
+                  </>
+                )}
               </button>
             </div>
           ) : undefined
@@ -1003,7 +1134,7 @@ export function RetrievalRulesSection({
                     class="mg-input"
                     value={embDraft.name}
                     onInput={(e) =>
-                      setEmbDraft({ ...embDraft, name: (e.target as HTMLInputElement).value })
+                      editEmbDraft({ ...embDraft, name: (e.target as HTMLInputElement).value })
                     }
                   />
                 </div>
@@ -1016,7 +1147,7 @@ export function RetrievalRulesSection({
                     placeholder="https://api.openai.com/v1"
                     value={embDraft.baseUrl}
                     onInput={(e) =>
-                      setEmbDraft({ ...embDraft, baseUrl: (e.target as HTMLInputElement).value })
+                      editEmbDraft({ ...embDraft, baseUrl: (e.target as HTMLInputElement).value })
                     }
                   />
                 </div>
@@ -1030,7 +1161,7 @@ export function RetrievalRulesSection({
                       placeholder="sk-..."
                       value={embDraft.apiKey}
                       onInput={(e) =>
-                        setEmbDraft({ ...embDraft, apiKey: (e.target as HTMLInputElement).value })
+                        editEmbDraft({ ...embDraft, apiKey: (e.target as HTMLInputElement).value })
                       }
                     />
                     <button
@@ -1053,7 +1184,7 @@ export function RetrievalRulesSection({
                       placeholder="text-embedding-3-small / BAAI/bge-m3"
                       value={embDraft.model}
                       onInput={(e) =>
-                        setEmbDraft({ ...embDraft, model: (e.target as HTMLInputElement).value })
+                        editEmbDraft({ ...embDraft, model: (e.target as HTMLInputElement).value })
                       }
                     />
                     <button
@@ -1081,7 +1212,7 @@ export function RetrievalRulesSection({
                       style={{ marginTop: '6px' }}
                       value={embDraft.model}
                       onChange={(e) =>
-                        setEmbDraft({
+                        editEmbDraft({
                           ...embDraft,
                           model: (e.target as HTMLSelectElement).value,
                         })
@@ -1106,7 +1237,7 @@ export function RetrievalRulesSection({
                     class="mg-input mg-mono"
                     value={embDraft.timeoutSec}
                     onInput={(e) =>
-                      setEmbDraft({
+                      editEmbDraft({
                         ...embDraft,
                         timeoutSec: Math.max(
                           5,
@@ -1131,7 +1262,7 @@ export function RetrievalRulesSection({
                     value={embDraft.dimensions ?? ''}
                     onInput={(e) => {
                       const raw = (e.target as HTMLInputElement).value.trim();
-                      setEmbDraft({
+                      editEmbDraft({
                         ...embDraft,
                         dimensions: raw === '' ? null : Number(raw),
                       });
@@ -1147,7 +1278,7 @@ export function RetrievalRulesSection({
                     placeholder="dimensions, encoding_format"
                     value={embDraft.excludedParams}
                     onInput={(e) =>
-                      setEmbDraft({
+                      editEmbDraft({
                         ...embDraft,
                         excludedParams: (e.target as HTMLInputElement).value,
                       })
@@ -1226,10 +1357,25 @@ export function RetrievalRulesSection({
               <button
                 type="button"
                 class="mg-btn mg-btn--primary"
-                onClick={handleSaveRerankDraft}
+                disabled={savingRerank}
+                onClick={() => void handleSaveRerankDraft()}
               >
-                <Save size={14} />
-                保存 Rerank 预设
+                {savingRerank ? (
+                  <>
+                    <Loader2 size={14} class="mg-spin" />
+                    保存中…
+                  </>
+                ) : rerankSavedFeedback ? (
+                  <>
+                    <CheckCircle2 size={14} />
+                    已保存
+                  </>
+                ) : (
+                  <>
+                    <Save size={14} />
+                    保存 Rerank 预设
+                  </>
+                )}
               </button>
             </div>
           ) : undefined
@@ -1303,7 +1449,7 @@ export function RetrievalRulesSection({
                     class="mg-input"
                     value={rerankDraft.name}
                     onInput={(e) =>
-                      setRerankDraft({
+                      editRerankDraft({
                         ...rerankDraft,
                         name: (e.target as HTMLInputElement).value,
                       })
@@ -1319,7 +1465,7 @@ export function RetrievalRulesSection({
                     placeholder="https://api.siliconflow.cn/v1"
                     value={rerankDraft.baseUrl}
                     onInput={(e) =>
-                      setRerankDraft({
+                      editRerankDraft({
                         ...rerankDraft,
                         baseUrl: (e.target as HTMLInputElement).value,
                       })
@@ -1336,7 +1482,7 @@ export function RetrievalRulesSection({
                       placeholder="sk-..."
                       value={rerankDraft.apiKey}
                       onInput={(e) =>
-                        setRerankDraft({
+                        editRerankDraft({
                           ...rerankDraft,
                           apiKey: (e.target as HTMLInputElement).value,
                         })
@@ -1362,7 +1508,7 @@ export function RetrievalRulesSection({
                       placeholder="BAAI/bge-reranker-v2-m3"
                       value={rerankDraft.model}
                       onInput={(e) =>
-                        setRerankDraft({
+                        editRerankDraft({
                           ...rerankDraft,
                           model: (e.target as HTMLInputElement).value,
                         })
@@ -1393,7 +1539,7 @@ export function RetrievalRulesSection({
                       style={{ marginTop: '6px' }}
                       value={rerankDraft.model}
                       onChange={(e) =>
-                        setRerankDraft({
+                        editRerankDraft({
                           ...rerankDraft,
                           model: (e.target as HTMLSelectElement).value,
                         })
@@ -1423,7 +1569,7 @@ export function RetrievalRulesSection({
                     value={rerankDraft.topN}
                     onInput={(e) => {
                       const raw = Number((e.target as HTMLInputElement).value);
-                      setRerankDraft({
+                      editRerankDraft({
                         ...rerankDraft,
                         topN: Number.isFinite(raw) ? Math.max(1, Math.round(raw)) : 20,
                       });
@@ -1440,7 +1586,7 @@ export function RetrievalRulesSection({
                     class="mg-input mg-mono"
                     value={rerankDraft.timeoutSec}
                     onInput={(e) =>
-                      setRerankDraft({
+                      editRerankDraft({
                         ...rerankDraft,
                         timeoutSec: Math.max(
                           5,
@@ -1468,7 +1614,7 @@ export function RetrievalRulesSection({
                       value={rerankDraft.scoreThreshold}
                       onInput={(e) => {
                         const raw = Number((e.target as HTMLInputElement).value);
-                        setRerankDraft({
+                        editRerankDraft({
                           ...rerankDraft,
                           scoreThreshold: Number.isFinite(raw)
                             ? Math.min(1, Math.max(0, raw))
@@ -1489,7 +1635,7 @@ export function RetrievalRulesSection({
                         if (str === '') return;
                         const raw = Number(str);
                         if (!Number.isFinite(raw)) return;
-                        setRerankDraft({
+                        editRerankDraft({
                           ...rerankDraft,
                           scoreThreshold: Math.min(1, Math.max(0, raw)),
                         });
@@ -1506,7 +1652,7 @@ export function RetrievalRulesSection({
                     placeholder="return_documents, top_n"
                     value={rerankDraft.excludedParams}
                     onInput={(e) =>
-                      setRerankDraft({
+                      editRerankDraft({
                         ...rerankDraft,
                         excludedParams: (e.target as HTMLInputElement).value,
                       })
