@@ -218,6 +218,8 @@ export interface RecallRequest {
 
 export interface WireEncodeInput {
   budgetMode?: 'legacy' | 'marginal';
+  /** Gap targets in the historical slice, including evidence on already sent floors. */
+  epistemicGapTargetIds?: ReadonlySet<string>;
   candidateScores?: ReadonlyMap<string, number>;
   protectedEventIds?: ReadonlySet<string>;
   protectedEdgeIds?: ReadonlySet<string>;

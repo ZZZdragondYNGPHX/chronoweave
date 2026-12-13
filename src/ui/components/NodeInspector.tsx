@@ -3,6 +3,8 @@ import {
   ArrowRight,
   Bookmark,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   GitMerge,
   KeyRound,
@@ -20,6 +22,12 @@ import {
   XCircle,
 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import {
+  EPISTEMIC_GAP_KINDS,
+  classifyKnowsEdge,
+  collectEpistemicGapTargetIds,
+  isRoutineKnowsSignal,
+} from '../../core/epistemic';
 import { getEdgeBeforeAlertGrant } from '../../core/ledger';
 import type {
   ContinuityAlert,
@@ -97,6 +105,7 @@ export function NodeInspector({
   const [edgeInvalidFloor, setEdgeInvalidFloor] = useState('');
 
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showRoutineKnows, setShowRoutineKnows] = useState(false);
 
   // Mobile Bottom Sheet state: 'half' (48dvh) | 'full' (88dvh) + live drag height
   const [sheetState, setSheetState] = useState<'half' | 'full'>('half');
@@ -222,6 +231,7 @@ export function NodeInspector({
     setLoopError(null);
     setCovenantCreated(false);
     setCovenantError(null);
+    setShowRoutineKnows(false);
   }, [selection?.kind, selection?.id]);
 
   useEffect(() => {
@@ -274,7 +284,9 @@ export function NodeInspector({
   }, [selection?.kind, selection?.id, edge]);
 
   const relatedForEntity = useMemo(() => {
-    if (!entity || !graph) return { events: [], tomEdges: [], otherEdges: [] };
+    if (!entity || !graph) {
+      return { events: [], tomEdges: [], keyTomEdges: [], routineTomEdges: [], otherEdges: [] };
+    }
     const events = Array.from(graph.events.values())
       .filter((ev) => ev.actorIds.includes(entity.id) || ev.targetIds.includes(entity.id))
       .sort((a, b) => b.floorId - a.floorId);
@@ -282,16 +294,33 @@ export function NodeInspector({
     const allEdges = Array.from(graph.edges.values()).filter(
       (e) => e.fromId === entity.id || e.toId === entity.id,
     );
-    const tomEdges = allEdges
-      .filter((e) => TOM_EDGE_KINDS.has(e.kind))
-      .sort((a, b) => {
-        const aInvalid = a.invalidAtFloor !== undefined ? 1 : 0;
-        const bInvalid = b.invalidAtFloor !== undefined ? 1 : 0;
-        if (aInvalid !== bInvalid) return aInvalid - bInvalid;
-        return b.validFromFloor - a.validFromFloor;
-      });
+    const gapTargetIds = collectEpistemicGapTargetIds(graph.edges.values());
+    const tomEdges = allEdges.filter((e) => TOM_EDGE_KINDS.has(e.kind));
+    const keyTomEdges: GraphEdge[] = [];
+    const routineTomEdges: GraphEdge[] = [];
+    for (const e of tomEdges) {
+      if (isRoutineKnowsSignal(classifyKnowsEdge(e, graph.events, gapTargetIds))) {
+        routineTomEdges.push(e);
+      } else {
+        keyTomEdges.push(e);
+      }
+    }
+    keyTomEdges.sort((a, b) => {
+      const aInvalid = a.invalidAtFloor !== undefined ? 1 : 0;
+      const bInvalid = b.invalidAtFloor !== undefined ? 1 : 0;
+      if (aInvalid !== bInvalid) return aInvalid - bInvalid;
+      const aIsGap = EPISTEMIC_GAP_KINDS.has(a.kind) ? 0 : 1;
+      const bIsGap = EPISTEMIC_GAP_KINDS.has(b.kind) ? 0 : 1;
+      if (aIsGap !== bIsGap) return aIsGap - bIsGap;
+      if (b.validFromFloor !== a.validFromFloor) return b.validFromFloor - a.validFromFloor;
+      return b.sourceFloor - a.sourceFloor;
+    });
+    routineTomEdges.sort((a, b) => {
+      if (b.validFromFloor !== a.validFromFloor) return b.validFromFloor - a.validFromFloor;
+      return b.sourceFloor - a.sourceFloor;
+    });
     const otherEdges = allEdges.filter((e) => !TOM_EDGE_KINDS.has(e.kind));
-    return { events, tomEdges, otherEdges };
+    return { events, tomEdges, keyTomEdges, routineTomEdges, otherEdges };
   }, [entity, graph]);
 
   const relatedCovenantsAndAlerts = useMemo(() => {
@@ -735,6 +764,38 @@ export function NodeInspector({
               const validCount = relatedForEntity.tomEdges.filter(
                 (e) => e.invalidAtFloor === undefined,
               ).length;
+              const renderTomEdgeItem = (e: GraphEdge) => {
+                const otherId = e.fromId === entity.id ? e.toId : e.fromId;
+                const other = resolveNodeLabel(otherId);
+                const isInvalid = e.invalidAtFloor !== undefined;
+                return (
+                  <button
+                    key={e.id}
+                    type="button"
+                    class={`mg-rel-item${isInvalid ? ' mg-rel-item--invalid' : ''}`}
+                    onClick={() => onSelect({ kind: 'edge', id: e.id })}
+                  >
+                    <div class="mg-row-between">
+                      <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                        <span class="mg-badge mg-badge--tom">{EDGE_KIND_LABELS[e.kind]}</span>
+                        {isInvalid && <span class="mg-badge mg-badge--muted">已失效</span>}
+                      </div>
+                      <span class="mg-mono mg-hint">
+                        {isInvalid
+                          ? `#${e.validFromFloor} → #${e.invalidAtFloor}`
+                          : `#${e.validFromFloor}`}
+                      </span>
+                    </div>
+                    <span
+                      class={isInvalid ? 'mg-rel-item-label--invalid' : undefined}
+                      style={{ fontSize: '12.5px', fontWeight: 500 }}
+                    >
+                      {e.label}
+                    </span>
+                    <span class="mg-hint">关联：{other.label}</span>
+                  </button>
+                );
+              };
               return (
                 <div class="mg-col" style={{ gap: '6px' }}>
                   <span class="mg-label">
@@ -742,38 +803,40 @@ export function NodeInspector({
                       ? `认知关系 (有效 ${validCount} / 共 ${totalCount})`
                       : `认知关系 (${totalCount})`}
                   </span>
-                  {relatedForEntity.tomEdges.map((e) => {
-                    const otherId = e.fromId === entity.id ? e.toId : e.fromId;
-                    const other = resolveNodeLabel(otherId);
-                    const isInvalid = e.invalidAtFloor !== undefined;
-                    return (
+                  {relatedForEntity.keyTomEdges.map(renderTomEdgeItem)}
+                  {relatedForEntity.routineTomEdges.length > 0 && (
+                    <>
                       <button
-                        key={e.id}
                         type="button"
-                        class={`mg-rel-item${isInvalid ? ' mg-rel-item--invalid' : ''}`}
-                        onClick={() => onSelect({ kind: 'edge', id: e.id })}
+                        class="mg-btn mg-btn--sm mg-btn--ghost mg-row-between"
+                        style={{
+                          width: '100%',
+                          borderStyle: 'dashed',
+                          borderColor: 'var(--mg-border)',
+                        }}
+                        aria-expanded={showRoutineKnows}
+                        onClick={() => setShowRoutineKnows((prev) => !prev)}
                       >
-                        <div class="mg-row-between">
-                          <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
-                            <span class="mg-badge mg-badge--tom">{EDGE_KIND_LABELS[e.kind]}</span>
-                            {isInvalid && <span class="mg-badge mg-badge--muted">已失效</span>}
-                          </div>
-                          <span class="mg-mono mg-hint">
-                            {isInvalid
-                              ? `#${e.validFromFloor} → #${e.invalidAtFloor}`
-                              : `#${e.validFromFloor}`}
-                          </span>
-                        </div>
-                        <span
-                          class={isInvalid ? 'mg-rel-item-label--invalid' : undefined}
-                          style={{ fontSize: '12.5px', fontWeight: 500 }}
-                        >
-                          {e.label}
+                        <span class="mg-hint">
+                          常规在场知情 ({relatedForEntity.routineTomEdges.length})
                         </span>
-                        <span class="mg-hint">关联：{other.label}</span>
+                        <span class="mg-row mg-hint" style={{ gap: '4px' }}>
+                          {showRoutineKnows ? (
+                            <>
+                              收起
+                              <ChevronUp size={13} />
+                            </>
+                          ) : (
+                            <>
+                              展开
+                              <ChevronDown size={13} />
+                            </>
+                          )}
+                        </span>
                       </button>
-                    );
-                  })}
+                      {showRoutineKnows && relatedForEntity.routineTomEdges.map(renderTomEdgeItem)}
+                    </>
+                  )}
                 </div>
               );
             })()}

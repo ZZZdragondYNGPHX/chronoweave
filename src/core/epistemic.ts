@@ -1,6 +1,31 @@
 import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorClockInfo, GraphEdge, ProjectedGraph, ProjectedTimeline } from '../types/graph';
 import type { RecallExcludedItem, RecallPerspective, WireEncodeInput } from '../types/recall';
-import { buildEventRedaction, collectDeletedEventFloors, floorMatchesRedactionHash, getProjectionSource, isFloorDeltaValid, normalizeEventAtom, resolveSourceEvent } from './ledger';
+import { buildEventRedaction, collectDeletedEventFloors, floorMatchesRedactionHash, getProjectionSource, isAlertKnowledgeId, isFloorDeltaValid, normalizeEventAtom, resolveSourceEvent } from './ledger';
+
+export const EPISTEMIC_GAP_KINDS = new Set<GraphEdge['kind']>(['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS']);
+export type KnowsEdgeSignal = 'high_signal' | 'routine_participant' | 'redundant_actor';
+
+/** Pass the historical slice, including expired gaps that still explain later disclosures. */
+export function collectEpistemicGapTargetIds(edges: Iterable<GraphEdge>): Set<string> {
+  const targets = new Set<string>();
+  for (const edge of edges) if (EPISTEMIC_GAP_KINDS.has(edge.kind)) targets.add(edge.toId);
+  return targets;
+}
+
+/** Ranking only. A target still needs explicit knowledge for restricted perspectives. */
+export function classifyKnowsEdge(
+  edge: GraphEdge, events: ReadonlyMap<string, EventNode>, gapTargetIds: ReadonlySet<string>,
+): KnowsEdgeSignal {
+  if (edge.kind !== 'KNOWS' || edge.invalidAtFloor !== undefined || isAlertKnowledgeId(edge.id)
+    || gapTargetIds.has(edge.toId)) return 'high_signal';
+  const event = events.get(edge.toId);
+  if (!event || event.modality !== 'FACT' || edge.validFromFloor > event.floorId
+    || edge.sourceFloor > event.floorId) return 'high_signal';
+  if (event.actorIds.includes(edge.fromId)) return 'redundant_actor';
+  return event.targetIds.includes(edge.fromId) ? 'routine_participant' : 'high_signal';
+}
+
+export const isRoutineKnowsSignal = (signal: KnowsEdgeSignal): boolean => signal !== 'high_signal';
 
 export type KnowledgeStatus = 'KNOWN' | 'BELIEVED' | 'MISBELIEVED' | 'UNAWARE' | 'UNKNOWN' | 'CONFLICTED';
 export interface ActorKnowledge {

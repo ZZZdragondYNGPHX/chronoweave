@@ -23,7 +23,7 @@ import { encodeWire } from './wireEncoder';
 import { hashJson } from './hash';
 import { devLogger, type DevLogger } from './devLogger';
 import { buildStateSlotIndex, sliceProjectedGraphAsOfFloor } from './temporal';
-import { filterByPerspective } from './epistemic';
+import { classifyKnowsEdge, collectEpistemicGapTargetIds, EPISTEMIC_GAP_KINDS, filterByPerspective, isRoutineKnowsSignal } from './epistemic';
 import { buildProspectiveIndex, scoreProspectiveTriggers } from './prospective';
 import { coordinateHierarchy } from './hierarchy';
 import { getProjectionSource } from './ledger';
@@ -98,7 +98,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   }));
   const entityIds = new Set([...events.values()].flatMap(e => [...e.actorIds, ...e.targetIds]).concat([...spans.values()].flatMap(s => s.entityIds)));
   let validEdges: GraphEdge[] = [...graph.edges.values()].filter(e => allowed.has(e.sourceFloor) && e.validFromFloor <= currentFloor).map(e => {
-    if (['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(e.kind)) {
+    if (e.kind === 'KNOWS' || EPISTEMIC_GAP_KINDS.has(e.kind)) {
       const invalidAtFloor = authorityGraph.edges.get(e.id)?.invalidAtFloor;
       if (invalidAtFloor !== undefined) return { ...e, invalidAtFloor };
     }
@@ -241,7 +241,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     }) : new Map<string, number>();
   const triggerWeight = resolvedIntent.kinds.includes('prospective') ? 1 : 0.5;
   const explicit = new Set(resolvedIntent.explicitEntityIds);
-  const protectedKinds = new Set(['STATE', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS']);
+  const protectedKinds = new Set(['STATE', ...EPISTEMIC_GAP_KINDS]);
   const isCurrentEdge = (edge: GraphEdge) => edge.invalidAtFloor === undefined && authorityGraph.edges.get(edge.id)?.invalidAtFloor === undefined;
   const canProtect = (id: string) => !evidence?.conflicts.has(id) && (!events.get(id)?.openLoop || authoritativeOpenLoopIds.has(id));
   const targetsExplicit = (edge: GraphEdge) => protectedKinds.has(edge.kind)
@@ -725,7 +725,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   const resolvedPrepared = prepared ?? prepareRecallCandidates(graph, request);
   metadata.effectiveQueryText = resolvedPrepared.queries.join('\n');
   const { chapters, events, spans, entities, filtered, edgesByNode, documents, seeds, rankingScores: ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores, intent, fusionResult, spanDirectScores, chapterDirectScores,
-    temporalGraph, perspectiveGraph, authoritativeOpenLoopIds, excludedItems: preparedExclusions, asOfFloor, indexCacheHit, prepareMs, evidence, small } = resolvedPrepared;
+    temporalGraph, perspectiveGraph: authorityGraph, authoritativeOpenLoopIds, excludedItems: preparedExclusions, asOfFloor, indexCacheHit, prepareMs, evidence, small } = resolvedPrepared;
   graph = temporalGraph;
   const excludedItems = [...preparedExclusions];
   const seedScores = baseSeedScores.map(score => ({ ...score, ...(request.rerankScores?.has(score.nodeId) ? { rerankScore: request.rerankScores.get(score.nodeId) } : {}) }));
@@ -801,14 +801,16 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     }
     if (!chosenEdgeIds.has(edge.id)) { chosenEdges.push(edge); chosenEdgeIds.add(edge.id); }
   };
-  const requiredKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS', 'STATE']);
+  const gapTargetIds = collectEpistemicGapTargetIds(authorityGraph.edges.values());
+  const isRoutineKnows = (edge: GraphEdge) => isRoutineKnowsSignal(classifyKnowsEdge(edge, events, gapTargetIds));
+  const isHighSignalEpistemic = (edge: GraphEdge) => EPISTEMIC_GAP_KINDS.has(edge.kind)
+    || (edge.kind === 'KNOWS' && !isRoutineKnows(edge));
   const maxEdges = request.nextOptions?.maxClosureEdges ?? Math.min(64, Math.max(8, Math.floor(request.budget.totalTokens / 32)));
   if (!Number.isInteger(maxEdges) || maxEdges < 0) throw new RangeError('maxClosureEdges must be a non-negative integer');
   const initialEvents = new Set(eventIds);
   const mmrExcluded = new Set(useMmr ? sortedEvents.filter(event => !eventIds.has(event.id)).map(event => event.id) : []);
   const protectedIds = new Set(protectedEdges.map(edge => edge.id));
-  const semanticKinds = new Set([...structuralKinds, ...requiredKinds]);
-  const epistemicKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS']);
+  const semanticKinds = new Set([...structuralKinds, ...EPISTEMIC_GAP_KINDS, 'KNOWS', 'STATE']);
   const selectedEventFloorsByEntity = new Map<string, Set<number>>();
   const recordEventFloors = (event: { floorId: number; actorIds: string[]; targetIds: string[] }) => {
     for (const eid of [...event.actorIds, ...event.targetIds]) {
@@ -820,7 +822,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   for (const ev of [...bridgeEvents, ...rankedEvents]) recordEventFloors(ev);
   const priority = (edge: GraphEdge) => protectedIds.has(edge.id) ? 0
     : initialEvents.has(edge.fromId) && initialEvents.has(edge.toId) ? 1
-      : semanticKinds.has(edge.kind) && edge.kind !== 'STATE' ? 2
+      : structuralKinds.has(edge.kind) || isHighSignalEpistemic(edge) ? 2
         : edge.kind === 'STATE' && edge.invalidAtFloor === undefined ? 3 : 4;
   const edgeRank = (edge: GraphEdge) => Math.max(
     rank(edge.fromId, events.get(edge.fromId)?.floorId ?? edge.sourceFloor),
@@ -838,7 +840,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
       for (const edge of edgesByNode.get(id) ?? []) {
         if (chosenEdgeIds.has(edge.id)) continue;
         const isAlignedEntityEpistemic = !events.has(id)
-          && epistemicKinds.has(edge.kind)
+          && isHighSignalEpistemic(edge)
           && (selectedEventFloorsByEntity.get(id)?.has(edge.sourceFloor) ?? false);
         if (events.has(id) ? depth === 0 || semanticKinds.has(edge.kind) : edge.kind === 'STATE' || isAlignedEntityEpistemic) {
           candidates.set(edge.id, edge);
@@ -922,7 +924,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   const perspective = resolvedPrepared.effectivePerspective;
   // Without an explicit perspective, no highlights are serialized.
   const view = perspective
-    ? filterByPerspective(perspectiveGraph, perspective, injection) : injection;
+    ? filterByPerspective(authorityGraph, perspective, injection) : injection;
   if ('excludedItems' in view) excludedItems.push(...view.excludedItems);
   const candidateScores = new Map<string, number>();
   let hierarchyPlan: ReturnType<typeof coordinateHierarchy> | undefined;
@@ -952,8 +954,8 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   }
   for (const edge of view.edges ?? []) candidateScores.set(edge.id, Math.max(
     dependencyScores.get(edge.fromId) ?? 0, dependencyScores.get(edge.toId) ?? 0,
-    protectedEdges.some(protectedEdge => protectedEdge.id === edge.id) ? 1 : 0,
-  ) * 0.7);
+    protectedIds.has(edge.id) ? 1 : 0,
+  ) * (!protectedIds.has(edge.id) && isRoutineKnows(edge) ? 0.25 : 0.7));
   for (const event of wireEvents) for (const text of event.verbatimQuotes) candidateScores.set(
     `quote:${event.floorId}:${text}`, (candidateScores.get(event.id) ?? 0) * 0.6,
   );
@@ -979,8 +981,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   if (request.nextOptions?.useHierarchy !== false && intent) {
     const directEventIds = new Set(seedScores.filter(score => score.nodeType === 'event'
       && (score.lexicalScore >= 0.75 || score.vectorScore >= 0.85)).map(score => score.nodeId));
-    const epistemicEventIds = new Set((view.edges ?? []).filter(edge =>
-      ['KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(edge.kind))
+    const epistemicEventIds = new Set((view.edges ?? []).filter(isHighSignalEpistemic)
       .flatMap(edge => [edge.fromId, edge.toId]));
     hierarchyPlan = coordinateHierarchy({ intent, events: wireEvents, chapters: view.chapters ?? [],
       spans: view.spans, timeline: view.timeline, candidateScores,
@@ -992,6 +993,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   const encodeStart = performance.now();
   const wire = encodeWire({ timeline: view.timeline, chapters: view.chapters, sentFloorIds: wireSentFloors, truncatedFloorIds: [...allowed], entities: view.entities!, bridgeEvents: view.bridgeEvents!, recalledEvents: view.recalledEvents!, edges: view.edges!, verbatimQuotes: view.verbatimQuotes!, budget: request.budget,
     budgetMode: request.nextOptions?.budgetMode ?? 'marginal',
+    epistemicGapTargetIds: gapTargetIds,
     candidateScores, protectedEventIds: wireProtectedEvents, protectedEdgeIds: wireProtectedEdges,
     intent, hierarchyPlan,
     ...(perspective ? { perspective, epistemicHighlights: 'epistemicHighlights' in view ? view.epistemicHighlights : undefined } : {}) });

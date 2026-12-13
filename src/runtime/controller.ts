@@ -26,7 +26,7 @@ import { buildSeasonHandoverMarkdown, buildSeasonWorldInfoJson } from '../core/s
 import { cleanTags } from '../core/tagCleaner';
 import { detectInkframePeer, fromSharedTagCleanRules, getTagCleanBridge, readInkframeFallbackRules, toSharedTagCleanRules, writeInkframeFallbackRules, type TagCleanBridgePlugin, type TagCleanSyncPayload } from '../core/tagCleanSync';
 import { hashJson, hashPairedUser, hashText } from '../core/hash';
-import { Extractor } from '../core/extractor';
+import { Extractor, reconcilePreservedKnowsEdges } from '../core/extractor';
 import { EmbeddingClient, LlmClient, RerankClient } from '../core/llmClient';
 import { normalizeLlmGuardConfig } from '../core/llmGuard';
 import { buildLocalRecallContext, classifyRecallIntent, planRecallQueries, shortReplyContext } from '../core/queryPlanner';
@@ -923,6 +923,22 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     }
     await this.refresh();
   }
+  private collectPreservedKnowsIds(
+    chatId: string, floorId: number, previous: FloorDelta | undefined, overrides: ManualGraphOverrides,
+  ): Set<string> {
+    const preserved = new Set<string>();
+    const knowsIds = new Set(previous?.upsertEdges.filter(edge => edge.kind === 'KNOWS').map(edge => edge.id));
+    if (!knowsIds.size) return preserved;
+    // A shared floor can be referenced by later invalidations on any Swipe.
+    for (const item of this.deltas) {
+      if (item.chatId !== chatId || item.floorId <= floorId || !isFloorDeltaValid(item)) continue;
+      for (const { edgeId } of item.invalidateEdgeIds) if (knowsIds.has(edgeId)) preserved.add(edgeId);
+    }
+    for (const id of knowsIds) {
+      if (overrides.edgePatches[id]?.invalidAtFloor !== undefined) preserved.add(id);
+    }
+    return preserved;
+  }
   private async performExtraction(job: Job, signal: AbortSignal): Promise<void> {
     await this.ready;
     if (this.deletionWrites) await this.latestRefresh;
@@ -999,7 +1015,14 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const projectedCovenants = manualOverrides && projectCovenants({ graph, deltas: priorDeltas, manualOverrides,
       activeFloorSwipes: sourcePath.slice(0, -1), alertResolutionPath: fullBranchPath, ...context });
     const enabled = isCovenantStageEnabledForChat(settings.covenant, chatId);
+    const preservedEdgeIds = previous?.proseHash && previous.proseHash === proseHash
+      ? this.collectPreservedKnowsIds(chatId, floorId, previous, this.overrides) : undefined;
+    const prepareDelta = (target: FloorDelta, overrides: ManualGraphOverrides) => {
+      reconcilePreservedKnowsEdges(target, previous, this.collectPreservedKnowsIds(chatId, floorId, previous, overrides),
+        graph.events, graph.entities);
+    };
     const delta = await this.extractor.extract({
+      ...(preservedEdgeIds?.size ? { preservedEdgeIds } : {}),
       pairedUserMessage, chatId, floorId, swipeId, cleanedProse, graph, role: message.is_user ? 'user' : 'assistant', speaker: message.name ?? '',
       previousProse: this.host.chat.slice(Math.max(0, floorId - 2), floorId).filter(item => !item.is_system)
         .map(item => this.cachedProse(item).cleanedProse),
@@ -1008,6 +1031,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       activeCovenants: projectedCovenants ? [...projectedCovenants.covenants.values()] : [],
     }, preset, embedding, signal, stage => this.stage(job, stage));
     checkCurrent();
+    prepareDelta(delta, this.overrides);
     if (enabled && projectedCovenants && settings.covenant.continuityAuditEnabled) {
       const deltas = [...priorDeltas, delta];
       const postFloorGraph = projectGraphAsOfFloor(chatId, visiblePath, deltas, floorId, this.overrides, projection);
@@ -1023,6 +1047,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     checkCurrent();
     const written = await this.storage.saveDelta(delta, signal, isCurrent, {
       skipIfValid: !job.force,
+      prepareDelta,
       updateOverrides: overrides => {
         const deletedEvents = previous?.proseHash ? previous.upsertEvents.filter(event => overrides.deletedEventIds.includes(event.id)) : [];
         const activePaths = new Map([[floorId, swipeId]]);

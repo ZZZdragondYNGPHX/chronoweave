@@ -223,6 +223,20 @@ export function collectDeletedEventFloors(graph: ProjectedGraph, deltas: readonl
 
 export const normalizeEventAtom = (atom: string): string => atom.normalize('NFKC').replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
+export function matchEventParticipants(
+  modality: EventNode['modality'],
+  oldActors: ReadonlySet<string> | undefined, oldTargets: ReadonlySet<string> | undefined,
+  newActors: ReadonlySet<string>, newTargets: ReadonlySet<string>,
+): 'exact' | 'promoted' | null {
+  const subset = (a: ReadonlySet<string>, b: ReadonlySet<string>) => [...a].every(id => b.has(id));
+  const equal = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && subset(a, b);
+  if ((!oldActors || equal(oldActors, newActors)) && (!oldTargets || equal(oldTargets, newTargets))) return 'exact';
+  // Legacy FACTs may now list a co-participant as an actor. Preserve direction and membership.
+  if (modality !== 'FACT' || !oldActors || !oldTargets
+    || !subset(oldActors, newActors) || !subset(newTargets, oldTargets)) return null;
+  return equal(new Set([...oldActors, ...oldTargets]), new Set([...newActors, ...newTargets])) ? 'promoted' : null;
+}
+
 export function collectRedactedEventIds(
   graph: ProjectedGraph,
   deltas: readonly FloorDelta[],
@@ -242,7 +256,7 @@ export function collectRedactedEventIds(
   for (const sourceId of Object.keys(mergedEntities)) {
     if (deletedEntities.has(canonical(sourceId))) deletedEntities.add(sourceId);
   }
-  const entitySet = (ids: string[]) => JSON.stringify([...new Set(ids.map(canonical).filter(id => !deletedEntities.has(id)))].sort());
+  const entitySet = (ids: string[]) => new Set(ids.map(canonical).filter(id => !deletedEntities.has(id)));
   const redactions = (graph.manualOverrides.deletedEventRedactions ?? [])
     .filter(redaction => !!redaction.atom?.trim()).map(redaction => ({ ...redaction, atom: normalizeEventAtom(redaction.atom!),
       actors: redaction.actorIds !== undefined ? entitySet(redaction.actorIds) : undefined,
@@ -259,8 +273,8 @@ export function collectRedactedEventIds(
   for (const event of graph.events.values()) {
     const atom = normalizeEventAtom(event.atom);
     if (redactions.some(redaction => {
-      if (redaction.atom !== atom || redaction.actors !== undefined && redaction.actors !== entitySet(event.actorIds)
-        || redaction.targets !== undefined && redaction.targets !== entitySet(event.targetIds)) return false;
+      if (redaction.atom !== atom || matchEventParticipants(event.modality, redaction.actors, redaction.targets,
+        entitySet(event.actorIds), entitySet(event.targetIds)) === null) return false;
       if (redaction.floorId !== undefined) return event.floorId === redaction.floorId && (redaction.swipeId === undefined || event.swipeId === redaction.swipeId);
       if (redaction.proseHash !== undefined) {
         if (redaction.proseHash === '') return false;

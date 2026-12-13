@@ -66,6 +66,7 @@ export interface DeltaStatusUpdate {
 
 interface DeltaSaveOptions {
   skipIfValid?: boolean;
+  prepareDelta?: (delta: FloorDelta, overrides: ManualGraphOverrides) => void;
   updateOverrides?: (overrides: ManualGraphOverrides) => void;
 }
 
@@ -1829,6 +1830,8 @@ export class GraphStorage {
           incomingByDeltaBucket.set(dBucket, dList);
         }
 
+        const meta = manifest?.metaFile && (options?.prepareDelta || options?.updateOverrides)
+          ? await this.readMetaUnlocked(chatId, manifest, signal) : undefined;
         const dirtyDeltaBuckets = new Map<string, FloorDelta[] | null>();
         const incomingVectorsByBucket = new Map<string, { replacedFloors: Set<string>; vectors: VectorRecord[] }>();
         await Promise.all([...incomingByDeltaBucket.entries()].map(async ([bucket, incoming]) => {
@@ -1837,6 +1840,7 @@ export class GraphStorage {
           let dirty = false;
           for (const item of incoming) {
             if (options?.skipIfValid && hasPublishedDelta(map.get(item.key), item.proseHash)) continue;
+            options?.prepareDelta?.(item, meta?.overrides ?? createEmptyManualOverrides());
             const { delta, embeddings } = splitEmbeddings(item);
             map.set(delta.key, delta);
             dirty = true;
@@ -1869,8 +1873,7 @@ export class GraphStorage {
         }));
 
         let nextMeta: ChatMetaPayload | undefined;
-        if (options?.updateOverrides && manifest?.metaFile) {
-          const meta = await this.readMetaUnlocked(chatId, manifest, signal);
+        if (options?.updateOverrides && meta) {
           const before = JSON.stringify(meta.overrides);
           options.updateOverrides(meta.overrides);
           if (JSON.stringify(meta.overrides) !== before) nextMeta = meta;

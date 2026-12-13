@@ -1,5 +1,6 @@
 import type { EntityNode, EventNode, GraphEdge } from '../types/graph';
 import type { WireEncodeInput, WireEncodeOutput } from '../types/recall';
+import { classifyKnowsEdge, collectEpistemicGapTargetIds, EPISTEMIC_GAP_KINDS, isRoutineKnowsSignal } from './epistemic';
 import {
   IncrementalWireBudget, selectBudgetedClosure, WIRE_SECTIONS, wireChannelOf,
   type BudgetClosureCandidate, type WireChannel as Channel, type WireRecord as RecordLine,
@@ -22,7 +23,7 @@ export function estimateTokens(text: string): number {
   return Math.ceil(units);
 }
 const safe = (value: string) => JSON.stringify(value);
-const epistemic = new Set(['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS', 'KNOWS']);
+const epistemic = new Set([...EPISTEMIC_GAP_KINDS, 'KNOWS']);
 export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const marginal = input.budgetMode === 'marginal';
   const totalBudget = Math.max(0, Math.floor(input.budget.totalTokens));
@@ -48,10 +49,12 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     && (!marginal || [...e.actorIds, ...e.targetIds].every(id => entities.has(id)))).map(e => [e.id, e]));
   const bridgeIds = new Set(input.bridgeEvents.map(e => e.id));
   const edges = input.edges.filter(e => allowed.has(e.sourceFloor) && (entities.has(e.fromId) || allEvents.has(e.fromId)) && (entities.has(e.toId) || allEvents.has(e.toId)));
+  const gapTargetIds = marginal ? (input.epistemicGapTargetIds ?? collectEpistemicGapTargetIds(edges)) : undefined;
   const requiredByNode = new Map<string, number[]>();
   const statesByFloor = new Map<number, number[]>();
   edges.forEach((edge, index) => {
     if (edge.kind !== 'STATE' && !epistemic.has(edge.kind)) return;
+    if (gapTargetIds && classifyKnowsEdge(edge, allEvents, gapTargetIds) === 'redundant_actor') return;
     for (const id of new Set([edge.fromId, edge.toId])) {
       const indices = requiredByNode.get(id) ?? [];
       indices.push(index); requiredByNode.set(id, indices);
@@ -212,6 +215,10 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   let budgetDiagnostics: WireEncodeOutput['budgetDiagnostics'];
   if (marginal) {
     const edgeMap = new Map(edges.map(edge => [edge.id, edge]));
+    const protectedEdgePriority = (edge: GraphEdge) => {
+      if (edge.invalidAtFloor !== undefined || (edge.kind !== 'STATE' && !epistemic.has(edge.kind))) return 2;
+      return gapTargetIds && isRoutineKnowsSignal(classifyKnowsEdge(edge, allEvents, gapTargetIds)) ? 2 : 3;
+    };
     const scores = input.candidateScores;
     const hierarchy = input.hierarchyPlan;
     const maxEventScore = Math.max(Number.EPSILON, ...[...allEvents.keys()].map(id => scores?.get(id) ?? 0));
@@ -251,7 +258,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
       const reservedBridge = channel === 'bridge' && meter.preview(lines).total - meter.headerTokens <= limits.bridge;
       if (channel === 'bridge') relevance = Math.max(relevance, 0.3);
       const protectedPriority = edge && input.protectedEdgeIds?.has(root.id)
-        ? edge.invalidAtFloor === undefined && (edge.kind === 'STATE' || epistemic.has(edge.kind)) ? 3 : 2
+        ? protectedEdgePriority(edge)
         : event && input.protectedEventIds?.has(root.id) ? 2
           : root.type === 'chapter' && hierarchy?.preferredGranularity === 'chapter' && relevance > 0 ? 2
             : reservedBridge ? 1 : 0;

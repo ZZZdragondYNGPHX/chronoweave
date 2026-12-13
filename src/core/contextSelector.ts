@@ -1,5 +1,6 @@
 import type { EntityNode, EventNode, GraphEdge, ProjectedGraph } from '../types/graph';
 import type { ExtractionInput } from './extractor';
+import { classifyKnowsEdge, collectEpistemicGapTargetIds, EPISTEMIC_GAP_KINDS, isRoutineKnowsSignal } from './epistemic';
 import { getOrBuildRetrievalIndex, type RetrievalIndex } from './retrievalIndex';
 
 export interface SelectEntityContextOptions {
@@ -209,20 +210,22 @@ export function selectExtractionContext(
     ]),
   );
   const highPriority = (ids: string[]) => ids.some(id => (entityWeights.get(id) ?? 0) >= 10);
-  const stateKinds = new Set(['STATE', 'KNOWS', 'UNAWARE_OF', 'MISBELIEVES', 'CONCEALS']);
+  const historicalEdges = [...graph.edges.values()].filter(edge => edge.sourceFloor < maxFloorExclusive);
+  const gapTargetIds = collectEpistemicGapTargetIds(historicalEdges);
+  const isRoutineKnows = (edge: GraphEdge) => isRoutineKnowsSignal(classifyKnowsEdge(edge, historicalEventMap, gapTargetIds));
+  const stateKinds = new Set(['STATE', 'KNOWS', ...EPISTEMIC_GAP_KINDS]);
   const edgeTier = (edge: GraphEdge): ContextTier =>
-    stateKinds.has(edge.kind) && highPriority([edge.fromId, edge.toId]) ? 2 : 3;
+    stateKinds.has(edge.kind) && !isRoutineKnows(edge) && highPriority([edge.fromId, edge.toId]) ? 2 : 3;
 
   const historicalEntityIds = new Set(
     [...graph.entities.values()].filter(entity => entity.firstFloor < maxFloorExclusive).map(entity => entity.id),
   );
   const existsBeforeFloor = (id: string) => historicalEntityIds.has(id) || historicalEventMap.has(id);
 
-  const edges = [...graph.edges.values()]
+  const edges = historicalEdges
     .filter(
       edge =>
         (edge.invalidAtFloor === undefined || edge.invalidAtFloor >= maxFloorExclusive) &&
-        edge.sourceFloor < maxFloorExclusive &&
         existsBeforeFloor(edge.fromId) &&
         existsBeforeFloor(edge.toId),
     )
@@ -233,7 +236,7 @@ export function selectExtractionContext(
       }
       return edge;
     })
-    .sort((a, b) => edgeTier(a) - edgeTier(b) || b.sourceFloor - a.sourceFloor)
+    .sort((a, b) => edgeTier(a) - edgeTier(b) || Number(isRoutineKnows(a)) - Number(isRoutineKnows(b)) || b.sourceFloor - a.sourceFloor)
     .slice(0, limits.maxEdges ?? 120);
   const edgeTiers = new Map(edges.map(edge => [edge.id, edgeTier(edge)]));
 
