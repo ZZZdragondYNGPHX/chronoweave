@@ -6,7 +6,7 @@ import {
 } from '../../../types';
 import { CovenantStageView } from './CovenantStageView';
 import { SimulationDisabledCard, type SimPerspective } from './SimulationEmptyState';
-import { SimulationPolicyView } from './SimulationPolicyView';
+import { SimulationPolicyView, type SimulationPolicySubView } from './SimulationPolicyView';
 import { WorldCastView } from './WorldCastView';
 import { WorldEventsView } from './WorldEventsView';
 import { WorldSandboxView } from './WorldSandboxView';
@@ -14,9 +14,16 @@ import { WorldSandboxView } from './WorldSandboxView';
 interface SimulationDomainViewProps {
   state: MemoGraphRuntimeState;
   controller: MemoGraphController;
+  pendingPolicySubView?: SimulationPolicySubView | null;
+  onConsumePendingPolicySubView?: () => void;
 }
 
-export function SimulationDomainView({ state, controller }: SimulationDomainViewProps) {
+export function SimulationDomainView({
+  state,
+  controller,
+  pendingPolicySubView,
+  onConsumePendingPolicySubView,
+}: SimulationDomainViewProps) {
   const [perspective, setPerspective] = useState<SimPerspective>('player');
   const simEnabledForChat = isSimulationEnabledForChat(state.settings.simulation, state.chatId);
 
@@ -26,6 +33,8 @@ export function SimulationDomainView({ state, controller }: SimulationDomainView
         state={state}
         controller={controller}
         onGoModels={() => controller.setGeneralTab('models')}
+        pendingSubView={pendingPolicySubView}
+        onConsumePendingSubView={onConsumePendingPolicySubView}
       />
     );
   }

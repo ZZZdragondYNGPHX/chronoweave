@@ -7,9 +7,16 @@ import { StorageBackupView } from './StorageBackupView';
 interface GeneralDomainViewProps {
   state: MemoGraphRuntimeState;
   controller: MemoGraphController;
+  onOpenRetrievalMode: () => void;
+  onOpenWorldSimulationPolicy: () => void;
 }
 
-export function GeneralDomainView({ state, controller }: GeneralDomainViewProps) {
+export function GeneralDomainView({
+  state,
+  controller,
+  onOpenRetrievalMode,
+  onOpenWorldSimulationPolicy,
+}: GeneralDomainViewProps) {
   if (state.generalTab === 'compat') {
     return <CompatGuardView settings={state.settings} controller={controller} />;
   }
@@ -34,5 +41,13 @@ export function GeneralDomainView({ state, controller }: GeneralDomainViewProps)
     );
   }
 
-  return <ModelsChannelsView settings={state.settings} controller={controller} />;
+  return (
+    <ModelsChannelsView
+      chatId={state.chatId}
+      settings={state.settings}
+      controller={controller}
+      onOpenRetrievalMode={onOpenRetrievalMode}
+      onOpenWorldSimulationPolicy={onOpenWorldSimulationPolicy}
+    />
+  );
 }

@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import type { MemoGraphController, MemoGraphRuntimeState } from '../types';
 import { hasOpenFocusDrawer } from './components/FocusDrawer';
 import type { GraphSelection } from './components/GraphCanvas';
 import { GraphSearchModal } from './components/GraphSearchModal';
 import { GeneralDomainView } from './domains/general/GeneralDomainView';
 import { MemoryDomainView } from './domains/memory/MemoryDomainView';
+import type { MemoryRuleSegment } from './domains/memory/MemoryRulesView';
 import { SimulationDomainView } from './domains/simulation/SimulationDomainView';
+import type { SimulationPolicySubView } from './domains/simulation/SimulationPolicyView';
 import { getSimulationRunAvailability, reportControllerError } from './runtimeGuards';
 import { FloatingStatusLayer } from './shell/FloatingStatusLayer';
 import { WorkbenchShell } from './shell/WorkbenchShell';
@@ -20,6 +22,10 @@ export function App({ controller }: AppProps) {
   const [scrubberFloor, setScrubberFloor] = useState<number | null>(null);
   const [xrayOverlay, setXrayOverlay] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [pendingMemoryRuleSegment, setPendingMemoryRuleSegment] =
+    useState<MemoryRuleSegment | null>(null);
+  const [pendingSimulationPolicySubView, setPendingSimulationPolicySubView] =
+    useState<SimulationPolicySubView | null>(null);
 
   useEffect(() => {
     setState(controller.getState());
@@ -58,10 +64,12 @@ export function App({ controller }: AppProps) {
     setSearchOpen(false);
   }, [state.chatId]);
 
-  // Reset search modal when workbench closes
+  // Reset search modal & pending sub-view redirects when workbench closes
   useEffect(() => {
     if (!state.workbenchOpen) {
       setSearchOpen(false);
+      setPendingMemoryRuleSegment(null);
+      setPendingSimulationPolicySubView(null);
     }
   }, [state.workbenchOpen]);
 
@@ -172,6 +180,24 @@ export function App({ controller }: AppProps) {
     controller.setMemoryTab('atlas');
   };
 
+  const handleOpenRetrievalMode = useCallback(() => {
+    setPendingMemoryRuleSegment('retrieval');
+    controller.setMemoryTab('rules');
+  }, [controller]);
+
+  const handleOpenWorldSimulationPolicy = useCallback(() => {
+    setPendingSimulationPolicySubView('world');
+    controller.setSimulationTab('policy');
+  }, [controller]);
+
+  const handleConsumePendingMemoryRuleSegment = useCallback(() => {
+    setPendingMemoryRuleSegment(null);
+  }, []);
+
+  const handleConsumePendingSimulationPolicySubView = useCallback(() => {
+    setPendingSimulationPolicySubView(null);
+  }, []);
+
   const handleSelectSearchResult = (sel: GraphSelection) => {
     if (!sel) return;
     controller.setMemoryTab('atlas');
@@ -228,15 +254,27 @@ export function App({ controller }: AppProps) {
               onInspectRecallInAtlas={handleInspectRecallInAtlas}
               hasExtractPreset={hasExtractPreset}
               onExtractLatest={handleExtractLatest}
+              pendingRuleSegment={pendingMemoryRuleSegment}
+              onConsumePendingRuleSegment={handleConsumePendingMemoryRuleSegment}
             />
           )}
 
           {state.activeDomain === 'simulation' && (
-            <SimulationDomainView state={state} controller={controller} />
+            <SimulationDomainView
+              state={state}
+              controller={controller}
+              pendingPolicySubView={pendingSimulationPolicySubView}
+              onConsumePendingPolicySubView={handleConsumePendingSimulationPolicySubView}
+            />
           )}
 
           {state.activeDomain === 'general' && (
-            <GeneralDomainView state={state} controller={controller} />
+            <GeneralDomainView
+              state={state}
+              controller={controller}
+              onOpenRetrievalMode={handleOpenRetrievalMode}
+              onOpenWorldSimulationPolicy={handleOpenWorldSimulationPolicy}
+            />
           )}
 
           <GraphSearchModal

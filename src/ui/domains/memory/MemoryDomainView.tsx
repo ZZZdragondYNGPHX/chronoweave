@@ -4,7 +4,7 @@ import { GraphCanvas, type GraphSelection } from '../../components/GraphCanvas';
 import { NodeInspector } from '../../components/NodeInspector';
 import { RecallXRayView } from '../../components/RecallXRayView';
 import { TimeScrubber } from '../../components/TimeScrubber';
-import { MemoryRulesView } from './MemoryRulesView';
+import { MemoryRulesView, type MemoryRuleSegment } from './MemoryRulesView';
 
 interface MemoryDomainViewProps {
   state: MemoGraphRuntimeState;
@@ -18,6 +18,8 @@ interface MemoryDomainViewProps {
   onInspectRecallInAtlas: () => void;
   hasExtractPreset: boolean;
   onExtractLatest: () => void;
+  pendingRuleSegment?: MemoryRuleSegment | null;
+  onConsumePendingRuleSegment?: () => void;
 }
 
 export function MemoryDomainView({
@@ -32,6 +34,8 @@ export function MemoryDomainView({
   onInspectRecallInAtlas,
   hasExtractPreset,
   onExtractLatest,
+  pendingRuleSegment,
+  onConsumePendingRuleSegment,
 }: MemoryDomainViewProps) {
   const isExtracting = state.activeJobs.length > 0;
 
@@ -122,6 +126,8 @@ export function MemoryDomainView({
       chronicle={state.chronicle}
       projectedGraph={state.projectedGraph}
       controller={controller}
+      pendingSegment={pendingRuleSegment}
+      onConsumePendingSegment={onConsumePendingRuleSegment}
     />
   );
 }

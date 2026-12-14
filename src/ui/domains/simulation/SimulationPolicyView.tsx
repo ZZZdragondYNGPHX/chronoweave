@@ -29,12 +29,14 @@ import {
   SIM_SENSITIVITY_OPTIONS,
 } from '../../components/labels';
 
-type PolicySubView = 'covenant' | 'world';
+export type SimulationPolicySubView = 'covenant' | 'world';
 
 interface SimulationPolicyViewProps {
   state: MemoGraphRuntimeState;
   controller: MemoGraphController;
   onGoModels: () => void;
+  pendingSubView?: SimulationPolicySubView | null;
+  onConsumePendingSubView?: () => void;
 }
 
 const GUARD_MODES: readonly EpistemicGuardMode[] = ['off', 'advisory', 'strict'];
@@ -66,6 +68,8 @@ export function SimulationPolicyView({
   state,
   controller,
   onGoModels,
+  pendingSubView,
+  onConsumePendingSubView,
 }: SimulationPolicyViewProps) {
   const simSettings = state.settings.simulation;
   const covSettings = state.settings.covenant;
@@ -77,13 +81,22 @@ export function SimulationPolicyView({
       ? state.lastSimulationInjection
       : null;
 
-  const [activeSubView, setActiveSubView] = useState<PolicySubView | null>(null);
+  const [activeSubView, setActiveSubView] = useState<SimulationPolicySubView | null>(
+    () => pendingSubView ?? null,
+  );
   const [previewDrawerOpen, setPreviewDrawerOpen] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const previewSeqRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (pendingSubView) {
+      setActiveSubView(pendingSubView);
+      onConsumePendingSubView?.();
+    }
+  }, [pendingSubView, onConsumePendingSubView]);
 
   useEffect(() => {
     previewSeqRef.current += 1;

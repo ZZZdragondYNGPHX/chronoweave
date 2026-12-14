@@ -6400,6 +6400,18 @@
   border: 1px solid var(--mg-border);
 }
 
+#memograph-root .mg-role-grid .mg-hub-card--compact {
+  background: var(--mg-bg);
+  box-shadow: none;
+  border-radius: var(--mg-radius-sm);
+}
+
+#memograph-root .mg-role-grid .mg-hub-card--compact:hover {
+  background: var(--mg-surface-hover);
+  border-color: var(--mg-border-strong);
+  box-shadow: var(--mg-shadow-sm);
+}
+
 #memograph-root .mg-theme-cards {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

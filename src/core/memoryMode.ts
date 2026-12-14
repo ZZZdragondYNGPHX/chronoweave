@@ -82,7 +82,7 @@ export function applyMemoryMode(prev: MemoGraphSettings, mode: SelectableMemoryR
         };
         return {
           settings,
-          notice: '已切换至「智能裁判」模式，请先在「副 API 预设库」配置或激活一个副模型预设后生效。',
+          notice: '已切换至「智能裁判」，请先指定记忆抽取模型或新增 LLM 模型。',
           focusTab: 'llm',
         };
       }
@@ -101,7 +101,7 @@ export function applyMemoryMode(prev: MemoGraphSettings, mode: SelectableMemoryR
         };
         return {
           settings,
-          notice: '已切换至「深度全景」模式，请先在「副 API 预设库」配置并激活可用副模型预设后生效。',
+          notice: '已切换至「深度全景」，请先指定记忆抽取模型或新增 LLM 模型。',
           focusTab: 'llm',
         };
       }

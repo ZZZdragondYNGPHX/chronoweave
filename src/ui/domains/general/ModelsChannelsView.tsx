@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Database,
   Eye,
   EyeOff,
   Loader2,
@@ -16,7 +17,6 @@ import {
   RefreshCw,
   Save,
   SlidersHorizontal,
-  Sparkles,
   Sun,
   Trash2,
   Wifi,
@@ -25,6 +25,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   THINKING_EFFORT_OPTIONS,
   createDefaultLlmPreset,
+  isSimulationEnabledForChat,
   type ApiProtocol,
   type LlmApiPreset,
   type ManuscriptTheme,
@@ -43,15 +44,24 @@ import {
 import { reportControllerError } from '../../runtimeGuards';
 
 interface ModelsChannelsViewProps {
+  chatId: string | null;
   settings: MemoGraphSettings;
   controller: MemoGraphController;
+  onOpenRetrievalMode: () => void;
+  onOpenWorldSimulationPolicy: () => void;
 }
 
 function createId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewProps) {
+export function ModelsChannelsView({
+  chatId,
+  settings,
+  controller,
+  onOpenRetrievalMode,
+  onOpenWorldSimulationPolicy,
+}: ModelsChannelsViewProps) {
   const [subView, setSubView] = useState<'main' | 'appearance'>('main');
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
   const [llmDraft, setLlmDraft] = useState<LlmApiPreset | null>(null);
@@ -190,7 +200,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
 
   const handleAddLlmPreset = async () => {
     const next = createDefaultLlmPreset(createId('llm'));
-    next.name = `副模型渠道 ${settings.llmPresets.length + 1}`;
+    next.name = `LLM 模型 ${settings.llmPresets.length + 1}`;
     await controller.saveLlmPreset(next);
     if (!settings.activeExtractPresetId) {
       await controller.updateSettings((prev) => ({
@@ -412,10 +422,6 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
     }
   };
 
-  const followExtractLabel = activeExtractPreset
-    ? `跟随记忆抽取（${activeExtractPreset.name}）`
-    : '跟随记忆抽取（未指定）';
-
   const setTheme = (theme: ManuscriptTheme) => {
     void controller.updateSettings((prev) => ({ ...prev, theme }));
   };
@@ -434,6 +440,116 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
     (settings.quickButtons.extract ? 1 : 0) +
     (settings.quickButtons.reextract ? 1 : 0) +
     (settings.quickButtons.simulate ? 1 : 0);
+
+  const retrievalRoutingSummary = useMemo(() => {
+    const decisionEnabled = settings.retrieval.decisionEnabled;
+    const queryRewriteEnabled = settings.retrieval.queryRewriteEnabled;
+
+    const resolveChannel = (explicitId: string | null) => {
+      if (explicitId) {
+        const preset = settings.llmPresets.find((p) => p.id === explicitId) ?? null;
+        return { preset, isExplicit: true };
+      }
+      return { preset: activeExtractPreset, isExplicit: false };
+    };
+
+    const decisionChannel = decisionEnabled
+      ? resolveChannel(settings.retrieval.decisionPresetId)
+      : null;
+    const rewriteChannel = queryRewriteEnabled
+      ? resolveChannel(settings.retrieval.queryRewritePresetId)
+      : null;
+
+    const hasMissingChannel = Boolean(
+      (decisionChannel && !decisionChannel.preset) || (rewriteChannel && !rewriteChannel.preset),
+    );
+
+    const badge = hasMissingChannel
+      ? { label: '缺渠道', cls: 'mg-badge--warning' }
+      : !activeExtractPreset
+        ? { label: '待配置', cls: 'mg-badge--warning' }
+        : decisionEnabled || queryRewriteEnabled
+          ? { label: '生效中', cls: 'mg-badge--success' }
+          : { label: '已就绪', cls: 'mg-badge--entity' };
+
+    const parts: string[] = [
+      activeExtractPreset ? `抽取：${activeExtractPreset.name}` : '抽取：未配置',
+    ];
+    if (decisionChannel) {
+      parts.push(
+        `Decision：${
+          !decisionChannel.preset
+            ? '缺渠道'
+            : decisionChannel.isExplicit
+              ? decisionChannel.preset.name
+              : '跟随抽取'
+        }`,
+      );
+    }
+    if (rewriteChannel) {
+      parts.push(
+        `Query 重写：${
+          !rewriteChannel.preset
+            ? '缺渠道'
+            : rewriteChannel.isExplicit
+              ? rewriteChannel.preset.name
+              : '跟随抽取'
+        }`,
+      );
+    }
+
+    return {
+      badge,
+      summary: parts.join(' · '),
+    };
+  }, [
+    settings.retrieval.decisionEnabled,
+    settings.retrieval.decisionPresetId,
+    settings.retrieval.queryRewriteEnabled,
+    settings.retrieval.queryRewritePresetId,
+    settings.llmPresets,
+    activeExtractPreset,
+  ]);
+
+  const simulationRoutingSummary = useMemo(() => {
+    const simEnabled = settings.simulation.enabled;
+    const chatSimEnabled = isSimulationEnabledForChat(settings.simulation, chatId);
+    const simExplicitId = settings.simulation.presetId;
+    const effectiveSimPreset = simExplicitId
+      ? (settings.llmPresets.find((p) => p.id === simExplicitId) ?? null)
+      : activeExtractPreset;
+
+    if (!simEnabled) {
+      return {
+        badge: { label: '全局关闭', cls: 'mg-badge--muted' },
+        summary: '前往世界推演策略开启',
+      };
+    }
+
+    if (chatId && !chatSimEnabled) {
+      return {
+        badge: { label: '本对话暂停', cls: 'mg-badge--muted' },
+        summary: '当前对话已暂停',
+      };
+    }
+
+    if (!effectiveSimPreset) {
+      return {
+        badge: { label: '缺渠道', cls: 'mg-badge--warning' },
+        summary: '未指定可用渠道',
+      };
+    }
+
+    const badge = chatId
+      ? { label: '本对话启用', cls: 'mg-badge--success' }
+      : { label: '全局开启', cls: 'mg-badge--entity' };
+
+    const summary = simExplicitId
+      ? `专属：${effectiveSimPreset.name}`
+      : `跟随抽取：${effectiveSimPreset.name}`;
+
+    return { badge, summary };
+  }, [settings.simulation, settings.llmPresets, activeExtractPreset, chatId]);
 
   if (subView === 'appearance') {
     return (
@@ -628,182 +744,98 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
               </span>
             </div>
             <p class="mg-hub-card-summary">
-              已开启 {enabledQuickButtonCount}/3 个聊天框快捷按钮 · 点击配置
+              聊天框快捷按钮 {enabledQuickButtonCount}/3
             </p>
           </div>
           <ChevronRight size={15} class="mg-hub-chevron" aria-hidden="true" />
         </button>
       </div>
 
-      {/* Role Assignment Overview (4 compact cards) */}
+      {/* Module Routing */}
       <div class="mg-card mg-section-card">
         <div class="mg-row-between" style={{ marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
           <div>
             <h2 class="mg-section-heading" style={{ marginBottom: '2px' }}>
-              角色指派总览
+              模块分流
             </h2>
             <p class="mg-hint" style={{ margin: 0 }}>
-              一眼看清各模块使用的副模型渠道，可随时独立分流或统一跟随记忆抽取。
+              各模块的开关与模型在对应策略页配置。
             </p>
           </div>
-          <span class="mg-badge mg-mono">{settings.llmPresets.length} 个预设</span>
+          <span class="mg-badge mg-mono">{settings.llmPresets.length} 个模型</span>
         </div>
 
         <div class="mg-role-grid">
-          <div class="mg-role-tile">
-            <div class="mg-row-between" style={{ marginBottom: '6px' }}>
-              <span class="mg-label">记忆抽取</span>
-              <span
-                class={`mg-badge ${
-                  activeExtractPreset ? 'mg-badge--entity' : 'mg-badge--warning'
-                }`}
-              >
-                {activeExtractPreset ? '已就绪' : '待配置'}
-              </span>
+          <button
+            type="button"
+            class="mg-hub-card mg-hub-card--compact"
+            onClick={onOpenRetrievalMode}
+          >
+            <span class="mg-hub-icon mg-hub-icon--tom mg-hub-icon--sm" aria-hidden="true">
+              <Database size={15} />
+            </span>
+            <div class="mg-hub-card-main">
+              <div class="mg-hub-card-top">
+                <strong class="mg-hub-card-title" style={{ fontSize: '13.5px' }}>
+                  记忆检索
+                </strong>
+                <span class={`mg-badge ${retrievalRoutingSummary.badge.cls}`}>
+                  {retrievalRoutingSummary.badge.label}
+                </span>
+              </div>
+              <p class="mg-hub-card-summary">{retrievalRoutingSummary.summary}</p>
             </div>
-            <select
-              class="mg-select"
-              value={settings.activeExtractPresetId ?? ''}
-              onChange={(e) => {
-                const val = (e.target as HTMLSelectElement).value;
-                void controller.updateSettings((prev) => ({
-                  ...prev,
-                  activeExtractPresetId: val ? val : null,
-                }));
-              }}
-            >
-              <option value="">暂未指定抽取渠道…</option>
-              {settings.llmPresets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                  {p.model ? ` (${p.model})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+            <ChevronRight size={15} class="mg-hub-chevron" aria-hidden="true" />
+          </button>
 
-          <div class="mg-role-tile">
-            <div class="mg-row-between" style={{ marginBottom: '6px' }}>
-              <span class="mg-label">世界推演</span>
-              <span
-                class={`mg-badge ${
-                  settings.simulation.enabled ? 'mg-badge--success' : 'mg-badge--muted'
-                }`}
-              >
-                {settings.simulation.enabled ? '已开启' : '未开启'}
-              </span>
+          <button
+            type="button"
+            class="mg-hub-card mg-hub-card--compact"
+            onClick={onOpenWorldSimulationPolicy}
+          >
+            <span class="mg-hub-icon mg-hub-icon--event mg-hub-icon--sm" aria-hidden="true">
+              <Orbit size={15} />
+            </span>
+            <div class="mg-hub-card-main">
+              <div class="mg-hub-card-top">
+                <strong class="mg-hub-card-title" style={{ fontSize: '13.5px' }}>
+                  世界推演
+                </strong>
+                <span class={`mg-badge ${simulationRoutingSummary.badge.cls}`}>
+                  {simulationRoutingSummary.badge.label}
+                </span>
+              </div>
+              <p class="mg-hub-card-summary">{simulationRoutingSummary.summary}</p>
             </div>
-            <select
-              class="mg-select"
-              value={settings.simulation.presetId ?? ''}
-              onChange={(e) => {
-                const val = (e.target as HTMLSelectElement).value;
-                void controller.updateSettings((prev) => ({
-                  ...prev,
-                  simulation: { ...prev.simulation, presetId: val ? val : null },
-                }));
-              }}
-            >
-              <option value="">{followExtractLabel}</option>
-              {settings.llmPresets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                  {p.model ? ` (${p.model})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div class="mg-role-tile">
-            <div class="mg-row-between" style={{ marginBottom: '6px' }}>
-              <span class="mg-label">Decision 裁判</span>
-              <span
-                class={`mg-badge ${
-                  settings.retrieval.decisionEnabled ? 'mg-badge--success' : 'mg-badge--muted'
-                }`}
-              >
-                {settings.retrieval.decisionEnabled ? '已启用' : '未启用'}
-              </span>
-            </div>
-            <select
-              class="mg-select"
-              value={settings.retrieval.decisionPresetId ?? ''}
-              onChange={(e) => {
-                const val = (e.target as HTMLSelectElement).value;
-                void controller.updateSettings((prev) => ({
-                  ...prev,
-                  retrieval: { ...prev.retrieval, decisionPresetId: val ? val : null },
-                }));
-              }}
-            >
-              <option value="">{followExtractLabel}</option>
-              {settings.llmPresets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                  {p.model ? ` (${p.model})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div class="mg-role-tile">
-            <div class="mg-row-between" style={{ marginBottom: '6px' }}>
-              <span class="mg-label">Query 重写</span>
-              <span
-                class={`mg-badge ${
-                  settings.retrieval.queryRewriteEnabled ? 'mg-badge--success' : 'mg-badge--muted'
-                }`}
-              >
-                {settings.retrieval.queryRewriteEnabled ? '已启用' : '未启用'}
-              </span>
-            </div>
-            <select
-              class="mg-select"
-              value={settings.retrieval.queryRewritePresetId ?? ''}
-              onChange={(e) => {
-                const val = (e.target as HTMLSelectElement).value;
-                void controller.updateSettings((prev) => ({
-                  ...prev,
-                  retrieval: { ...prev.retrieval, queryRewritePresetId: val ? val : null },
-                }));
-              }}
-            >
-              <option value="">{followExtractLabel}</option>
-              {settings.llmPresets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                  {p.model ? ` (${p.model})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+            <ChevronRight size={15} class="mg-hub-chevron" aria-hidden="true" />
+          </button>
         </div>
       </div>
 
-      {/* Clean Single-Column LLM Preset Library */}
+      {/* Clean Single-Column LLM Model Configuration */}
       <div class="mg-col" style={{ gap: '10px' }}>
         <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
           <div>
             <h2 class="mg-section-heading" style={{ marginBottom: '2px' }}>
-              副 API 预设库
+              LLM 模型配置
             </h2>
             <p class="mg-hint" style={{ margin: 0 }}>
-              与 SillyTavern 正文模型完全独立；点击「编辑」在抽屉中配置全部参数。
+              独立于 SillyTavern 正文模型，供抽取、检索与推演共用。
             </p>
           </div>
           <button type="button" class="mg-btn mg-btn--sm mg-btn--accent" onClick={handleAddLlmPreset}>
             <Plus size={14} />
-            新增渠道预设
+            新增 LLM 模型
           </button>
         </div>
 
         {settings.llmPresets.length === 0 ? (
           <div class="mg-card" style={{ padding: '28px 20px', textAlign: 'center' }}>
             <div class="mg-serif" style={{ fontSize: '15.5px', fontWeight: 700, marginBottom: '6px' }}>
-              还没有副模型渠道
+              暂无 LLM 模型
             </div>
             <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-              建议选用响应快、结构化输出稳定的高性价比模型，供记忆抽取与世界推演共用。
+              建议选用响应快、结构化输出稳定的模型。
             </p>
             <button
               type="button"
@@ -811,7 +843,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
               onClick={handleAddLlmPreset}
             >
               <Plus size={13} />
-              创建首个预设
+              新增 LLM 模型
             </button>
           </div>
         ) : (
@@ -901,8 +933,8 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
       {/* Preset Editor FocusDrawer (Complete 10-field Form) */}
       <FocusDrawer
         open={editingPresetId !== null && llmDraft !== null}
-        title={llmDraft ? `编辑渠道：${llmDraft.name || '未命名预设'}` : '编辑渠道预设'}
-        subtitle="完整覆盖协议、地址、密钥、模型拉取与生成参数；保存后立即生效。"
+        title={llmDraft ? `编辑模型：${llmDraft.name || '未命名'}` : '编辑 LLM 模型'}
+        subtitle="保存后立即生效。"
         headerBadge={
           llmDraft ? <span class="mg-badge mg-mono">{llmDraft.protocol}</span> : undefined
         }
@@ -947,7 +979,7 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
                   ) : (
                     <>
                       <Save size={14} />
-                      保存渠道预设
+                      保存配置
                     </>
                   )}
                 </button>
@@ -958,65 +990,24 @@ export function ModelsChannelsView({ settings, controller }: ModelsChannelsViewP
       >
         {llmDraft && (
           <div class="mg-col" style={{ gap: '14px' }}>
-            {/* Quick Role Assignment & Preset Actions */}
-            <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-              <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  class={`mg-btn mg-btn--xs ${
-                    settings.activeExtractPresetId === llmDraft.id ? 'mg-btn--primary' : ''
-                  }`}
-                  onClick={() =>
-                    void controller.updateSettings((prev) => ({
-                      ...prev,
-                      activeExtractPresetId: llmDraft.id,
-                    }))
-                  }
-                >
-                  <Sparkles size={12} />
-                  {settings.activeExtractPresetId === llmDraft.id ? '当前抽取渠道' : '设为抽取'}
-                </button>
-
-                <button
-                  type="button"
-                  class={`mg-btn mg-btn--xs ${
-                    settings.simulation.presetId === llmDraft.id ? 'mg-btn--accent' : ''
-                  }`}
-                  onClick={() =>
-                    void controller.updateSettings((prev) => ({
-                      ...prev,
-                      simulation: {
-                        ...prev.simulation,
-                        presetId: prev.simulation.presetId === llmDraft.id ? null : llmDraft.id,
-                      },
-                    }))
-                  }
-                >
-                  <Orbit size={12} />
-                  {settings.simulation.presetId === llmDraft.id
-                    ? '专属推演渠道（点此改跟随）'
-                    : '设为推演'}
-                </button>
-              </div>
-
-              <div class="mg-row" style={{ gap: '6px' }}>
-                <button
-                  type="button"
-                  class="mg-btn mg-btn--xs"
-                  onClick={() => void handleDuplicateLlmPreset(llmDraft)}
-                >
-                  <Copy size={12} />
-                  复制
-                </button>
-                <button
-                  type="button"
-                  class="mg-btn mg-btn--xs mg-btn--danger"
-                  onClick={() => void handleDeleteLlmPreset(llmDraft.id)}
-                >
-                  <Trash2 size={12} />
-                  删除
-                </button>
-              </div>
+            {/* Preset Actions */}
+            <div class="mg-row" style={{ justifyContent: 'flex-end', gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                class="mg-btn mg-btn--xs"
+                onClick={() => void handleDuplicateLlmPreset(llmDraft)}
+              >
+                <Copy size={12} />
+                复制
+              </button>
+              <button
+                type="button"
+                class="mg-btn mg-btn--xs mg-btn--danger"
+                onClick={() => void handleDeleteLlmPreset(llmDraft.id)}
+              >
+                <Trash2 size={12} />
+                删除
+              </button>
             </div>
 
             {/* 10 Core Fields */}

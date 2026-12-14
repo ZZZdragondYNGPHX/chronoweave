@@ -681,6 +681,83 @@ export function RetrievalRulesSection({
 
   return (
     <div class="mg-col" style={{ gap: '16px' }}>
+      {/* Memory Extraction Model Channel */}
+      <div class="mg-card mg-section-card">
+        <div
+          class="mg-row-between"
+          style={{ marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}
+        >
+          <div>
+            <h3 class="mg-section-heading" style={{ marginBottom: '2px' }}>
+              记忆抽取模型
+            </h3>
+            <p class="mg-hint" style={{ margin: 0 }}>
+              用于楼层抽取，检索增强默认跟随此处。
+            </p>
+          </div>
+          <div class="mg-row" style={{ gap: '8px' }}>
+            <span
+              class={`mg-badge ${
+                activeExtractPreset ? 'mg-badge--entity' : 'mg-badge--warning'
+              }`}
+            >
+              {activeExtractPreset ? '已就绪' : '待配置'}
+            </span>
+            <button type="button" class="mg-btn mg-btn--xs" onClick={onGoModels}>
+              <Cpu size={12} />
+              管理模型
+            </button>
+          </div>
+        </div>
+
+        {settings.llmPresets.length === 0 ? (
+          <div
+            class="mg-alert mg-alert--warning"
+            style={{
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div class="mg-row" style={{ gap: '8px', flex: 1, minWidth: '200px' }}>
+              <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+              <span>暂无 LLM 模型，请先前往「模型与渠道」新增。</span>
+            </div>
+            <button type="button" class="mg-btn mg-btn--sm mg-btn--accent" onClick={onGoModels}>
+              去配置
+            </button>
+          </div>
+        ) : (
+          <div>
+            <select
+              class="mg-select"
+              aria-label="记忆抽取模型渠道"
+              value={activeExtractPreset ? activeExtractPreset.id : ''}
+              onChange={(e) => {
+                const val = (e.target as HTMLSelectElement).value;
+                void controller.updateSettings((prev) => ({
+                  ...prev,
+                  activeExtractPresetId: val ? val : null,
+                }));
+              }}
+            >
+              <option value="">未指定</option>
+              {settings.llmPresets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                  {p.model ? ` (${p.model})` : ''}
+                </option>
+              ))}
+            </select>
+            {settings.activeExtractPresetId && !activeExtractPreset && (
+              <div class="mg-hint" style={{ color: 'var(--mg-warning)', marginTop: '6px' }}>
+                原渠道已失效，请重新选择。
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Memory Mode Quick Switcher */}
       <div class="mg-card mg-mode-panel">
         <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
@@ -1807,7 +1884,7 @@ export function RetrievalRulesSection({
               <div class="mg-alert mg-alert--info">
                 <Info size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
                 <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '10px' }}>
-                  <span>当前选择跟随抽取模型，但尚未指定抽取渠道；可在上方直接选择，或前往模型页指派。</span>
+                  <span>尚未指定记忆抽取模型，请直接在上方选择，或关闭抽屉后在顶部配置。</span>
                   <button
                     type="button"
                     class="mg-btn mg-btn--sm"
@@ -1930,8 +2007,8 @@ export function RetrievalRulesSection({
               <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '10px' }}>
                 <span>
                   {settings.retrieval.decisionPresetId
-                    ? '当前绑定的副模型渠道已不存在，请重新选择或切回跟随抽取渠道。'
-                    : '当前选择跟随抽取模型，但尚未指定抽取渠道；请直接选择或前往模型页激活。'}
+                    ? '原绑定模型已失效，请重新选择或改回跟随抽取。'
+                    : '尚未指定记忆抽取模型，请直接在上方选择，或关闭抽屉后在顶部配置。'}
                 </span>
                 <button
                   type="button"

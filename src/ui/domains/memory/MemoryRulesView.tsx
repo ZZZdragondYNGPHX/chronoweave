@@ -6,7 +6,7 @@ import {
   Scissors,
   Sparkles,
 } from 'lucide-preact';
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { detectMemoryMode, getMemoryModeLabel } from '../../../core/memoryMode';
 import type {
   FloorChronicleItem,
@@ -34,6 +34,8 @@ interface MemoryRulesViewProps {
   projectedGraph: ProjectedGraph | null;
   controller: MemoGraphController;
   initialSegment?: MemoryRuleSegment;
+  pendingSegment?: MemoryRuleSegment | null;
+  onConsumePendingSegment?: () => void;
 }
 
 const TRIGGER_LABELS: Record<TriggerMode, { label: string; badge: string; tone: string }> = {
@@ -63,13 +65,27 @@ export function MemoryRulesView({
   projectedGraph,
   controller,
   initialSegment,
+  pendingSegment,
+  onConsumePendingSegment,
 }: MemoryRulesViewProps) {
   const [activeSubView, setActiveSubView] = useState<MemoryRuleSegment | null>(
-    initialSegment ?? null,
+    () => pendingSegment ?? initialSegment ?? null,
   );
+
+  useEffect(() => {
+    if (pendingSegment) {
+      setActiveSubView(pendingSegment);
+      onConsumePendingSegment?.();
+    }
+  }, [pendingSegment, onConsumePendingSegment]);
 
   const currentMemoryMode = useMemo(() => detectMemoryMode(settings), [settings]);
   const memoryModeLabel = getMemoryModeLabel(currentMemoryMode);
+
+  const activeExtractPreset = useMemo(
+    () => settings.llmPresets.find((p) => p.id === settings.activeExtractPresetId) ?? null,
+    [settings.llmPresets, settings.activeExtractPresetId],
+  );
 
   const activeEnhancements = useMemo(() => {
     const items: string[] = [];
@@ -144,8 +160,8 @@ export function MemoryRulesView({
     return (
       <SubViewFrame
         parentLabel="记忆规则"
-        title="检索模式"
-        subtitle="一键切换召回模式，或在抽屉中配置向量、重排、重写与裁判增强模块。"
+        title="记忆检索"
+        subtitle="配置抽取模型、记忆模式与检索增强。"
         badge={
           <span
             class={`mg-badge ${
@@ -247,11 +263,10 @@ export function MemoryRulesView({
     },
     {
       id: 'retrieval',
-      title: '检索模式',
-      summary:
-        activeEnhancements.length > 0
-          ? `已启用：${activeEnhancements.join(' · ')}`
-          : '纯本地多通道检索 + 图谱扩散（零额外 API 延迟）',
+      title: '记忆检索',
+      summary: `抽取：${activeExtractPreset ? activeExtractPreset.name : '未配置'} · ${
+        activeEnhancements.length > 0 ? activeEnhancements.join(' · ') : '纯本地检索'
+      }`,
       badgeLabel: memoryModeLabel,
       badgeCls: currentMemoryMode === 'custom' ? 'mg-badge--loop' : 'mg-badge--entity',
       icon: <Database size={18} />,
