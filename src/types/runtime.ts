@@ -123,6 +123,21 @@ export type ManualOverrideAction =
 
 export type ManualEditAction = ManualOverrideAction;
 
+export type RollRecallChoice = 'reuse' | 'rerun';
+
+export interface PendingRollRecallPrompt {
+  id: string;
+  chatId: string;
+  generationType: 'swipe' | 'regenerate';
+  previousRecallId: string;
+  previousTimestamp: number;
+  previousTotalUsed: number;
+  previousTotalBudget: number;
+  previousEventCount: number;
+  previousBridgeCount: number;
+  previousSummary: string;
+}
+
 export interface MemoGraphRuntimeState {
   initialized: boolean;
   workbenchOpen: boolean;
@@ -149,6 +164,7 @@ export interface MemoGraphRuntimeState {
   chronicle: FloorChronicleItem[];
   truncationPlan: TruncationPlan | null;
   lastRecall: RecallSnapshot | null;
+  pendingRollRecallPrompt: PendingRollRecallPrompt | null;
   activeJobs: ExtractionJobInfo[];
   mvuDetected: boolean;
   toasts: MemoToast[];
@@ -231,6 +247,7 @@ export interface MemoGraphController {
 
   syncTruncationRegexNow(): Promise<void>;
   runRecallPreview(queryOverride?: string): Promise<RecallSnapshot | null>;
+  resolveRollRecallChoice(choice: RollRecallChoice, options?: { promptId?: string; rememberMode?: boolean }): void;
 
   applyManualEdit(action: ManualEditAction, options?: { expectedBranch?: ReadonlyArray<SimulationSource> }): Promise<void>;
   applyManualOverride(action: ManualOverrideAction, options?: { expectedBranch?: ReadonlyArray<SimulationSource> }): Promise<void>;

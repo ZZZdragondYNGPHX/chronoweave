@@ -3,6 +3,7 @@ import type { MemoGraphController, MemoGraphRuntimeState } from '../types';
 import { hasOpenFocusDrawer } from './components/FocusDrawer';
 import type { GraphSelection } from './components/GraphCanvas';
 import { GraphSearchModal } from './components/GraphSearchModal';
+import { RollRecallModal } from './components/RollRecallModal';
 import { GeneralDomainView } from './domains/general/GeneralDomainView';
 import { MemoryDomainView } from './domains/memory/MemoryDomainView';
 import type { MemoryRuleSegment } from './domains/memory/MemoryRulesView';
@@ -42,11 +43,12 @@ export function App({ controller }: AppProps) {
     }
   }, [state.settings.theme]);
 
-  // Sync workbench open state to #memograph-root so modal stacks above host floating FABs while open
+  // Sync workbench/modal open state to #memograph-root so overlay stacks above host floating FABs while open
+  const hasOverlayOpen = state.workbenchOpen || state.pendingRollRecallPrompt !== null;
   useEffect(() => {
     const root = document.getElementById('memograph-root');
     if (root) {
-      root.setAttribute('data-mg-open', state.workbenchOpen ? 'true' : 'false');
+      root.setAttribute('data-mg-open', hasOverlayOpen ? 'true' : 'false');
     }
     return () => {
       const cleanupRoot = document.getElementById('memograph-root');
@@ -54,7 +56,7 @@ export function App({ controller }: AppProps) {
         cleanupRoot.setAttribute('data-mg-open', 'false');
       }
     };
-  }, [state.workbenchOpen]);
+  }, [hasOverlayOpen]);
 
   // Reset local graph selection, scrubber & search modal when chat switches
   useEffect(() => {
@@ -85,6 +87,7 @@ export function App({ controller }: AppProps) {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (state.pendingRollRecallPrompt !== null) return;
       if (e.key === 'Escape') {
         if (e.isComposing) return;
         if (searchOpen) {
@@ -117,7 +120,7 @@ export function App({ controller }: AppProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state.workbenchOpen, searchOpen, selection, controller]);
+  }, [state.workbenchOpen, state.pendingRollRecallPrompt, searchOpen, selection, controller]);
 
   const latestExtractableFloor = useMemo(() => {
     for (let i = state.chronicle.length - 1; i >= 0; i -= 1) {
@@ -287,6 +290,12 @@ export function App({ controller }: AppProps) {
           />
         </WorkbenchShell>
       )}
+
+      <RollRecallModal
+        key={state.pendingRollRecallPrompt?.id ?? 'none'}
+        prompt={state.pendingRollRecallPrompt}
+        controller={controller}
+      />
     </>
   );
 }

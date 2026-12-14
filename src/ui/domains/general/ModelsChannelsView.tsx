@@ -22,6 +22,7 @@ import {
   Wifi,
 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { resolveApiEndpoint } from '../../../core/llmClient';
 import {
   THINKING_EFFORT_OPTIONS,
   createDefaultLlmPreset,
@@ -34,6 +35,7 @@ import {
   type PresetTestResult,
   type ThinkingEffort,
 } from '../../../types';
+import { EndpointPreview } from '../../components/EndpointPreview';
 import { FocusDrawer } from '../../components/FocusDrawer';
 import { SubViewFrame } from '../../components/SubViewFrame';
 import { THINKING_EFFORT_LABELS } from '../../components/labels';
@@ -439,7 +441,20 @@ export function ModelsChannelsView({
   const enabledQuickButtonCount =
     (settings.quickButtons.extract ? 1 : 0) +
     (settings.quickButtons.reextract ? 1 : 0) +
-    (settings.quickButtons.simulate ? 1 : 0);
+    (settings.quickButtons.simulate ? 1 : 0) +
+    (settings.quickButtons.rollRecall ? 1 : 0);
+
+  const resolvedLlmEndpoint = useMemo(() => {
+    if (!llmDraft || llmDraft.protocol === 'st_profile' || !llmDraft.baseUrl.trim()) {
+      return null;
+    }
+    return resolveApiEndpoint(llmDraft.baseUrl, {
+      kind: 'llm',
+      protocol: llmDraft.protocol,
+      model: llmDraft.model,
+      stream: llmDraft.stream,
+    });
+  }, [llmDraft?.baseUrl, llmDraft?.protocol, llmDraft?.model, llmDraft?.stream]);
 
   const retrievalRoutingSummary = useMemo(() => {
     const decisionEnabled = settings.retrieval.decisionEnabled;
@@ -560,7 +575,7 @@ export function ModelsChannelsView({
         badge={
           <span class="mg-badge">
             {settings.theme === 'warm_parchment' ? '暖色典籍手稿' : '夜间书房'} ·{' '}
-            {enabledQuickButtonCount}/3 快捷按钮
+            {enabledQuickButtonCount}/4 快捷按钮
           </span>
         }
         onBack={() => setSubView('main')}
@@ -677,6 +692,23 @@ export function ModelsChannelsView({
                   <span class="mg-switch-thumb" />
                 </button>
               </div>
+
+              <div class="mg-quickbtn-tile">
+                <div>
+                  <div class="mg-label">🔁 Roll 记忆策略</div>
+                  <div class="mg-hint">在聊天框旁一键切换 Roll 正文时重召、沿用或询问记忆</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="显示 Roll 记忆策略按钮"
+                  aria-checked={settings.quickButtons.rollRecall}
+                  class={`mg-switch ${settings.quickButtons.rollRecall ? 'mg-switch--on' : ''}`}
+                  onClick={() => toggleQuickButton('rollRecall')}
+                >
+                  <span class="mg-switch-thumb" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -744,7 +776,7 @@ export function ModelsChannelsView({
               </span>
             </div>
             <p class="mg-hub-card-summary">
-              聊天框快捷按钮 {enabledQuickButtonCount}/3
+              聊天框快捷按钮 {enabledQuickButtonCount}/4
             </p>
           </div>
           <ChevronRight size={15} class="mg-hub-chevron" aria-hidden="true" />
@@ -1071,12 +1103,15 @@ export function ModelsChannelsView({
                 <input
                   type="text"
                   class="mg-input mg-mono"
-                  placeholder="https://api.openai.com/v1"
+                  placeholder="https://api.openai.com/v1 或完整端点地址"
                   value={llmDraft.baseUrl}
                   onInput={(e) =>
                     editLlmDraft({ ...llmDraft, baseUrl: (e.target as HTMLInputElement).value })
                   }
                 />
+                {llmDraft.protocol !== 'st_profile' && (
+                  <EndpointPreview baseUrl={llmDraft.baseUrl} resolved={resolvedLlmEndpoint} />
+                )}
               </div>
 
               <div class="mg-field mg-form-span-2">

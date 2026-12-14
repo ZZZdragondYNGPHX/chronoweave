@@ -266,6 +266,12 @@ export function MemoryRulesView({
       title: '记忆检索',
       summary: `抽取：${activeExtractPreset ? activeExtractPreset.name : '未配置'} · ${
         activeEnhancements.length > 0 ? activeEnhancements.join(' · ') : '纯本地检索'
+      }${
+        settings.retrieval.rollRecallMode === 'reuse'
+          ? ' · Roll保持上次'
+          : settings.retrieval.rollRecallMode === 'ask'
+            ? ' · Roll每次询问'
+            : ''
       }`,
       badgeLabel: memoryModeLabel,
       badgeCls: currentMemoryMode === 'custom' ? 'mg-badge--loop' : 'mg-badge--entity',

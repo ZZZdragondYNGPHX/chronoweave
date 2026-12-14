@@ -43,8 +43,14 @@ export function FocusDrawer({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing) return;
-      // Let GraphSearchModal close first if it is mounted above the drawer
-      if (document.querySelector('#memograph-root .mg-search-modal-backdrop')) return;
+      // Let GraphSearchModal or RollRecallModal handle Escape first if mounted above the drawer
+      if (
+        document.querySelector(
+          '#memograph-root .mg-search-modal-backdrop, #memograph-root .mg-roll-modal-backdrop',
+        )
+      ) {
+        return;
+      }
       // Only the topmost open drawer handles Escape
       if (openDrawerStack[openDrawerStack.length - 1] !== id) return;
       e.preventDefault();

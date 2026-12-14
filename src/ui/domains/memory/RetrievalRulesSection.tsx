@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { resolveApiEndpoint } from '../../../core/llmClient';
 import {
   MEMORY_MODE_DESCRIPTORS,
   applyMemoryMode,
@@ -34,7 +35,9 @@ import {
   type MemoGraphSettings,
   type PresetTestResult,
   type RerankApiPreset,
+  type RollRecallMode,
 } from '../../../types';
+import { EndpointPreview } from '../../components/EndpointPreview';
 import { FocusDrawer } from '../../components/FocusDrawer';
 import { THINKING_EFFORT_LABELS } from '../../components/labels';
 import {
@@ -52,6 +55,38 @@ interface RetrievalRulesSectionProps {
 }
 
 type RetrievalDrawerKind = 'embedding' | 'rerank' | 'rewrite' | 'decision' | null;
+
+const ROLL_RECALL_MODE_BADGES: Record<RollRecallMode, { label: string; cls: string }> = {
+  rerun: { label: '每次重召', cls: 'mg-badge--entity' },
+  reuse: { label: '保持上次', cls: 'mg-badge--success' },
+  ask: { label: '每次询问', cls: 'mg-badge--loop' },
+};
+
+const ROLL_RECALL_MODE_CARDS: ReadonlyArray<{
+  mode: RollRecallMode;
+  title: string;
+  tag: string;
+  desc: string;
+}> = [
+  {
+    mode: 'rerun',
+    title: '每次重新调用',
+    tag: '默认',
+    desc: '每次 Roll 正文都重新检索记忆，适合希望探索不同回忆视角时使用。',
+  },
+  {
+    mode: 'reuse',
+    title: '保持上次记忆',
+    tag: '零额外请求',
+    desc: '上下文未变时直接沿用上次记忆，跳过重写/向量/重排/裁判调用，快速对比正文走向。',
+  },
+  {
+    mode: 'ask',
+    title: '每次 Roll 询问',
+    tag: '按需选择',
+    desc: '存在可复用记忆时弹出轻量确认框，由你当场决定沿用或重召。',
+  },
+];
 
 function createId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -669,6 +704,20 @@ export function RetrievalRulesSection({
     }
   };
 
+  const resolvedEmbEndpoint = useMemo(() => {
+    if (!embDraft || !embDraft.baseUrl.trim()) return null;
+    return resolveApiEndpoint(embDraft.baseUrl, { kind: 'embedding' });
+  }, [embDraft?.baseUrl]);
+
+  const resolvedRerankEndpoint = useMemo(() => {
+    if (!rerankDraft || !rerankDraft.baseUrl.trim()) return null;
+    return resolveApiEndpoint(rerankDraft.baseUrl, { kind: 'rerank' });
+  }, [rerankDraft?.baseUrl]);
+
+  const currentRollRecallMode = settings.retrieval.rollRecallMode;
+  const rollRecallBadge =
+    ROLL_RECALL_MODE_BADGES[currentRollRecallMode] ?? ROLL_RECALL_MODE_BADGES.rerun;
+
   const focusTabActionLabel: Record<
     'embedding' | 'rerank' | 'rewrite' | 'decision',
     string
@@ -854,6 +903,55 @@ export function RetrievalRulesSection({
         <p class="mg-hint mg-mode-footnote">
           已激活的 Embedding 渠道在所有模式下都会自动参与检索；切换模式不会删除已保存预设。
         </p>
+      </div>
+
+      {/* Roll Recall Policy */}
+      <div class="mg-card mg-mode-panel">
+        <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <div>
+            <h3 class="mg-section-heading" style={{ marginBottom: '2px' }}>
+              Roll 正文记忆策略
+            </h3>
+            <p class="mg-hint" style={{ margin: 0 }}>
+              右滑（Swipe）或重新生成（Regenerate）正文时，控制记忆召回方式；普通发送消息始终重新调用。
+            </p>
+          </div>
+          <span class={`mg-badge ${rollRecallBadge.cls}`}>{rollRecallBadge.label}</span>
+        </div>
+
+        <div class="mg-mode-cards" role="group" aria-label="Roll 正文记忆策略">
+          {ROLL_RECALL_MODE_CARDS.map((item) => {
+            const isSelected = currentRollRecallMode === item.mode;
+            return (
+              <button
+                key={item.mode}
+                type="button"
+                aria-pressed={isSelected}
+                class={`mg-mode-card ${isSelected ? 'mg-mode-card--active' : ''}`}
+                onClick={() => {
+                  if (isSelected) return;
+                  void controller.updateSettings((prev) => ({
+                    ...prev,
+                    retrieval: {
+                      ...prev.retrieval,
+                      rollRecallMode: item.mode,
+                    },
+                  }));
+                }}
+              >
+                <div class="mg-mode-card-head">
+                  <span class="mg-mode-card-title">{item.title}</span>
+                  <span
+                    class={`mg-badge ${isSelected ? 'mg-badge--success' : 'mg-mode-card-tag'}`}
+                  >
+                    {item.tag}
+                  </span>
+                </div>
+                <div class="mg-mode-card-desc">{item.desc}</div>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* 4 Lightweight Retrieval Enhancement Module Cards */}
@@ -1221,12 +1319,13 @@ export function RetrievalRulesSection({
                   <input
                     type="text"
                     class="mg-input mg-mono"
-                    placeholder="https://api.openai.com/v1"
+                    placeholder="https://api.openai.com/v1 或完整端点地址"
                     value={embDraft.baseUrl}
                     onInput={(e) =>
                       editEmbDraft({ ...embDraft, baseUrl: (e.target as HTMLInputElement).value })
                     }
                   />
+                  <EndpointPreview baseUrl={embDraft.baseUrl} resolved={resolvedEmbEndpoint} />
                 </div>
 
                 <div class="mg-field mg-form-span-2">
@@ -1539,7 +1638,7 @@ export function RetrievalRulesSection({
                   <input
                     type="text"
                     class="mg-input mg-mono"
-                    placeholder="https://api.siliconflow.cn/v1"
+                    placeholder="https://api.siliconflow.cn/v1 或完整端点地址"
                     value={rerankDraft.baseUrl}
                     onInput={(e) =>
                       editRerankDraft({
@@ -1548,6 +1647,7 @@ export function RetrievalRulesSection({
                       })
                     }
                   />
+                  <EndpointPreview baseUrl={rerankDraft.baseUrl} resolved={resolvedRerankEndpoint} />
                 </div>
 
                 <div class="mg-field mg-form-span-2">

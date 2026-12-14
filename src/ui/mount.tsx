@@ -4,6 +4,7 @@ import {
   isSimulationEnabledForChat,
   type MemoGraphController,
   type MemoGraphRuntimeState,
+  type RollRecallMode,
 } from '../types';
 import { App } from './App';
 import { reportControllerError } from './runtimeGuards';
@@ -19,7 +20,32 @@ const MG_SCRIPT_BTN_ATTR = 'data-mg-script-btn';
 const MG_QR_BUSY_CLASS = 'mg-qr-btn--busy';
 const COMBINED_CHECKBOX_ID = 'qr--isCombined';
 
-type QuickButtonId = 'extract' | 'reextract' | 'simulate';
+type QuickButtonId = 'extract' | 'reextract' | 'simulate' | 'rollRecall';
+
+const ROLL_RECALL_BUTTON_META: Record<RollRecallMode, { label: string; title: string }> = {
+  rerun: {
+    label: '🔁 Roll重召',
+    title: '点击切换 Roll 正文记忆策略（当前：每次重新调用）',
+  },
+  reuse: {
+    label: '🔒 Roll沿用',
+    title: '点击切换 Roll 正文记忆策略（当前：保持上次记忆）',
+  },
+  ask: {
+    label: '❓ Roll询问',
+    title: '点击切换 Roll 正文记忆策略（当前：每次 Roll 询问）',
+  },
+};
+
+function normalizeRollRecallMode(mode: unknown): RollRecallMode {
+  return mode === 'reuse' || mode === 'ask' ? mode : 'rerun';
+}
+
+function nextRollRecallMode(mode: RollRecallMode): RollRecallMode {
+  if (mode === 'rerun') return 'reuse';
+  if (mode === 'reuse') return 'ask';
+  return 'rerun';
+}
 
 const ASTROLABE_MENU_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="2.2 2.2" opacity="0.72"/><circle cx="12" cy="12" r="5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></svg>`;
 
@@ -38,6 +64,7 @@ function isQuickButtonVisible(state: MemoGraphRuntimeState, id: QuickButtonId): 
   const quickButtons = state.settings?.quickButtons;
   if (id === 'extract') return quickButtons?.extract !== false;
   if (id === 'reextract') return quickButtons?.reextract !== false;
+  if (id === 'rollRecall') return quickButtons?.rollRecall !== false;
   return (
     quickButtons?.simulate !== false &&
     Boolean(state.settings?.simulation) &&
@@ -145,6 +172,24 @@ export function mountScriptButtons(controller: MemoGraphController): () => void 
           if (err instanceof DOMException && err.name === 'AbortError') return;
           reportError(err);
         });
+      },
+    },
+    {
+      id: 'rollRecall',
+      label: ROLL_RECALL_BUTTON_META.rerun.label,
+      onActivate: () => {
+        void controller
+          .updateSettings((prev) => {
+            const currentMode = normalizeRollRecallMode(prev.retrieval?.rollRecallMode);
+            return {
+              ...prev,
+              retrieval: {
+                ...prev.retrieval,
+                rollRecallMode: nextRollRecallMode(currentMode),
+              },
+            };
+          })
+          .catch(reportError);
       },
     },
   ];
@@ -270,8 +315,19 @@ export function mountScriptButtons(controller: MemoGraphController): () => void 
 
   const syncButtonStates = (container: HTMLElement, state: MemoGraphRuntimeState): void => {
     const isSimBusy = state.simulationJob != null;
+    const rollMode = normalizeRollRecallMode(state.settings?.retrieval?.rollRecallMode);
+    const rollMeta = ROLL_RECALL_BUTTON_META[rollMode];
     for (const child of Array.from(container.children) as HTMLElement[]) {
       const btnId = child.getAttribute(MG_SCRIPT_BTN_ATTR);
+      if (btnId === 'rollRecall') {
+        if (child.textContent !== rollMeta.label) {
+          child.textContent = rollMeta.label;
+        }
+        if (child.getAttribute('title') !== rollMeta.title) {
+          child.setAttribute('title', rollMeta.title);
+        }
+        continue;
+      }
       if (btnId !== 'simulate') continue;
       const def = buttonDefs.find((d) => d.id === 'simulate');
       if (isSimBusy) {

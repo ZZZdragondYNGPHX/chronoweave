@@ -211,10 +211,12 @@ export function isCovenantStageEnabledForChat(settings: CovenantStageSettings, c
   return settings.enabled && !!chatId && !settings.disabledChatIds.includes(chatId);
 }
 
+export type RollRecallMode = 'rerun' | 'reuse' | 'ask';
+
 export interface MemoGraphSettings {
   simulation: SimulationSettings;
   covenant: CovenantStageSettings;
-  quickButtons: { extract: boolean; reextract: boolean; simulate: boolean };
+  quickButtons: { extract: boolean; reextract: boolean; simulate: boolean; rollRecall: boolean };
   enabled: boolean;
   theme: ManuscriptTheme;
 
@@ -233,6 +235,7 @@ export interface MemoGraphSettings {
   };
 
   retrieval: {
+    rollRecallMode: RollRecallMode;
     decisionEnabled: boolean;
     decisionPresetId: string | null;
     decisionMaxCandidates: number;
@@ -467,7 +470,7 @@ export function createDefaultSettings(): MemoGraphSettings {
   return {
     simulation: createDefaultSimulationSettings(),
     covenant: createDefaultCovenantStageSettings(),
-    quickButtons: { extract: true, reextract: true, simulate: true },
+    quickButtons: { extract: true, reextract: true, simulate: true, rollRecall: true },
     enabled: true,
     theme: 'warm_parchment',
     llmPresets: [],
@@ -475,7 +478,7 @@ export function createDefaultSettings(): MemoGraphSettings {
     embeddingPresets: [],
     rerankPresets: [],
     compaction: { autoChapterEnabled: false, autoChapterInterval: 40, spanVectorKeepRecentFloors: 100 },
-    retrieval: { queryRewriteEnabled: false, queryRewritePresetId: null, decisionEnabled: false, decisionPresetId: null, decisionMaxCandidates: 30, decisionAllowSkipRecall: false },
+    retrieval: { rollRecallMode: 'rerun', queryRewriteEnabled: false, queryRewritePresetId: null, decisionEnabled: false, decisionPresetId: null, decisionMaxCandidates: 30, decisionAllowSkipRecall: false },
     activeExtractPresetId: null,
     activeEmbeddingPresetId: null,
     activeRerankPresetId: null,
@@ -537,5 +540,6 @@ export function normalizeQuickButtons(raw: unknown): MemoGraphSettings['quickBut
   const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   return { extract: typeof value.extract === 'boolean' ? value.extract : true,
     reextract: typeof value.reextract === 'boolean' ? value.reextract : true,
-    simulate: typeof value.simulate === 'boolean' ? value.simulate : true };
+    simulate: typeof value.simulate === 'boolean' ? value.simulate : true,
+    rollRecall: typeof value.rollRecall === 'boolean' ? value.rollRecall : true };
 }

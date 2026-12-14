@@ -402,6 +402,14 @@ export function RecallXRayView({
                     {usage.totalUsed} / {usage.totalBudget}t (
                     {Math.round((usage.totalUsed / totalBudget) * 100)}%)
                   </span>
+                  {lastRecall.reusedOnRoll && (
+                    <span
+                      class="mg-badge mg-badge--entity"
+                      title="本次 Roll 正文直接沿用了上次召回记忆，未重复调用检索模型"
+                    >
+                      Roll 沿用上次记忆
+                    </span>
+                  )}
                   {lastRecall.intent && (
                     <span
                       class="mg-badge mg-badge--tom"

@@ -64,6 +64,9 @@ export interface RecallDiagnostics {
 }
 
 export interface RecallSnapshot {
+  rollContextKey?: string;
+  reusedOnRoll?: boolean;
+  reusedFromRecallId?: string;
   diagnostics?: RecallDiagnostics;
   budgetDiagnostics?: WireBudgetDiagnostics;
   excludedItems?: RecallExcludedItem[];

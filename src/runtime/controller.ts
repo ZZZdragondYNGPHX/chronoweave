@@ -4,7 +4,7 @@ import { createEmptyManualOverrides } from '../types/graph';
 import type { CleanResult, EmbeddingApiPreset, LlmApiPreset, MemoGraphSettings, RerankApiPreset, TagCleanPreset, TagCleanRule } from '../types/settings';
 import { createDefaultSettings, isAutoTriggerMode, isCovenantStageEnabledForChat, MANAGED_TRUNCATION_REGEX_ID, normalizeCovenantStageSettings, normalizeQuickButtons, normalizeSimulationSettings, normalizeTriggerSettings } from '../types/settings';
 import { nextCovenantCreatedAt, type CognitiveStageSnapshot, type ContinuityAlertResolution, type CovenantAction, type StageDeliveryRecord, type SwipeBranchDiffReport } from '../types/covenant';
-import type { DuplicateEntitySuggestion, ExtractionJobInfo, GeneralSubTab, ManualEditAction, ManualOverrideAction, MemoGraphController, MemoGraphRuntimeState, MemoToast, MemorySubTab, SimulationSubTab, WorkbenchDomain, WorkbenchTab } from '../types/runtime';
+import type { DuplicateEntitySuggestion, ExtractionJobInfo, GeneralSubTab, ManualEditAction, ManualOverrideAction, MemoGraphController, MemoGraphRuntimeState, MemoToast, MemorySubTab, RollRecallChoice, SimulationSubTab, WorkbenchDomain, WorkbenchTab } from '../types/runtime';
 import { isSimulationEnabledForChat, type SimulationExportSlice, type SimulationInjectionSnapshot, type SimulationOverrideAction, type SimulationSource } from '../types/simulation';
 import { applySimulationOverrideAction, buildLocalPulseTick, projectSimulation } from '../core/simulationLedger';
 import { SimulationRunner } from '../core/simulationRunner';
@@ -25,10 +25,10 @@ import { findDuplicateEntitySuggestions } from '../core/entityDedupe';
 import { buildSeasonHandoverMarkdown, buildSeasonWorldInfoJson } from '../core/seasonExport';
 import { cleanTags } from '../core/tagCleaner';
 import { detectInkframePeer, fromSharedTagCleanRules, getTagCleanBridge, readInkframeFallbackRules, toSharedTagCleanRules, writeInkframeFallbackRules, type TagCleanBridgePlugin, type TagCleanSyncPayload } from '../core/tagCleanSync';
-import { hashJson, hashPairedUser, hashText } from '../core/hash';
+import { canonicalJson, hashJson, hashPairedUser, hashText } from '../core/hash';
 import { Extractor, reconcilePreservedKnowsEdges } from '../core/extractor';
-import { EmbeddingClient, LlmClient, RerankClient } from '../core/llmClient';
-import { normalizeLlmGuardConfig } from '../core/llmGuard';
+import { EmbeddingClient, LlmClient, RerankClient, resolveApiEndpoint } from '../core/llmClient';
+import { normalizeLlmGuardConfig, resolveEffectiveLlmGuard } from '../core/llmGuard';
 import { buildLocalRecallContext, classifyRecallIntent, planRecallQueries, shortReplyContext } from '../core/queryPlanner';
 import { prepareRecallCandidates, recall, selectRerankCandidates, type PreparedRecallCandidates } from '../core/recall';
 import { decideRecallSelection, selectDecisionCandidates } from '../core/recallDecider';
@@ -64,6 +64,56 @@ function branchSignatureFor(graph: ProjectedGraph, hiddenFloorIds: ReadonlySet<n
 
 function truncationSignatureFor(plan: TruncationPlan) {
   return hashJson([plan.sentFloorIds, plan.truncatedFloorIds, plan.hiddenFloorIds]);
+}
+
+function visibleRecallGraph(graph: ProjectedGraph, authority: ProjectedGraph, perspective: RecallPerspective, asOfFloor?: number): ProjectedGraph {
+  if (perspective.mode !== 'character') return graph;
+  const view = filterByPerspective(authority, perspective, {
+    entities: [...graph.entities.values()], events: [...graph.events.values()],
+    edges: [...graph.edges.values()], spans: [...graph.spans.values()], asOfFloor,
+  });
+  return { ...graph,
+    entities: new Map(view.entities!.map(entity => [entity.id, entity])),
+    events: new Map(view.events!.map(event => [event.id, event])),
+    edges: new Map(view.edges!.map(edge => [edge.id, edge])),
+    spans: new Map(view.spans!.map(span => [span.id, span])),
+  };
+}
+
+// hashJson sorts object keys. Convert keyed collections explicitly so insertion order
+// is immaterial and the projection source (which can include a later Swipe) stays out.
+function rollProjection(graph: ProjectedGraph) {
+  return {
+    entities: Object.fromEntries(graph.entities), events: Object.fromEntries(graph.events),
+    edges: Object.fromEntries(graph.edges), spans: Object.fromEntries(graph.spans),
+    embeddingKeys: Object.fromEntries(graph.embeddingKeys ?? []),
+    embeddingVersions: Object.fromEntries(graph.embeddingVersions ?? []),
+    invalidatedEmbeddings: [...(graph.invalidatedEmbeddingIds ?? [])].sort(),
+    floorClocks: Object.fromEntries(graph.timeline?.floorClocks ?? []),
+  };
+}
+
+function retrievalPresets(settings: MemoGraphSettings) {
+  const { retrieval, activeExtractPresetId } = settings;
+  const llm = (id: string | null) => settings.llmPresets.find(preset => preset.id === (id ?? activeExtractPresetId));
+  return {
+    rewritePreset: retrieval.queryRewriteEnabled ? llm(retrieval.queryRewritePresetId) : undefined,
+    decisionPreset: retrieval.decisionEnabled ? llm(retrieval.decisionPresetId) : undefined,
+    embedding: settings.embeddingPresets.find(preset => preset.id === settings.activeEmbeddingPresetId),
+    rerankPreset: settings.rerankPresets.find(preset => preset.id === settings.activeRerankPresetId),
+  };
+}
+
+function rollLlmConfig(preset?: LlmApiPreset) {
+  if (!preset) return;
+  const { id, protocol, stProfileId, model, stream, temperature, maxTokens, timeoutSec, thinkingEffort, excludedParams } = preset;
+  const url = protocol === 'st_profile' ? undefined : resolveApiEndpoint(preset.baseUrl, { kind: 'llm', protocol, model, stream }).url;
+  return { id, protocol, stProfileId, url, model, stream, temperature, maxTokens, timeoutSec, thinkingEffort, excludedParams };
+}
+
+function runtimeSettingsKey(settings: MemoGraphSettings) {
+  const { quickButtons, theme, developer, retrieval: { rollRecallMode, ...retrieval }, ...runtime } = settings;
+  return canonicalJson({ ...runtime, retrieval });
 }
 
 function swipeTexts(message: ChatMessage) {
@@ -159,6 +209,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private simulationInjectionRevision = 0;
   private readonly logger: DevLogger;
   private readonly recallLanes: Record<RecallLane, RecallLaneState> = { generation: { revision: 0 }, preview: { revision: 0 } };
+  private lastGenerationRecall: RecallSnapshot | null = null;
+  private pendingRollDecision?: { id: string; resolve: (choice: RollRecallChoice | null) => void };
   private activeGeneration?: { chatId: string | null; truncationMode: MemoGraphSettings['truncation']['mode']; refreshPromise: Promise<void>; promise: Promise<RecallSnapshot | null>; resolve: (snapshot: RecallSnapshot | null) => void };
   private chapterAbort?: AbortController;
   private autoChapterPending?: object;
@@ -183,7 +235,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const settings = { ...defaults, ...saved, covenant: normalizeCovenantStageSettings(saved?.covenant), simulation: normalizeSimulationSettings(saved?.simulation), quickButtons: normalizeQuickButtons(saved?.quickButtons), llmGuard: normalizeLlmGuardConfig(saved?.llmGuard), compaction: normalizeCompaction(saved?.compaction), rerankPresets: saved?.rerankPresets ?? [], tagCleanPresets: Array.isArray(saved?.tagCleanPresets) ? saved.tagCleanPresets : [], activeRerankPresetId: (saved?.retrieval as { rerankEnabled?: unknown } | undefined)?.rerankEnabled === false ? null : saved?.activeRerankPresetId ?? null, retrieval: normalizeRetrieval(saved?.retrieval), truncation: { ...defaults.truncation, ...saved?.truncation }, budget: { ...defaults.budget, ...saved?.budget }, trigger: normalizeTriggerSettings(saved?.trigger), developer: { ...defaults.developer, ...saved?.developer }, compatibility: { ...defaults.compatibility, ...saved?.compatibility } };
     this.state = { initialized: false, workbenchOpen: false, activeTab: 'atlas', activeDomain: 'memory', memoryTab: 'atlas', simulationTab: 'sandbox', generalTab: 'models',
       projectedCovenants: null, lastStageBriefing: null, continuityAlerts: [], draftedSpeakerName: null,
-      projectedSimulation: null, lastSimulationInjection: null, lastTensionPreview: null, simulationJob: null, chatId: null, characterKey: null, characterName: '', settings, projectedGraph: null, chapters: [], compactingChapter: false, chronicle: [], truncationPlan: null, lastRecall: null, activeJobs: [], mvuDetected: false, toasts: [], devLogs: [] };
+      projectedSimulation: null, lastSimulationInjection: null, lastTensionPreview: null, simulationJob: null, chatId: null, characterKey: null, characterName: '', settings, projectedGraph: null, chapters: [], compactingChapter: false, chronicle: [], truncationPlan: null, lastRecall: null, pendingRollRecallPrompt: null, activeJobs: [], mvuDetected: false, toasts: [], devLogs: [] };
     this.logger = new DevLogger(settings.developer);
     this.storage = storage ?? (host.hasStHost
       ? new GraphStorage({
@@ -336,6 +388,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { generationType: this.generationType, logger: this.logger, toolsSupported: this.host.toolCallingSupported });
     }));
     for (const event of ['GENERATION_ENDED', 'GENERATION_STOPPED']) this.unsubscribe.push(this.host.on(event, () => {
+      this.cancelRecallLane('generation');
       this.generationType = undefined; this.regenerationRemoved = false; this.unresolvedGroupDraft = false;
       if (this.state.draftedSpeakerName !== null) this.setState({ draftedSpeakerName: null });
       syncManagedTruncationRegex(this.host, this.state.settings, this.host.chat, { logger: this.logger, toolsSupported: this.host.toolCallingSupported });
@@ -389,6 +442,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     return failed !== undefined && swipeId >= failed;
   }
   private clearLoadedChat(): void {
+    this.lastGenerationRecall = null;
     this.unresolvedGroupDraft = false;
     this.cancelOverrideWrites();
     this.cancelSimulationJob();
@@ -542,6 +596,12 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   setGeneralTab(generalTab: GeneralSubTab): void { this.setState({ generalTab, activeDomain: 'general', activeTab: 'atelier' }); }
   dismissToast(id: string): void { this.setState({ toasts: this.state.toasts.filter(toast => toast.id !== id) }); }
   private registerPresetSecrets(settings: MemoGraphSettings): void { registerSecrets([...settings.llmPresets, ...settings.embeddingPresets, ...settings.rerankPresets].map(preset => preset.apiKey)); }
+  private persistLightSettings(settings: MemoGraphSettings): void {
+    this.host.extensionSettings.chronoweave = this.host.extensionSettings.memograph = settings;
+    this.host.saveSettings();
+    this.setState({ settings });
+    this.logger.configure(settings.developer);
+  }
   async updateSettings(updater: (prev: MemoGraphSettings) => MemoGraphSettings): Promise<void> {
     const updated = updater(structuredClone(this.state.settings));
     const defaults = createDefaultSettings();
@@ -549,6 +609,15 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.registerPresetSecrets(settings);
     if (!Number.isFinite(settings.budget.totalTokens) || settings.budget.totalTokens < 0 || !Number.isFinite(settings.truncation.keepRecentFloors) || settings.truncation.keepRecentFloors < 0) throw new Error('Token 预算和保留楼层必须为非负数');
     for (const preset of settings.rerankPresets) if (!Number.isFinite(preset.topN) || preset.topN < 1 || !Number.isFinite(preset.scoreThreshold) || preset.scoreThreshold < 0 || preset.scoreThreshold > 1) throw new Error('Rerank topN 必须 >= 1，scoreThreshold 必须在 0..1 之间');
+    // An unchanged update also serves as an explicit host refresh.
+    if (runtimeSettingsKey(settings) === runtimeSettingsKey(this.state.settings)
+      && canonicalJson(settings) !== canonicalJson(this.state.settings)) {
+      const startDebugging = settings.developer.debugLogging && !this.state.settings.developer.debugLogging;
+      this.persistLightSettings(settings);
+      // Surface current storage errors in newly enabled logs without interrupting a generation.
+      if (startDebugging && !this.activeGeneration) await this.refresh();
+      return;
+    }
     this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelSimulationJob(); this.cancelAllRecalls(); this.historicalGraphCache.clear();
     if (!settings.compaction.autoChapterEnabled) this.pendingAutoChapterCheck = false;
     this.host.extensionSettings.chronoweave = this.host.extensionSettings.memograph = settings;
@@ -701,6 +770,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         return { storyClock: clock?.spanLabel ?? clock?.label, timeMark: clock?.mark, extractedTimeMark: delta?.timeMark, timeMarkOverridden: Object.hasOwn(overrides.floorTimeMarks ?? {}, timeKey), floorId, swipeId: message.swipe_id ?? 0, role: message.is_user ? 'user' as const : 'assistant' as const, speaker: message.name ?? '', previewText: this.cachedProse(message, rules, rulesKey).cleanedProse.slice(0, 150), rawText: message.mes, isHidden: !!message.is_system, zone: hiddenFloorIds.has(floorId) ? 'hidden' as const : plan.sentFloorIds.includes(floorId) ? 'active' as const : plan.bridgeFloorIds.includes(floorId) ? 'bridge' as const : 'far' as const, status: effectiveFloorDeltaStatus(delta), errorMessage: delta?.errorMessage, entityCount: delta?.upsertEntities.length ?? 0, eventCount: delta?.upsertEvents.length ?? 0, edgeCount: delta?.upsertEdges.length ?? 0, hasMvuData: snapshots[floorId].valid, mvuChangedSinceExtract: false };
       });
       let lastRecall = this.state.chatId === chatId ? this.state.lastRecall : await this.storage.getLatestRecall(chatId);
+      const generationRecall = this.lastGenerationRecall?.chatId === chatId ? this.lastGenerationRecall
+        : await this.storage.getLatestGenerationRecall(chatId);
       if (revision !== this.refreshRevision || chatId !== this.host.chatId || this.disposed) return;
       const trackedFloors = new Set(Array.from({ length: Math.min(12, chat.length) }, (_, index) => Math.max(0, chat.length - 12) + index));
       const firstMvuFloor = snapshots.findIndex(snapshot => snapshot.valid);
@@ -713,6 +784,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       const refreshedChapters = refreshChapterStatuses(chapters, activeFloorSwipes, checkedDeltas, overrides, projection);
       if (lastRecall?.activatedChapterIds?.some(id => !refreshedChapters.some(chapter => chapter.id === id))
         || lastRecall?.seedScores.some(score => score.nodeType === 'chapter' && !refreshedChapters.some(chapter => chapter.id === score.nodeId))) lastRecall = null;
+      if (generationRecall && this.lastGenerationRecall?.chatId !== chatId) this.lastGenerationRecall = generationRecall;
       this.chapterEmbeddingHashes.clear();
       const chapterVectors = new Map<string, ArrayLike<number>>();
       for (const chapter of refreshedChapters) {
@@ -1171,7 +1243,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.simulationAbort = abort;
     this.simulationOrigin = automaticDelta ? 'auto' : 'manual';
     this.setState({ simulationJob: { chatId, floorId, swipeId, mode: options.mode, stage: 'queued', startedAt: Date.now() } });
-    const current = () => !abort.signal.aborted && !this.disposed && revision === this.simulationRevision && settings === this.state.settings
+    const current = () => !abort.signal.aborted && !this.disposed && revision === this.simulationRevision
       && this.isChatIdentityCurrent(identity) && this.host.chatId === chatId && this.host.chat[floorId] === message
       && (message.swipe_id ?? 0) === swipeId && !this.hasSimulationSourceChanged(source);
     const stage = (stage: NonNullable<MemoGraphRuntimeState['simulationJob']>['stage']) => {
@@ -1855,6 +1927,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     state.abort?.abort();
     state.abort = undefined;
     if (lane === 'generation') {
+      this.finishRollDecision(null);
       this.activeGeneration?.resolve(null);
       // Retain only a current Regex generation's ownership until its copy can be restored.
       if (this.activeGeneration?.truncationMode !== 'regex' || this.disposed || this.activeGeneration?.chatId !== this.host.chatId
@@ -1865,6 +1938,43 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private cancelAllRecalls(): void {
     this.cancelRecallLane('generation');
     this.cancelRecallLane('preview');
+  }
+  private askRollRecallChoice(generationType: 'swipe' | 'regenerate', reusableCandidate: RecallSnapshot, signal: AbortSignal): Promise<RollRecallChoice | null> {
+    if (signal.aborted) return Promise.resolve(null);
+    const promptId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise(resolve => {
+      const cancel = () => this.finishRollDecision(null, promptId);
+      signal.addEventListener('abort', cancel, { once: true });
+      this.pendingRollDecision = { id: promptId, resolve: choice => {
+        signal.removeEventListener('abort', cancel);
+        resolve(choice);
+      } };
+      this.setState({ pendingRollRecallPrompt: {
+        id: promptId, chatId: reusableCandidate.chatId, generationType,
+        previousRecallId: reusableCandidate.id, previousTimestamp: reusableCandidate.timestamp,
+        previousTotalUsed: reusableCandidate.tokenUsage.totalUsed, previousTotalBudget: reusableCandidate.tokenUsage.totalBudget,
+        previousEventCount: reusableCandidate.activatedEventIds.length, previousBridgeCount: reusableCandidate.bridgeEventIds.length,
+        previousSummary: reusableCandidate.humanReadableSummary,
+      } });
+      this.logger.log('info', 'recall', 'Roll 等待用户选择记忆策略', { generationType, promptId, previousRecallId: reusableCandidate.id });
+    });
+  }
+  resolveRollRecallChoice(choice: RollRecallChoice, options?: { promptId?: string; rememberMode?: boolean }): void {
+    this.finishRollDecision(choice, options?.promptId, options?.rememberMode);
+  }
+  private finishRollDecision(choice: RollRecallChoice | null, promptId?: string, rememberMode = false): void {
+    const pending = this.pendingRollDecision;
+    if (!pending || (promptId !== undefined && promptId !== pending.id)) return;
+    this.pendingRollDecision = undefined;
+    try {
+      this.setState({ pendingRollRecallPrompt: null });
+      if (choice && rememberMode) {
+        const { settings } = this.state;
+        this.persistLightSettings({ ...settings, retrieval: { ...settings.retrieval, rollRecallMode: choice } });
+      }
+    } finally {
+      pending.resolve(choice);
+    }
   }
   private async checkPublishedRecall(abort: AbortController, cancelled: () => boolean, graphRevision: number, contentVersion: number, rollbackSavedRecall?: () => Promise<void>): Promise<{ isCancelled: boolean; isContentStale: boolean }> {
     while (!cancelled() && this.latestRefresh && this.refreshRevision !== this.publishedRefreshRevision) {
@@ -1931,7 +2041,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       if (lane.abort === abort) { lane.abort = undefined; lane.chat = undefined; }
     }
   }
-  private computeDeltaOverrideContentKey(chatId: string, chapters = this.state.chapters): string {
+  private computeDeltaOverrideContentKey(chatId: string, chapters = this.state.chapters, deltas = this.deltas): string {
     let h1 = 0x811c9dc5;
     let h2 = 0x9e3779b9;
     const mixNum = (v: number) => {
@@ -1956,15 +2066,16 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       for (const item of list) mixStr(item);
     };
     mixStr(chatId);
-    mixNum(this.deltas.length);
-    for (const d of this.deltas) {
+    mixNum(deltas.length);
+    for (const d of deltas) {
       mixStr(d.key);
       mixNum(d.floorId);
       mixNum(d.swipeId);
-      mixNum(d.extractedAt);
+      mixStr(String(d.extractedAt));
       mixStr(d.status);
       mixStr(d.proseHash);
       mixStr(d.pairedUserProseHash);
+      mixStrList(d.nextTurnHooks?.activeEntityIds); mixStrList(d.nextTurnHooks?.cues);
       if (d.upsertCovenants || d.covenantUpdates || d.continuityAlerts) mixStr(JSON.stringify([d.upsertCovenants, d.covenantUpdates, d.continuityAlerts]));
       mixStr(d.inputHash);
       mixStr(d.mvuHash);
@@ -2028,6 +2139,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       mixStr(chapter.id); mixStr(chapter.status); mixNum(chapter.floorStart); mixNum(chapter.floorEnd);
       mixStr(String(chapter.createdAt)); mixStr(chapter.title); mixStr(chapter.storyTimeSpan); mixStr(chapter.summary);
       mixStrList(chapter.netStateChanges); mixStrList(chapter.keyEntityIds); mixStrList(chapter.milestoneEventIds);
+      mixStr(chapter.sourceDeltaHash); mixStr(chapter.swipeSignature);
       mixStr(this.chapterEmbeddingHashes.get(chapter.id));
     }
     return `${chatId}::${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
@@ -2218,11 +2330,63 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         || isFloorProseAllowed(delta.floorId)));
     const branchSignature = projected === this.state.projectedGraph && plan.hiddenFloorIds === this.state.truncationPlan?.hiddenFloorIds
       ? this.branchSignature : branchSignatureFor(projected, new Set(plan.hiddenFloorIds));
+    let localGraph: ProjectedGraph | undefined;
     return { chatId, branchSignature, planSignature: truncationSignatureFor(plan), graph, authorityGraph, authorityForCheck,
+      get localGraph() { return localGraph ??= visibleRecallGraph(authorityForCheck, authorityForCheck, perspective, upperFloor); },
       turnContext, initialIntent, projectedCovenants, projectedSimulation, currentFloorDeliveries,
       covenantResetEpoch: this.covenantResetEpoch, simResetEpoch: this.simResetEpoch,
       hasAwaitingCovenant: awaiting(), queryText, recentTexts, deltas, sanitized: queryText !== rawQueryText,
       latestAssistantText: latestAssistantId !== undefined && isFloorProseAllowed(latestAssistantId) ? latestAssistantText : '' };
+  }
+  private computeRollContextKey(turn: PreparedTurn, plan: TruncationPlan, settings: MemoGraphSettings): string {
+    const { perspective, asOfFloor, effectiveMaxFloor } = turn.turnContext;
+    // A background extraction of the reply being replaced must not change its input history.
+    const active = new Map(turn.authorityGraph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
+    const deltas = this.deltas.filter(delta => delta.chatId === turn.chatId && delta.floorId <= effectiveMaxFloor
+      && active.get(delta.floorId) === delta.swipeId && isFloorDeltaValid(delta));
+    const historyKey = this.computeDeltaOverrideContentKey(turn.chatId, this.recallChapters(plan), deltas);
+    const { rollRecallMode, queryRewritePresetId, decisionPresetId, ...retrieval } = settings.retrieval;
+    const { rewritePreset, decisionPreset, embedding, rerankPreset } = retrievalPresets(settings);
+    // A restriction can itself be hidden from the speaker while still blocking other evidence.
+    const restrictions = perspective.mode === 'character' && {
+      edges: Object.fromEntries([...turn.authorityForCheck.edges].filter(([, edge]) =>
+        ['KNOWS', 'UNAWARE_OF', 'CONCEALS', 'MISBELIEVES'].includes(edge.kind))),
+      secretTerms: [...turn.turnContext.perspectiveView.secretTerms].sort(),
+      secretFloors: [...turn.turnContext.perspectiveView.secretFloors].sort((a, b) => a - b),
+    };
+    return hashJson([
+      turn.chatId, turn.planSignature, branchSignatureFor(turn.authorityGraph, new Set(plan.hiddenFloorIds)),
+      historyKey, rollProjection(turn.graph), rollProjection(turn.localGraph), restrictions,
+      turn.queryText, turn.latestAssistantText, turn.recentTexts, turn.hasAwaitingCovenant, turn.sanitized,
+      perspective.mode, perspective.entityIds?.slice().sort(), this.state.draftedSpeakerName,
+      turn.initialIntent.timeConstraint, asOfFloor, effectiveMaxFloor,
+      settings.budget, settings.truncation, settings.compatibility.fenceWireForGuards, settings.compatibility.stripInvisibleChars,
+      settings.covenant.epistemicGuardMode, settings.covenant.enabled,
+      rollLlmConfig(rewritePreset), rollLlmConfig(decisionPreset),
+      rewritePreset || decisionPreset ? resolveEffectiveLlmGuard(settings.llmGuard).effective : undefined,
+      settings.activeEmbeddingPresetId, embedding && [resolveApiEndpoint(embedding.baseUrl, { kind: 'embedding' }).url,
+        embedding.model, embedding.dimensions, embedding.timeoutSec, embedding.excludedParams],
+      settings.activeRerankPresetId, rerankPreset && [resolveApiEndpoint(rerankPreset.baseUrl, { kind: 'rerank' }).url,
+        rerankPreset.model, rerankPreset.topN, rerankPreset.scoreThreshold, rerankPreset.timeoutSec, rerankPreset.excludedParams],
+      retrieval, this.proseRulesKey(this.getEffectiveTagRules()),
+    ]);
+  }
+  private reusableRollRecall(chatId: string, rollContextKey: string, plan: TruncationPlan): RecallSnapshot | undefined {
+    const candidate = this.lastGenerationRecall;
+    if (candidate?.chatId !== chatId || !candidate.rollContextKey || candidate.rollContextKey !== rollContextKey) return;
+    const chapters = new Set(this.recallChapters(plan).map(chapter => chapter.id));
+    if (candidate.activatedChapterIds?.some(id => !chapters.has(id))
+      || candidate.seedScores.some(score => score.nodeType === 'chapter' && !chapters.has(score.nodeId))) return;
+    return candidate;
+  }
+  private async fitsRollBudget(wireText: string, totalBudget: number): Promise<boolean> {
+    try {
+      const hostTokens = await this.host.countTokens(wireText, { throwOnError: true });
+      return Math.max(estimateTokens(wireText), hostTokens ?? 0) <= totalBudget;
+    } catch (error) {
+      this.logger.log('warn', 'recall', 'Roll 复核 Token 失败，重新召回', error);
+      return false;
+    }
   }
   private async computeRecall(lane: RecallLane, turn: PreparedTurn, plan: TruncationPlan, revision: number, abort: AbortController, initialChat: NonNullable<RecallLaneState['chat']>, onSaved?: (rollback: () => Promise<void>) => void): Promise<RecallSnapshot | null> {
     const state = this.recallLanes[lane];
@@ -2241,19 +2405,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       ...(fromFloor === undefined ? { asOfFloor: upperFloor } : {}),
       usePmi: false, usePrf: false,
     };
-    let localGraph = authorityForCheck;
-    if (nextOptions.perspective?.mode === 'character') {
-      const view = filterByPerspective(authorityForCheck, nextOptions.perspective, {
-        entities: [...localGraph.entities.values()], events: [...localGraph.events.values()],
-        edges: [...localGraph.edges.values()], spans: [...localGraph.spans.values()], asOfFloor: upperFloor,
-      });
-      localGraph = { ...localGraph,
-        entities: new Map(view.entities!.map(entity => [entity.id, entity])),
-        events: new Map(view.events!.map(event => [event.id, event])),
-        edges: new Map(view.edges!.map(edge => [edge.id, edge])),
-        spans: new Map(view.spans!.map(span => [span.id, span])),
-      };
-    }
+    const { localGraph } = turn;
     const local = buildLocalRecallContext({ latestUserText: queryText, recentTexts, latestAssistantText: turn.latestAssistantText,
       hasAwaitingCovenant: turn.hasAwaitingCovenant, truncationPlan: plan, deltas: turn.deltas, graph: localGraph });
     nextOptions.intent = turn.sanitized ? initialIntent : local.intent;
@@ -2286,8 +2438,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (stale()) return null;
     if (plan.truncatedFloorIds.length > 0) {
       if (!await awaitPendingRefreshIfNeeded()) return null;
-      const rewritePreset = settings.llmPresets.find(item => item.id === (settings.retrieval.queryRewritePresetId ?? settings.activeExtractPresetId));
-      if (!silent && plan.farTruncatedFloorIds.length > 0 && settings.retrieval.queryRewriteEnabled && rewritePreset) {
+      const { rewritePreset, decisionPreset, embedding: preset, rerankPreset } = retrievalPresets(settings);
+      if (!silent && plan.farTruncatedFloorIds.length > 0 && rewritePreset) {
         try {
           let plannerGraph = upperFloor === undefined ? graph : sliceProjectedGraphAsOfFloor(graph, upperFloor, {
             historical: authorityGraph.activeFloorSwipes.some(path => path.floorId > upperFloor)
@@ -2301,17 +2453,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
           };
           plannerGraph.spans = new Map([...plannerGraph.spans].filter(([, span]) => (fromFloor === undefined || span.floorId >= fromFloor)
             && span.eventIds.every(id => plannerGraph.events.has(id))));
-          if (nextOptions.perspective?.mode === 'character') {
-            const view = filterByPerspective(authorityForCheck, nextOptions.perspective, {
-              entities: [...plannerGraph.entities.values()], events: [...plannerGraph.events.values()],
-              edges: [...plannerGraph.edges.values()], spans: [...plannerGraph.spans.values()], asOfFloor: upperFloor,
-            });
-            plannerGraph = { ...plannerGraph, entities: new Map(view.entities!.map(entity => [entity.id, entity])),
-              events: new Map(view.events!.map(event => [event.id, event])),
-              edges: new Map(view.edges!.map(edge => [edge.id, edge])),
-              spans: new Map(view.spans!.map(span => [span.id, span])),
-            };
-          }
+          plannerGraph = visibleRecallGraph(plannerGraph, authorityForCheck, perspective, upperFloor);
           if (fromFloor !== undefined) {
             const referenced = new Set([
               ...[...plannerGraph.events.values()].flatMap(event => [...event.actorIds, ...event.targetIds]),
@@ -2330,7 +2472,6 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         }
       }
       if (!await awaitPendingRefreshIfNeeded()) return null;
-      const preset = settings.embeddingPresets.find(item => item.id === settings.activeEmbeddingPresetId);
       if (settings.activeEmbeddingPresetId) {
         try {
           const stored = await this.storage.getEmbeddingsForChat(chatId!);
@@ -2366,7 +2507,6 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         queries, rewrittenQueries, usedQueryRewrite: rewrittenQueries.length > 0,
         queryEmbeddings, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, truncationPlan: plan, budget: settings.budget };
       prepared = prepareRecallCandidates(graph, request);
-      const rerankPreset = settings.rerankPresets.find(item => item.id === settings.activeRerankPresetId);
       if (plan.farTruncatedFloorIds.length > 0 && rerankPreset) {
         const documents = selectRerankCandidates(graph, request, prepared);
         if (documents.length) {
@@ -2385,8 +2525,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
           }
         }
       }
-      const decisionPreset = settings.llmPresets.find(p => p.id === (settings.retrieval.decisionPresetId ?? settings.activeExtractPresetId));
-      if (!silent && plan.farTruncatedFloorIds.length > 0 && settings.retrieval.decisionEnabled && decisionPreset) {
+      if (!silent && plan.farTruncatedFloorIds.length > 0 && decisionPreset) {
         const candidates = selectDecisionCandidates(graph, { ...request, rerankScores }, prepared, settings.retrieval.decisionMaxCandidates);
         if (candidates.events.length || candidates.chapters.length) {
           if (!await awaitPendingRefreshIfNeeded()) return null;
@@ -2440,32 +2579,40 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     snapshot.tokenUsage.totalBudget = totalBudget;
     if (!await awaitPendingRefreshIfNeeded(true)) return stale() || lane === 'generation' ? null : snapshot;
     if (contentStale()) return lane === 'generation' ? null : snapshot;
+    if (lane === 'generation') {
+      // A preview of the same query can share the timestamp used by recall() for its ID.
+      // rollContextKey is persisted only after prompt delivery succeeds, so no reader can reuse an uninjected snapshot.
+      snapshot.id += `_g${revision}`;
+    }
     let evictedRecalls: RecallSnapshot[] | undefined;
+    let rolledBack = false;
+    const rollbackSavedRecall = async () => {
+      if (rolledBack) return;
+      rolledBack = true;
+      try {
+        if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls);
+      } catch (error) {
+        this.logger.log('error', 'recall', '召回快照回滚失败', error);
+      }
+      if (this.state.lastRecall === snapshot) this.setState({ lastRecall: null });
+    };
+    onSaved?.(rollbackSavedRecall);
     try { evictedRecalls = await this.storage.saveRecall(snapshot, abort.signal, () => stale() || contentStale()); }
     catch (error) {
       if (stale()) return null;
       if (contentStale()) return lane === 'generation' ? null : snapshot;
       this.toast('warning', `召回快照保存失败，仍继续注入记忆：${redactText(String(error))}`);
     }
-    if (!await awaitPendingRefreshIfNeeded(true)) {
-      if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
+    if (!await awaitPendingRefreshIfNeeded(true) || stale() || contentStale()) {
+      await rollbackSavedRecall();
       return stale() || lane === 'generation' ? null : snapshot;
     }
-    if (stale() || contentStale()) {
-      if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
-      return stale() || lane === 'generation' ? null : snapshot;
-    }
-    const rollbackSavedRecall = async () => {
-      if (evictedRecalls !== undefined) await this.storage.rollbackRecall(snapshot.id, evictedRecalls).catch(() => {});
-      if (this.state.lastRecall?.id === snapshot.id) this.setState({ lastRecall: null });
-    };
     this.rememberSnapshot(snapshot, turn);
     this.setState({ lastRecall: snapshot });
     if (stale() || contentStale() || (this.refreshRevision !== this.publishedRefreshRevision && !await awaitPendingRefreshIfNeeded(true))) {
       await rollbackSavedRecall();
       return stale() || lane === 'generation' ? null : snapshot;
     }
-    onSaved?.(rollbackSavedRecall);
     return snapshot;
   }
   private recordDelivery(turn: PreparedTurn, stage: CognitiveStageSnapshot | null, world: SimulationInjectionSnapshot | null): void {
@@ -2496,14 +2643,18 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     }).catch(error => { if (current()) this.logger.log('warn', 'stage', '舞台投递记录保存失败', error); });
   }
   async generateInterceptor(chatCopy: ChatMessage[], generationType?: string): Promise<void> {
+    this.cancelRecallLane('generation');
+    const lane = this.recallLanes.generation, entryRevision = lane.revision;
     const identity = this.captureChatIdentity();
     await this.ready;
-    if (!this.isChatIdentityCurrent(identity) || this.disposed) return;
+    if (entryRevision !== lane.revision || !this.isChatIdentityCurrent(identity) || this.disposed) return;
     const chatId = this.host.chatId;
     if (chatId && this.loadedChatId !== null && this.loadedChatId !== chatId) this.clearLoadedChat();
-    this.cancelAllRecalls();
-    const lane = this.recallLanes.generation, revision = lane.revision;
+    this.cancelRecallLane('preview');
+    const revision = lane.revision;
     const settings = this.state.settings;
+    const isRoll = generationType === 'swipe' || generationType === 'regenerate';
+    let decision: { key: string; choice: RollRecallChoice } | undefined;
     this.clearSimulationPrompt();
     this.clearStagePrompt();
     this.host.setMemoryPrompt('', settings);
@@ -2516,13 +2667,15 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const refreshPromise = this.refresh();
     const generation = { chatId, truncationMode: settings.truncation.mode, refreshPromise, promise, resolve };
     this.activeGeneration = generation;
+    const previousGenerationRecall = this.lastGenerationRecall;
+    let rollbackSavedRecall: (() => Promise<void>) | undefined;
     let snapshot: RecallSnapshot | null = null;
     let injected = false;
     let generationPlan = this.truncationPlan(generationType === 'regenerate' && this.regenerationRemoved ? undefined : generationType, chatCopy);
     try {
       try { await refreshPromise; }
       catch (error) {
-        if (abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || this.disposed || chatId !== this.host.chatId || settings !== this.state.settings) return;
+        if (abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || this.disposed || chatId !== this.host.chatId || !this.state.settings.enabled) return;
         throw error;
       }
       let writes, covenantWrites;
@@ -2530,11 +2683,12 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         writes = this.simulationWrites; covenantWrites = this.covenantWrites;
         await Promise.all([writes, covenantWrites]);
       } while (writes !== this.simulationWrites || covenantWrites !== this.covenantWrites);
-      if (abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId || settings !== this.state.settings || !this.state.truncationPlan) return;
+      if (abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat) || this.disposed || !chatId || chatId !== this.host.chatId || this.loadedChatId !== chatId || !this.state.settings.enabled || !this.state.truncationPlan) return;
       if (this.strictDraftUnavailable()) return;
       const speaker = this.state.draftedSpeakerName;
+      // Changes to operational settings already invalidate the lane. Remembering a Roll choice keeps it live.
       const cancelled = () => abort.signal.aborted || revision !== lane.revision || this.hasChatMessagesChanged(initialChat)
-        || this.disposed || !this.isChatIdentityCurrent(identity) || chatId !== this.host.chatId || settings !== this.state.settings
+        || this.disposed || !this.isChatIdentityCurrent(identity) || chatId !== this.host.chatId || !this.state.settings.enabled
         || speaker !== this.state.draftedSpeakerName;
       for (let attempt = 0; attempt < 3; attempt++) {
         if (cancelled()) return;
@@ -2549,13 +2703,46 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         const staleProjection = () => cancelled() || projectionVersion !== this.projectionVersion;
         const staleWorld = () => staleProjection() || injectionRevision !== this.simulationInjectionRevision;
         const turn = this.prepareTurn(this.state.projectedGraph, plan);
+        const rollContextKey = this.computeRollContextKey(turn, plan, settings);
+        const mode = this.state.settings.retrieval.rollRecallMode;
+        const totalBudget = Math.max(0, Math.floor(settings.budget.totalTokens));
+        let reusableCandidate = isRoll && mode !== 'rerun' ? this.reusableRollRecall(chatId, rollContextKey, plan) : undefined;
+        if (reusableCandidate?.wireText) {
+          if (!await this.fitsRollBudget(reusableCandidate.wireText, totalBudget)) reusableCandidate = undefined;
+          if (cancelled()) return;
+          if (staleProjection()) continue;
+        }
+        if (isRoll && mode !== 'rerun' && !reusableCandidate) {
+          this.logger.log('info', 'recall', 'Roll 未命中可复用记忆，已自动重新召回', { generationType, mode });
+        }
+        if (isRoll && mode === 'ask' && reusableCandidate && decision?.key !== rollContextKey) {
+          const choice = await this.askRollRecallChoice(generationType, reusableCandidate, abort.signal);
+          if (!choice || cancelled()) return;
+          decision = { key: rollContextKey, choice };
+          if (staleProjection()) continue;
+          // The host model can change independently while the prompt is open.
+          if (choice === 'reuse' && reusableCandidate.wireText) {
+            if (!await this.fitsRollBudget(reusableCandidate.wireText, totalBudget)) reusableCandidate = undefined;
+            if (cancelled()) return;
+            if (staleProjection()) continue;
+          }
+        }
         const world = await this.simulationInjectionSnapshot(turn, staleWorld);
         if (cancelled()) return;
-        let rollbackSavedRecall: (() => Promise<void>) | undefined;
-        snapshot = await this.computeRecall('generation', turn, plan, revision, abort, initialChat, rollback => { rollbackSavedRecall = rollback; });
+        let reusedOnRoll = false;
+        if (reusableCandidate && (mode === 'reuse' || decision?.choice === 'reuse')) {
+          const reusedSnapshot = { ...structuredClone(reusableCandidate), truncationPlan: plan, rollContextKey,
+            reusedOnRoll: true, reusedFromRecallId: reusableCandidate.reusedFromRecallId ?? reusableCandidate.id };
+          this.rememberSnapshot(reusedSnapshot, turn);
+          this.logger.log('info', 'recall', 'Roll 沿用上次召回记忆', { generationType, recallId: reusedSnapshot.reusedFromRecallId, totalUsed: reusedSnapshot.tokenUsage.totalUsed });
+          snapshot = reusedSnapshot;
+          reusedOnRoll = true;
+        } else {
+          snapshot = await this.computeRecall('generation', turn, plan, revision, abort, initialChat, rollback => { rollbackSavedRecall = rollback; });
+        }
         const briefing = snapshot && !staleProjection() ? await this.stageSnapshot(turn, snapshot, staleProjection) : null;
         if (snapshot) {
-          const { isCancelled, isContentStale } = await this.checkPublishedRecall(abort, cancelled, graphRevision, contentVersion, rollbackSavedRecall);
+          const { isCancelled, isContentStale } = await this.checkPublishedRecall(abort, cancelled, graphRevision, contentVersion);
           if (isCancelled || isContentStale) {
             snapshot = null;
             if (isCancelled) return;
@@ -2564,6 +2751,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         if (cancelled()) return;
         if (this.graphRevision !== graphRevision || this.graphContentVersion !== contentVersion) snapshot = null;
         if (!snapshot) {
+          await rollbackSavedRecall?.();
+          rollbackSavedRecall = undefined;
           if (attempt < 2) await this.refresh();
           continue;
         }
@@ -2585,12 +2774,22 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         }
         const simulation = staleWorld() ? null : world;
         const stage = staleProjection() ? null : briefing;
-        this.host.setSimulationPrompt(simulation?.promptText ?? '', settings);
-        this.host.setStagePrompt(stage?.promptText ?? '', settings);
-        this.host.setMemoryPrompt(snapshot.wireText, settings);
+        const deliverySettings = this.state.settings;
+        this.host.setSimulationPrompt(simulation?.promptText ?? '', deliverySettings);
+        this.host.setStagePrompt(stage?.promptText ?? '', deliverySettings);
+        this.host.setMemoryPrompt(snapshot.wireText, deliverySettings);
         injected = true;
-        this.setState({ lastSimulationInjection: simulation, lastStageBriefing: stage });
+        snapshot.rollContextKey = rollContextKey;
+        this.lastGenerationRecall = snapshot;
+        this.setState({ lastRecall: snapshot, lastSimulationInjection: simulation, lastStageBriefing: stage });
         this.recordDelivery(turn, stage, simulation);
+        if (!reusedOnRoll) {
+          try {
+            await this.storage.commitGenerationRecall(chatId, snapshot.id, rollContextKey, () => this.disposed);
+          } catch (error) {
+            this.logger.log('warn', 'recall', '提交生成召回缓存失败', error);
+          }
+        }
         return;
       }
     } catch (error) {
@@ -2598,6 +2797,12 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       this.clearMemoryPrompt();
       throw error;
     } finally {
+      if (!injected && rollbackSavedRecall) {
+        await rollbackSavedRecall();
+        if (snapshot && this.lastGenerationRecall?.id === snapshot.id && this.activeGeneration === generation) {
+          this.lastGenerationRecall = previousGenerationRecall;
+        }
+      }
       const restorePlan = generationPlan ?? this.state.truncationPlan;
       if (!injected && settings.truncation.mode === 'regex' && this.activeGeneration === generation && !this.disposed
         && chatId === this.host.chatId && !this.hasChatMessagesChanged(initialChat) && restorePlan) {
@@ -2873,6 +3078,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     if (!targetChatId) throw new Error(this.host.accountError ?? '尚未选择聊天');
     this.cancelOverrideWrites();
     this.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelSimulationJob(); this.cancelAllRecalls(); this.historicalGraphCache.clear();
+    this.lastGenerationRecall = null;
     this.clearStagePrompt(); this.host.setMemoryPrompt('', this.state.settings); this.setState({ lastRecall: null });
     await this.storage.importJson(jsonText, targetChatId);
     this.clearSwipeDeletes(targetChatId);
@@ -2903,6 +3109,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const bridge = getTagCleanBridge();
     if (bridge && bridge.chronoweave === this.tagCleanBridgePlugin) delete bridge.chronoweave;
     this.pendingAutoChapterCheck = false;
+    this.lastGenerationRecall = null;
     this.disposed = true; this.refreshRevision++; this.cancelAllRecalls(); this.historicalGraphCache.clear();
     this.cancelOverrideWrites();
     this.clearMemoryPrompt();
@@ -2927,7 +3134,8 @@ function normalizeCompaction(value?: Partial<MemoGraphSettings['compaction']>): 
 
 function normalizeRetrieval(value?: Partial<MemoGraphSettings['retrieval']>): MemoGraphSettings['retrieval'] {
   const settings = { ...createDefaultSettings().retrieval, ...value };
-  return { queryRewriteEnabled: settings.queryRewriteEnabled === true, queryRewritePresetId: typeof settings.queryRewritePresetId === 'string' && settings.queryRewritePresetId ? settings.queryRewritePresetId : null, decisionEnabled: settings.decisionEnabled === true,
+  return { rollRecallMode: settings.rollRecallMode === 'reuse' || settings.rollRecallMode === 'ask' ? settings.rollRecallMode : 'rerun',
+    queryRewriteEnabled: settings.queryRewriteEnabled === true, queryRewritePresetId: typeof settings.queryRewritePresetId === 'string' && settings.queryRewritePresetId ? settings.queryRewritePresetId : null, decisionEnabled: settings.decisionEnabled === true,
     decisionPresetId: typeof settings.decisionPresetId === 'string' && settings.decisionPresetId ? settings.decisionPresetId : null,
     decisionMaxCandidates: Number.isFinite(settings.decisionMaxCandidates) ? Math.max(10, Math.min(48, Math.floor(settings.decisionMaxCandidates))) : 30,
     decisionAllowSkipRecall: settings.decisionAllowSkipRecall === true };

@@ -91,6 +91,19 @@ const compareDeltas = (a: FloorDelta, b: FloorDelta): number => a.floorId - b.fl
 const compareChapters = (a: { floorStart: number; floorEnd: number; id: string }, b: { floorStart: number; floorEnd: number; id: string }): number =>
   a.floorStart - b.floorStart || a.floorEnd - b.floorEnd || a.id.localeCompare(b.id);
 const compareNumericBuckets = (a: string, b: string): number => Number(a) - Number(b);
+const isGenerationRecall = (row: RecallSnapshot) => typeof row.rollContextKey === 'string' && !!row.rollContextKey.trim();
+const newestRecallFirst = (a: RecallSnapshot, b: RecallSnapshot) => b.timestamp - a.timestamp;
+
+function retainRecalls(rows: RecallSnapshot[]): RecallSnapshot[] {
+  rows.sort(newestRecallFirst);
+  const kept = rows.slice(0, 3);
+  // X-Ray previews share the three slots, but must leave one for the last generation.
+  if (rows.length > 3 && !kept.some(isGenerationRecall)) {
+    const generation = rows.find(isGenerationRecall);
+    if (generation) kept[2] = generation;
+  }
+  return kept;
+}
 
 export function parseDeltaKey(key: string): { chatId: string; floorId: number; swipeId: number } | null {
   const match = /^([\s\S]*)::(\d+)::(\d+)$/.exec(key);
@@ -1953,12 +1966,11 @@ export class GraphStorage {
         ...structuredClone(snapshot),
         seedScores: snapshot.seedScores.slice(0, 60),
       };
-      const existingRows = meta.recalls.filter(row => row.id !== snapshot.id);
-      const combined = [...existingRows, incoming].sort((a, b) => b.timestamp - a.timestamp);
-      const kept = combined.slice(0, 3).map(row => (
+      const retained = retainRecalls([incoming, ...meta.recalls.filter(row => row.id !== snapshot.id)]);
+      const evictedRows = meta.recalls.filter(row => !retained.includes(row));
+      const kept = retained.map(row => (
         row.seedScores.length > 60 ? { ...row, seedScores: row.seedScores.slice(0, 60) } : row
       ));
-      const evictedRows = combined.slice(3).filter(row => row.id !== snapshot.id);
 
       await this.commitChatChangesUnlocked({
         chatId: snapshot.chatId,
@@ -1974,6 +1986,29 @@ export class GraphStorage {
         if (oldestKey !== undefined) this.recallChatMap.delete(oldestKey);
       }
       return structuredClone(evictedRows);
+    });
+  }
+
+  async commitGenerationRecall(chatId: string, recallId: string, rollContextKey: string, shouldAbort?: () => boolean): Promise<void> {
+    if (!rollContextKey || shouldAbort?.()) return;
+    await withChatLock(chatId, async () => {
+      if (shouldAbort?.()) return;
+      const manifest = await this.readManifestUnlocked(chatId);
+      if (!manifest?.metaFile) return;
+      const meta = await this.readMetaUnlocked(chatId, manifest);
+      if (!meta.recalls.some(row => row.id === recallId)) return;
+      const updated = meta.recalls.map(row => (
+        row.id === recallId ? { ...structuredClone(row), rollContextKey } : row
+      ));
+      const kept = retainRecalls(updated).map(row => (
+        row.seedScores.length > 60 ? { ...row, seedScores: row.seedScores.slice(0, 60) } : row
+      ));
+      await this.commitChatChangesUnlocked({
+        chatId,
+        baseManifest: manifest,
+        nextMeta: { ...meta, recalls: kept },
+        shouldAbort,
+      });
     });
   }
 
@@ -1997,7 +2032,7 @@ export class GraphStorage {
           this.recallChatMap.set(row.id, chatId);
         }
       }
-      const nextRecalls = [...byId.values()].sort((a, b) => b.timestamp - a.timestamp);
+      const nextRecalls = retainRecalls([...byId.values()]);
       await this.commitChatChangesUnlocked({
         chatId,
         baseManifest: manifest,
@@ -2008,13 +2043,20 @@ export class GraphStorage {
   }
 
   async getLatestRecall(chatId: string): Promise<RecallSnapshot | null> {
+    return this.readLatestRecall(chatId, false);
+  }
+
+  async getLatestGenerationRecall(chatId: string): Promise<RecallSnapshot | null> {
+    return this.readLatestRecall(chatId, true);
+  }
+
+  private async readLatestRecall(chatId: string, generationOnly: boolean): Promise<RecallSnapshot | null> {
     return withChatLock(chatId, async () => {
       const manifest = await this.ensureManifestUnlocked(chatId);
       if (!manifest?.metaFile) return null;
       const meta = await this.readMetaUnlocked(chatId, manifest);
-      if (!meta.recalls.length) return null;
-      const latest = [...meta.recalls].sort((a, b) => b.timestamp - a.timestamp)[0];
-      return structuredClone(latest);
+      const latest = [...meta.recalls].sort(newestRecallFirst).find(row => !generationOnly || isGenerationRecall(row));
+      return latest ? structuredClone(latest) : null;
     });
   }
 

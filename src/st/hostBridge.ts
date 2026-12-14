@@ -149,12 +149,17 @@ export class HostBridge {
     if (Array.isArray(settings.disabledExtensions) && settings.disabledExtensions.includes('regex')) return false;
     return Array.isArray(settings.regex) && settings.regex.some(rule => rule?.id === id && !rule.disabled);
   }
-  async countTokens(text: string): Promise<number | undefined> {
+  async countTokens(text: string, options?: { throwOnError?: boolean }): Promise<number | undefined> {
+    const counter = this.getContext()?.getTokenCountAsync;
+    if (typeof counter !== 'function') return undefined;
     try {
-      const count = await this.getContext()?.getTokenCountAsync?.(text, 0);
-      return typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : undefined;
+      const count = await counter(text, 0);
+      if (typeof count === 'number' && Number.isFinite(count) && count >= 0) return count;
+      if (options?.throwOnError) throw new Error('宿主 Token 计数返回无效结果');
+      return undefined;
     } catch (error) {
       devLogger.log('warn', 'host', '宿主 Token 计数失败，降级使用本地估算', error);
+      if (options?.throwOnError) throw error;
       return undefined;
     }
   }

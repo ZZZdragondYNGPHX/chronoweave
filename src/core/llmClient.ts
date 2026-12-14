@@ -1,4 +1,4 @@
-import type { EmbeddingApiPreset, LlmApiPreset, RerankApiPreset, ThinkingEffort, LlmGuardConfig } from '../types/settings';
+import type { ApiProtocol, EmbeddingApiPreset, LlmApiPreset, RerankApiPreset, ThinkingEffort, LlmGuardConfig } from '../types/settings';
 import type { PresetTestResult } from '../types/runtime';
 import { applyGuardToPayload, detectRefusal, prepareGuardedMessages, resolveEffectiveLlmGuard, serializePayloadWithUnicodeEscape, unwrapGuardedLlmResponse, type LlmGuardContext, type LlmResponseContent, type LlmToolCall } from './llmGuard';
 import { HostBridge } from '../st/hostBridge';
@@ -67,7 +67,77 @@ export function buildLlmPayload(preset: LlmApiPreset, messages: LlmMessage[], gu
   }
   return excludeParams(payload, preset.excludedParams);
 }
-const endpoint = (baseUrl: string, suffix: string) => `${baseUrl.replace(/\/+$/, '')}/${suffix}`;
+
+export type ApiEndpointTarget =
+  | { kind: 'llm'; protocol: Exclude<ApiProtocol, 'st_profile'>; model?: string; stream?: boolean }
+  | { kind: 'embedding' }
+  | { kind: 'rerank' }
+  | { kind: 'models'; protocol?: Exclude<ApiProtocol, 'st_profile'> };
+
+export interface ResolvedApiEndpoint {
+  url: string;
+  exact: boolean;
+}
+
+export function resolveApiEndpoint(baseUrl: string, target: ApiEndpointTarget): ResolvedApiEndpoint {
+  const trimmed = baseUrl.trim();
+  const locked = trimmed.endsWith('#');
+  const raw = locked ? trimmed.slice(0, -1).trim() : trimmed;
+  if (!raw) return { url: '', exact: locked };
+  if (locked && target.kind !== 'models') return { url: raw, exact: true };
+
+  // 分开保留原始域名和相对路径，避免把域名当成动作尾缀。
+  const fragmentIndex = raw.indexOf('#');
+  const fragment = fragmentIndex < 0 ? '' : raw.slice(fragmentIndex);
+  const address = fragmentIndex < 0 ? raw : raw.slice(0, fragmentIndex);
+  const queryIndex = address.indexOf('?');
+  let query = queryIndex < 0 ? '' : address.slice(queryIndex);
+  const base = queryIndex < 0 ? address : address.slice(0, queryIndex);
+  const origin = base.match(/^(?:[a-z][\w+.-]*:)?\/\/[^/]*/i)?.[0] ?? '';
+  let path = base.slice(origin.length).replace(/\/+$/, '');
+  const gemini = path.match(/\/models\/([^/]+):(?:streamGenerateContent|generateContent)$/i);
+  const models = /\/models$/i;
+  const setStream = (stream: boolean) => {
+    let params = new URLSearchParams(query);
+    if (stream) params.set('alt', 'sse');
+    else {
+      if (!params.getAll('alt').includes('sse')) return;
+      // Older WebViews ignore the value argument to delete() and would also drop alt=json.
+      params = new URLSearchParams([...params.entries()].filter(([key, value]) => key !== 'alt' || value !== 'sse'));
+    }
+    const encoded = params.toString();
+    query = encoded ? `?${encoded}` : '';
+  };
+
+  if (gemini && (target.kind === 'models' || (target.kind === 'llm' && target.protocol === 'gemini'))) {
+    path = path.slice(0, path.lastIndexOf('/'));
+  }
+  if (target.kind === 'models') {
+    if (gemini || target.protocol === 'gemini') setStream(false);
+    if (!models.test(path)) {
+      path = path.replace(/\/(?:chat\/completions|messages|embeddings|rerank)$/i, '') + '/models';
+    }
+  } else if (target.kind === 'llm' && target.protocol === 'gemini') {
+    const modelId = (target.model ?? '').trim().replace(/^models\//, '') || gemini?.[1] || '';
+    const action = target.stream ? 'streamGenerateContent' : 'generateContent';
+    if (!models.test(path)) path += '/models';
+    path += `/${modelId}:${action}`;
+    setStream(!!target.stream);
+  } else {
+    const suffix = target.kind === 'embedding' ? '/embeddings'
+      : target.kind === 'rerank' ? '/rerank'
+      : target.protocol === 'anthropic' ? '/messages' : '/chat/completions';
+    if (!path.toLowerCase().endsWith(suffix)) path = path.replace(models, '') + suffix;
+  }
+  return { url: origin + path + query + fragment, exact: false };
+}
+
+function requestUrl(baseUrl: string, target: ApiEndpointTarget): string {
+  const { url } = resolveApiEndpoint(baseUrl, target);
+  if (!url) throw new Error('API 地址（Base URL）不能为空');
+  return url;
+}
+
 function headers(preset: LlmApiPreset | EmbeddingApiPreset | RerankApiPreset): Record<string, string> {
   if ('protocol' in preset && preset.protocol === 'gemini') return { 'Content-Type': 'application/json', 'x-goog-api-key': preset.apiKey };
   if ('protocol' in preset && preset.protocol === 'anthropic') return { 'Content-Type': 'application/json', 'x-api-key': preset.apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' };
@@ -240,7 +310,10 @@ export class LlmClient {
     const configured = options.bypassGuard ? undefined : options.guardOverride ?? this.options.getGuardConfig?.();
     const resolved = configured ? resolveEffectiveLlmGuard(configured) : undefined;
     let guard = resolved?.effective;
-    const compatibilityKey = `${preset.id}|${preset.protocol}|${preset.baseUrl}|${preset.model}`;
+    const url = preset.protocol === 'st_profile' ? preset.baseUrl : requestUrl(preset.baseUrl, {
+      kind: 'llm', protocol: preset.protocol, model: preset.model, stream: preset.stream,
+    });
+    const compatibilityKey = `${preset.id}|${preset.protocol}|${url}|${preset.model}`;
     let phase = 'payload', httpStatus: number | undefined, forceRetried = false, prefillRetried = false, refusalRetried = false;
     this.logger.log('info', 'llm', 'LLM 请求开始', metadata);
     try {
@@ -273,9 +346,8 @@ export class LlmClient {
               if (typeof response === 'string') return response;
               return contentFrom(response, false, responseContent);
             }
-            const path = preset.protocol === 'gemini' ? `models/${preset.model.replace(/^models\//, '')}:${preset.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}` : preset.protocol === 'anthropic' ? 'messages' : 'chat/completions';
             phase = 'http'; httpStatus = undefined;
-            const rawResponse = await this.transport.fetch(endpoint(preset.baseUrl, path), { method: 'POST', headers: headers(preset), body: serializePayloadWithUnicodeEscape(payload, guardMeta?.wireUnicodeEscape ?? false), signal: requestSignal });
+            const rawResponse = await this.transport.fetch(url, { method: 'POST', headers: headers(preset), body: serializePayloadWithUnicodeEscape(payload, guardMeta?.wireUnicodeEscape ?? false), signal: requestSignal });
             httpStatus = rawResponse.status;
             const response = await checkedResponse(rawResponse);
             phase = preset.stream && !response.headers.get('content-type')?.includes('application/json') ? 'sse' : 'json';
@@ -345,7 +417,10 @@ async function fetchModelIds(preset: LlmApiPreset | EmbeddingApiPreset | RerankA
   logger.log('debug', scope, '模型列表请求开始', metadata);
   try {
     return await withTimeout(preset.timeoutSec, [transport.signal], async signal => {
-      const response = await transport.fetch(endpoint(preset.baseUrl, 'models'), { headers: headers(preset), signal });
+      const url = requestUrl(preset.baseUrl, {
+        kind: 'models', protocol: 'protocol' in preset && preset.protocol !== 'st_profile' ? preset.protocol : undefined,
+      });
+      const response = await transport.fetch(url, { headers: headers(preset), signal });
       httpStatus = response.status;
       await checkedResponse(response);
       const responseText = await response.text(); responseLength = responseText.length;
@@ -403,7 +478,8 @@ export class EmbeddingClient {
     if (!input.length) return [];
     const started = Date.now();
     const metadata = { channel: preset.name, protocol: 'openai', model: preset.model, stream: false, excludedParams: preset.excludedParams, inputCount: input.length };
-    const channelKey = `${preset.baseUrl.replace(/\/+$/, '')}|${preset.model}|${preset.dimensions ?? ''}`;
+    const endpointUrl = requestUrl(preset.baseUrl, { kind: 'embedding' });
+    const channelKey = `${endpointUrl}|${preset.model}|${preset.dimensions ?? ''}`;
     let cached = this.batchSizeCache.get(channelKey);
     if (cached && started - cached.updatedAt >= EmbeddingClient.BATCH_SIZE_TTL_MS) {
       this.batchSizeCache.delete(channelKey);
@@ -426,7 +502,7 @@ export class EmbeddingClient {
       try {
         controller.signal.throwIfAborted();
         const payload = excludeParams({ model: preset.model, input: chunk, ...(preset.dimensions != null ? { dimensions: preset.dimensions } : {}) }, preset.excludedParams);
-        const url = new URL(endpoint(preset.baseUrl, 'embeddings'), typeof document !== 'undefined' ? document.baseURI : undefined).href;
+        const url = new URL(endpointUrl, typeof document !== 'undefined' ? document.baseURI : undefined).href;
         const permit = this.acquire(controller.signal);
         if (permit) await permit;
         let vectors: number[][];
@@ -503,12 +579,13 @@ export class RerankClient {
     registerSecrets([preset.apiKey]);
     this.transport.signal.throwIfAborted(); signal?.throwIfAborted();
     if (!documents.length) return [];
+    const url = requestUrl(preset.baseUrl, { kind: 'rerank' });
     const payload = excludeParams({ model: preset.model, query, documents, top_n: Math.min(documents.length, Math.max(1, Math.floor(preset.topN || documents.length))) }, preset.excludedParams);
     const started = Date.now();
     this.logger.log('info', 'recall', 'Rerank 请求开始', { channel: preset.name, model: preset.model, documents: documents.length });
     try {
       const rows = await withTimeout(preset.timeoutSec, [signal, this.transport.signal], async requestSignal => {
-        const response = await checkedResponse(await this.transport.fetch(endpoint(preset.baseUrl, 'rerank'), { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal }));
+        const response = await checkedResponse(await this.transport.fetch(url, { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal }));
         const responseText = await response.text();
         let data: { results?: unknown; data?: unknown };
         try { data = JSON.parse(responseText) as typeof data; }
