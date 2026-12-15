@@ -433,7 +433,7 @@ export function ChronicleView({
     setBatchRunning(true);
     setBatchFeedback(null);
     try {
-      const res = await controller.extractPendingFloors(range);
+      const res = await controller.extractPendingFloors({ ...(range ?? {}), skipSimulation: true });
       if (!mountedRef.current || chatSeqRef.current !== opChatSeq) return;
       const skipped = res.skipped ?? 0;
       const cancelled = Boolean(res.cancelled);
@@ -449,7 +449,10 @@ export function ChronicleView({
       } else if (res.failed > 0) {
         setBatchFeedback({
           level: res.processed > 0 ? 'warning' : 'error',
-          text: `批量补抽结束${rangeTag}：成功 ${res.processed} · 跳过 ${skipped} · 失败 ${res.failed}`,
+          text:
+            res.failedFloorId !== undefined
+              ? `第 ${res.failedFloorId} 楼失败，补抽已暂停${rangeTag}：成功 ${res.processed} · 跳过 ${skipped} · 失败 ${res.failed}${res.remaining ? ` · 剩余 ${res.remaining}` : ''}`
+              : `补抽已暂停${rangeTag}：成功 ${res.processed} · 跳过 ${skipped} · 失败 ${res.failed}${res.remaining ? ` · 剩余 ${res.remaining}` : ''}`,
         });
       } else if (res.processed > 0) {
         setBatchFeedback({
@@ -1197,7 +1200,7 @@ export function ChronicleView({
       <FocusDrawer
         open={activeDrawer === 'batch'}
         title="区间批量补抽"
-        subtitle="留空补抽全部未同步楼层；填起止楼层可分批处理并支持断点续抽。"
+        subtitle="留空补抽全部未同步楼层，遇错自动暂停且不触发世界推演。"
         headerBadge={
           <span class="mg-badge mg-mono">待补抽 {metrics.pendingNeedsWork} 楼</span>
         }
@@ -1283,7 +1286,7 @@ export function ChronicleView({
           </div>
 
           <p class="mg-hint" style={{ margin: 0 }}>
-            中止后保持同一区间再次点击，会自动跳过已完成入图的楼层继续断点续抽。
+            暂停或中止后同区间再点可断点续抽。
           </p>
 
           {batchFeedback && (

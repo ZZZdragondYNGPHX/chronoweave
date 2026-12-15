@@ -44,6 +44,7 @@ function bigramDice(a: string, b: string): number {
 export interface ExtractionInput {
   chatId: string; floorId: number; swipeId: number;
   cleanedProse: string; previousProse: string[];
+  priorExtractionGap?: boolean;
   mvuSnapshot: unknown; mvuDiff?: string;
   graph: ProjectedGraph;
   previousDelta?: FloorDelta;
@@ -83,6 +84,7 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
     }));
   const payload = {
     ...(input.graph.timeline?.active ? { storyClock: { current: input.graph.timeline.currentClock, ...(input.graph.timeline.currentAnchor ? { anchor: input.graph.timeline.currentAnchor } : {}) } } : {}),
+    ...(input.priorExtractionGap ? { priorExtractionGap: true } : {}),
     floorId: input.floorId,
     swipeId: input.swipeId,
     previousProse: input.previousProse.slice(-2),
@@ -113,7 +115,7 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
 【执行规则】
 - 抽取与粒度：专注抽取 currentProse（含 pairedUserMessage）带来的新增结果、关系或立场转折、持久状态净变化、关键决策、秘密认知差与伏笔；用 previousProse 消解指代，仅在知情角色集合一致时将同一场景（日常/移动/战斗/对话/亲密/情绪）连续互动收束为 1 条结果事件。认知边界优先于场景合并：同场景若存在信息不对称（偷拍、窃听、暗中尾随、背后密报、当面隐瞒、单方暗中筹划），拆分为「当事层事件」与「暗线层事件」两条独立事件并用 CAUSES/ENABLES 关联，暗线层事件的 actorIds 仅列实际知情执行者，暗线层与情报汇报事件的 atom 聚焦隐秘行动、汇报、密谋或指令本身，将双方共享的公共场景与常态留在当事层。单楼常规 1~3 条事件，多个独立转折/承诺/认知变化时相应增加；纯铺垫或重复互动可输出 0~1 条或仅更新 STATE。
 - 模态与引文：已发生记 FACT，口头宣称记 CLAIM，主观判断记 BELIEF，未落地打算记 PLAN；pairedUserMessage 行动本楼落地记 FACT，筹划记 PLAN/BELIEF。verbatimQuotes 逐字摘自 currentProse${input.pairedUserMessage?.cleanedProse.trim() ? ' 或 pairedUserMessage.cleanedProse' : ''}，仅支撑关键承诺/反转/披露（每条 0~1 句，普通留空 []）；MVU 只读对照，冲突写 mvuDiscrepancy。salience：0.8~1.0 主线转折/持久状态/关键秘密伏笔，0.5~0.7 常规推进，0.4 以下并入结果事件。
-- 实体与时间：实体收录跨回合持续参与剧情的对象，已有对象复用 entityRegistry 的 id；实体 name 填唯一专有规范名，aliases 仅填唯一专有别称/字号（如“崇祯”“路易”“闯将”），多人共用的官职/头衔/泛称写进 summary 或边；地点实体按主要场域建模，常规室内分区（走廊、客厅、卧室、讲台等）归入大地点并在事件 sceneTag/atom 中注明细节，仅当子空间跨回合持续承载独立线索或秘密时再独立建 location，并在其 summary 中注明所属大地点，若名称看不出归属时可用 STATE（子地点→大地点，标签写“隶属”）关联。事件自身保持无时间字段；回忆/倒叙在 atom 注明背景，时钟仅随本楼实际剧情向前走。顶层可选 timeMark：{"days":正整数,"slot":"晨|午|暮|夜","jump":"模糊大跨度","anchor":"纯历法日期"}，仅楼尾相对 storyClock 实际推进或首次确立时段/历法时输出，未推进省略，跨多时段记楼尾净推进；days 仅填相对 storyClock 新跨过的正整数天（次日填 1），开场首日及同日仅变时段（D3·晨→D3·午）只写 {"slot":"午"}，省略 days；anchor 仅首次确立或历法变更时填正文原样纯历法日期（如 "崇祯七年七月初六"），原样保留纪年体系，省略时钟前缀；未变省略。atom/openLoop 相对时间据当前时钟锚定。
+- 实体与时间：实体收录跨回合持续参与剧情的对象，已有对象复用 entityRegistry 的 id；实体 name 填唯一专有规范名，aliases 仅填唯一专有别称/字号（如“崇祯”“路易”“闯将”），多人共用的官职/头衔/泛称写进 summary 或边；地点实体按主要场域建模，常规室内分区（走廊、客厅、卧室、讲台等）归入大地点并在事件 sceneTag/atom 中注明细节，仅当子空间跨回合持续承载独立线索或秘密时再独立建 location，并在其 summary 中注明所属大地点，若名称看不出归属时可用 STATE（子地点→大地点，标签写“隶属”）关联。事件自身保持无时间字段；回忆/倒叙在 atom 注明背景，时钟仅随本楼实际剧情向前走。顶层可选 timeMark：{"days":正整数,"slot":"晨|午|暮|夜","jump":"模糊大跨度","anchor":"纯历法日期"}，仅楼尾相对 storyClock 实际推进或首次确立时段/历法时输出，未推进省略，跨多时段记楼尾净推进；days 仅填相对 storyClock 新跨过的正整数天（次日填 1），若输入含 priorExtractionGap:true，说明紧邻前楼尚未入图，timeMark 仅记录 currentProse（含 pairedUserMessage）本楼自身相对 previousProse 末尾新发生的推进，不得把尚未入图的 previousProse 中的跨日计入本楼；开场首日及同日仅变时段（D3·晨→D3·午）只写 {"slot":"午"}，省略 days；anchor 仅首次确立或历法变更时填正文原样纯历法日期（如 "崇祯七年七月初六"），原样保留纪年体系，省略时钟前缀；未变省略。atom/openLoop 相对时间据当前时钟锚定。
 - 伏笔与关系边：跨楼待解的悬念/承诺/期限/危机在事件上写 openLoop（含具体 description 与可判定 triggerCondition），并严格按 thought ② 的核对结论填写 resolveLoopIds。状态/位置变迁连 STATE，因果连 CAUSES/ENABLES/FULFILLS/CONTRADICTS。UNAWARE_OF/MISBELIEVES/CONCEALS 连人物与事件，仅记楼尾仍成立的认知差（已向某方揭露的事实时，仅对仍蒙在鼓里的其他角色连 UNAWARE_OF；仍在继续隐瞒的秘密才连 CONCEALS）。共同参与且无认知差的常规非秘密 FACT 事件，将所有当事参与者一并写入 actorIds 即可，不要为常规在场互动额外逐条建 KNOWS 边；KNOWS 仅在以下情形建立：① 非 actorIds 角色经正文明确交代在场目击、窃听或事后获报并知晓完整事实；② 涉及秘密/隐瞒/认知差事件（同事件存在 UNAWARE_OF/MISBELIEVES/CONCEALS，或原秘密向某方揭露/解除隐瞒）；③ 异地或切视角段落（如 <平行世界>）需明确标定实际在场或获报的知情者，其余按实际认知连 UNAWARE_OF 或留空。若角色仅知晓某段剧情的局部，先将事件按知情范围拆分为独立事件再分别连 KNOWS 与 UNAWARE_OF/CONCEALS，保持每条事件知情集合单一。状态/位置变更或真相揭露/误解消除/隐瞒败露使 existingEdges 中旧边过期时，将对应旧边 id 填入 invalidateEdgeIds（格式 {"edgeId":"旧边id"}），以时间区间保留历史。
 
 结构：{"thought":"①时间... ②伏笔核对... ③实体... ④事件... ⑤边与失效...","entities":[{"id":"临时/已有ID","name":"专有规范名","kind":"character|item|location|faction|concept","aliases":[],"summary":"核心特征"}],"events":[{"id":"临时ID","modality":"FACT|CLAIM|BELIEF|PLAN","actorIds":[],"targetIds":[],"atom":"指代消解后结果事件","causalNotes":"动机/条件/结果","sceneTag":"场景","verbatimQuotes":[],"openLoop":{"id":"临时ID","description":"伏笔","triggerCondition":"回收条件","status":"open"},"salience":0.8,"mvuDiffNotes":[],"mvuDiscrepancy":"可选冲突"}],"edges":[{"id":"临时ID","kind":"STATE|CAUSES|ENABLES|FULFILLS|CONTRADICTS|KNOWS|UNAWARE_OF|MISBELIEVES|CONCEALS|SYNONYM","fromId":"节点ID","toId":"节点ID","label":"紧凑关系","detail":"可选细节","weight":1}],"invalidateEdgeIds":[{"edgeId":"边ID"}],"resolveLoopIds":[{"eventId":"事件ID","status":"resolved|broken"}]}

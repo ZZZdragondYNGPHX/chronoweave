@@ -66,8 +66,13 @@ export interface DeltaStatusUpdate {
 
 interface DeltaSaveOptions {
   skipIfValid?: boolean;
+  observeBeforeSave?: (previous: FloorDelta | undefined, later: FloorDelta[], overrides: ManualGraphOverrides) => void;
   prepareDelta?: (delta: FloorDelta, overrides: ManualGraphOverrides) => void;
   updateOverrides?: (overrides: ManualGraphOverrides) => void;
+}
+
+interface SimulationSaveOptions {
+  checkLatest?: (readers: DeltaMutationContext & { loadSimulation: () => Promise<SimulationExportSlice> }) => boolean | Promise<boolean>;
 }
 
 // Legacy stale statuses can be projected as valid, but remain replaceable on disk.
@@ -1051,23 +1056,30 @@ export class GraphStorage {
     }
     return { version: 2, chatId, overrides: createEmptyManualSimulationOverrides(), injectionSnapshot: null };
   }
-  private async readSimulationUnlocked(chatId: string, manifest: ChatStorageManifest | null): Promise<SimulationExportSlice> {
-    const { overrides, injectionSnapshot } = await this.readSimulationMetaUnlocked(chatId, manifest);
+  private async readSimulationUnlocked(chatId: string, manifest: ChatStorageManifest | null, signal?: AbortSignal): Promise<SimulationExportSlice> {
+    const { overrides, injectionSnapshot } = await this.readSimulationMetaUnlocked(chatId, manifest, signal);
     const buckets = Object.keys(manifest?.simChunks ?? {}).sort(compareNumericBuckets);
-    const deltas = (await Promise.all(buckets.map(bucket => this.readSimBucketUnlocked(chatId, manifest, bucket)))).flat().sort((a, b) => a.floorId - b.floorId || a.swipeId - b.swipeId);
+    const deltas = (await Promise.all(buckets.map(bucket => this.readSimBucketUnlocked(chatId, manifest, bucket, signal)))).flat().sort((a, b) => a.floorId - b.floorId || a.swipeId - b.swipeId);
     return { deltas, overrides, injectionSnapshot };
   }
   async loadSimulation(chatId: string): Promise<SimulationExportSlice> {
     return withChatLock(chatId, async () => this.readSimulationUnlocked(chatId, await this.ensureManifestUnlocked(chatId)));
   }
-  async putSimulationDelta(delta: SimulationDelta, signal?: AbortSignal, shouldProceed?: () => boolean): Promise<boolean> {
+  async putSimulationDelta(delta: SimulationDelta, signal?: AbortSignal, shouldProceed?: () => boolean, options?: SimulationSaveOptions): Promise<boolean> {
     validateSimDelta(delta, delta.chatId);
     delta = structuredClone(delta);
     return await withChatLock(delta.chatId, async () => {
       signal?.throwIfAborted();
       if (shouldProceed && !shouldProceed()) return false;
       const manifest = await this.ensureManifestUnlocked(delta.chatId, signal), bucket = deltaBucket(delta.floorId);
-      const existing = await this.readSimBucketUnlocked(delta.chatId, manifest, bucket, signal);
+      // Both readers must use the same manifest and be rebuilt on every revision retry.
+      let latest: SimulationExportSlice | undefined;
+      if (options?.checkLatest && !await options.checkLatest({
+        loadDeltas: () => this.readAllDeltasUnlocked(delta.chatId, manifest, signal),
+        loadSimulation: async () => latest ??= await this.readSimulationUnlocked(delta.chatId, manifest, signal),
+      })) return false;
+      const existing = latest ? latest.deltas.filter(item => deltaBucket(item.floorId) === bucket)
+        : await this.readSimBucketUnlocked(delta.chatId, manifest, bucket, signal);
       const previous = existing.find(item => item.key === delta.key);
       const pathChanged = JSON.stringify(previous?.sourcePath) !== JSON.stringify(delta.sourcePath);
       const ticks = new Map((previous?.ticks ?? []).map(tick => [tick.id, { ...tick,
@@ -1843,7 +1855,7 @@ export class GraphStorage {
           incomingByDeltaBucket.set(dBucket, dList);
         }
 
-        const meta = manifest?.metaFile && (options?.prepareDelta || options?.updateOverrides)
+        const meta = manifest?.metaFile && (options?.observeBeforeSave || options?.prepareDelta || options?.updateOverrides)
           ? await this.readMetaUnlocked(chatId, manifest, signal) : undefined;
         const dirtyDeltaBuckets = new Map<string, FloorDelta[] | null>();
         const incomingVectorsByBucket = new Map<string, { replacedFloors: Set<string>; vectors: VectorRecord[] }>();
@@ -1853,6 +1865,12 @@ export class GraphStorage {
           let dirty = false;
           for (const item of incoming) {
             if (options?.skipIfValid && hasPublishedDelta(map.get(item.key), item.proseHash)) continue;
+            if (options?.observeBeforeSave) {
+              const laterBuckets = Object.keys(manifest?.deltaChunks ?? {}).filter(id => Number(id) > Number(bucket));
+              const later = await Promise.all(laterBuckets.map(id => this.readDeltaBucketUnlocked(chatId, manifest, id, signal)));
+              options.observeBeforeSave(map.get(item.key), [...existing.filter(delta => delta.floorId > item.floorId), ...later.flat()],
+                meta?.overrides ?? createEmptyManualOverrides());
+            }
             options?.prepareDelta?.(item, meta?.overrides ?? createEmptyManualOverrides());
             const { delta, embeddings } = splitEmbeddings(item);
             map.set(delta.key, delta);

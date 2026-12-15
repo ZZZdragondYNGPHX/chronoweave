@@ -228,7 +228,14 @@ export interface MemoGraphController {
   pushTagCleanRulesToInkframe(scope?: 'global' | 'character'): Promise<{ count: number; mode: 'bridge' | 'settings' }>;
 
   extractFloor(floorId: number, options?: { force?: boolean }): Promise<void>;
-  extractPendingFloors(options?: { floorStart?: number; floorEnd?: number }): Promise<{ processed: number; failed: number; skipped?: number; cancelled?: boolean }>;
+  extractPendingFloors(options?: { floorStart?: number; floorEnd?: number; skipSimulation?: boolean }): Promise<{
+    processed: number;
+    failed: number;
+    skipped?: number;
+    cancelled?: boolean;
+    failedFloorId?: number;
+    remaining?: number;
+  }>;
   reextractFloor(floorId: number): Promise<void>;
   cancelActiveJobs(): void;
   runSimulationStep(options?: { mode?: 'ripple' | 'epoch'; timeAdvance?: FloorTimeMark; floorId?: number; expectedBranch?: ReadonlyArray<SimulationSource> }): Promise<void>;

@@ -642,7 +642,7 @@ export function SimulationPolicyView({
                   <div>
                     <div class="mg-label">自动世界脉搏</div>
                     <div class="mg-hint">
-                      每次抽取楼层后自动累积势能，达到下方灵敏度阈值时自动后台推演；关闭后仅响应手动「推演一拍」。
+                      新楼层抽取后自动累积势能，满阈值后台推演；补抽与历史回补不触发。
                     </div>
                   </div>
                   <button
