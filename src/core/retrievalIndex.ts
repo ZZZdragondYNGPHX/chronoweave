@@ -10,6 +10,7 @@
  *   allowedFloors/scope, node content, chapters, manual overrides, index version & weights.
  */
 
+import { isPendingLoop } from '../types/graph';
 import type {
   ChapterSummaryNode,
   EntityNode,
@@ -95,6 +96,10 @@ export function searchQueries(
 }
 
 export interface RetrievalIndexOptions {
+  cacheKeyGraph?: ProjectedGraph;
+  audienceKey?: string;
+  policyRevision?: string;
+  snapshotRevision?: string | number;
   /** Exact set of allowed floor IDs (e.g. recall truncated floors). */
   allowedFloors?: Iterable<number>;
   /** Strictly exclusive upper floor bound (`floor < maxFloorExclusive`, e.g. contextSelector). */
@@ -313,12 +318,16 @@ function resolveScope(graph: ProjectedGraph, options: RetrievalIndexOptions = {}
   };
 }
 
-function hashResolvedScope(graph: ProjectedGraph, scope: ResolvedScope): string {
+function hashResolvedScope(graph: ProjectedGraph, scope: ResolvedScope, options: RetrievalIndexOptions): string {
   const h = new StreamHasher();
 
   // 1. Version & chat identity
   h.num(RETRIEVAL_INDEX_VERSION);
   h.str(graph.chatId);
+  const root = options.cacheKeyGraph ?? graph;
+  h.str(JSON.stringify([options.snapshotRevision, root.snapshotRevision, graph.snapshotRevision, options.audienceKey, options.policyRevision]));
+  for (const revisionId of root.world?.revisionOrigins.keys() ?? []) h.str(revisionId);
+  h.sep(0x17);
 
   // 2. Active floor swipe path
   h.num(graph.activeFloorSwipes.length);
@@ -387,6 +396,7 @@ function hashResolvedScope(graph: ProjectedGraph, scope: ResolvedScope): string 
     if (event.openLoop) {
       h.str(event.openLoop.id);
       h.str(event.openLoop.status);
+      h.str(event.openLoop.commitmentStatus);
       h.str(event.openLoop.description);
       h.str(event.openLoop.triggerCondition);
       h.num(event.openLoop.resolvedAtFloor);
@@ -435,19 +445,9 @@ function hashResolvedScope(graph: ProjectedGraph, scope: ResolvedScope): string 
   }
   h.sep(0x16);
 
-  // 9. Manual overrides structural signature (guards merge/delete/patch changes)
-  const ov = graph.manualOverrides;
-  if (ov) {
-    h.strList(ov.deletedEntityIds);
-    h.strList(ov.deletedEventIds);
-    h.strList(ov.deletedEdgeIds);
-    for (const [src, dst] of Object.entries(ov.mergedEntities)) {
-      h.str(src);
-      h.str(dst);
-    }
-    for (const key of Object.keys(ov.entityPatches)) h.str(key);
-    for (const key of Object.keys(ov.eventPatches)) h.str(key);
-  }
+  for (const row of graph.manualOverrides.revisions) h.str(row.id);
+  for (const [id, target] of graph.world?.mergedEntities ?? []) { h.str(id); h.str(target); }
+  for (const id of graph.world?.retractions.keys() ?? []) h.str(id);
 
   return h.digest();
 }
@@ -457,7 +457,7 @@ export function computeRetrievalIndexFingerprint(
   options: RetrievalIndexOptions = {},
 ): string {
   const scope = resolveScope(graph, options);
-  return hashResolvedScope(graph, scope);
+  return hashResolvedScope(graph, scope, options);
 }
 
 function resolveEntityNames(
@@ -624,7 +624,7 @@ export function buildFallbackRetrievalCues(
     }
   }
 
-  if (event.openLoop?.status === 'open') {
+  if (isPendingLoop(event.openLoop)) {
     const loopParts = [event.openLoop.triggerCondition, event.openLoop.description];
     for (const part of loopParts) {
       if (!part) continue;
@@ -749,7 +749,7 @@ function buildRetrievalIndexFromScope(
     let openLoopText = '';
     if (event.openLoop) {
       const loopCombined = `${event.openLoop.description ?? ''} ${event.openLoop.triggerCondition ?? ''}`.trim();
-      if (event.openLoop.status === 'open') {
+      if (isPendingLoop(event.openLoop)) {
         const novelImplicit = (activeCues?.implicitCues ?? []).filter(
           imp => !normalizeForIndex(loopCombined).includes(normalizeForIndex(imp)),
         );
@@ -923,7 +923,10 @@ function buildRetrievalIndexFromScope(
   };
 }
 
-let indexCache = new WeakMap<ProjectedGraph, Map<string, RetrievalIndex>>();
+let indexCache = new WeakMap<ProjectedGraph, {
+  world: ProjectedGraph['world'];
+  entries: Map<string, RetrievalIndex>;
+}>();
 
 /**
  * Retrieve a cached RetrievalIndex for `(graph, scope)` or build and cache a fresh one,
@@ -934,9 +937,11 @@ export function getOrBuildRetrievalIndexWithStatus(
   options: RetrievalIndexOptions = {},
 ): { index: RetrievalIndex; cacheHit: boolean } {
   const scope = resolveScope(graph, options);
-  const fingerprint = hashResolvedScope(graph, scope);
+  const fingerprint = hashResolvedScope(graph, scope, options);
 
-  let byFingerprint = indexCache.get(graph);
+  const root = options.cacheKeyGraph ?? graph;
+  const cached = indexCache.get(root);
+  let byFingerprint = cached?.world === root.world ? cached?.entries : undefined;
   const hit = byFingerprint?.get(fingerprint);
   if (hit) {
     return { index: hit, cacheHit: true };
@@ -945,7 +950,7 @@ export function getOrBuildRetrievalIndexWithStatus(
   const built = buildRetrievalIndexFromScope(fingerprint, scope);
   if (!byFingerprint) {
     byFingerprint = new Map();
-    indexCache.set(graph, byFingerprint);
+    indexCache.set(root, { world: root.world, entries: byFingerprint });
   }
   byFingerprint.set(fingerprint, built);
 

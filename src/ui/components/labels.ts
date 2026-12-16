@@ -1,8 +1,10 @@
 import type {
   ActiveCovenantOpportunity,
+  ContinuityAlertDetector,
   ContinuityAlertKind,
   ContinuityAlertResolution,
   ContinuityAlertSeverity,
+  ContinuityAlertTier,
   CovenantKind,
   CovenantKnowledgeStatus,
   CovenantLifecycle,
@@ -267,6 +269,7 @@ export const COVENANT_LIFECYCLE_LABELS: Record<CovenantLifecycle, string> = {
 export const COVENANT_KNOWLEDGE_LABELS: Record<CovenantKnowledgeStatus, string> = {
   originator: '原缔结者',
   learned: '后续习得',
+  observed_signal: '仅见信号',
   suspected: '心生疑虑',
   misunderstood: '误解含义',
   revoked: '已遗忘/退出',
@@ -279,8 +282,18 @@ export const COVENANT_OUTCOME_LABELS: Record<CovenantOutcomeKind, string> = {
   missed: '错过未应',
   refused: '当场回避',
   modified: '改写约定',
+  observed_signal: '目击信号',
   learned: '习得暗号',
   revoked: '解除默契',
+};
+
+export const COVENANT_ORIGINATOR_AWARENESS_LABELS: Record<
+  'unaware' | 'suspected' | 'known',
+  string
+> = {
+  unaware: '尚未察觉',
+  suspected: '有所怀疑',
+  known: '已知晓',
 };
 
 export const COVENANT_OPPORTUNITY_MODE_LABELS: Record<
@@ -316,18 +329,48 @@ export const ALERT_RESOLUTION_LABELS: Record<ContinuityAlertResolution, string> 
   resolved: '已手动修正',
 };
 
+export const ALERT_TIER_LABELS: Record<ContinuityAlertTier, string> = {
+  tier1a: 'Tier 1A 快检',
+  tier1b: 'Tier 1B 审计',
+  tier2: 'Tier 2 语义裁判',
+};
+
+export const ALERT_DETECTOR_LABELS: Record<ContinuityAlertDetector, string> = {
+  fast_lex: '生成后快检',
+  sequential_audit: '顺序认知审计',
+  stale_state: '过时状态跳跃',
+  identity_leak: '身份/易容泄密',
+  covenant_breach: '默契越权',
+  vector_paraphrase: '向量语义改写',
+  semantic_judge: '副模型语义裁判',
+  canon_contradiction: '事实冲突',
+  covenant_missed: '默契未回应',
+  timeline_paradox: '时间线异常',
+};
+
 export const EPISTEMIC_GUARD_MODE_OPTIONS: Record<
   EpistemicGuardMode,
-  { label: string; desc: string }
+  { label: string; tag: string; desc: string }
 > = {
-  off: { label: '关闭', desc: '不在舞台注入额外认知边界提示' },
-  advisory: {
-    label: '建议防护（推荐）',
-    desc: '保留全知视野，同时在舞台简报中显式约束各在场角色的未知禁区与误信',
+  off: {
+    label: '关闭',
+    tag: '无约束',
+    desc: '纯上帝视角基线，不注入认知边界隔离提示，也不执行近楼层脱敏。',
   },
-  strict: {
+  advisory_affirmative: {
+    label: '温和正向防护',
+    tag: '正向提示',
+    desc: '保留全知视野，仅用正向心智摘要锚定各角色已知经历，不复述未知秘密。',
+  },
+  scene_partitioned: {
+    label: '单卡多角色分仓',
+    tag: '推荐默认',
+    desc: '场外秘密物理不注入；在场多角色按 <shared_scene>/<role> 结构化软隔离，并默认脱敏近楼层显式私密块。',
+  },
+  strict_speaker: {
     label: '严格发言者隔离',
-    desc: '自动按当前回应角色（或群聊选定发言者）锁定三通道记忆与世界迷雾，彻底杜绝全知泄密',
+    tag: '单角色硬隔离',
+    desc: '专攻群聊与 1v1 沉浸；仅按当前发言者硬隔离三通道记忆、世界脉搏与近楼层上下文，群聊发言者不明时自动安全中断。',
   },
 };
 

@@ -61,8 +61,8 @@ export function selectDiverseEventsMMR(
       if (i !== undefined) sources[i].add(`span:${span.id}`);
     }
   }
-  const vectors = items.map(({ event }) => event.embedding
-    ?? (graph.invalidatedEmbeddingIds?.has(event.id) ? undefined : options.embeddings?.get(event.id)));
+  // A supplied map already enforces model compatibility and disclosure scope.
+  const vectors = items.map(({ event }) => options.embeddings ? options.embeddings.get(event.id) : event.embedding);
   const complementary = new Uint8Array(n * n);
   const guaranteed = items.map(({ event }) => options.protectedEvents?.has(event.id) ?? false);
   const protectPair = (a: number, b: number) => {

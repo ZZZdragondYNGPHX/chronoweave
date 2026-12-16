@@ -1,8 +1,11 @@
 import type { ContinuityAlert, CovenantParticipantKnowledge, CovenantRecord, ProjectedCovenantState } from '../types/covenant';
-import type { EventNode, FloorDelta, FloorTimeMark, GraphEdge, ProjectedGraph } from '../types/graph';
+import { isPendingLoop, type EventNode, type FloorDelta, type FloorTimeMark, type GraphEdge, type ProjectedGraph } from '../types/graph';
 import type { SimulationSource } from '../types/simulation';
-import { tokenize } from './bm25';
-import { canRelearnCovenant, projectCovenants } from './covenantEngine';
+import { compareWorldVsActorBeliefs, projectActorView } from './cognitive';
+import { restrictedWorldFacts } from './epistemic';
+import { compatibleEmbedding } from './llmClient';
+import { cosineSimilarity, tokenize } from './bm25';
+import { canRelearnCovenant, isParticipantAuthorizedAtSequence, knowsCovenantMeaning, orderCovenantUpdates, outcomeKnowledge, projectCovenants } from './covenantEngine';
 import { hashJson } from './hash';
 import { getEdgeBeforeAlertGrant, getProjectionSource, resolveMergedEntityId } from './ledger';
 import { buildStateSlotIndex } from './temporal';
@@ -18,11 +21,16 @@ export interface ContinuityAuditInput {
   manualFloorTimeMark?: FloorTimeMark | null;
   sourcePath?: SimulationSource[];
   now?: number;
+  auditCovenants?: boolean;
+  localVectors?: {
+    embeddingFingerprint: string | null;
+    vectors: ReadonlyMap<string, { vector: ArrayLike<number>; modelFingerprint?: string; representationVersion?: number; disclosureScope?: string }>;
+  };
 }
 
 const uncertain = /怀疑|猜测?|试探|不知(?:道|情)?|推测|假设|或许|可能|好像|似乎|也许|莫非|难道|是否|会不会|\b(?:guess|suspect|maybe|perhaps|might|wonder)\b/i;
 const observed = /偷听|听见|听到|听闻|看见|看到|目击|目睹|发现/;
-const witnessed = /亲眼|听说|获悉|得知|获知|读到|得到了消息|\b(?:saw|heard|learned|witnessed|discovered)\b/i;
+const witnessed = /被告知|亲眼|听说|获悉|得知|获知|读到|得到了消息|\b(?:saw|heard|learned|witnessed|discovered)\b/i;
 const disclosed = /转述|告知|告诉|透露|揭露|揭示|坦白|展示|报信|通报|传达|出示|说明了|\b(?:told|revealed|informed|explained)\b/i;
 const normalize = (text: string) => normalizeForIndex(text).replace(/[\s\p{P}]/gu, '');
 const terms = (text: string) => new Set(tokenize(normalizeForIndex(text)).filter(token => token.length >= 2));
@@ -73,7 +81,7 @@ function actorBackground(graph: ProjectedGraph, actorId: string, restrictions: M
     const scoped = knownEvents.has(event.id) ? event : actorEvent(event, actorId, graph, strip);
     for (const term of distinctiveTerms(strip(content(scoped)))) familiarTerms.add(term);
   }
-  return { familiar, familiarTerms, strip };
+  return { familiar, familiarTerms, strip, backgroundEvents };
 }
 
 const compound = /^(?:[寒过秋初深入凛隆严暖立暮]冬|[春夏秋冬][季天日夜末]|冬至|[森树丛竹山密]林|林[荫地间木])$/;
@@ -221,10 +229,19 @@ function sameDescription(a: string, b: string): boolean {
   return common >= 3 && 2 * common >= 0.8 * (left.size + right.size);
 }
 
-type Finding = Pick<ContinuityAlert, 'kind' | 'severity' | 'title' | 'summary' | 'evidence' | 'epistemicMatch' |
-  'involvedEntityIds' | 'relatedEventIds' | 'relatedEdgeIds' | 'relatedCovenantId'>;
+type Finding = Pick<ContinuityAlert, 'detector' | 'kind' | 'severity' | 'title' | 'summary' | 'evidence' | 'epistemicMatch' |
+  'involvedEntityIds' | 'relatedEventIds' | 'triggerEventIds' | 'prerequisiteClaimIds' | 'relatedEdgeIds' | 'relatedCovenantId'>;
+
+const auditRestatementDeps = new WeakMap<object, Map<string, Set<string>>>();
+export function getAuditRestatementDependencies(result: object): ReadonlyMap<string, ReadonlySet<string>> | undefined {
+  return auditRestatementDeps.get(result);
+}
 
 export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAlert[] {
+  return auditFloorContinuityWithStatus(input).alerts;
+}
+
+export function auditFloorContinuityWithStatus(input: ContinuityAuditInput) {
   const { delta, preFloorGraph: pre, postFloorGraph: post, covenants } = input;
   const { floorId, swipeId } = delta;
   const sourcePath: SimulationSource[] = (input.sourcePath ?? post.activeFloorSwipes)
@@ -234,9 +251,23 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
     });
   sourcePath.push({ floorId, swipeId, proseHash: delta.proseHash });
   const alerts = new Map<string, ContinuityAlert>();
+  const restatementDependencies = new Map<string, Set<string>>();
+  const recordDependency = (triggers: readonly string[] | undefined, prereqs: readonly string[] | undefined) => {
+    if (!triggers?.length || !prereqs?.length) return;
+    for (const trigger of triggers) {
+      const set = restatementDependencies.get(trigger) ?? new Set<string>();
+      for (const prereq of prereqs) if (prereq && prereq !== trigger) set.add(prereq);
+      if (set.size) restatementDependencies.set(trigger, set);
+    }
+  };
   const emit = (key: string[], finding: Finding) => {
+    if (finding.kind === 'epistemic_leak') {
+      recordDependency(finding.triggerEventIds ?? finding.relatedEventIds.slice(1, 2),
+        finding.prerequisiteClaimIds ?? finding.relatedEventIds.slice(0, 1));
+    }
     const id = `${finding.kind}::${floorId}::${swipeId}::${hashJson(key)}`;
     if (!alerts.has(id)) alerts.set(id, {
+      tier: 'tier1b', detector: finding.kind === 'epistemic_leak' ? 'sequential_audit' : finding.kind,
       ...finding, id, floorId, swipeId, resolution: 'open', createdAt: input.now ?? delta.extractedAt, sourcePath,
     });
   };
@@ -245,27 +276,67 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
   const active = (edge: GraphEdge) => (edge.invalidAtFloor ?? Infinity) > floorId && edge.validFromFloor <= floorId && edge.sourceFloor <= floorId;
   const newEdges = delta.upsertEdges.filter(edge => active(edge) && !invalidated.has(edge.id));
   const priorRestrictions = new Map<string, GraphEdge[]>();
-  const known = new Map<string, Set<string>>();
-  const addKnowledge = (edge: GraphEdge) => {
-    const events = known.get(edge.fromId) ?? new Set<string>();
-    events.add(edge.toId);
-    known.set(edge.fromId, events);
+  const learnedAt = new Map<string, number>();
+  const recordLearning = (actor: string, claim: string, sequence: number) => {
+    const key = JSON.stringify([actor, claim]);
+    learnedAt.set(key, Math.min(sequence, learnedAt.get(key) ?? Infinity));
   };
+  const knowsBefore = (actor: string, claim: string, sequence: number) =>
+    (learnedAt.get(JSON.stringify([actor, claim])) ?? Infinity) < sequence;
   for (const projected of pre.edges.values()) {
     // A grant ends the old restriction in the graph, but once knowledge expires the
     // original restriction still identifies which secrets the auditor must check.
     const edge = getEdgeBeforeAlertGrant(projected);
     if (!active(edge)) continue;
-    if (edge.kind === 'KNOWS') addKnowledge(edge);
+    if (edge.kind === 'KNOWS') recordLearning(edge.fromId, edge.toId, -Infinity);
     else if (['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS'].includes(edge.kind)) {
       const restrictions = priorRestrictions.get(edge.toId) ?? [];
       restrictions.push(edge);
       priorRestrictions.set(edge.toId, restrictions);
     }
   }
-  for (const edge of newEdges) if (edge.kind === 'KNOWS') addKnowledge(edge);
+  const orderedEvents = delta.upsertEvents.map((event, index) => ({ event, sequence: event.sequence ?? index }))
+    .sort((a, b) => a.sequence - b.sequence);
+  // One extractor event may summarize multiple successive actions. In particular a
+  // later witness clause must not be applied to the preceding assertion.
+  const fragments = orderedEvents.flatMap(({ event, sequence }) => {
+    if (!observed.test(event.atom) && !witnessed.test(event.atom) && !disclosed.test(event.atom)
+      && !publicReveal.test(event.atom)) return [{ event, sequence }];
+    const parts = event.atom.split(/[。；;\n]+[”」』]?|[，,](?=片刻后|不久后|过了一会|旋即|紧接着|随后|后来|然后|接着|之后|直到|稍后|此时|这时|这才|才)/u)
+      .map(s => s.trim()).filter(Boolean);
+    if (parts.length < 2) return [{ event, sequence }];
+    return parts.map((atom, i) => ({
+      event: { ...event, atom, verbatimQuotes: event.verbatimQuotes.filter(q => atom.includes(q)) },
+      sequence: sequence + i / parts.length,
+    }));
+  });
+  const actors = new Set(orderedEvents.flatMap(({ event }) => event.actorIds));
 
+  // Knowledge recorded at sequence c is usable only after c, including when edges
+  // and observations are serialized separately from their evidence events.
+  for (const edge of newEdges) {
+    if (edge.kind === 'KNOWS') recordLearning(edge.fromId, edge.toId, edge.sequence ?? Number.MAX_SAFE_INTEGER);
+  }
+  for (const op of delta.revision?.operations ?? []) {
+    if (op.kind !== 'record_observation') continue;
+    const o = post.world?.observations.get(op.observation.id);
+    if (o && o.at.floorOrder === floorId && o.via !== 'inferred') recordLearning(o.observer, o.claim, o.at.sequence);
+  }
+  const worldRestrictions = restrictedWorldFacts(pre, actors);
+  for (const id of worldRestrictions.keys()) if (!priorRestrictions.has(id)) priorRestrictions.set(id, []);
+  const vectors = new Map<string, ArrayLike<number>>();
+  const local = input.localVectors;
+  if (local?.embeddingFingerprint) for (const [id, record] of local.vectors) {
+    const { modelFingerprint, representationVersion, vector } = record;
+    if (!compatibleEmbedding({ modelFingerprint, representationVersion }, local.embeddingFingerprint)) continue;
+    let norm = 0;
+    for (let i = 0; i < vector.length; i++) norm += vector[i] ** 2;
+    if (Number.isFinite(norm) && norm > 0) vectors.set(id, vector);
+  }
+  let vectorParaphraseDegraded = !orderedEvents.some(({ event }) => vectors.has(event.id))
+    || ![...priorRestrictions.keys()].some(id => vectors.has(id));
   const priorAlerts = (input.priorCovenants ?? covenants).alerts;
+  const backgroundScores = new Map<string, number>();
   const backgrounds = new Map<string, ReturnType<typeof actorBackground>>();
   for (const [secretId, restrictions] of priorRestrictions) {
     const secret = pre.events.get(secretId);
@@ -274,7 +345,7 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
     for (const alert of priorAlerts) {
       if (alert.floorId >= floorId || alert.kind !== 'epistemic_leak' || alert.relatedEventIds[0] !== secretId) continue;
       for (const actor of alert.involvedEntityIds) {
-        const canonical = resolveMergedEntityId(actor, pre.manualOverrides.mergedEntities);
+        const canonical = resolveMergedEntityId(actor, pre.world?.mergedEntities);
         if (alert.resolution === 'open') {
           const prior = open.get(canonical) ?? [];
           prior.push(alert);
@@ -283,17 +354,60 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
         if (alert.resolution === 'dismissed') dismissed.add(canonical);
       }
     }
-    for (const event of delta.upsertEvents) {
+    const restricted = [...actors].map(actor => ({ actor, evidence: restrictions.filter(edge => restricts(edge, actor, secret)) }))
+      .filter(({ actor, evidence }) => evidence.length || worldRestrictions.get(secretId)?.has(actor));
+    for (const { event, sequence } of fragments) {
       if (event.id === secretId) continue;
-      for (const actor of event.actorIds) {
-        if (known.get(actor)?.has(secretId)) continue;
-        const evidence = restrictions.filter(edge => restricts(edge, actor, secret));
-        if (!evidence.length) continue;
+      for (const { actor, evidence } of restricted) {
+        if (knowsBefore(actor, secretId, sequence)) continue;
+        const participates = event.actorIds.includes(actor);
+        if (!participates && !disclosed.test(content(event)) && !publicReveal.test(content(event))) continue;
         const background = backgrounds.get(actor) ?? actorBackground(pre, actor, priorRestrictions, floorId);
         backgrounds.set(actor, background);
-        const scoped = actorEvent(event, actor, post, background.strip);
+        const scoped = participates ? actorEvent(event, actor, post, background.strip) : event;
+        const text = content(scoped);
+        const recipient = !participates && publicReveal.test(text) || disclosed.test(text) && (event.targetIds.includes(actor)
+          || (!participates && eventMentions(event, actor, post)(text).some(match => match.id === actor)));
+        const witness = participates && (observed.test(text) || witnessed.test(text));
+        if ((recipient || witness) && !speculative(text)
+          && (event.targetIds.includes(secretId) || referencesSecret(secret, scoped, pre, background))) {
+          recordLearning(actor, secretId, sequence);
+          continue;
+        }
+        if (!participates) continue;
         const match = referencesSecret(secret, scoped, pre, background);
-        if (!match || (match === 'overlap' && (dismissed.has(actor) || open.has(actor)))) continue;
+        const query = vectors.get(event.id), target = vectors.get(secretId);
+        if (!query || !target || query.length !== target.length) vectorParaphraseDegraded = true;
+        if (!match && query && target && event.actorIds.length === 1 && !recipient && !witness && !speculative(text)
+          && !dismissed.has(actor)) {
+          const score = cosineSimilarity(query, target);
+          if (score >= 0.82) {
+            const pair = JSON.stringify([actor, event.id]);
+            let familiar = backgroundScores.get(pair);
+            if (familiar === undefined) {
+              familiar = 0;
+              for (const prior of background.backgroundEvents) {
+                const vector = vectors.get(prior.id);
+                if (vector) familiar = Math.max(familiar, cosineSimilarity(query, vector));
+              }
+              backgroundScores.set(pair, familiar);
+            }
+            if (score - familiar >= 0.08) {
+              recordDependency([event.id], [secretId]);
+              if (!open.has(actor)) emit([actor, secretId, event.id], {
+                detector: 'vector_paraphrase', kind: 'epistemic_leak', severity: 'medium', title: '角色可能改述了未获知的内容',
+                summary: `${name(actor)}的表述与秘密事件高度相似，超过其熟悉的背景事件。`,
+                evidence: text, involvedEntityIds: [actor], triggerEventIds: [event.id], prerequisiteClaimIds: [secretId], relatedEventIds: [secretId, event.id], relatedEdgeIds: evidence.map(e => e.id),
+              });
+            }
+          }
+        }
+        if (!match) continue;
+        if (match === 'overlap' && dismissed.has(actor)) continue;
+        if (match === 'overlap' && open.has(actor)) {
+          recordDependency([event.id], [secretId]);
+          continue;
+        }
         if (match === 'direct' && open.get(actor)?.some(alert => {
           const previous = pre.events.get(alert.relatedEventIds[1]);
           // A solo assertion adds attribution even if the same words appeared in a group scene.
@@ -303,27 +417,21 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
           const prior = previous ? actorEvent(previous, actor, pre, background.strip)
             : { ...scoped, atom: alert.evidence.split(' → ').at(-1)!, verbatimQuotes: [], targetIds: [] };
           return referencesSecret(secret, prior, pre, background) === 'direct';
-        })) continue;
-        const transition = delta.upsertEvents.some(other => {
-          const attributed = other === event ? scoped
-            : other.actorIds.includes(actor) ? actorEvent(other, actor, post, background.strip) : other;
-          const text = content(attributed);
-          if (uncertain.test(text) || /[?？]/.test(text)) return false;
-          const recipient = disclosed.test(text) && (other.targetIds.includes(actor)
-            || (!other.actorIds.includes(actor) && eventMentions(other, actor, post)(text).some(match => match.id === actor)));
-          const witness = other.actorIds.includes(actor) && (observed.test(text) || witnessed.test(text));
-          return (recipient || witness) && (other.targetIds.includes(secretId) || referencesSecret(secret, attributed, pre, background));
-        });
-        if (!transition) emit([actor, secretId, event.id], {
+        })) {
+          recordDependency([event.id], [secretId]);
+          continue;
+        }
+        emit([actor, secretId, event.id], {
           kind: 'epistemic_leak', severity: 'high', title: '角色可能越权知情',
           summary: `${name(actor)}直接引用了尚未获知或曾误信的内容，本楼未见知情过渡。`,
           evidence: `${content(secret)} → ${content(scoped)}`, epistemicMatch: match, involvedEntityIds: [actor],
-          relatedEventIds: [secretId, event.id], relatedEdgeIds: evidence.map(edge => edge.id),
+          triggerEventIds: [event.id], prerequisiteClaimIds: [secretId], relatedEventIds: [secretId, event.id], relatedEdgeIds: evidence.map(edge => edge.id),
         });
       }
     }
   }
 
+  auditStateAndIdentity(pre, post, fragments, actors, active, knowsBefore, emit);
   const additions = newEdges.filter(edge => {
     const old = pre.edges.get(edge.id);
     return !old || !active(old) || old.kind !== edge.kind || old.fromId !== edge.fromId || old.toId !== edge.toId || old.label !== edge.label;
@@ -345,7 +453,20 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
   if (states.length) {
     const prior = buildStateSlotIndex(pre);
     // Index only this floor so inferred supersession cannot hide the previous active slot.
-    const added = buildStateSlotIndex({ ...post, edges: new Map(states.map(edge => [edge.id, edge])) });
+    const added = buildStateSlotIndex({ ...post, edges: new Map(states.map(edge => [edge.id, edge])) }, false);
+    const conflicts = added.getConflicts().map(group => group.map(state => state.edge.id));
+    for (const conflict of post.world?.slotConflicts ?? []) {
+      if (conflict.scope === 'world' && conflict.at.floorOrder === floorId) conflicts.push(conflict.assertionIds);
+    }
+    for (const ids of conflicts) {
+      const edges = states.filter(edge => ids.includes(edge.id));
+      if (edges.length < 2) continue;
+      emit(['simultaneous', ...ids.slice().sort()], {
+        kind: 'canon_contradiction', severity: 'high', title: '同一状态出现互斥值',
+        summary: '同一时刻的单值状态有多个不同取值。', evidence: edges.map(e => [name(e.fromId), e.label, name(e.toId)].join(' ')).join(' / '),
+        involvedEntityIds: [...new Set(edges.flatMap(e => [e.fromId, e.toId]))], relatedEventIds: [], relatedEdgeIds: ids,
+      });
+    }
     for (const subject of new Set(states.flatMap(edge => [edge.fromId, edge.toId]))) {
       for (const next of added.getStateHistory(subject)) {
         for (const old of prior.getCurrentStates(subject, next.slotPredicate)) {
@@ -367,19 +488,18 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
     }
   }
 
-  const updates = delta.covenantUpdates ?? [];
-  // The supplied covenant projection already includes this floor. Recover overwritten knowledge
-  // only when a response and a knowledge change share a floor, then replay in extraction order.
+  const updates = orderCovenantUpdates(input.auditCovenants === false ? [] : delta.covenantUpdates ?? [], delta.upsertEvents);
+  // Responses must start from pre-floor participants, even if the post-floor projection
+  // already records a later disclosure or revocation.
   const preSource = getProjectionSource(pre);
-  const priorRecords = input.priorCovenants?.covenants ?? (preSource && updates.some(update => update.outcome === 'answered' || update.outcome === 'intercepted')
-    && updates.some(update => update.newKnowledgeStatus || update.outcome === 'learned' || update.outcome === 'revoked')
+  const priorRecords = input.priorCovenants?.covenants ?? (preSource && updates.some(({ update }) => update.outcome === 'answered' || update.outcome === 'intercepted')
     ? projectCovenants({ graph: pre, deltas: preSource.deltas, manualOverrides: covenants.manualOverrides }).covenants : undefined);
   const informed = new Map<string, Map<string, CovenantParticipantKnowledge>>();
   const missed = (record: CovenantRecord, evidence: string, actorId?: string) => emit(['missed', record.id], {
     kind: 'covenant_missed', severity: 'medium', title: '默契未获回应', summary: `「${record.title}」被错过或明确拒绝。`,
     evidence, involvedEntityIds: actorId ? [actorId] : record.initiatorIds, relatedEventIds: record.sourceEventIds, relatedCovenantId: record.id,
   });
-  for (const update of updates) {
+  for (const { update, sequence } of updates) {
     const record = covenants.covenants.get(update.covenantId);
     const evidence = update.evidenceEventId ? post.events.get(update.evidenceEventId) : undefined;
     if (!record || (update.evidenceEventId && (!evidence || evidence.floorId > floorId))) continue;
@@ -390,8 +510,8 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
     informed.set(record.id, roster);
     const prior = roster.get(actor) ?? priorRecords?.get(record.id)?.participants.find(person => person.entityId === actor)
       ?? record.participants.find(person => person.entityId === actor && (person.acquiredAtFloor < floorId || person.status === 'originator'));
-    const authorized = prior ? prior.status === 'originator' || prior.status === 'learned'
-      : record.sourceEventIds.some(id => known.get(actor)?.has(id));
+    const authorized = prior ? isParticipantAuthorizedAtSequence(prior, floorId, sequence, delta.upsertEvents)
+      : record.sourceEventIds.some(id => knowsBefore(actor, id, sequence));
     if ((update.outcome === 'answered' || update.outcome === 'intercepted') && !authorized) {
       emit(['breach', record.id, actor], {
         kind: 'covenant_breach', severity: 'high', title: '默契回应缺少知情依据',
@@ -401,16 +521,16 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
       });
       continue;
     }
-    const status = update.newKnowledgeStatus ?? (update.outcome === 'learned' || update.outcome === 'revoked' ? update.outcome : undefined);
+    const status = outcomeKnowledge(update, prior);
     if ((update.outcome === 'learned' || status === 'learned') && !canRelearnCovenant(prior, evidence)) continue;
     if (status) roster.set(actor, { entityId: actor, status, acquiredAtFloor: floorId });
   }
-  for (const record of covenants.covenants.values()) {
+  if (input.auditCovenants !== false) for (const record of covenants.covenants.values()) {
     const entry = record.history.find(item => item.floorId === floorId && item.swipeId === swipeId && (item.outcome === 'missed' || item.outcome === 'refused'));
     if (entry) missed(record, entry.note || record.signal, entry.responderId ?? entry.actorId);
   }
 
-  const reopened = delta.upsertEvents.filter(event => event.openLoop?.status === 'open' && !delta.resolveLoopIds.some(patch => patch.eventId === event.id));
+  const reopened = delta.upsertEvents.filter(event => isPendingLoop(event.openLoop) && !delta.resolveLoopIds.some(patch => patch.eventId === event.id));
   if (reopened.length) {
     const resolved = [...pre.events.values()].filter(event => event.openLoop?.status === 'resolved');
     for (const event of reopened) {
@@ -425,10 +545,9 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
     }
   }
   const mark = normalizeFloorTimeMark(delta.timeMark);
-  const key = `${floorId}:${swipeId}`;
   const override = input.manualFloorTimeMark !== undefined ? input.manualFloorTimeMark
-    : Object.hasOwn(post.manualOverrides.floorTimeMarks ?? {}, key) ? post.manualOverrides.floorTimeMarks![key]
-    : pre.manualOverrides.floorTimeMarks?.[key];
+    : post.world?.manualTimeMarks.has(floorId) ? post.world.manualTimeMarks.get(floorId)
+    : pre.world?.manualTimeMarks.get(floorId);
   const lockedMark = normalizeFloorTimeMark(override);
   if (mark && (override === null || (lockedMark && (Object.keys(lockedMark) as (keyof FloorTimeMark)[])
     .some(field => lockedMark[field] !== mark[field])))) {
@@ -447,5 +566,98 @@ export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAle
       evidence: `${locked} → ${mark.anchor}`, involvedEntityIds: [], relatedEventIds: [],
     });
   }
-  return [...alerts.values()];
+  for (const alert of alerts.values()) alert.vectorParaphraseDegraded = vectorParaphraseDegraded;
+  const output = { alerts: [...alerts.values()], vectorParaphraseDegraded };
+  if (restatementDependencies.size) auditRestatementDeps.set(output, restatementDependencies);
+  return output;
+}
+
+const publicReveal = /公开|当众|告诉大家|向众人|广播|揭面|揭开面具|摘下面具|卸下伪装/;
+const speculative = (text: string) => uncertain.test(text) || /[?？]|没听说|不曾|并不|否认|不是|没见过|不确定|从未|没有|并非/.test(text);
+
+interface HiddenValue {
+  detector: 'stale_state' | 'identity_leak';
+  subject: string;
+  value: string;
+  valueId?: string;
+  claimId: string;
+  edgeId: string;
+}
+
+function auditStateAndIdentity(pre: ProjectedGraph, post: ProjectedGraph,
+  ordered: { event: EventNode; sequence: number }[], actors: Set<string>, active: (edge: GraphEdge) => boolean,
+  knowsBefore: (actor: string, claim: string, sequence: number) => boolean, emit: (key: string[], finding: Finding) => void) {
+  const { world } = pre;
+  const identities = new Map<string, HiddenValue>();
+  const names = (id: string) => {
+    const entity = pre.entities.get(id);
+    return entity ? [entity.name, ...entity.aliases].map(normalize).filter(Boolean) : [];
+  };
+  const register = (subject: string, valueId: string, claimId: string, edgeId: string) => {
+    const value = pre.entities.get(valueId)?.name;
+    if (value && subject !== valueId) identities.set(JSON.stringify([subject, valueId]),
+      { detector: 'identity_leak', subject, value, valueId, claimId, edgeId });
+  };
+  const facts = new Map<string, string>();
+  for (const a of world?.assertions.values() ?? []) {
+    if (a.scope.kind !== 'world') continue;
+    facts.set(a.claim, a.id);
+    const claim = world!.claims.get(a.claim);
+    if (claim?.predicate === 'same_identity' && claim.value.kind === 'entity') register(claim.subject, claim.value.id, claim.id, a.id);
+  }
+  for (const edge of pre.edges.values()) {
+    if (active(edge) && (edge.kind === 'SYNONYM' || edge.label === 'same_identity')) {
+      register(edge.fromId, edge.toId, world?.assertions.get(edge.id)?.claim ?? edge.id, edge.id);
+    }
+  }
+  for (const actor of actors) {
+    if (pre.entities.get(actor)?.kind !== 'character') continue;
+    const view = world && identities.size ? projectActorView(world, [actor]) : undefined;
+    const candidates = [...identities.values()].filter(item => actor !== item.subject && actor !== item.valueId
+      && !view?.entities.get(item.subject)?.knownIdentities.includes(item.valueId!) && !view?.claims.has(item.claimId));
+    if (world?.stateSlots.size) for (const difference of compareWorldVsActorBeliefs(world, actor)) {
+      if (difference.kind !== 'stale') continue;
+      const claim = world.claims.get(difference.worldClaim)!;
+      const valueId = claim.value.kind === 'entity' ? claim.value.id : undefined;
+      const value = claim.value.kind === 'entity' ? pre.entities.get(claim.value.id)?.name : String(claim.value.value);
+      if (value) candidates.push({ detector: 'stale_state', subject: claim.subject, value, valueId,
+        claimId: claim.id, edgeId: facts.get(claim.id)! });
+    }
+    for (const item of candidates) {
+      const identity = item.detector === 'identity_leak';
+      const subjectNames = names(item.subject);
+      const values = item.valueId ? names(item.valueId) : [normalize(item.value)];
+      let revealedAt = Infinity;
+      for (const { event, sequence } of ordered) {
+        if (revealedAt < sequence || knowsBefore(actor, item.claimId, sequence) || knowsBefore(actor, item.edgeId, sequence)) break;
+        const own = event.actorIds.includes(actor);
+        const scoped = own ? actorEvent(event, actor, post, normalize) : event;
+        const text = content(scoped);
+        if (speculative(text)) continue;
+        const normalized = normalize(text);
+        const subject = subjectNames.some(s => normalized.includes(s)) || event.targetIds.includes(item.subject);
+        const value = values.some(s => s && normalized.includes(s));
+        const recipient = !own && (publicReveal.test(text) || disclosed.test(text)
+          && (event.targetIds.includes(actor) || names(actor).some(s => normalized.includes(s))));
+        const witness = own && (observed.test(text) || witnessed.test(text));
+        const reveal = identity && /揭面|卸下伪装|摘下.{0,3}面具|揭开.{0,3}面具/.test(text);
+        if ((recipient || witness) && (value && subject || reveal && (subject || value) || event.targetIds.includes(item.claimId))) {
+          revealedAt = sequence;
+          continue;
+        }
+        if (!own || !value || witness || reveal) continue;
+        const directName = /直呼|叫出|喊出|喊道|唤道|称呼|叫道|真名|本名|脱口而出|[：“「]/.test(text)
+          && (event.targetIds.includes(item.subject) || !view?.entities.get(item.valueId!)?.knownName);
+        const identified = subject && /就是|原来是|正是|身份|化名|易容|伪装|真名|本名|扮成|假扮|认出|揭穿|代号|是|称为/.test(text);
+        const acted = /直奔|径直|毫不犹豫|直取|直接.{0,6}(?:去|走|取|拿|找|翻|打开)/.test(text);
+        if (identity ? !identified && !directName : !subject && !acted) continue;
+        emit([item.detector, actor, item.claimId, event.id], {
+          kind: 'epistemic_leak', detector: item.detector, severity: 'high',
+          title: identity ? '角色可能提前识破身份' : '角色可能跳过了状态更新',
+          summary: identity ? '角色尚未获知该身份关联。' : '角色仍持有旧状态，本楼此前未见获知新状态的依据。',
+          evidence: text, involvedEntityIds: [actor], triggerEventIds: [event.id], prerequisiteClaimIds: [item.claimId], relatedEventIds: [], relatedEdgeIds: [item.edgeId],
+        });
+      }
+    }
+  }
 }

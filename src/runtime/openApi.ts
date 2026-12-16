@@ -1,17 +1,22 @@
+import { compareWorldVsActorBeliefs } from '../core/cognitive';
+import { consolidateL2ForAudience, consolidateL2ForDirector } from '../core/l2Consolidator';
+import type { ApiL2Options, ApiScopedOptions, ChronoWeaveDirectorFacade, ChronoWeaveScopedFacade } from '../types/openApi';
 import { version } from '../../manifest.json';
 import { compileCognitiveStage, resolvePerspectiveView } from '../core/cognitiveStage';
-import { isPlayerEntity, visibleCovenantSignal } from '../core/covenantEngine';
+import { isParticipantVisibleToAudience, isPlayerEntity, visibleCovenantSignal } from '../core/covenantEngine';
 import { DevLogger, redactText } from '../core/devLogger';
-import { assessActorKnowledge, containsSecretText, filterByPerspective, normalizeSecretText } from '../core/epistemic';
+import { buildAdjudicatedActorView, assessActorKnowledge, containsSecretText, filterByPerspective, normalizeSecretText } from '../core/epistemic';
+import { activeEmbeddingFingerprint, compatibleEmbedding } from '../core/llmClient';
 import { recall } from '../core/recall';
 import { encodeSimulationInjection } from '../core/simulationInjector';
+import { observableSimulationSummary } from '../core/simulationLedger';
 import { buildStateSlotIndex, describeEventTemporalMeta, sliceProjectedGraphAsOfFloor, type StateSlot } from '../core/temporal';
 import { formatFloorRangeTimeSpan } from '../core/timeline';
 import { normalizeForIndex } from '../core/tokenizer';
 import { estimateTokens } from '../core/wireEncoder';
 import { ChronoWeaveApiError, type ApiGraph, type ApiPlayerItem, type ApiSnapshot, type ApiTurnOptions,
   type ApiValue, type ApiViewOptions, type ChronoWeaveAPI, type ChronoWeaveEvent, type ChronoWeaveEventName } from '../types/openApi';
-import type { ProjectedGraph } from '../types/graph';
+import { isPendingLoop, type ProjectedGraph } from '../types/graph';
 import type { RecallPerspective, TruncationPlan } from '../types/recall';
 import type { MemoGraphRuntimeState } from '../types/runtime';
 import { isCovenantStageEnabledForChat } from '../types/settings';
@@ -63,6 +68,10 @@ function validate(options: ApiViewOptions) {
   if (p.entityIds !== undefined && (!Array.isArray(p.entityIds) || !p.entityIds.every(id => typeof id === 'string' && id.trim()))) invalid();
   if (p.mode === 'character' && !p.entityIds?.length) invalid();
 }
+function validateL2(options: ApiL2Options) {
+  validate(options);
+  if (options.maxExemplars !== undefined) floor(options.maxExemplars);
+}
 function asOf(graph: ProjectedGraph, id?: number) {
   return id === undefined ? graph : sliceProjectedGraphAsOfFloor(graph, floor(id), { preserveDeletions: true });
 }
@@ -82,14 +91,26 @@ function graphView(source: ProjectedGraph, state: MemoGraphRuntimeState, options
   const view = resolvePerspectiveView(source, perspective, asOfFloor, graph);
   const restricted = perspective.mode === 'character';
   const chapters = state.chapters.filter(item => item.chatId === graph.chatId && item.status === 'ok'
-    && (asOfFloor === undefined || item.floorEnd <= asOfFloor));
+    && (asOfFloor === undefined || item.floorEnd <= asOfFloor)
+    && item.milestoneEventIds.every(id => graph.events.has(id) && !graph.world?.retractions.has(id)));
   const extra = restricted ? filterByPerspective(graph, perspective, {
     asOfFloor, spans: [...graph.spans.values()], chapters,
   }) : undefined;
   // Retrieval hints are derived from unfiltered prose and have no independent visibility evidence.
   const events = restricted ? new Map([...view.events].map(([id, { retrievalCues: _, ...event }]) => [id, event])) : view.events;
-  const data: ApiGraph = { activeFloorSwipes: graph.activeFloorSwipes, entities: view.sanitizedEntities,
-    events, edges: view.edges, timeline: view.timeline, chapters: extra?.chapters ?? chapters,
+  const visibleFloorClocks = restricted && view.timeline
+    ? new Map([...view.timeline.floorClocks].filter(([id]) => !view.secretFloors.has(id))) : undefined;
+  const visibleMilestones = restricted && view.timeline
+    ? view.timeline.milestones.filter(c => !view.secretFloors.has(c.floorId)) : undefined;
+  const lastVisibleClock = visibleFloorClocks
+    ? [...visibleFloorClocks.values()].sort((a, b) => a.floorId - b.floorId).at(-1) : undefined;
+  const timeline = restricted && view.timeline ? { ...view.timeline,
+    active: view.timeline.active && !!visibleFloorClocks?.size,
+    currentClock: lastVisibleClock?.label,
+    floorClocks: visibleFloorClocks!,
+    milestones: visibleMilestones! } : view.timeline;
+  const data: ApiGraph = { activeFloorSwipes: graph.activeFloorSwipes.filter(p => !view.secretFloors.has(p.floorId)), entities: view.sanitizedEntities,
+    events, edges: view.edges, timeline, chapters: extra?.chapters ?? chapters,
     spans: extra ? new Map(extra.spans!.map(span => [span.id, span])) : graph.spans };
   return { graph, data, view, restricted, perspective };
 }
@@ -188,6 +209,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
     validateTurn(options);
     const prepared = reader.turn(graph, planThrough(required(state.truncationPlan), options.asOfFloor),
       options.queryText === undefined ? undefined : string(options.queryText, true), options.perspective);
+    if (prepared.failClosedReason) throw new ChronoWeaveApiError('NOT_READY', '当前发言人或发送楼层无法唯一确定');
     const context = prepared.turnContext;
     const { mode, entityIds } = options.perspective ?? context.perspective;
     const perspective = { mode, entityIds };
@@ -205,7 +227,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
     const projection = reader.covenants(graph);
     const covenants = [...projection?.covenants.values() ?? []], alerts = projection?.alerts ?? [];
     if (!restricted) return { covenants, alerts };
-    const viewers = perspective.entityIds!;
+    const viewers = perspective.entityIds!.map(id => graph.world?.mergedEntities.get(id) ?? id);
     const through = options?.asOfFloor ?? graph.activeFloorSwipes.at(-1)?.floorId ?? -1;
     const canSeeEvent = (id: string) => view.events.has(id);
     const canSeeEntity = (id: string) => view.sanitizedEntities.has(id);
@@ -233,22 +255,22 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
       }
       if (signal !== record.signal) hide(record.signal);
       if (offer?.signalText !== signal) hide(offer?.signalText);
-      const participants = record.participants.flatMap(person => {
+      const participants = record.participants.flatMap(({ sourcePath: _, ...person }) => {
         const self = viewers.includes(person.entityId);
         const evidence = person.sourceEventId && canSeeEvent(person.sourceEventId);
-        if (person.acquiredAtFloor > through || !canSeeEntity(person.entityId)
-          || !self && (!evidence || view.containsSecretText(person.detail ?? ''))) {
+        if (!isParticipantVisibleToAudience(record, person, viewers, canSeeEvent, through) || !canSeeEntity(person.entityId)
+          || !self && (person.status === 'originator' && !evidence || view.containsSecretText(person.detail ?? ''))) {
           hide(person.detail);
           return [];
         }
-        if (self && (!evidence || view.containsSecretText(person.detail ?? ''))) {
+        if (!evidence || view.containsSecretText(person.detail ?? '')) {
           hide(person.detail);
           return [{ ...person, sourceEventId: evidence ? person.sourceEventId : undefined, detail: undefined }];
         }
         return [person];
       });
       let previousPrivate = false;
-      const history = record.history.flatMap(entry => {
+      const history = record.history.flatMap(({ sourcePath: _, ...entry }) => {
         const witnessed = entry.evidenceEventId ? canSeeEvent(entry.evidenceEventId)
           : viewers.every(id => id === entry.actorId || id === entry.responderId);
         const keep = entry.floorId <= through && witnessed && !view.containsSecretText(entry.note)
@@ -269,13 +291,23 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
       const participants = people.filter(visible);
       const included = (id: string) => participants.some(person => person.entityId === id);
       if (!viewers.every(included)) return [];
-      const history = entries.filter(visible);
+      const history = entries.filter(h => visible(h) && (!h.actorId || included(h.actorId)) && (!h.responderId || included(h.responderId)));
       const offer = record.pendingOffer;
       const pendingOffer = offer && offer.offeredAtFloor <= through && included(offer.offeredByEntityId)
         && offer.signalText === signal && visible(offer) && history.some(entry => entry.outcome === 'initiated'
           && entry.floorId === offer.offeredAtFloor && entry.swipeId === offer.offeredAtSwipeId
           && (!entry.actorId || entry.actorId === offer.offeredByEntityId)) ? offer : undefined;
-      const safe = { ...record, signal, participants, initiatorIds: record.initiatorIds.filter(included), history, pendingOffer };
+      const { source, sourcePath, ...fields } = record;
+      // 受限时间戳只随已授权的历史变化，第三方私下习得不能改变记录。
+      const safe = { ...fields, signal, participants, initiatorIds: record.initiatorIds.filter(included), history,
+        updatedAt: history.reduce((at, h) => Math.max(at, h.createdAt), record.createdAt),
+        pendingOffer: pendingOffer && { ...pendingOffer } };
+      if (safe.pendingOffer) delete safe.pendingOffer.sourcePath;
+      const awareness = record.originatorAwareness?.filter(row => row.floorId <= through && row.awareness !== 'unaware'
+        && viewers.every(id => id === row.originatorId) && included(row.thirdPartyId)
+        && (!row.evidenceEventId || canSeeEvent(row.evidenceEventId)));
+      if (awareness?.length) safe.originatorAwareness = awareness;
+      else delete safe.originatorAwareness;
       if (history.length !== record.history.length || offer !== pendingOffer) {
         safe.lastTriggeredFloor = undefined;
         safe.lifecycle = pendingOffer ? 'awaiting_response'
@@ -292,23 +324,11 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
     return { covenants: allowed, alerts: alerts.filter(alert => !view.secretFloors.has(alert.floorId)
       && alert.involvedEntityIds.every(canSeeEntity)
       && alert.relatedEventIds.every(id => view.events.has(id)) && !alert.relatedEdgeIds?.some(id => !view.edges.has(id))
-      && (!alert.relatedCovenantId || allowed.some(record => record.id === alert.relatedCovenantId)) && visible(alert)) };
+      && (!alert.relatedCovenantId || allowed.some(record => record.id === alert.relatedCovenantId)) && visible(alert))
+      .map(({ sourcePath: _sourcePath, ...safeAlert }) => safeAlert) };
   }
 
-  const api: ChronoWeaveAPI = {
-    apiVersion: '1.0.0', schemaVersion: 1, pluginVersion: version,
-    capabilities: { memory: true, cognition: true, temporal: true, world: true, events: true, utils: true, readOnly: true, localRecall: true },
-    isReady() { alive(); return state.initialized; },
-    ready() {
-      alive();
-      return Promise.race([controller.ready, disposal]).then(checkReady);
-    },
-    getStatus() {
-      alive();
-      const current = state.chatId && reader.currentChat();
-      return snapshot({ chatId: current ? state.chatId : null, branchSignature: current ? branchSignature : '', revision,
-        ready: state.initialized, enabled: state.settings.enabled, activeJobs: current ? state.activeJobs : [] });
-    },
+  const director: ChronoWeaveDirectorFacade = {
     memory: {
       getSnapshot(options) { return result(read(options).data); },
       listEntities(options) { return result([...read(options).data.entities.values()]); },
@@ -325,7 +345,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
       listEdges(options) { return result([...read(options).data.edges.values()]); },
       listOpenLoops(options) {
         return result([...read(options).data.events.values()].flatMap(event =>
-          event.openLoop?.status === 'open' ? [{ ...event.openLoop, eventId: event.id }] : []));
+          isPendingLoop(event.openLoop) ? [{ ...event.openLoop, eventId: event.id }] : []));
       },
       listChapters(options) { return result(read(options).data.chapters); },
       listSpans(options) { return result([...read(options).data.spans.values()]); },
@@ -333,11 +353,12 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
         const { graph, data, restricted, view } = read(options);
         const items = state.chronicle.slice(0, graph.activeFloorSwipes.length);
         const visibleFloors = new Set([...data.events.values()].map(event => event.floorId));
+        const erasedFloors = reader.erasedFloors(graph);
         return result(items.filter(item => !restricted || visibleFloors.has(item.floorId) && !view.secretFloors.has(item.floorId))
           .map(item => {
             const clock = data.timeline?.floorClocks.get(item.floorId);
-            if (!restricted) return { ...item, timeMark: clock?.mark, storyClock: clock?.spanLabel ?? clock?.label };
-            return { ...item, speaker: view.containsSecretText(item.speaker) ? '' : item.speaker, rawText: '', previewText: '',
+            if (!restricted && !erasedFloors.has(item.floorId)) return { ...item, timeMark: clock?.mark, storyClock: clock?.spanLabel ?? clock?.label };
+            return { ...item, speaker: erasedFloors.has(item.floorId) || view.containsSecretText(item.speaker) ? '' : item.speaker, rawText: '', previewText: '',
               errorMessage: undefined, extractedTimeMark: undefined, timeMark: clock?.mark, storyClock: clock?.spanLabel ?? clock?.label };
           }));
       },
@@ -355,19 +376,23 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
         const ids = source.activeFloorSwipes.map(path => path.floorId).filter(id => id < base.totalFloors && !hidden.has(id));
         const plan = scope === 'all' ? { ...base, sentFloorIds: [], truncatedFloorIds: ids,
           farTruncatedFloorIds: ids, bridgeFloorIds: [], alwaysKeptFloor0: false } : base;
-        const { graph, authorityGraph, turnContext } = reader.turn(source, plan, queryText, options.perspective);
+        const prepared = reader.turn(source, plan, queryText, options.perspective);
+        if (prepared.failClosedReason) throw new ChronoWeaveApiError('NOT_READY', '当前发言人或发送楼层无法唯一确定');
+        const { graph, authorityGraph, turnContext, deliveredSpanIds } = prepared;
+        queryText = prepared.queryText;
         const perspective = options.perspective ?? turnContext.perspective;
         const chapters = reader.recallChapters(plan);
         // Reuse resident vectors for MMR. An exact text match also supplies a local query vector.
+        const embeddingFingerprint = activeEmbeddingFingerprint(state.settings);
         const nodeEmbeddings = useStoredEmbeddings && asOfFloor === undefined ? reader.vectors(source) : undefined;
         let queryEmbedding: number[] | undefined;
         if (useStoredEmbeddings && perspective.mode === 'omniscient' && asOfFloor === undefined && turnContext.asOfFloor === undefined) {
           const match = [...graph.events.values()].find(event => !event.causalNotes && event.atom === queryText)
             ?? [...graph.spans.values()].find(span => span.text === queryText);
-          const vector = match && !graph.invalidatedEmbeddingIds?.has(match.id) && (match.embedding ?? nodeEmbeddings?.get(match.id));
+          const vector = match && compatibleEmbedding(match.embeddingMetadata, embeddingFingerprint) && !graph.invalidatedEmbeddingIds?.has(match.id) && (match.embedding ?? nodeEmbeddings?.get(match.id));
           if (vector) queryEmbedding = Array.from(vector);
         }
-        const output = recall(graph, { queryText, recentTexts: [], truncationPlan: plan, chapters, nodeEmbeddings, queryEmbedding,
+        const output = recall(graph, { queryText, deliveredSpanIds, recentTexts: [], truncationPlan: plan, chapters, embeddingFingerprint, nodeEmbeddings, queryEmbedding,
           budget: { ...state.settings.budget, totalTokens },
           nextOptions: { perspective, authorityGraph, asOfFloor, useProspective: true, pprMode: 'relation' },
         }, new DevLogger({ mirrorToConsole: false }));
@@ -376,6 +401,18 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
       },
     },
     cognition: {
+      compareWorldVsActorBeliefs(actorId, options = {}) {
+        const { graph } = read(options);
+        if (required(graph.entities.get(string(actorId))).kind !== 'character') invalid();
+        return result(compareWorldVsActorBeliefs(required(graph.world), actorId));
+      },
+      getL2Summary(options = {}) {
+        const source = active();
+        validateL2(options);
+        const graph = asOf(source, options.asOfFloor);
+        const cached = options.asOfFloor === undefined && options.maxExemplars === undefined ? reader.l2Summary() : undefined;
+        return result(cached ?? consolidateL2ForDirector(graph, reader.covenants(graph), { maxExemplars: options.maxExemplars }));
+      },
       assessKnowledge(actorId, targetId, options = {}) {
         const graph = active();
         validate(options);
@@ -387,9 +424,10 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
       },
       getCharacterProfile(actorId, options) {
         const { graph, data } = read({ ...options, perspective: { mode: 'character', entityIds: [actorId] } });
+        actorId = graph.world?.mergedEntities.get(actorId) ?? actorId;
         const entity = required(data.entities.get(actorId));
         if (entity.kind !== 'character') invalid();
-        const states = buildStateSlotIndex({ ...graph, ...data }).getCurrentStates(actorId);
+        const states = buildStateSlotIndex({ ...graph, ...data }, false).getCurrentStates(actorId);
         return result({ entity, events: [...data.events.values()], edges: [...data.edges.values()], states });
       },
       getPerspectiveView(perspective, options) {
@@ -427,12 +465,12 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
         return result(formatFloorRangeTimeSpan(data.timeline, start, end) ?? null);
       },
       getEntityStateHistory(id, options) {
-        const { graph, data } = read(options);
-        return result(buildStateSlotIndex({ ...graph, ...data }).getStateHistory(string(id), slot(options?.slot)));
+        const { graph, data, restricted } = read(options);
+        return result(buildStateSlotIndex({ ...graph, ...data }, !restricted).getStateHistory(string(id), slot(options?.slot)));
       },
       getStatesAtFloor(id, at, options) {
-        const { graph, data } = read({ ...options, asOfFloor: at });
-        return result(buildStateSlotIndex({ ...graph, ...data }).getStatesAtFloor(string(id), floor(at), slot(options?.slot)));
+        const { graph, data, restricted } = read({ ...options, asOfFloor: at });
+        return result(buildStateSlotIndex({ ...graph, ...data }, !restricted).getStatesAtFloor(string(id), floor(at), slot(options?.slot)));
       },
       getEventTemporalMeta(id, options) {
         const { graph, data } = read(options);
@@ -473,8 +511,9 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
         const publicItems = (items: Iterable<CausalBeat>) => {
           const visible: ApiPlayerItem[] = [];
           for (const item of items) {
-            const { id, status, visibility, observableSummary, linkedOpenLoopId } = item;
-            if (status !== 'active' || (visibility !== 'rumor' && visibility !== 'surfaced') || !observableSummary?.trim()
+            const { id, status, visibility, linkedOpenLoopId } = item;
+            const observableSummary = observableSimulationSummary(item);
+            if (status !== 'active' || visibility === 'latent' || !observableSummary
               || view.containsSecretText(observableSummary) || view.containsSecretText(id)
               || collectSimulationEntityIds(item).some(ref => !view.sanitizedEntities.has(ref))
               || [...item.sourceEventIds ?? [], ...item.causeEventIds ?? []].some(ref => !view.events.has(ref))
@@ -497,6 +536,121 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
           secretTextGuard: turnContext.perspectiveView.containsSecretText, bodyClockLabel: graph.timeline?.currentClock }));
       },
     },
+  };
+  for (const group of Object.values(director)) Object.freeze(group);
+  Object.freeze(director);
+
+  function scoped(ids: readonly string[]): ChronoWeaveScopedFacade {
+    alive();
+    if (!Array.isArray(ids) || !ids.length) invalid();
+    const audience = [...new Set(Array.from(ids, id => string(id).trim()))];
+    Object.freeze(audience);
+    const perspective: RecallPerspective = Object.freeze({ mode: 'character', entityIds: audience });
+    function lock<T extends object>(options?: T): T & { perspective: RecallPerspective } {
+      alive();
+      if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options)
+        || 'perspective' in options || 'fogOfWar' in options && options.fogOfWar !== 'player')) invalid();
+      const locked = { ...options, perspective } as T & { perspective: RecallPerspective };
+      validate(locked);
+      return locked;
+    }
+    function target(first?: string | ApiL2Options, second?: ApiL2Options) {
+      alive();
+      const actorId = typeof first === 'string' ? string(first).trim() : audience[0];
+      if (first !== undefined && typeof first !== 'string' && second !== undefined) invalid();
+      const options = lock(typeof first === 'string' || first === undefined ? second : first);
+      validateL2(options);
+      return { actorId, options };
+    }
+    function actorView(options?: ApiScopedOptions) {
+      const { graph } = read(lock(options));
+      required(graph.world);
+      return result(buildAdjudicatedActorView(graph, audience));
+    }
+    function l2(first?: string | ApiL2Options, second?: ApiL2Options) {
+      const { actorId, options } = target(first, second);
+      const { graph } = read(options);
+      return required(consolidateL2ForAudience(graph, reader.covenants(graph), audience,
+        { targetActorId: actorId, maxExemplars: options.maxExemplars })[0]);
+    }
+    const { memory, cognition, temporal, world } = director;
+    const facade: ChronoWeaveScopedFacade = {
+      memory: {
+        getSnapshot: o => memory.getSnapshot(lock(o)),
+        listEntities: o => memory.listEntities(lock(o)),
+        getEntity: (id, o) => memory.getEntity(id, lock(o)),
+        resolveEntity: (name, o) => memory.resolveEntity(name, lock(o)),
+        listEvents: o => memory.listEvents(lock(o)),
+        listEdges: o => memory.listEdges(lock(o)),
+        listOpenLoops: o => memory.listOpenLoops(lock(o)),
+        listChapters: o => memory.listChapters(lock(o)),
+        listSpans: o => memory.listSpans(lock(o)),
+        getChronicle: o => memory.getChronicle(lock(o)),
+        recall: (query, o) => memory.recall(query, lock(o)),
+      },
+      cognition: {
+        getActorView: actorView,
+        getAudienceView: actorView,
+        getCharacterProfile(first?: string | ApiL2Options, second?: ApiL2Options) {
+          const { actorId: requested, options } = target(first, second);
+          const { graph, data } = read(options);
+          const actorId = graph.world?.mergedEntities.get(requested) ?? requested;
+          const entity = required(data.entities.get(actorId));
+          if (entity.kind !== 'character') invalid();
+          const states = buildStateSlotIndex({ ...graph, ...data }, false).getCurrentStates(actorId);
+          return result({ entity, events: [...data.events.values()], edges: [...data.edges.values()], states });
+        },
+        getStyleExemplars: (first?: string | ApiL2Options, second?: ApiL2Options) => result(l2(first, second).styleExemplars),
+        getRelationships: (first?: string | ApiL2Options, second?: ApiL2Options) => result(l2(first, second).relationships),
+        getCommitments: (first?: string | ApiL2Options, second?: ApiL2Options) => result(l2(first, second).commitments),
+        listCovenants: o => cognition.listCovenants(lock(o)),
+        listContinuityAlerts: o => cognition.listContinuityAlerts(lock(o)),
+        compileStage: o => cognition.compileStage(lock(o)),
+      },
+      temporal: {
+        getTimeline: o => temporal.getTimeline(lock(o)),
+        getFloorClock: (id, o) => temporal.getFloorClock(id, lock(o)),
+        getTimeSpan: (start, end, o) => temporal.getTimeSpan(start, end, lock(o)),
+        getEntityStateHistory: (id, o) => temporal.getEntityStateHistory(id, lock(o)),
+        getStatesAtFloor: (id, at, o) => temporal.getStatesAtFloor(id, at, lock(o)),
+        getEventTemporalMeta: (id, o) => temporal.getEventTemporalMeta(id, lock(o)),
+        getSnapshotAsOf: (at, o) => temporal.getSnapshotAsOf(at, lock(o)),
+      },
+      world: {
+        getStatus(...args: unknown[]) {
+          alive();
+          if (args.length) invalid();
+          return world.getStatus();
+        },
+        getSnapshot(o) {
+          const value = world.getSnapshot({ ...lock(o), fogOfWar: 'player' });
+          if (value.data.fogOfWar !== 'player') invalid();
+          return Object.freeze({ ...value, data: value.data });
+        },
+        getInjectionPreview: o => world.getInjectionPreview(lock(o)),
+      },
+    };
+    for (const group of Object.values(facade)) Object.freeze(group);
+    return Object.freeze(facade);
+  }
+
+  const api: ChronoWeaveAPI = {
+    apiVersion: '2.0.0', schemaVersion: 2, pluginVersion: version,
+    capabilities: { memory: true, cognition: true, temporal: true, world: true, events: true, utils: true, readOnly: true, localRecall: true, scopedFacades: true, l2Consolidation: true },
+    isReady() { alive(); return state.initialized; },
+    ready() {
+      alive();
+      return Promise.race([controller.ready, disposal]).then(checkReady);
+    },
+    getStatus() {
+      alive();
+      const current = state.chatId && reader.currentChat();
+      return snapshot({ chatId: current ? state.chatId : null, branchSignature: current ? branchSignature : '', revision,
+        ready: state.initialized, enabled: state.settings.enabled, activeJobs: current ? state.activeJobs : [] });
+    },
+    forActor(actorId) { return scoped([actorId]); },
+    forAudience: scoped,
+    forDirector() { alive(); return director; },
     events: {
       on(name, listener) {
         alive();

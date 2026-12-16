@@ -1,3 +1,5 @@
+import type { WorldSnapshot } from '../core/cognitive/worldModel';
+import type { ClaimId, CommitmentRecord, CommitmentStatus, LoopResolution, Revision } from './cognitive';
 import type { SimulationExportSlice } from './simulation';
 import type { ContinuityAlert, CovenantDeltaUpdate, CovenantDraftInput, CovenantExportSlice } from './covenant';
 
@@ -17,6 +19,12 @@ export type EdgeKind =
   | 'CONCEALS'
   | 'SYNONYM';
 
+export interface VectorMetadata {
+  disclosureScope?: 'world' | 'public' | 'span' | 'claim';
+  modelFingerprint?: string;
+  representationVersion?: number;
+}
+
 export interface EntityNode {
   id: string;
   name: string;
@@ -27,6 +35,7 @@ export interface EntityNode {
   lastFloor: number;
   locked?: boolean;
   embedding?: number[];
+  embeddingMetadata?: VectorMetadata;
 }
 
 export interface OpenLoopInfo {
@@ -34,7 +43,22 @@ export interface OpenLoopInfo {
   description: string;
   triggerCondition: string;
   status: 'open' | 'resolved' | 'broken';
+  commitmentStatus?: CommitmentStatus;
+  supersededByClaimId?: ClaimId;
   resolvedAtFloor?: number;
+}
+
+export type OpenLoopRecord = OpenLoopInfo;
+
+export function isPendingLoop(loop?: OpenLoopInfo, commitment?: CommitmentRecord): loop is OpenLoopInfo & { status: 'open' } {
+  return loop?.status === 'open' && (!commitment || commitment.status === 'pending')
+    && (loop.commitmentStatus === undefined || loop.commitmentStatus === 'pending');
+}
+
+/** 回放结案前的切面时，不能携带未来的取代关系。 */
+export function pendingLoopSnapshot(loop: OpenLoopInfo): OpenLoopInfo {
+  const { id, description, triggerCondition } = loop;
+  return { id, description, triggerCondition, status: 'open', ...(loop.commitmentStatus && { commitmentStatus: 'pending' }) };
 }
 
 export interface RetrievalCuesV1 {
@@ -46,6 +70,7 @@ export interface RetrievalCuesV1 {
 }
 
 export interface EventNode {
+  sequence?: number;
   id: string;
   floorId: number;
   swipeId: number;
@@ -63,9 +88,12 @@ export interface EventNode {
   salience: number;
   locked?: boolean;
   embedding?: number[];
+  embeddingMetadata?: VectorMetadata;
 }
 
 export interface GraphEdge {
+  scope?: string;
+  sequence?: number;
   id: string;
   kind: EdgeKind;
   fromId: string;
@@ -81,6 +109,7 @@ export interface GraphEdge {
 }
 
 export interface EvidenceSpan {
+  sequence?: number;
   id: string;
   floorId: number;
   swipeId: number;
@@ -90,6 +119,7 @@ export interface EvidenceSpan {
   entityIds: string[];
   eventIds: string[];
   embedding?: number[];
+  embeddingMetadata?: VectorMetadata;
 }
 
 export type FloorDeltaStatus =
@@ -131,6 +161,7 @@ export interface ProjectedTimeline {
 }
 
 export interface FloorDelta {
+  revision?: Revision;
   timeMark?: FloorTimeMark;
   key: string; // `${chatId}::${floorId}::${swipeId}`
   chatId: string;
@@ -152,29 +183,12 @@ export interface FloorDelta {
   invalidateEdgeIds: Array<{ edgeId: string; invalidAtFloor: number }>;
   resolveLoopIds: Array<{
     eventId: string;
-    status: 'resolved' | 'broken';
+    status: LoopResolution;
+    supersededByClaimId?: ClaimId;
     resolvedAtFloor: number;
   }>;
   evidenceSpans: EvidenceSpan[];
   nextTurnHooks?: { activeEntityIds: string[]; cues: string[] };
-}
-
-export interface LockedSnapshots {
-  entities: Record<string, EntityNode>;
-  events: Record<string, EventNode>;
-  edges: Record<string, GraphEdge>;
-}
-
-export interface DeletedEventRedaction {
-  eventId?: string;
-  proseHash?: string;
-  floorId?: number;
-  swipeId?: number;
-  atom?: string;
-  actorIds?: string[];
-  targetIds?: string[];
-  secretTexts?: string[];
-  triggerCondition?: string;
 }
 
 export interface AlertKnowledgeGrant {
@@ -187,37 +201,28 @@ export interface AlertKnowledgeGrant {
   createdAt: number;
 }
 
+export interface AlertGuessBelief extends Omit<AlertKnowledgeGrant, 'edge'> {
+  actorId: string;
+  claimId: string;
+  floorId: number;
+  swipeId: number;
+}
+
 export interface ManualGraphOverrides {
-  floorTimeMarks?: Record<string, FloorTimeMark | null>;
-  entityPatches: Record<string, Partial<EntityNode>>;
-  eventPatches: Record<string, Partial<EventNode>>;
-  addedEdges?: Record<string, GraphEdge>;
+  alertGuessBeliefs?: AlertGuessBelief[];
+  /** 所有人工编辑、撤回、锁定、合并、片段压制与时间标桩的单一真相源。 */
+  revisions: Revision[];
+  /** 分支作用域的哨兵知情授权（将在 P3 并入新哨兵体系）。 */
   alertKnowledgeGrants?: AlertKnowledgeGrant[];
-  edgePatches: Record<string, Partial<GraphEdge>>;
-  lockedSnapshots?: LockedSnapshots;
-  deletedEntityIds: string[];
-  deletedEventIds: string[];
-  deletedEventPaths?: string[]; // `${floorId}:${swipeId}`
-  deletedEventRedactions?: DeletedEventRedaction[];
-  deletedEdgeIds: string[];
-  mergedEntities: Record<string, string>; // sourceEntityId -> canonicalEntityId
 }
 
 export function createEmptyManualOverrides(): ManualGraphOverrides {
-  return {
-    floorTimeMarks: {},
-    entityPatches: {},
-    eventPatches: {},
-    edgePatches: {},
-    lockedSnapshots: { entities: {}, events: {}, edges: {} },
-    deletedEntityIds: [],
-    deletedEventIds: [],
-    deletedEdgeIds: [],
-    mergedEntities: {},
-  };
+  return { revisions: [] };
 }
 
 export interface ProjectedGraph {
+  snapshotRevision?: string | number;
+  world?: WorldSnapshot;
   timeline?: ProjectedTimeline;
   chatId: string;
   activeFloorSwipes: Array<{ floorId: number; swipeId: number }>;
@@ -234,7 +239,15 @@ export interface ProjectedGraph {
   invalidatedEmbeddingIds?: Set<string>;
 }
 
+export type ChapterBoundaryReason = 'scene_change' | 'time_jump' | 'commitment_resolved' | 'narrative_turn' | 'floor_cap' | 'manual';
+export type ChapterPerspectiveScope = 'omniscient' | 'shared' | 'actor';
 export interface ChapterSummaryNode {
+  perspectiveScope?: ChapterPerspectiveScope;
+  audienceEntityIds?: string[];
+  sourceAssertionIds?: string[];
+  sourceAssertionDigest?: string;
+  sourceFloorSwipes?: Array<{ floorId: number; swipeId: number }>;
+  boundaryReason?: ChapterBoundaryReason;
   id: string;
   chatId: string;
   floorStart: number;
@@ -250,12 +263,14 @@ export interface ChapterSummaryNode {
   status: 'ok' | 'stale';
   createdAt: number;
   embedding?: number[];
+  embeddingMetadata?: VectorMetadata;
 }
 
 export interface GraphExportBundle {
+  revisions?: Revision[];
   simulation?: SimulationExportSlice;
   covenants?: CovenantExportSlice;
-  version: 1;
+  version: 2;
   exportedAt: number;
   chatId: string;
   deltas: FloorDelta[];

@@ -69,12 +69,13 @@ function unitDot(left: Float32Array, right: Float32Array): number {
 export function findDuplicateEntitySuggestions(
   graph: ProjectedGraph,
   embeddings?: ReadonlyMap<string, ArrayLike<number>>,
-  options?: { threshold?: number; maxSuggestions?: number },
+  options?: { threshold?: number; maxSuggestions?: number; embeddingFingerprints?: ReadonlyMap<string, string> },
 ): DuplicateEntitySuggestion[] {
   const entities = rankEntitiesByFrequency(graph);
   const prepared = entities.map(entity => {
     const name = normalizeName(entity.name);
     return { name, names: new Set([name, ...entity.aliases.map(normalizeName)].filter(Boolean)), ...nameGrams(name),
+      fingerprint: options?.embeddingFingerprints?.get(entity.id) ?? entity.embeddingMetadata?.modelFingerprint,
       vector: graph.invalidatedEmbeddingIds?.has(entity.id) ? undefined : unitVector(embeddings?.get(entity.id)) };
   });
   const suggestions: DuplicateEntitySuggestion[] = [];
@@ -100,7 +101,7 @@ export function findDuplicateEntitySuggestions(
     const dice = a.length >= 2 && b.length >= 2 ? 2 * overlap / (a.length + b.length - 2) : 0;
     if (dice >= 0.65 && dice > score) { score = dice; reason = '名称高度相近'; }
     const av = a.vector, bv = b.vector;
-    if (av && bv && av.length === bv.length) {
+    if (av && bv && av.length === bv.length && a.fingerprint === b.fingerprint) {
       const cosine = Math.min(1, unitDot(av, bv));
       if (cosine >= 0.85 && cosine > score) { score = cosine; reason = '向量语义高度相似'; }
     }

@@ -9,22 +9,29 @@ import {
   CornerDownRight,
   ExternalLink,
   FileText,
+  Info,
   Loader2,
   Play,
   RefreshCw,
   Scissors,
+  Shield,
   Sparkles,
   Square,
   Trash2,
 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
+  ChapterBoundaryReason,
+  ChapterPerspectiveScope,
   ChapterSummaryNode,
+  EpistemicGuardMode,
   ExtractionJobInfo,
   FloorChronicleItem,
   FloorTimeMark,
   FloorZone,
   MemoGraphController,
+  ProjectedGraph,
+  RecallPerspective,
   TimeSlot,
   TruncationPlan,
 } from '../../types';
@@ -35,6 +42,7 @@ interface ChronicleViewProps {
   chatId: string | null;
   chronicle: FloorChronicleItem[];
   truncationPlan: TruncationPlan | null;
+  projectedGraph: ProjectedGraph | null;
   activeJobs: ExtractionJobInfo[];
   chapters: ChapterSummaryNode[];
   compactingChapter: boolean;
@@ -46,12 +54,37 @@ interface ChronicleViewProps {
 const PAGE_SIZE = 50;
 const TIME_SLOTS: readonly TimeSlot[] = ['晨', '午', '暮', '夜'];
 
-type ChronicleDrawerMode = 'batch' | 'chapters' | 'floor' | null;
+const CHAPTER_PERSPECTIVE_SCOPE_LABELS: Record<ChapterPerspectiveScope, string> = {
+  shared: '共享视角',
+  actor: '角色视角',
+  omniscient: '全知视角',
+};
+
+const CHAPTER_BOUNDARY_REASON_LABELS: Record<ChapterBoundaryReason, string> = {
+  scene_change: '场景切换',
+  time_jump: '时间跃迁',
+  commitment_resolved: '承诺结案',
+  narrative_turn: '叙事转折',
+  floor_cap: '上限切分',
+  manual: '手动',
+};
+
+const MASK_REASON_LABELS: Record<string, string> = {
+  privacy_erase: '隐私擦除',
+  restricted_block: '显式认知块/心理剥离',
+  ambiguous_floor_mapping: '楼层映射歧义',
+  missing_span_evidence: '未见证/离场片段遮蔽',
+  unresolved_group_draft: '群聊发言者未解析',
+  ambiguous_speaker: '发言者存在歧义',
+};
+
+type ChronicleDrawerMode = 'batch' | 'chapters' | 'floor' | 'mask_preview' | null;
 
 export function ChronicleView({
   chatId,
   chronicle,
   truncationPlan,
+  projectedGraph,
   activeJobs,
   chapters,
   compactingChapter,
@@ -95,6 +128,45 @@ export function ChronicleView({
   const [timeAnchorInput, setTimeAnchorInput] = useState('');
   const [timeMarkSaving, setTimeMarkSaving] = useState(false);
   const [timeMarkError, setTimeMarkError] = useState<string | null>(null);
+
+  // Near-floor masking diff preview drawer state
+  const [maskModeOverride, setMaskModeOverride] = useState<'' | EpistemicGuardMode>('');
+  const [maskActorId, setMaskActorId] = useState('');
+  const [maskOnlyChanged, setMaskOnlyChanged] = useState(false);
+
+  const maskCharacterEntities = useMemo(() => {
+    if (!projectedGraph) return [];
+    return [...projectedGraph.entities.values()]
+      .filter((e) => e.kind === 'character')
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id.localeCompare(b.id));
+  }, [projectedGraph]);
+
+  useEffect(() => {
+    if (maskActorId && !maskCharacterEntities.some((c) => c.id === maskActorId)) {
+      setMaskActorId('');
+    }
+  }, [maskCharacterEntities, maskActorId]);
+
+  const maskPreview = useMemo(() => {
+    if (activeDrawer !== 'mask_preview') return null;
+    const options: { perspective?: RecallPerspective; mode?: EpistemicGuardMode } = {};
+    if (maskModeOverride) {
+      options.mode = maskModeOverride;
+    }
+    if (maskActorId) {
+      options.perspective = { mode: 'character', entityIds: [maskActorId] };
+    }
+    return controller.previewNearFloorMasking(options);
+  }, [
+    activeDrawer,
+    controller,
+    maskModeOverride,
+    maskActorId,
+    projectedGraph,
+    truncationPlan,
+    chronicle,
+    chatId,
+  ]);
 
   const mountedRef = useRef(true);
   const chatIdRef = useRef(chatId);
@@ -227,6 +299,9 @@ export function ChronicleView({
     setJumpInput('');
     setJumpFeedback(null);
     setHighlightedFloorId(null);
+    setMaskModeOverride('');
+    setMaskActorId('');
+    setMaskOnlyChanged(false);
     pendingScrollFloorRef.current = null;
     pendingJumpAfterResetRef.current = null;
   }, [chatId]);
@@ -542,6 +617,10 @@ export function ChronicleView({
     try {
       const updated = await controller.generateChapterSummary(ch.floorStart, ch.floorEnd, {
         force: true,
+        perspectiveScope: ch.perspectiveScope,
+        audienceEntityIds: ch.audienceEntityIds,
+        boundaryReason: ch.boundaryReason,
+        expectedChapterId: ch.id,
       });
       if (!mountedRef.current || chatSeqRef.current !== opChatSeq) return;
       if (updated) {
@@ -980,6 +1059,15 @@ export function ChronicleView({
                 {sortedChapters.length}
               </span>
               {staleChapterCount > 0 && <span class="mg-subtab-dot mg-subtab-dot--warn" />}
+            </button>
+
+            <button
+              type="button"
+              class="mg-btn mg-btn--sm"
+              onClick={() => setActiveDrawer('mask_preview')}
+            >
+              <Shield size={13} />
+              近楼层脱敏预览
             </button>
 
             <button
@@ -1425,6 +1513,24 @@ export function ChronicleView({
                             {ch.storyTimeSpan}
                           </span>
                         )}
+                        {ch.perspectiveScope && (
+                          <span
+                            class={`mg-badge ${
+                              ch.perspectiveScope === 'actor'
+                                ? 'mg-badge--tom'
+                                : ch.perspectiveScope === 'shared'
+                                  ? 'mg-badge--entity'
+                                  : 'mg-badge--muted'
+                            }`}
+                          >
+                            {CHAPTER_PERSPECTIVE_SCOPE_LABELS[ch.perspectiveScope]}
+                          </span>
+                        )}
+                        {ch.boundaryReason && (
+                          <span class="mg-badge">
+                            {CHAPTER_BOUNDARY_REASON_LABELS[ch.boundaryReason]}
+                          </span>
+                        )}
                         {ch.status === 'ok' ? (
                           <span class="mg-badge mg-badge--success">
                             <CheckCircle2 size={11} />
@@ -1734,6 +1840,187 @@ export function ChronicleView({
             </div>
           </div>
         )}
+      </FocusDrawer>
+
+      {/* Drawer 4: Near-Floor Epistemic Masking Diff Preview */}
+      <FocusDrawer
+        open={activeDrawer === 'mask_preview'}
+        title="近楼层脱敏对比预览"
+        subtitle="纯本地预览发往主模型前的近楼层副本脱敏效果，绝不修改 SillyTavern 原始聊天记录。"
+        headerBadge={
+          maskPreview ? (
+            <span
+              class={`mg-badge mg-mono ${
+                maskPreview.changedFloors > 0 ? 'mg-badge--warning' : 'mg-badge--success'
+              }`}
+            >
+              脱敏 {maskPreview.changedFloors} / {maskPreview.totalFloors} 楼
+            </span>
+          ) : undefined
+        }
+        width="lg"
+        onClose={() => setActiveDrawer(null)}
+      >
+        <div class="mg-col" style={{ gap: '14px' }}>
+          <div class="mg-alert mg-alert--info">
+            <Info
+              size={15}
+              style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-entity)' }}
+            />
+            <div>
+              纯本地预览发往主模型前的近楼层副本脱敏效果，绝不修改 SillyTavern 原始聊天记录。
+            </div>
+          </div>
+
+          {/* Filter Controls */}
+          <div class="mg-mask-preview-controls">
+            <div class="mg-field" style={{ flex: '1 1 200px' }}>
+              <label class="mg-label" for="mg-mask-mode-select">
+                <span>防护模式</span>
+              </label>
+              <select
+                id="mg-mask-mode-select"
+                class="mg-select"
+                value={maskModeOverride}
+                onChange={(e) =>
+                  setMaskModeOverride((e.target as HTMLSelectElement).value as '' | EpistemicGuardMode)
+                }
+              >
+                <option value="">沿用当前设置</option>
+                <option value="scene_partitioned">分仓模式（scene_partitioned）</option>
+                <option value="strict_speaker">严格发言者隔离（strict_speaker）</option>
+                <option value="advisory_affirmative">温和正向（advisory_affirmative）</option>
+                <option value="off">关闭（off）</option>
+              </select>
+            </div>
+
+            <div class="mg-field" style={{ flex: '1 1 180px' }}>
+              <label class="mg-label" for="mg-mask-actor-select">
+                <span>角色视角</span>
+              </label>
+              <select
+                id="mg-mask-actor-select"
+                class="mg-select"
+                value={maskActorId}
+                onChange={(e) => setMaskActorId((e.target as HTMLSelectElement).value)}
+              >
+                <option value="">自动裁决当前视角</option>
+                {maskCharacterEntities.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label class="mg-mask-preview-checkbox">
+              <input
+                type="checkbox"
+                checked={maskOnlyChanged}
+                onChange={(e) => setMaskOnlyChanged((e.target as HTMLInputElement).checked)}
+              />
+              <span>仅看有脱敏改动的楼层</span>
+            </label>
+          </div>
+
+          {!maskPreview ? (
+            <div class="mg-card" style={{ padding: '24px 18px', textAlign: 'center' }}>
+              <div class="mg-hint">当前聊天尚未加载完整截断计划，请打开对话后重试。</div>
+            </div>
+          ) : (
+            <>
+              {/* Summary Strip */}
+              <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                <span class="mg-badge mg-mono">近楼层共 {maskPreview.totalFloors} 楼</span>
+                <span
+                  class={`mg-badge mg-mono ${
+                    maskPreview.changedFloors > 0 ? 'mg-badge--warning' : 'mg-badge--success'
+                  }`}
+                >
+                  发生脱敏 {maskPreview.changedFloors} 楼
+                </span>
+                <span
+                  class={`mg-badge mg-mono ${
+                    maskPreview.fullyMaskedFloors > 0 ? 'mg-badge--danger' : 'mg-badge--muted'
+                  }`}
+                >
+                  整楼遮蔽 {maskPreview.fullyMaskedFloors} 楼
+                </span>
+                <span class="mg-badge mg-badge--tom mg-mono">
+                  剥离显式块 {maskPreview.strippedBlocks} 处
+                </span>
+              </div>
+
+              {maskPreview.changedFloors === 0 && (
+                <div class="mg-alert mg-alert--info">
+                  <span>当前模式与视角下，近楼层未触发任何遮蔽或剥离。</span>
+                </div>
+              )}
+
+              {(() => {
+                const visibleFloors = maskOnlyChanged
+                  ? maskPreview.floors.filter((f) => f.changed)
+                  : maskPreview.floors;
+                if (visibleFloors.length === 0) {
+                  return null;
+                }
+                return (
+                  <div class="mg-col" style={{ gap: '10px' }}>
+                    {visibleFloors.map((f) => (
+                      <div key={f.floorId} class="mg-mask-diff-card">
+                        <div class="mg-row-between" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                          <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                            <span class="mg-mono" style={{ fontWeight: 700, fontSize: '13px' }}>
+                              #{f.floorId}
+                            </span>
+                            {f.speaker && <strong style={{ fontSize: '13px' }}>{f.speaker}</strong>}
+                            <span class="mg-badge">
+                              {f.role === 'user' ? '用户' : f.role === 'system' ? '系统' : '角色/AI'}
+                            </span>
+                            {f.fullyMasked ? (
+                              <span class="mg-badge mg-badge--danger">整楼遮蔽</span>
+                            ) : f.changed ? (
+                              <span class="mg-badge mg-badge--warning">部分剥离</span>
+                            ) : (
+                              <span class="mg-badge mg-badge--success">原文保留</span>
+                            )}
+                            {f.reasons.map((reason, idx) => (
+                              <span
+                                key={`${f.floorId}-reason-${idx}`}
+                                class="mg-badge mg-badge--tom"
+                              >
+                                {MASK_REASON_LABELS[reason] ?? reason}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div class="mg-mask-diff-grid">
+                          <div class="mg-mask-diff-pane">
+                            <div class="mg-mask-diff-pane-title">原始正文</div>
+                            <div class="mg-mask-diff-text mg-serif">
+                              {f.originalText || '（空白正文）'}
+                            </div>
+                          </div>
+                          <div
+                            class={`mg-mask-diff-pane ${
+                              f.changed ? 'mg-mask-diff-pane--changed' : ''
+                            }`}
+                          >
+                            <div class="mg-mask-diff-pane-title">送入主模型的脱敏副本</div>
+                            <div class="mg-mask-diff-text mg-serif">
+                              {f.maskedText || '（空白正文）'}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </>
+          )}
+        </div>
       </FocusDrawer>
     </div>
   );

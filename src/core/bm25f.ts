@@ -1,5 +1,5 @@
 /**
- * Multi-field inverted BM25F index for MemoGraph Next (WP1).
+ * Multi-field inverted BM25F index for ChronoWeave Next (WP1).
  *
  * Implements Robertson et al. (CIKM 2004) BM25F over inverted postings:
  *   TF*(t,d) = Σ_f w_f · tf(t,d,f) / (1 - b_f + b_f · len(d,f) / avgLen(f))

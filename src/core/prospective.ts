@@ -1,4 +1,4 @@
-import type { EventNode, ProjectedGraph } from '../types/graph';
+import { isPendingLoop, type EventNode, type ProjectedGraph } from '../types/graph';
 import { normalizeForIndex, tokenizeText } from './tokenizer';
 import { sliceProjectedGraphAsOfFloor } from './temporal';
 import { compactRecallQueries } from './queryPlanner';
@@ -38,7 +38,7 @@ export function buildProspectiveIndex(graph: ProjectedGraph, options: Prospectiv
   const sent = new Set(options.sentFloorIds ?? []);
   const entries: ProspectiveEntry[] = [];
   for (const event of projected.events.values()) {
-    if (sent.has(event.floorId) || !event.openLoop || event.openLoop.status !== 'open') continue;
+    if (sent.has(event.floorId) || !isPendingLoop(event.openLoop, projected.world?.commitments.get(event.id))) continue;
     const text = [event.openLoop.description, event.openLoop.triggerCondition, ...(event.retrievalCues?.implicitCues ?? [])].join(' ');
     entries.push({ eventId: event.id, loopId: event.openLoop.id, event,
       entityIds: new Set([...event.actorIds, ...event.targetIds]),

@@ -26,7 +26,7 @@ export interface StContext {
   chat?: ChatMessage[];
   name1?: string;
   chatMetadata?: Record<string, unknown>;
-  extensionSettings?: Record<string, unknown> & { chronoweave?: MemoGraphSettings; memograph?: MemoGraphSettings };
+  extensionSettings?: Record<string, unknown> & { chronoweave?: MemoGraphSettings };
   eventSource?: EventSource;
   eventTypes?: Record<string, string>;
   setExtensionPrompt?: (key: string, text: string, position: number, depth: number, scan?: boolean, role?: number) => void;
@@ -173,7 +173,7 @@ export class HostBridge {
     return () => { if (ctx?.eventSource?.off) ctx.eventSource.off(event, callback); else ctx?.eventSource?.removeListener?.(event, callback); };
   }
   setMemoryPrompt(text: string, settings: MemoGraphSettings): void {
-    this.setPrompt('memograph', text, settings);
+    this.setPrompt('chronoweave_memory', text, settings);
   }
   setSimulationPrompt(text: string, settings: MemoGraphSettings): void {
     const context = this.getContext();
@@ -194,6 +194,17 @@ export class HostBridge {
       if (text) stagePromptContexts.add(token);
       else stagePromptContexts.delete(token);
     }
+  }
+  publishGenerationPrompts(world: string, stage: string, memory: string, settings: MemoGraphSettings): void {
+    // A generation replaces all three channels, including stale prompts from a prior instance.
+    const context = this.getContext();
+    if (context?.setExtensionPrompt) for (const token of promptHostTokens(context)) {
+      simulationPromptContexts.add(token);
+      stagePromptContexts.add(token);
+    }
+    this.setSimulationPrompt(world, settings);
+    this.setStagePrompt(stage, settings);
+    this.setMemoryPrompt(memory, settings);
   }
   clearAllPrompts(settings: MemoGraphSettings): void {
     this.setMemoryPrompt('', settings);

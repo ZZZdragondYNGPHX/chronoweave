@@ -2,36 +2,30 @@ import type {
   ActionableLoopStatus, CharacterEpistemicLane, CognitiveStageSnapshot, CovenantRecord, ProjectedCovenantState,
   ReconciledFactUpdate, RelationalTrajectory, StageDeliveryRecord,
 } from '../types/covenant';
-import type { EntityNode, ProjectedGraph } from '../types/graph';
+import { isPendingLoop, type EntityNode, type OpenLoopInfo, type ProjectedGraph } from '../types/graph';
 import type { RecallIntent, RecallPerspective, RecallSnapshot } from '../types/recall';
 import { isCovenantStageEnabledForChat, type CovenantStageSettings } from '../types/settings';
-import { isPlayerEntity, matchForegroundCovenant } from './covenantEngine';
+import { isPlayerEntity, knowsCovenantMeaning, matchForegroundCovenant } from './covenantEngine';
 import { containsSecretText, filterByPerspective } from './epistemic';
-import { requestedPerspectiveIds } from './queryPlanner';
+import { resolveAccessPolicy, type AccessPolicy, type AccessPolicyInput } from './epistemicPolicy';
+import { projectActorView, requiredKnowledgeClaims, type ActorWorldView, type WorldSnapshot } from './cognitive';
 import { sliceProjectedGraphAsOfFloor } from './temporal';
 import { resolveSimulationStage } from './tensionEngine';
 import { EntityTrie, normalizeForIndex, tokenizeText } from './tokenizer';
 import { estimateTokens } from './wireEncoder';
 
-type StageSettings = CovenantStageSettings | (Omit<CovenantStageSettings, 'epistemicGuardMode'> & { epistemicGuardMode: 'strict_speaker' });
-
-export interface TurnStageContextInput {
-  chatId: string;
-  authorityGraph: ProjectedGraph;
+export interface TurnStageContextInput extends AccessPolicyInput {
+  policy?: AccessPolicy;
   truncatedGraph?: ProjectedGraph;
-  effectiveMaxFloor: number;
   queryText: string;
   recentTexts: readonly string[];
   initialIntent?: RecallIntent;
-  covenantSettings: StageSettings;
   covenants?: ProjectedCovenantState | null;
-  characterName?: string;
-  draftedSpeakerName?: string | null;
-  userName?: string;
   currentFloorDeliveries?: readonly StageDeliveryRecord[];
 }
 
 export interface TurnStageContext {
+  policy: AccessPolicy;
   effectiveMaxFloor: number;
   speakerEntityId?: string;
   speakerName?: string;
@@ -52,43 +46,11 @@ export interface CompileCognitiveStageInput {
   authorityGraph: ProjectedGraph;
   recallSnapshot?: RecallSnapshot | null;
   covenants?: ProjectedCovenantState | null;
-  covenantSettings: StageSettings;
+  covenantSettings: CovenantStageSettings;
   queryText: string;
   recentTexts: readonly string[];
   userName?: string;
   currentFloorDeliveries?: readonly StageDeliveryRecord[];
-}
-
-const stageEnabled = (settings: StageSettings, chatId: string) => isCovenantStageEnabledForChat(
-  settings.epistemicGuardMode === 'strict_speaker' ? { ...settings, epistemicGuardMode: 'strict' } : settings, chatId);
-
-function findSpeaker(characters: EntityNode[], name?: string | null) {
-  if (!name?.trim()) return;
-  const key = normalizeForIndex(name.trim());
-  const exact = (value: string) => normalizeForIndex(value.trim()) === key;
-  const named = characters.filter(entity => exact(entity.name));
-  const matches = named.length ? named : characters.filter(entity => entity.aliases.some(exact));
-  if (matches.length === 1) return matches[0];
-}
-
-function inferSpeaker(graph: ProjectedGraph, floor: number, userName?: string) {
-  const recent = [...graph.events.values()].filter(event => event.floorId <= floor && event.floorId >= floor - 2)
-    .sort((a, b) => b.floorId - a.floorId);
-  const userSpeakers = new Set<string>(), userEvents = new Set<string>(), assistantEvents = new Set<string>();
-  for (const span of graph.spans.values()) {
-    if (span.floorId > floor || span.floorId < floor - 2) continue;
-    if (span.role === 'user') userSpeakers.add(normalizeForIndex(span.speaker.trim()));
-    const linked = span.role === 'user' ? userEvents : assistantEvents;
-    for (const id of span.eventIds) linked.add(id);
-  }
-  for (const event of recent) {
-    if (userEvents.has(event.id) && !assistantEvents.has(event.id)) continue;
-    for (const id of event.actorIds) {
-      const actor = graph.entities.get(id);
-      if (actor?.kind === 'character' && !isPlayerEntity(actor, userName)
-        && ![actor.name, ...actor.aliases].some(name => userSpeakers.has(normalizeForIndex(name.trim())))) return actor;
-    }
-  }
 }
 
 class StagePerspectiveView {
@@ -120,7 +82,7 @@ class StagePerspectiveView {
     this.secretTerms = view.secretTerms;
     this.secretFloors = view.secretFloors;
     for (const item of view.excludedItems) this.excludedIds.add(item.id);
-    for (const id of graph.manualOverrides.deletedEventIds) this.excludedIds.add(id);
+    for (const id of graph.world?.retractions.keys() ?? []) this.excludedIds.add(id);
     // Entities and loop IDs are independent dependency keys in the world channel.
     for (const id of graph.entities.keys()) if (!this.sanitizedEntities.has(id)) this.excludedIds.add(id);
     for (const event of graph.events.values()) {
@@ -157,35 +119,26 @@ export function collectEpistemicHiddenIds(graph: ProjectedGraph, perspective: Re
 }
 
 export function resolveTurnStageContext(input: TurnStageContextInput): TurnStageContext {
-  const { authorityGraph, effectiveMaxFloor, initialIntent, covenantSettings: settings } = input;
+  const { authorityGraph, effectiveMaxFloor, initialIntent } = input;
   const bound = initialIntent?.timeConstraint?.asOfFloor ?? initialIntent?.timeConstraint?.toFloor;
   const asOfFloor = bound === undefined ? undefined : Math.min(effectiveMaxFloor, bound);
   const floor = asOfFloor ?? effectiveMaxFloor;
   const graph = graphAtFloor(authorityGraph, floor);
   const cast = [...graph.entities.values()].filter(entity => entity.kind === 'character' && entity.firstFloor <= floor);
   const playerEntityIds = new Set(cast.filter(entity => isPlayerEntity(entity, input.userName)).map(entity => entity.id));
-  const characters = cast.filter(entity => !playerEntityIds.has(entity.id));
-  const hasDraft = !!input.draftedSpeakerName?.trim();
-  const drafted = findSpeaker(characters, input.draftedSpeakerName);
-  const speaker = hasDraft ? drafted : findSpeaker(characters, input.characterName) ?? inferSpeaker(graph, floor, input.userName);
-
-  const explicit = requestedPerspectiveIds(input.queryText, authorityGraph, initialIntent);
-  const strict = (settings.epistemicGuardMode === 'strict' || settings.epistemicGuardMode === 'strict_speaker') && stageEnabled(settings, input.chatId);
-  const perspective: RecallPerspective = strict && hasDraft ? { mode: 'character', entityIds: drafted ? [drafted.id] : [] }
-    : explicit?.length ? { mode: 'character', entityIds: [...explicit] }
-    : speaker && strict && initialIntent?.primary !== 'overview'
-      ? { mode: 'character', entityIds: [speaker.id] } : { mode: 'omniscient' };
+  const policy = input.policy ?? resolveAccessPolicy(input);
+  const { perspective, speakerEntityId } = policy;
   const perspectiveView = resolvePerspectiveView(authorityGraph, perspective, floor, graph);
-  // The current cast receives this turn's delivery. Only identities visible at the requested cut survive below.
-  const { onstageEntityIds } = resolveSimulationStage(authorityGraph, effectiveMaxFloor);
-  const mentions = new EntityTrie([...perspectiveView.sanitizedEntities.values()].filter(entity => entity.kind === 'character'))
-    .match([...input.recentTexts.slice(-2), input.queryText].join('\n'));
-  for (const match of mentions) onstageEntityIds.add(match.entityId);
-  if (speaker) onstageEntityIds.add(speaker.id);
-  const speakerName = speaker && perspectiveView.sanitizedEntities.get(speaker.id)?.name;
+  const sceneGraph = perspective.mode === 'character' ? { ...graph, events: perspectiveView.events } : authorityGraph;
+  const { onstageEntityIds } = resolveSimulationStage(sceneGraph, effectiveMaxFloor);
+  if (policy.mode === 'scene_partitioned') {
+    for (const id of onstageEntityIds) if (!playerEntityIds.has(id)) onstageEntityIds.delete(id);
+  }
+  for (const id of policy.onstageNpcIds) onstageEntityIds.add(id);
+  const speakerName = speakerEntityId && perspectiveView.sanitizedEntities.get(speakerEntityId)?.name;
   return {
-    effectiveMaxFloor, ...(speaker ? { speakerEntityId: speaker.id, speakerName } : {}),
-    ...(hasDraft ? { draftedSpeakerName: speakerName ?? input.draftedSpeakerName!.trim() } : {}),
+    effectiveMaxFloor, policy, speakerEntityId, speakerName,
+    ...(input.draftedSpeakerName?.trim() ? { draftedSpeakerName: speakerName ?? input.draftedSpeakerName.trim() } : {}),
     onstageEntityIds: [...onstageEntityIds].filter(id => perspectiveView.sanitizedEntities.has(id)), perspective,
     playerEntityIds, userName: input.userName, currentFloorDeliveries: input.currentFloorDeliveries,
     ...(asOfFloor !== undefined ? { asOfFloor } : {}),
@@ -209,10 +162,11 @@ function visibleCovenants(input: CompileCognitiveStageInput, floor: number) {
     && (!record.pendingOffer || (visibleFloor(record.pendingOffer.offeredAtFloor) && !hidden.has(record.pendingOffer.offeredByEntityId)))
     && !record.sourceEventIds.some(id => hidden.has(id) || !visibleFloor(input.authorityGraph.events.get(id)?.floorId ?? -1))
     && !record.requiredStateEdgeIds?.some(id => hidden.has(id))
-    && !record.history.some(entry => !visibleFloor(entry.floorId) || (entry.floorId === record.pendingOffer?.offeredAtFloor
-      && entry.outcome === 'initiated' && entry.evidenceEventId && hidden.has(entry.evidenceEventId)))
+    && !record.history.some(entry => entry.outcome !== 'observed_signal' && entry.outcome !== 'learned'
+      && (!visibleFloor(entry.floorId) || (entry.floorId === record.pendingOffer?.offeredAtFloor
+        && entry.outcome === 'initiated' && entry.evidenceEventId && hidden.has(entry.evidenceEventId))))
     && (!viewers || (viewers.length > 0 && viewers.every(id => record.participants.some(person =>
-      person.entityId === id && person.acquiredAtFloor <= floor && (person.status === 'originator' || person.status === 'learned')))));
+      person.entityId === id && person.acquiredAtFloor <= floor && knowsCovenantMeaning(person.status)))));
   const records = new Map<string, CovenantRecord>();
   for (const record of covenants.covenants.values()) {
     if (!available(record)) continue;
@@ -224,6 +178,7 @@ function visibleCovenants(input: CompileCognitiveStageInput, floor: number) {
 }
 
 interface Correction extends ReconciledFactUpdate {
+  commitmentStatus?: OpenLoopInfo['commitmentStatus'];
   sourceFloorId: number;
   resolvedAtFloor: number;
 }
@@ -243,6 +198,7 @@ function reconcileFacts(graph: ProjectedGraph, snapshot: RecallSnapshot | null |
     const event = graph.events.get(eventId), loop = event?.openLoop;
     if (!event || !loop || loop.status === 'open' || !changed(event.floorId, loop.resolvedAtFloor)) continue;
     updates.push({ kind: loop.status === 'resolved' ? 'resolved_loop' : 'broken_loop', eventId, summary: compact(loop.description),
+      ...(loop.commitmentStatus && { commitmentStatus: loop.commitmentStatus }),
       floorId: loop.resolvedAtFloor, sourceFloorId: event.floorId, resolvedAtFloor: loop.resolvedAtFloor });
   }
   for (const edgeId of new Set(snapshot.activatedEdgeIds)) {
@@ -254,7 +210,11 @@ function reconcileFacts(graph: ProjectedGraph, snapshot: RecallSnapshot | null |
   return updates;
 }
 
-function correctionText({ kind, sourceFloorId, summary, resolvedAtFloor }: Correction) {
+function correctionText({ kind, sourceFloorId, summary, resolvedAtFloor, commitmentStatus }: Correction) {
+  if (commitmentStatus === 'cancelled' || commitmentStatus === 'superseded' || commitmentStatus === 'expired') {
+    const reason = { cancelled: '已取消', superseded: '已由新约定取代', expired: '已过期失效' }[commitmentStatus];
+    return `已结案：f${sourceFloorId}「${summary}」于 f${resolvedAtFloor} ${reason}`;
+  }
   const fact = `f${sourceFloorId}「${summary}」已于 f${resolvedAtFloor}`;
   if (kind === 'resolved_loop') return `已结案：${fact} 兑现，勿重复索要或重启`;
   if (kind === 'broken_loop') return `已破局：${fact} 违约/失效`;
@@ -263,7 +223,9 @@ function correctionText({ kind, sourceFloorId, summary, resolvedAtFloor }: Corre
 
 function epistemicLanes(graph: ProjectedGraph, ids: string[], restricted: boolean, floor: number) {
   const lanes: { lane: CharacterEpistemicLane; text: string }[] = [];
-  const targets = { MISBELIEVES: 'misbelievedEventIds', CONCEALS: 'concealedEventIds', UNAWARE_OF: 'unawareEventIds', KNOWS: 'knownEventIds' } as const;
+  const holders = new Set<string>();
+  for (const a of graph.world?.assertions.values() ?? []) if (a.scope.kind === 'meta') holders.add(a.scope.holder);
+  const targets = { MISBELIEVES: 'misbelievedEventIds', CONCEALS: 'concealedEventIds', KNOWS: 'knownEventIds' } as const;
   const evidence = [...graph.edges.values()].filter(edge => edge.kind in targets && edge.sourceFloor <= floor
     && edge.validFromFloor <= floor && (edge.invalidAtFloor === undefined || edge.invalidAtFloor > floor))
     .sort((a, b) => b.sourceFloor - a.sourceFloor);
@@ -273,9 +235,9 @@ function epistemicLanes(graph: ProjectedGraph, ids: string[], restricted: boolea
     const name = actor.name;
     const lane: CharacterEpistemicLane = { entityId, name, knownEventIds: [], unawareEventIds: [],
       misbelievedEventIds: [], concealedEventIds: [], evidenceEdgeIds: [] };
-    const mistaken: string[] = [], concealed: string[] = [], unaware: string[] = [];
+    const mistaken: string[] = [], concealed: string[] = [];
     for (const edge of evidence) {
-      if (edge.fromId !== entityId || (restricted && edge.kind === 'UNAWARE_OF')) continue;
+      if (edge.fromId !== entityId) continue;
       const target = graph.events.get(edge.toId);
       const key = targets[edge.kind as keyof typeof targets];
       if (lane[key].includes(edge.toId)) continue;
@@ -286,17 +248,19 @@ function epistemicLanes(graph: ProjectedGraph, ids: string[], restricted: boolea
       const atom = target?.atom || graph.entities.get(edge.toId)?.name;
       // MISBELIEVES may point to objective truth. Only the belief itself describes the actor's mistake.
       const text = edge.kind === 'MISBELIEVES' && target?.modality !== 'BELIEF'
-        ? edge.detail || label || (!restricted && atom) : atom || label;
+        ? edge.detail || label : atom || label;
       if (!text || text === edge.toId) continue;
-      if (edge.kind === 'MISBELIEVES') mistaken.push(`误信「${compact(text)}」`);
+      if (edge.kind === 'MISBELIEVES') mistaken.push(`相信「${compact(text)}」`);
       if (edge.kind === 'CONCEALS') concealed.push(`正隐瞒「${compact(text)}」`);
-      if (edge.kind === 'UNAWARE_OF') unaware.push(compact(text));
     }
     const parts = [...mistaken, ...concealed];
-    if (unaware.length) parts.push(`尚不知情（严禁在台词或内心表现出知晓）：${unaware.join('、')}`);
-    if (!restricted && !parts.length) continue;
-    const text = restricted ? `受限视角（${name}）：仅依据该角色已亲历或获报的记忆行动${parts.length ? '；' + parts.join('｜') : ''}`
-      : `${name}：${parts.join('｜')}`;
+    if (graph.world && holders.has(entityId) && (!restricted || ids.length === 1)) {
+      const view = projectActorView(graph.world, [entityId]);
+      parts.push(...metaLines(view, positiveClaims(view, graph.world, graph)));
+    }
+    const text = restricted
+      ? `当前视角（${name}）：仅依据该角色已亲历或明确获知的记忆与现场已公开言行行动${parts.length ? '；' + parts.join('｜') : ''}`
+      : `${name}（当前可知范围）：仅依据该角色已亲历或明确获知的事实与互动推进演绎${parts.length ? '；' + parts.join('｜') : ''}`;
     lanes.push({ lane, text });
     if (lanes.length === 4) break;
   }
@@ -308,7 +272,7 @@ interface StageLoop extends ActionableLoopStatus {
   floorId: number;
   reason: string;
 }
-function actionableLoops(graph: ProjectedGraph, input: CompileCognitiveStageInput, floor: number) {
+function actionableLoops(graph: ProjectedGraph, input: CompileCognitiveStageInput, floor: number, authority: ProjectedGraph) {
   const onstage = new Set(input.turnContext.onstageEntityIds);
   const scene = [...graph.events.values()].filter(event => event.floorId === floor).map(event => event.sceneTag);
   const text = normalizeForIndex([input.queryText, ...input.recentTexts.slice(-2), ...scene].join(' '));
@@ -319,7 +283,9 @@ function actionableLoops(graph: ProjectedGraph, input: CompileCognitiveStageInpu
   const loops: StageLoop[] = [];
   for (const event of graph.events.values()) {
     const loop = event.openLoop;
-    if (!loop || loop.status !== 'open' || input.turnContext.epistemicHiddenIds.has(loop.id)) continue;
+    if (!loop || input.turnContext.epistemicHiddenIds.has(loop.id)
+      || !(input.turnContext.perspective.mode === 'character' ? isPendingLoop(loop)
+        : isPendingLoop(authority.events.get(event.id)?.openLoop, authority.world?.commitments.get(event.id)))) continue;
     const condition = normalizeForIndex(loop.triggerCondition.trim());
     const start = clocks?.get(event.floorId);
     const absolute = condition.match(/(?:第|d)\s*(\d+)(?:天|日)?/);
@@ -379,9 +345,10 @@ function trajectories(graph: ProjectedGraph, actors: string[], covenants: Projec
   for (const edge of graph.edges.values()) {
     if (edge.kind === 'STATE') add([edge.fromId, edge.toId], { floor: edge.sourceFloor, text: edge.label, weight: 1, edgeId: edge.id });
   }
-  const outcomes = { initiated: '发起', answered: '回应', intercepted: '截胡', missed: '错过', refused: '拒绝', modified: '变更', learned: '习得', revoked: '解除' };
+  const outcomes = { initiated: '发起', answered: '回应', intercepted: '截胡', missed: '错过', refused: '拒绝', modified: '变更', observed_signal: '看见信号', learned: '习得', revoked: '解除' };
   for (const record of covenants?.covenants.values() ?? []) for (const entry of record.history) {
     if (entry.floorId > floor || !entry.actorId || !entry.responderId) continue;
+    if (restricted && (entry.outcome === 'observed_signal' || entry.outcome === 'learned')) continue;
     if (restricted && (!entry.evidenceEventId || !graph.events.has(entry.evidenceEventId))) continue;
     add([entry.actorId, entry.responderId], { floor: entry.floorId, text: `${outcomes[entry.outcome]}「${record.title}」`,
       weight: 1, eventId: entry.evidenceEventId });
@@ -402,7 +369,7 @@ function trajectories(graph: ProjectedGraph, actors: string[], covenants: Projec
   return result;
 }
 
-const HEADER = 'ChronoWeave Stage | 本轮叙事舞台与角色认知约束（纯客观参考，禁止替玩家做决定，禁止泄露角色未知信息）';
+const HEADER = 'ChronoWeave Stage | 本轮叙事舞台与角色正向心智锚定（仅呈现各角色真实可知内容，禁止替玩家做决定）';
 
 interface CompiledStage extends CognitiveStageSnapshot {
   actionableLoops: StageLoop[];
@@ -417,12 +384,26 @@ export function compileCognitiveStage(input: CompileCognitiveStageInput): Compil
     lanes: [], trajectories: [], actionableLoops: [], reconciledFacts: [], opportunity: null, promptText: '', estimatedTokens: 0,
   };
   const budget = settings.injectTokenBudget;
-  if (!stageEnabled(settings, chatId) || !settings.stageBriefingEnabled || !(budget > estimateTokens(HEADER))) return snapshot;
+  if (!isCovenantStageEnabledForChat(settings, chatId) || !settings.stageBriefingEnabled || !(budget > estimateTokens(HEADER))) return snapshot;
   const floor = turn.asOfFloor ?? effectiveMaxFloor;
   const restricted = perspective.mode === 'character';
   if (restricted && !perspective.entityIds?.length) return snapshot;
+  // An explicit workbench projection may narrow the live scene to a single observer.
+  const performance = turn.policy.dualPassEnabled ? ISOLATED_PERFORMANCE : PERFORMANCE;
+  const sceneIds = turn.policy.onstageNpcIds;
+  const partitioned = turn.policy.mode === 'scene_partitioned' && restricted && sceneIds.length >= 2
+    && perspective.entityIds?.length === sceneIds.length && sceneIds.every(id => perspective.entityIds!.includes(id));
+  const historical = graphAtFloor(input.authorityGraph, floor);
+  if (partitioned) {
+    if (!historical.world) return snapshot;
+    const scene = buildSceneCompartments(historical.world, historical, turn.policy.onstageNpcIds);
+    const text = renderPartitionedStage(scene, budget, turn.policy.dualPassEnabled);
+    if (!text) return snapshot;
+    snapshot.promptText = text;
+    snapshot.estimatedTokens = estimateTokens(text);
+  }
   const view = turn.perspectiveView;
-  const graph = { ...input.authorityGraph, entities: view.sanitizedEntities, events: view.events, edges: view.edges, timeline: view.timeline };
+  const graph = { ...historical, entities: view.sanitizedEntities, events: view.events, edges: view.edges, timeline: view.timeline };
   const userName = input.userName ?? turn.userName;
   const actors = [...new Set([speakerEntityId, ...onstageEntityIds])].filter((id): id is string =>
     !!id && graph.entities.get(id)?.kind === 'character');
@@ -432,7 +413,10 @@ export function compileCognitiveStage(input: CompileCognitiveStageInput): Compil
   const containsSecret = restricted ? view.containsSecretText : undefined;
   const add = (heading: string, text: string) => {
     if (containsSecret?.(text)) return false;
-    const candidate = (snapshot.promptText || HEADER) + (section === heading ? '' : '\n' + heading) + '\n' + text;
+    const content = (section === heading ? '' : '\n' + heading) + '\n' + text;
+    const candidate = partitioned
+      ? snapshot.promptText.slice(0, -performance.length - 1) + content + '\n' + performance
+      : (snapshot.promptText || HEADER) + content;
     const tokens = estimateTokens(candidate);
     if (tokens > budget) return false;
     section = heading;
@@ -454,17 +438,156 @@ export function compileCognitiveStage(input: CompileCognitiveStageInput): Compil
   for (const fact of reconcileFacts(graph, input.recallSnapshot, floor, turn)) {
     if (add('@TRUTH_SYNC', correctionText(fact))) snapshot.reconciledFacts.push(fact);
   }
-  if (settings.epistemicGuardMode !== 'off' && (restricted || settings.epistemicGuardMode === 'advisory')) {
-    const audience = restricted ? [...new Set(perspective.entityIds)] : actors;
+  if (turn.policy.mode !== 'off' && !partitioned) {
+    const audience = restricted ? [...new Set(perspective.entityIds)] : actors.filter(id => !turn.playerEntityIds.has(id));
     for (const { lane, text } of epistemicLanes(graph, audience, restricted, floor)) {
       if (add('@EPISTEMIC_LANES', text)) snapshot.lanes.push(lane);
     }
   }
-  for (const loop of actionableLoops(graph, input, floor)) {
+  for (const loop of actionableLoops(graph, input, floor, historical)) {
     if (add('@LOOPS_NOW', loopText(loop))) snapshot.actionableLoops.push(loop);
   }
   for (const path of trajectories(graph, actors, covenants, floor, restricted)) {
     if (add('@RELATIONS', path.summary)) snapshot.trajectories.push(path);
   }
   return snapshot;
+}
+
+const ISOLATED_PERFORMANCE = `<performance>
+只依据 <shared_scene> 和分角色公开提议编排本轮互动。
+</performance>`;
+
+const PERFORMANCE = `<performance>
+各角色只依据 <shared_scene> 与各自 <role> 仓中记录的亲历与已公开言行展开互动；未出现在某角色视野中的信息不参与该角色的台词、心理与行动判断。
+</performance>`;
+
+const escapeXml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+interface Compartment {
+  opening: string;
+  closing: string;
+  lines: string[];
+}
+
+export function insertRoleAnchors(text: string, actorId: string, block: string) {
+  const start = text.indexOf('<role id="' + escapeXml(actorId) + '" ');
+  if (start < 0) return;
+  const end = text.indexOf('>\n', start);
+  if (end >= 0) return text.slice(0, end + 2) + block + '\n' + text.slice(end + 2);
+}
+
+export function renderCompartment(section: Compartment) {
+  return [section.opening, ...section.lines, section.closing].join('\n');
+}
+
+// 只使用一阶知识提供的文本，二阶判断不能补齐命题或姓名。
+function positiveClaims(view: ActorWorldView, world: WorldSnapshot, graph: ProjectedGraph) {
+  const known = new Set(view.observations.map(o => o.claim));
+  const beliefs = new Map(view.beliefs.map(b => [b.claim, b.scope]));
+  for (const [id, scope] of beliefs) {
+    if (scope.kind === 'belief' && scope.attitude === 'accepts') known.add(id);
+    else known.delete(id);
+  }
+  for (const edge of graph.edges.values()) {
+    if (edge.kind === 'UNAWARE_OF' && edge.invalidAtFloor === undefined && view.actorIds.includes(edge.fromId)) known.delete(edge.toId);
+  }
+  const name = (id: string) => view.entities.get(id)?.knownName ?? id;
+  const lines = new Map<string, string>();
+  const labels: Record<string, string> = { location: '位置', holder: '持有者', health: '健康', life: '生死', faction: '阵营', trait: '特征' };
+  const slots = new Set([...view.stateSlots.values()].map(s => s.claim));
+  for (const id of known) {
+    const claim = view.claims.get(id);
+    if (!claim) continue;
+    if (requiredKnowledgeClaims(world.claims.get(id)).some(required => !known.has(required))) continue;
+    const { subject, predicate, value } = claim;
+    const text = value.kind === 'entity' ? name(value.id) : String(value.value);
+    if (predicate === 'event') lines.set(id, text);
+    else if (slots.has(id) || predicate === 'trait') lines.set(id, name(subject) + '的' + (labels[predicate] ?? predicate) + '：' + text);
+  }
+  return lines;
+}
+
+function metaLines(view: ActorWorldView, personal: ReadonlyMap<string, string>) {
+  const lines: string[] = [];
+  for (const { claim, scope } of view.meta) {
+    if (scope.kind !== 'meta' || scope.holder !== view.actorIds[0]) continue;
+    const subjectName = view.entities.get(scope.subject)?.knownName, claimText = personal.get(claim);
+    if (!subjectName || !claimText) continue;
+    switch (scope.assumed) {
+      case 'accepts': lines.push(`以为${subjectName}已相信「${claimText}」`); break;
+      case 'suspects': lines.push(`察觉${subjectName}对「${claimText}」心存疑虑`); break;
+      case 'rejects': lines.push(`察觉${subjectName}已看破「${claimText}」`); break;
+      case 'unaware': lines.push(`以为${subjectName}尚未得知「${claimText}」`); break;
+    }
+  }
+  return lines;
+}
+
+export function buildSceneCompartments(world: WorldSnapshot, graph: ProjectedGraph, ids: readonly string[], withheld?: Set<string>) {
+  const shared = projectActorView(world, ids);
+  const common = positiveClaims(shared, world, graph);
+  const section: Compartment = { opening: '<shared_scene>', closing: '</shared_scene>',
+    lines: [...common.values()].reverse().map(escapeXml) };
+  const roles = new Map<string, Compartment>();
+  for (const id of ids) {
+    const view = projectActorView(world, [id]);
+    const name = view.entities.get(id)?.knownName ?? id;
+    const personal = positiveClaims(view, world, graph);
+    const lines = new Set(metaLines(view, personal));
+    for (const edge of graph.edges.values()) {
+      if (edge.kind !== 'CONCEALS' || edge.fromId !== id || edge.invalidAtFloor !== undefined) continue;
+      const target = personal.get(edge.toId);
+      if (target) lines.add('正隐瞒「' + target + '」');
+      if (withheld && !common.has(edge.toId)) {
+        const value = world.claims.get(edge.toId)?.value;
+        const text = graph.events.get(edge.toId)?.atom ?? (value?.kind === 'text' ? value.value : target);
+        if (text) {
+          withheld.add(text);
+          withheld.add(escapeXml(text));
+        }
+      }
+    }
+    for (const [key, line] of [...personal].reverse()) if (!common.has(key)) lines.add(line);
+    if (withheld) {
+      // Validate both raw and XML-escaped rendered lines, including personal state values.
+      for (const line of lines) {
+        withheld.add(line);
+        withheld.add(escapeXml(line));
+      }
+      for (const [key] of personal) {
+        if (common.has(key)) continue;
+        const claim = view.claims.get(key)!;
+        if (claim.predicate === 'event') continue;
+        const value = claim.value;
+        const text = value.kind === 'entity' ? view.entities.get(value.id)?.knownName ?? value.id : String(value.value);
+        if (text) {
+          withheld.add(text);
+          withheld.add(escapeXml(text));
+        }
+      }
+    }
+    roles.set(id, { opening: `<role id="${escapeXml(id)}" name="${escapeXml(name)}">`, closing: '</role>',
+      lines: [...lines].map(escapeXml) });
+  }
+  return { shared: section, roles };
+}
+
+function renderPartitionedStage(scene: ReturnType<typeof buildSceneCompartments>, budget: number, isolated: boolean) {
+  const sections = isolated ? [scene.shared] : [scene.shared, ...scene.roles.values()];
+  const selected = sections.map(section => ({ ...section, lines: [] as string[] }));
+  const render = () => [HEADER, ...selected.map(renderCompartment), isolated ? ISOLATED_PERFORMANCE : PERFORMANCE].join('\n');
+  let remaining = budget - estimateTokens(render());
+  if (remaining < 0) return '';
+  // Keep tags balanced and divide the remaining space among roles, one full line at a time.
+  for (let i = 0; remaining > 0 && sections.some(s => i < s.lines.length); i++) {
+    sections.forEach((section, index) => {
+      const line = section.lines[i];
+      if (!line) return;
+      const cost = estimateTokens(line) + 1;
+      if (cost > remaining) return;
+      selected[index].lines.push(line);
+      remaining -= cost;
+    });
+  }
+  return render();
 }

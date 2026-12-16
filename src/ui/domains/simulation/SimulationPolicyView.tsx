@@ -14,6 +14,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   isCovenantStageEnabledForChat,
+  isSentinelEnabledForChat,
   isSimulationEnabledForChat,
   type EpistemicGuardMode,
   type MemoGraphController,
@@ -39,7 +40,12 @@ interface SimulationPolicyViewProps {
   onConsumePendingSubView?: () => void;
 }
 
-const GUARD_MODES: readonly EpistemicGuardMode[] = ['off', 'advisory', 'strict'];
+const GUARD_MODES: readonly EpistemicGuardMode[] = [
+  'off',
+  'advisory_affirmative',
+  'scene_partitioned',
+  'strict_speaker',
+];
 
 const COVENANT_MODULE_TOGGLES = [
   {
@@ -57,10 +63,28 @@ const COVENANT_MODULE_TOGGLES = [
     label: '抽取记忆时顺带捕获私人默契',
     desc: '复用现有楼层抽取结果自动识别暗号、仪式与互动结果，零额外模型请求。',
   },
+] as const;
+
+const SENTINEL_TIER_TOGGLES = [
   {
-    key: 'continuityAuditEnabled',
-    label: '抽取后自动运行防吃书与穿帮哨兵',
-    desc: '本地毫秒级检测认知越权穿帮、既成事实冲突、默契违约与时间线异常。',
+    key: 'tier1aEnabled',
+    label: 'Tier 1A · 生成后毫秒级快检（默认开）',
+    desc: '生成前预建受众受限索引，新回复落定后仅扫描新增正文，按句内顺序检出高置信度越权并弹出即时提醒（零网络请求）。',
+  },
+  {
+    key: 'tier1bEnabled',
+    label: 'Tier 1B · 抽取后全量顺序审计（默认开）',
+    desc: '楼层抽取后按事件顺序核查缺席越权、过时状态跳跃、未揭露身份泄密、默契越权与本地向量语义改写（零网络请求）。',
+  },
+  {
+    key: 'rerollEnabled',
+    label: '允许一键定向纠偏重 Roll（默认开）',
+    desc: '允许对最新助手楼的高危越权告警装载一次性正向心智锚点，在下次重生成或右滑 Swipe 时自动生效并消费销毁（绝不复述违规秘密）。',
+  },
+  {
+    key: 'tier2Enabled',
+    label: 'Tier 2 · 副模型隐性全知语义裁判（可选 · 产生额外调用）',
+    desc: '默认关闭；仅在显式开启且非「纯本地」检索模式时于抽取后后台异步运行，专攻隐性行为全知与二阶心智逻辑穿帮（严禁由 Tier 1 自动绕过开启）。',
   },
 ] as const;
 
@@ -73,9 +97,11 @@ export function SimulationPolicyView({
 }: SimulationPolicyViewProps) {
   const simSettings = state.settings.simulation;
   const covSettings = state.settings.covenant;
+  const sentinelSettings = state.settings.sentinel;
   const chatId = state.chatId;
   const chatSimEnabled = isSimulationEnabledForChat(simSettings, chatId);
   const chatCovEnabled = isCovenantStageEnabledForChat(covSettings, chatId);
+  const chatSentinelEnabled = isSentinelEnabledForChat(sentinelSettings, chatId);
   const snapshot =
     state.lastSimulationInjection && state.lastSimulationInjection.chatId === chatId
       ? state.lastSimulationInjection
@@ -162,9 +188,29 @@ export function SimulationPolicyView({
       covenant: updater(prev.covenant),
     }));
 
+  const updateSentinel = (
+    updater: (
+      prev: MemoGraphRuntimeState['settings']['sentinel'],
+    ) => MemoGraphRuntimeState['settings']['sentinel'],
+  ) =>
+    controller.updateSettings((prev) => ({
+      ...prev,
+      sentinel: updater(prev.sentinel),
+    }));
+
   const toggleCovenantForCurrentChat = (enabled: boolean) => {
     if (!chatId) return;
     void updateCovenant((prev) => ({
+      ...prev,
+      disabledChatIds: enabled
+        ? prev.disabledChatIds.filter((id) => id !== chatId)
+        : [...new Set([...prev.disabledChatIds, chatId])],
+    }));
+  };
+
+  const toggleSentinelForCurrentChat = (enabled: boolean) => {
+    if (!chatId) return;
+    void updateSentinel((prev) => ({
       ...prev,
       disabledChatIds: enabled
         ? prev.disabledChatIds.filter((id) => id !== chatId)
@@ -353,7 +399,7 @@ export function SimulationPolicyView({
                   <div>
                     <div class="mg-label">启用默契与认知舞台（全局）</div>
                     <div class="mg-hint">
-                      总开关；关闭后不再向正文注入认知舞台简报，也不触发自动默契捕获与连续性哨兵。
+                      总开关；关闭后不再向正文注入认知舞台简报，也不触发自动默契捕获（防穿帮哨兵由下方独立卡片控制）。
                     </div>
                   </div>
                   <button
@@ -387,7 +433,7 @@ export function SimulationPolicyView({
                     </div>
                     <div class="mg-hint">
                       {chatId
-                        ? `仅控制「${state.characterName || '当前对话'}」是否启用默契注入与哨兵巡检。`
+                        ? `仅控制「${state.characterName || '当前对话'}」是否启用默契捕获与认知舞台简报。`
                         : '请先在 SillyTavern 中打开对话后再单独控制。'}
                     </div>
                   </div>
@@ -461,8 +507,6 @@ export function SimulationPolicyView({
                     {GUARD_MODES.map((mode) => {
                       const opt = EPISTEMIC_GUARD_MODE_OPTIONS[mode];
                       const active = covSettings.epistemicGuardMode === mode;
-                      const tag =
-                        mode === 'off' ? '无约束' : mode === 'advisory' ? '推荐' : '强隔离';
                       return (
                         <button
                           key={mode}
@@ -479,7 +523,7 @@ export function SimulationPolicyView({
                           <div class="mg-mode-card-head">
                             <span class="mg-mode-card-title">{opt.label}</span>
                             <span class={`mg-badge ${active ? 'mg-badge--success' : ''}`}>
-                              {tag}
+                              {opt.tag}
                             </span>
                           </div>
                           <div class="mg-mode-card-desc">{opt.desc}</div>
@@ -488,6 +532,245 @@ export function SimulationPolicyView({
                     })}
                   </div>
                 </div>
+
+                <hr class="mg-divider" />
+
+                {(() => {
+                  const nearFloorMaskApplicable =
+                    covSettings.epistemicGuardMode === 'scene_partitioned' ||
+                    covSettings.epistemicGuardMode === 'strict_speaker';
+                  const isScenePartitioned =
+                    covSettings.epistemicGuardMode === 'scene_partitioned';
+                  const dualPassLocksMasking =
+                    isScenePartitioned && covSettings.dualPassIsolatedGeneration;
+                  const effectiveMaskExplicitTags =
+                    covSettings.maskNearFloorExplicitTags || dualPassLocksMasking;
+                  const hasValidDualPassPreset = covSettings.dualPassPresetId
+                    ? state.settings.llmPresets.some((p) => p.id === covSettings.dualPassPresetId)
+                    : Boolean(activeExtractPreset);
+
+                  return (
+                    <>
+                      <div class="mg-col" style={{ gap: '12px' }}>
+                        <div>
+                          <h4
+                            class="mg-section-heading"
+                            style={{ marginBottom: '2px', fontSize: '14px' }}
+                          >
+                            近楼层上下文脱敏（仅处理发送副本，永不修改原始聊天）
+                          </h4>
+                          {!nearFloorMaskApplicable && (
+                            <div class="mg-hint">
+                              仅在「单卡多角色分仓」或「严格发言者隔离」模式下生效。
+                            </div>
+                          )}
+                        </div>
+
+                        <div class="mg-row-between">
+                          <div>
+                            <div class="mg-label">自动剥离显式私密块与未见证近楼层</div>
+                            <div class="mg-hint">
+                              发送前自动移除 &lt;private&gt;、&lt;inner_thought&gt;、&lt;平行世界&gt;、&lt;offstage&gt; 等显式认知块，并遮蔽当前视角未见证的近楼片段。
+                              {dualPassLocksMasking && ' 分角色独立生成已开启，此项强制保持启用以保障硬隔离。'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label="自动剥离显式私密块与未见证近楼层"
+                            disabled={!nearFloorMaskApplicable || dualPassLocksMasking}
+                            aria-checked={effectiveMaskExplicitTags}
+                            class={`mg-switch ${
+                              effectiveMaskExplicitTags ? 'mg-switch--on' : ''
+                            }`}
+                            onClick={() =>
+                              void updateCovenant((prev) => ({
+                                ...prev,
+                                maskNearFloorExplicitTags: !prev.maskNearFloorExplicitTags,
+                              }))
+                            }
+                          >
+                            <span class="mg-switch-thumb" />
+                          </button>
+                        </div>
+
+                        <div class="mg-row-between">
+                          <div>
+                            <div class="mg-label">同时剥离中文括号心理描写（可选）</div>
+                            <div class="mg-hint">
+                              按角色卡文风按需开启；仅匹配含“暗自/心里/心想/盘算/心道/暗想”等明确心理词的中文括号，避免误伤普通动作描写。
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label="同时剥离中文括号心理描写（可选）"
+                            disabled={!nearFloorMaskApplicable}
+                            aria-checked={covSettings.maskNearFloorParentheticalThoughts}
+                            class={`mg-switch ${
+                              covSettings.maskNearFloorParentheticalThoughts
+                                ? 'mg-switch--on'
+                                : ''
+                            }`}
+                            onClick={() =>
+                              void updateCovenant((prev) => ({
+                                ...prev,
+                                maskNearFloorParentheticalThoughts:
+                                  !prev.maskNearFloorParentheticalThoughts,
+                              }))
+                            }
+                          >
+                            <span class="mg-switch-thumb" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <hr class="mg-divider" />
+
+                      <div class="mg-col" style={{ gap: '12px' }}>
+                        <div>
+                          <h4
+                            class="mg-section-heading"
+                            style={{ marginBottom: '2px', fontSize: '14px' }}
+                          >
+                            高敏场景：分角色独立生成
+                          </h4>
+                          {!isScenePartitioned && (
+                            <div class="mg-hint">仅在「单卡多角色分仓」模式下可用。</div>
+                          )}
+                        </div>
+
+                        {isScenePartitioned && (
+                          <>
+                            <div class="mg-row-between">
+                              <div>
+                                <div class="mg-label">启用分角色独立生成（Dual-Pass 硬隔离）</div>
+                                <div class="mg-hint">
+                                  在场 ≥ 2 位 NPC 时，先为各角色在完全隔离的请求中分别生成公开动作与台词提议，再交主模型织合正文，消除单次调用内的场内软隔离局限（会产生额外副模型调用，且与「纯本地」检索模式互斥）。
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-label="启用分角色独立生成（Dual-Pass 硬隔离）"
+                                aria-checked={covSettings.dualPassIsolatedGeneration}
+                                class={`mg-switch ${
+                                  covSettings.dualPassIsolatedGeneration ? 'mg-switch--on' : ''
+                                }`}
+                                onClick={() =>
+                                  void updateCovenant((prev) => {
+                                    const nextEnabled = !prev.dualPassIsolatedGeneration;
+                                    return {
+                                      ...prev,
+                                      dualPassIsolatedGeneration: nextEnabled,
+                                      ...(nextEnabled ? { maskNearFloorExplicitTags: true } : {}),
+                                    };
+                                  })
+                                }
+                              >
+                                <span class="mg-switch-thumb" />
+                              </button>
+                            </div>
+
+                            {covSettings.dualPassIsolatedGeneration && (
+                              <>
+                                <div class="mg-field">
+                                  <label class="mg-label">
+                                    <span>独立生成副模型预设</span>
+                                  </label>
+                                  <select
+                                    class="mg-select"
+                                    value={covSettings.dualPassPresetId ?? ''}
+                                    onChange={(e) => {
+                                      const val = (e.target as HTMLSelectElement).value;
+                                      void updateCovenant((prev) => ({
+                                        ...prev,
+                                        dualPassPresetId: val ? val : null,
+                                      }));
+                                    }}
+                                  >
+                                    <option value="">跟随记忆抽取模型（默认）</option>
+                                    {state.settings.llmPresets.map((preset) => (
+                                      <option key={preset.id} value={preset.id}>
+                                        {preset.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                {!covSettings.stageBriefingEnabled && (
+                                  <div class="mg-alert mg-alert--warning">
+                                    <AlertTriangle
+                                      size={15}
+                                      style={{ flexShrink: 0, marginTop: '2px' }}
+                                    />
+                                    <div
+                                      class="mg-row-between"
+                                      style={{ flex: 1, flexWrap: 'wrap', gap: '8px' }}
+                                    >
+                                      <span>
+                                        当前已关闭「本轮认知舞台简报注入」；多人场景触发分角色独立生成时无法送出公开提议，将安全中止生成。
+                                      </span>
+                                      <button
+                                        type="button"
+                                        class="mg-btn mg-btn--sm mg-btn--accent"
+                                        onClick={() =>
+                                          void updateCovenant((prev) => ({
+                                            ...prev,
+                                            stageBriefingEnabled: true,
+                                          }))
+                                        }
+                                      >
+                                        立即开启舞台简报
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {state.settings.retrieval.mode === 'local_only' && (
+                                  <div class="mg-alert mg-alert--warning">
+                                    <AlertTriangle
+                                      size={15}
+                                      style={{ flexShrink: 0, marginTop: '2px' }}
+                                    />
+                                    <span>
+                                      当前记忆检索为「纯本地（零网络请求）」模式；若在场 ≥ 2 位角色且开启独立生成，系统将优先遵守零外联原则并安全中断生成。
+                                    </span>
+                                  </div>
+                                )}
+
+                                {!hasValidDualPassPreset && (
+                                  <div class="mg-alert mg-alert--warning">
+                                    <AlertTriangle
+                                      size={15}
+                                      style={{ flexShrink: 0, marginTop: '2px' }}
+                                    />
+                                    <div
+                                      class="mg-row-between"
+                                      style={{ flex: 1, flexWrap: 'wrap', gap: '8px' }}
+                                    >
+                                      <span>
+                                        请先选择有效的副模型预设或配置记忆抽取模型，否则多人场景触发独立生成时会安全中止。
+                                      </span>
+                                      <button
+                                        type="button"
+                                        class="mg-btn mg-btn--sm mg-btn--accent"
+                                        onClick={onGoModels}
+                                      >
+                                        <Cpu size={13} />
+                                        前往模型与渠道
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
 
                 <hr class="mg-divider" />
 
@@ -536,6 +819,172 @@ export function SimulationPolicyView({
                 </div>
               </div>
             </div>
+
+            {/* Independent 3-Tier Continuity Sentinel & Directed Reroll Card */}
+            {(() => {
+              const hasValidTier2Preset = sentinelSettings.tier2PresetId
+                ? state.settings.llmPresets.some((p) => p.id === sentinelSettings.tier2PresetId)
+                : Boolean(activeExtractPreset);
+
+              return (
+                <div class="mg-card mg-section-card">
+                  <div class="mg-col" style={{ gap: '14px' }}>
+                    <div>
+                      <h3
+                        class="mg-section-heading"
+                        style={{ marginBottom: '2px', fontSize: '14.5px' }}
+                      >
+                        三级防穿帮哨兵与定向重 Roll（独立于默契开关）
+                      </h3>
+                      <p class="mg-hint" style={{ margin: 0 }}>
+                        即使关闭私人默契模块，防穿帮哨兵仍独立守护角色认知边界。
+                      </p>
+                    </div>
+
+                    <div class="mg-row-between">
+                      <div>
+                        <div class="mg-label">
+                          <span>当前对话启用哨兵巡检</span>
+                          {chatId && (
+                            <span
+                              class={`mg-badge ${
+                                chatSentinelEnabled ? 'mg-badge--success' : 'mg-badge--muted'
+                              }`}
+                            >
+                              {chatSentinelEnabled ? '已启用' : '已暂停'}
+                            </span>
+                          )}
+                        </div>
+                        <div class="mg-hint">
+                          {chatId
+                            ? `仅控制「${state.characterName || '当前对话'}」是否运行防穿帮哨兵巡检。`
+                            : '请先在 SillyTavern 中打开对话后再单独控制。'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label="当前对话启用哨兵巡检"
+                        disabled={!chatId}
+                        aria-checked={chatSentinelEnabled}
+                        class={`mg-switch ${chatSentinelEnabled ? 'mg-switch--on' : ''}`}
+                        onClick={() => toggleSentinelForCurrentChat(!chatSentinelEnabled)}
+                      >
+                        <span class="mg-switch-thumb" />
+                      </button>
+                    </div>
+
+                    <hr class="mg-divider" />
+
+                    <div class="mg-sim-module-grid">
+                      {SENTINEL_TIER_TOGGLES.map((item) => {
+                        const on = sentinelSettings[item.key];
+                        return (
+                          <div
+                            key={item.key}
+                            class={`mg-sim-module-card ${on ? 'mg-sim-module-card--on' : ''}`}
+                          >
+                            <div
+                              class="mg-row-between"
+                              style={{ gap: '10px', alignItems: 'flex-start' }}
+                            >
+                              <div style={{ minWidth: 0 }}>
+                                <div class="mg-label" style={{ marginBottom: '2px' }}>
+                                  {item.label}
+                                </div>
+                                <div class="mg-hint">{item.desc}</div>
+                              </div>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-label={item.label}
+                                aria-checked={on}
+                                class={`mg-switch ${on ? 'mg-switch--on' : ''}`}
+                                onClick={() =>
+                                  void updateSentinel((prev) => ({
+                                    ...prev,
+                                    [item.key]: !prev[item.key],
+                                  }))
+                                }
+                              >
+                                <span class="mg-switch-thumb" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {sentinelSettings.tier2Enabled && (
+                      <>
+                        <hr class="mg-divider" />
+
+                        <div class="mg-field">
+                          <label class="mg-label">
+                            <span>Tier 2 裁判副模型预设</span>
+                          </label>
+                          <select
+                            class="mg-select"
+                            value={sentinelSettings.tier2PresetId ?? ''}
+                            onChange={(e) => {
+                              const val = (e.target as HTMLSelectElement).value;
+                              void updateSentinel((prev) => ({
+                                ...prev,
+                                tier2PresetId: val ? val : null,
+                              }));
+                            }}
+                          >
+                            <option value="">跟随记忆抽取模型（默认）</option>
+                            {state.settings.llmPresets.map((preset) => (
+                              <option key={preset.id} value={preset.id}>
+                                {preset.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {state.settings.retrieval.mode === 'local_only' && (
+                          <div class="mg-alert mg-alert--warning">
+                            <AlertTriangle
+                              size={15}
+                              style={{ flexShrink: 0, marginTop: '2px' }}
+                            />
+                            <span>
+                              当前记忆检索为「纯本地（零网络请求）」模式，Tier 2 语义裁判将自动跳过以严格遵守零外联原则。
+                            </span>
+                          </div>
+                        )}
+
+                        {!hasValidTier2Preset && (
+                          <div class="mg-alert mg-alert--warning">
+                            <AlertTriangle
+                              size={15}
+                              style={{ flexShrink: 0, marginTop: '2px' }}
+                            />
+                            <div
+                              class="mg-row-between"
+                              style={{ flex: 1, flexWrap: 'wrap', gap: '8px' }}
+                            >
+                              <span>
+                                请先选择有效的副模型预设或配置记忆抽取模型，否则 Tier 2 语义裁判不会运行。
+                              </span>
+                              <button
+                                type="button"
+                                class="mg-btn mg-btn--sm mg-btn--accent"
+                                onClick={onGoModels}
+                              >
+                                <Cpu size={13} />
+                                前往模型与渠道
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </SubViewFrame>
         {previewDrawer}
@@ -899,6 +1348,17 @@ export function SimulationPolicyView({
       : { label: '全局开启', cls: 'mg-badge--entity' };
 
   const covGuardLabel = EPISTEMIC_GUARD_MODE_OPTIONS[covSettings.epistemicGuardMode].label;
+  const activeSentinelTiers = [
+    sentinelSettings.tier1aEnabled ? '1A' : null,
+    sentinelSettings.tier1bEnabled ? '1B' : null,
+    sentinelSettings.tier2Enabled ? '2' : null,
+  ].filter(Boolean);
+  const sentinelHubSummary =
+    chatId && !chatSentinelEnabled
+      ? '哨兵本对话暂停'
+      : activeSentinelTiers.length > 0
+        ? `哨兵 Tier ${activeSentinelTiers.join('/')}`
+        : '哨兵未开启';
 
   return (
     <div class="mg-page mg-page--narrow">
@@ -940,7 +1400,7 @@ export function SimulationPolicyView({
             </div>
             <p class="mg-hub-card-summary">
               认知防护：{covGuardLabel} · 独立预算 {covSettings.injectTokenBudget} tokens ·
-              舞台简报{covSettings.stageBriefingEnabled ? '开启' : '关闭'}
+              舞台简报{covSettings.stageBriefingEnabled ? '开启' : '关闭'} · {sentinelHubSummary}
             </p>
           </div>
 

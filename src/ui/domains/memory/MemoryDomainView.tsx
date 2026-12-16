@@ -91,6 +91,7 @@ export function MemoryDomainView({
         chatId={state.chatId}
         chronicle={state.chronicle}
         truncationPlan={state.truncationPlan}
+        projectedGraph={state.projectedGraph}
         activeJobs={state.activeJobs}
         chapters={state.chapters}
         compactingChapter={state.compactingChapter}

@@ -33,6 +33,33 @@ export interface TensionReason {
 }
 export interface TensionState { value: number; lastLlmFloorId?: number; reasons: TensionReason[] }
 export interface SimulationSource { floorId: number; swipeId: number; proseHash?: string }
+export type SimulationPropagationStage =
+  | 'proposed'
+  | 'validated'
+  | 'committed'
+  | 'observable'
+  | 'received'
+  | 'accepted'
+  | 'doubted'
+  | 'rejected';
+
+export const simulationPredicates = ['holder', 'location', 'life', 'faction', 'health'] as const;
+export interface SimulationPrecondition {
+  subject: string;
+  predicate: typeof simulationPredicates[number];
+  expectedValue: string;
+}
+
+export interface SimulationRecipientState {
+  sourcePath?: SimulationSource[];
+  entityId: string;
+  stage: 'received' | 'accepted' | 'doubted' | 'rejected';
+  floorId: number;
+  swipeId?: number;
+  evidenceEventId?: string;
+  note?: string;
+}
+
 export interface SimulationItem {
   id: string;
   summary: string;
@@ -42,12 +69,15 @@ export interface SimulationItem {
   sourceEventIds?: string[];
   linkedOpenLoopId?: string;
   requiredStateEdgeIds?: string[];
+  preconditions?: SimulationPrecondition[];
   source?: SimulationSource;
   /** Full active branch at creation; prevents later ticks from surviving an earlier Swipe change. */
   sourcePath?: SimulationSource[];
   locked?: boolean;
   /** Observable evidence, kept separate from internal motives. */
   observableSummary?: string;
+  propagationStage?: SimulationPropagationStage;
+  recipientStates?: SimulationRecipientState[];
 }
 export interface NpcAgendaRecord extends SimulationItem { entityId: string; goal: string; offstage: boolean }
 export interface FactionStateRecord extends SimulationItem { entityId: string; stance: string }
@@ -60,7 +90,7 @@ export interface DirectorSeed {
 export interface SimulationOperation { sourcePath: SimulationSource[]; createdAt: number }
 export interface SimulationTimeOffset extends FloorTimeMark, SimulationOperation { source: SimulationSource }
 export interface SimulationTickRecord {
-  id: string; mode: SimulationMode; createdAt: number; status: 'ok' | 'error'; errorMessage?: string;
+  id: string; mode: SimulationMode; createdAt: number; status: 'ok' | 'error' | 'skipped'; errorMessage?: string;
   sourcePath?: SimulationSource[];
   tension: TensionState;
   npcAgendas: NpcAgendaRecord[]; factionStates: FactionStateRecord[];
@@ -77,7 +107,16 @@ export interface SimulationDelta {
 export type SimulationItemGroup = 'npcAgendas' | 'factionStates' | 'eventClocks' | 'causalBeats';
 export type SimulationItemPatch = Partial<SimulationItem & NpcAgendaRecord & FactionStateRecord & WorldEventClock & CausalBeat>;
 export interface SimulationItemOperation extends SimulationOperation { id: string; group: SimulationItemGroup }
+export interface SimulationReception {
+  group: SimulationItemGroup;
+  id: string;
+  claimId: string;
+  summaryHash: string;
+  state: SimulationRecipientState;
+  createdAt?: number;
+}
 export interface ManualSimulationOverrides {
+  receptions?: SimulationReception[];
   deletions?: SimulationItemOperation[];
   patches: Array<SimulationItemOperation & { patch: SimulationItemPatch }>;
   lockedSnapshots: Array<SimulationItemOperation & { locked: boolean; item?: SimulationItem }>;
@@ -104,10 +143,10 @@ export interface ProjectedSimulation {
   manualOverrides: ManualSimulationOverrides;
 }
 export interface SimulationMetaPayload {
-  version: 2; chatId: string; overrides: ManualSimulationOverrides;
+  version: 3; chatId: string; overrides: ManualSimulationOverrides;
   injectionSnapshot: SimulationInjectionSnapshot | null;
 }
-export interface SimulationChunkPayload { version: 2; chatId: string; bucket: number; deltas: SimulationDelta[] }
+export interface SimulationChunkPayload { version: 3; chatId: string; bucket: number; deltas: SimulationDelta[] }
 export interface SimulationExportSlice {
   deltas: SimulationDelta[]; overrides: ManualSimulationOverrides; injectionSnapshot: SimulationInjectionSnapshot | null;
 }

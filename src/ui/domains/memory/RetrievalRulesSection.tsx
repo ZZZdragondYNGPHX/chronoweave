@@ -92,6 +92,16 @@ function createId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function nextRetrievalModeAfterManualToggle(
+  prevMode: MemoGraphSettings['retrieval']['mode'],
+  enabling: boolean,
+): MemoGraphSettings['retrieval']['mode'] {
+  if (enabling || prevMode !== 'local_only') {
+    return undefined;
+  }
+  return prevMode;
+}
+
 export function RetrievalRulesSection({
   settings,
   controller,
@@ -393,6 +403,7 @@ export function RetrievalRulesSection({
     const result = applyMemoryMode(settings, mode);
     const nextMode = detectMemoryMode(result.settings);
     const changed =
+      result.settings.retrieval.mode !== settings.retrieval.mode ||
       result.settings.retrieval.queryRewriteEnabled !== settings.retrieval.queryRewriteEnabled ||
       result.settings.retrieval.decisionEnabled !== settings.retrieval.decisionEnabled ||
       result.settings.activeRerankPresetId !== settings.activeRerankPresetId;
@@ -408,6 +419,34 @@ export function RetrievalRulesSection({
       suppressModeNoticeClearRef.current = false;
       setMemoryModeNotice(null);
     }
+  };
+
+  const handleToggleQueryRewrite = () => {
+    void controller.updateSettings((prev) => {
+      const nextEnabled = !prev.retrieval.queryRewriteEnabled;
+      return {
+        ...prev,
+        retrieval: {
+          ...prev.retrieval,
+          queryRewriteEnabled: nextEnabled,
+          mode: nextRetrievalModeAfterManualToggle(prev.retrieval.mode, nextEnabled),
+        },
+      };
+    });
+  };
+
+  const handleToggleDecision = () => {
+    void controller.updateSettings((prev) => {
+      const nextEnabled = !prev.retrieval.decisionEnabled;
+      return {
+        ...prev,
+        retrieval: {
+          ...prev.retrieval,
+          decisionEnabled: nextEnabled,
+          mode: nextRetrievalModeAfterManualToggle(prev.retrieval.mode, nextEnabled),
+        },
+      };
+    });
   };
 
   // Embedding handlers
@@ -815,7 +854,7 @@ export function RetrievalRulesSection({
               记忆模式
             </h3>
             <p class="mg-hint" style={{ margin: 0 }}>
-              一键切换常用召回组合，下方增强模块可按需在抽屉中细调。
+              透明选择网络开销档位：「纯本地」严格零远程请求，「混合召回」仅用 Embedding，「语义精选」叠加单次精排/裁判。
             </p>
           </div>
           <span
@@ -1079,15 +1118,7 @@ export function RetrievalRulesSection({
                   class={`mg-switch mg-switch--sm ${
                     settings.retrieval.queryRewriteEnabled ? 'mg-switch--on' : ''
                   }`}
-                  onClick={() =>
-                    void controller.updateSettings((prev) => ({
-                      ...prev,
-                      retrieval: {
-                        ...prev.retrieval,
-                        queryRewriteEnabled: !prev.retrieval.queryRewriteEnabled,
-                      },
-                    }))
-                  }
+                  onClick={handleToggleQueryRewrite}
                 >
                   <span class="mg-switch-thumb" />
                 </button>
@@ -1149,15 +1180,7 @@ export function RetrievalRulesSection({
                   class={`mg-switch mg-switch--sm ${
                     settings.retrieval.decisionEnabled ? 'mg-switch--on' : ''
                   }`}
-                  onClick={() =>
-                    void controller.updateSettings((prev) => ({
-                      ...prev,
-                      retrieval: {
-                        ...prev.retrieval,
-                        decisionEnabled: !prev.retrieval.decisionEnabled,
-                      },
-                    }))
-                  }
+                  onClick={handleToggleDecision}
                 >
                   <span class="mg-switch-thumb" />
                 </button>
@@ -1594,11 +1617,19 @@ export function RetrievalRulesSection({
                     settings.activeRerankPresetId === rerankDraft.id ? 'mg-btn--primary' : ''
                   }`}
                   onClick={() =>
-                    void controller.updateSettings((prev) => ({
-                      ...prev,
-                      activeRerankPresetId:
-                        prev.activeRerankPresetId === rerankDraft.id ? null : rerankDraft.id,
-                    }))
+                    void controller.updateSettings((prev) => {
+                      const nextActiveId =
+                        prev.activeRerankPresetId === rerankDraft.id ? null : rerankDraft.id;
+                      const enabling = nextActiveId !== null;
+                      return {
+                        ...prev,
+                        activeRerankPresetId: nextActiveId,
+                        retrieval: {
+                          ...prev.retrieval,
+                          mode: nextRetrievalModeAfterManualToggle(prev.retrieval.mode, enabling),
+                        },
+                      };
+                    })
                   }
                 >
                   <Zap size={12} />
@@ -1910,15 +1941,7 @@ export function RetrievalRulesSection({
               class={`mg-switch ${
                 settings.retrieval.queryRewriteEnabled ? 'mg-switch--on' : ''
               }`}
-              onClick={() =>
-                void controller.updateSettings((prev) => ({
-                  ...prev,
-                  retrieval: {
-                    ...prev.retrieval,
-                    queryRewriteEnabled: !prev.retrieval.queryRewriteEnabled,
-                  },
-                }))
-              }
+              onClick={handleToggleQueryRewrite}
             >
               <span class="mg-switch-thumb" />
             </button>
@@ -2033,15 +2056,7 @@ export function RetrievalRulesSection({
               class={`mg-switch ${
                 settings.retrieval.decisionEnabled ? 'mg-switch--on' : ''
               }`}
-              onClick={() =>
-                void controller.updateSettings((prev) => ({
-                  ...prev,
-                  retrieval: {
-                    ...prev.retrieval,
-                    decisionEnabled: !prev.retrieval.decisionEnabled,
-                  },
-                }))
-              }
+              onClick={handleToggleDecision}
             >
               <span class="mg-switch-thumb" />
             </button>

@@ -1,6 +1,6 @@
-import type { MemoGraphSettings } from '../types/settings';
+import type { MemoGraphSettings, MemoryRecallMode } from '../types/settings';
+export type { MemoryRecallMode } from '../types/settings';
 
-export type MemoryRecallMode = 'fast_local' | 'decision_balanced' | 'deep_precision' | 'classic_rerank' | 'custom';
 export type SelectableMemoryRecallMode = Exclude<MemoryRecallMode, 'custom'>;
 
 export interface MemoryModeDescriptor {
@@ -19,24 +19,19 @@ export interface ApplyMemoryModeResult {
 
 export const MEMORY_MODE_DESCRIPTORS: readonly MemoryModeDescriptor[] = [
   {
-    id: 'fast_local', label: '极速本地', tag: '零额外等待',
-    summary: '本地多通道检索（BM25F / 实体 / 线索 / 伏笔）+ 图谱关联扩散，不调用远期模型。',
-    latencyHint: '0 次远期 LLM 请求',
+    id: 'local_only', label: '纯本地', tag: '零网络请求',
+    summary: '仅使用本地授权索引、已有缓存向量与按需关系图谱扩散，严格不发起任何远程模型或向量请求。',
+    latencyHint: '0 次远程请求',
   },
   {
-    id: 'decision_balanced', label: '智能裁判', tag: '推荐',
-    summary: '本地粗召回后由快模型挑选最贴合剧情的远期记忆 ID 与触发伏笔，关闭重写与重排。',
-    latencyHint: '1 次快模型请求',
+    id: 'hybrid_recall', label: '混合召回', tag: '推荐',
+    summary: '在本地授权索引基础上启用实时查询 Embedding 语义召回，兼顾速度与跨表述召回率。',
+    latencyHint: '1 次 Embedding 请求',
   },
   {
-    id: 'deep_precision', label: '深度全景', tag: '千楼深度',
-    summary: '先由 Query 重写扩展检索词与实体，再由 Decision 裁判筛选，兼顾找全与挑准。',
-    latencyHint: '2 次副模型请求',
-  },
-  {
-    id: 'classic_rerank', label: '经典重排', tag: '专用 Rerank',
-    summary: '用独立 /rerank 服务对远期候选精排滤噪，关闭 Decision 裁判与 Query 重写。',
-    latencyHint: '1 次 /rerank 请求',
+    id: 'semantic_curated', label: '语义精选', tag: '深度精排',
+    summary: '在混合召回基础上额外执行最多 1 次 Decision 裁判或 Rerank 精排，适合超长对话精准筛噪。',
+    latencyHint: 'Embedding + 1 次裁判/重排',
   },
 ];
 
@@ -44,78 +39,45 @@ export function getMemoryModeLabel(mode: MemoryRecallMode): string {
   return MEMORY_MODE_DESCRIPTORS.find(descriptor => descriptor.id === mode)?.label ?? '自定义组合';
 }
 
+const hasRerank = (settings: MemoGraphSettings) => settings.rerankPresets.some(p => p.id === settings.activeRerankPresetId);
+
 export function detectMemoryMode(settings: MemoGraphSettings): MemoryRecallMode {
-  const hasActiveRerank = Boolean(settings.activeRerankPresetId && settings.rerankPresets.some(p => p.id === settings.activeRerankPresetId));
-  const rewrite = settings.retrieval.queryRewriteEnabled === true;
-  const decision = settings.retrieval.decisionEnabled === true;
-  if (!rewrite && !decision && !hasActiveRerank) return 'fast_local';
-  if (!rewrite && decision && !hasActiveRerank) return 'decision_balanced';
-  if (rewrite && decision && !hasActiveRerank) return 'deep_precision';
-  if (!rewrite && !decision && hasActiveRerank) return 'classic_rerank';
-  return 'custom';
+  const { mode, queryRewriteEnabled, decisionEnabled } = settings.retrieval;
+  if (mode && (mode === 'custom' || MEMORY_MODE_DESCRIPTORS.some(d => d.id === mode))) return mode;
+  const rerank = hasRerank(settings);
+  if (queryRewriteEnabled || (decisionEnabled && rerank)) return 'custom';
+  return decisionEnabled || rerank ? 'semantic_curated' : 'hybrid_recall';
+}
+
+export function resolveRetrievalNetworkPolicy(settings: MemoGraphSettings) {
+  const mode = detectMemoryMode(settings);
+  const advanced = mode === 'semantic_curated' || mode === 'custom';
+  const allowDecision = advanced && settings.retrieval.decisionEnabled;
+  return {
+    allowQueryEmbedding: mode !== 'local_only',
+    allowQueryRewrite: mode === 'custom' && settings.retrieval.queryRewriteEnabled,
+    allowRerank: advanced && hasRerank(settings) && (!allowDecision || mode === 'custom'),
+    allowDecision,
+  };
 }
 
 export function applyMemoryMode(prev: MemoGraphSettings, mode: SelectableMemoryRecallMode): ApplyMemoryModeResult {
-  const decisionPresetId = prev.retrieval.decisionPresetId ?? prev.activeExtractPresetId;
-  const rewritePresetId = prev.retrieval.queryRewritePresetId ?? prev.activeExtractPresetId;
-  const hasDecisionLlm = Boolean(decisionPresetId && prev.llmPresets.some(p => p.id === decisionPresetId));
-  const hasRewriteLlm = Boolean(rewritePresetId && prev.llmPresets.some(p => p.id === rewritePresetId));
-  const hasDanglingDecisionId = Boolean(prev.retrieval.decisionPresetId && !hasDecisionLlm);
-  const hasDanglingRewriteId = Boolean(prev.retrieval.queryRewritePresetId && !hasRewriteLlm);
-  const settings: MemoGraphSettings = {
+  const curated = mode === 'semantic_curated';
+  const rerank = curated && hasRerank(prev);
+  const settings = {
     ...prev,
-    retrieval: {
-      ...prev.retrieval,
-      queryRewriteEnabled: mode === 'deep_precision',
-      decisionEnabled: mode === 'decision_balanced' || mode === 'deep_precision',
-    },
-    activeRerankPresetId: null,
+    retrieval: { ...prev.retrieval, mode, queryRewriteEnabled: false, decisionEnabled: curated && !rerank },
+    activeRerankPresetId: rerank ? prev.activeRerankPresetId : null,
   };
-
-  switch (mode) {
-    case 'decision_balanced':
-      if (!hasDecisionLlm) {
-        if (hasDanglingDecisionId) return {
-          settings,
-          notice: '已切换至「智能裁判」模式，当前指定的 Decision 预设已失效，请在「Decision 决策裁判」重新选择。',
-          focusTab: 'decision',
-        };
-        return {
-          settings,
-          notice: '已切换至「智能裁判」，请先指定记忆抽取模型或新增 LLM 模型。',
-          focusTab: 'llm',
-        };
-      }
-      break;
-    case 'deep_precision':
-      if (!hasDecisionLlm || !hasRewriteLlm) {
-        if (hasDanglingDecisionId) return {
-          settings,
-          notice: '已切换至「深度全景」模式，当前指定的 Decision 预设已失效，请在「Decision 决策裁判」重新选择。',
-          focusTab: 'decision',
-        };
-        if (hasDanglingRewriteId) return {
-          settings,
-          notice: '已切换至「深度全景」模式，当前指定的 Query 重写预设已失效，请在「Query 重写」重新选择。',
-          focusTab: 'rewrite',
-        };
-        return {
-          settings,
-          notice: '已切换至「深度全景」，请先指定记忆抽取模型或新增 LLM 模型。',
-          focusTab: 'llm',
-        };
-      }
-      break;
-    case 'classic_rerank':
-      settings.activeRerankPresetId = prev.activeRerankPresetId && prev.rerankPresets.some(p => p.id === prev.activeRerankPresetId)
-        ? prev.activeRerankPresetId
-        : prev.rerankPresets[0]?.id ?? null;
-      if (!settings.activeRerankPresetId) return {
-        settings,
-        notice: '当前尚未配置 Rerank 渠道，请先新增并激活一个 Rerank 预设以启用「经典重排」模式。',
-        focusTab: 'rerank',
-      };
-      break;
+  if (mode === 'local_only') return { settings };
+  if (!settings.embeddingPresets.some(p => p.id === settings.activeEmbeddingPresetId)) {
+    return { settings, notice: '已切换至「' + getMemoryModeLabel(mode) + '」，请先配置并激活 Embedding 预设。', focusTab: 'embedding' };
+  }
+  const decision = settings.retrieval.decisionPresetId;
+  if (curated && !rerank && !settings.llmPresets.some(p => p.id === (decision ?? settings.activeExtractPresetId))) {
+    return decision
+      ? { settings, notice: '已切换至「语义精选」，当前指定的 Decision 预设已失效，请在「Decision 决策裁判」重新选择。', focusTab: 'decision' }
+      : { settings, notice: '已切换至「语义精选」，请先指定记忆抽取模型或激活 Rerank 预设。', focusTab: 'llm' };
   }
   return { settings };
 }

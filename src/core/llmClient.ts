@@ -1,8 +1,10 @@
-import type { ApiProtocol, EmbeddingApiPreset, LlmApiPreset, RerankApiPreset, ThinkingEffort, LlmGuardConfig } from '../types/settings';
+import { hashJson } from './hash';
+import type { VectorMetadata } from '../types/graph';
+import type { MemoGraphSettings, ApiProtocol, EmbeddingApiPreset, LlmApiPreset, RerankApiPreset, ThinkingEffort, LlmGuardConfig } from '../types/settings';
 import type { PresetTestResult } from '../types/runtime';
 import { applyGuardToPayload, detectRefusal, prepareGuardedMessages, resolveEffectiveLlmGuard, serializePayloadWithUnicodeEscape, unwrapGuardedLlmResponse, type LlmGuardContext, type LlmResponseContent, type LlmToolCall } from './llmGuard';
 import { HostBridge } from '../st/hostBridge';
-import { devLogger, redactText, registerSecrets, type DevLogger } from './devLogger';
+import { devLogger, redactText, registerSecrets, requestErrorForLog, type DevLogger } from './devLogger';
 
 export interface LlmMessage { role: 'system' | 'user' | 'assistant'; content: string }
 type Payload = Record<string, unknown>;
@@ -77,6 +79,21 @@ export type ApiEndpointTarget =
 export interface ResolvedApiEndpoint {
   url: string;
   exact: boolean;
+}
+
+export function computeEmbeddingModelFingerprint(preset: EmbeddingApiPreset) {
+  return hashJson([resolveApiEndpoint(preset.baseUrl, { kind: 'embedding' }).url, preset.model, preset.dimensions]);
+}
+
+export function activeEmbeddingFingerprint(settings: MemoGraphSettings) {
+  const preset = settings.embeddingPresets.find(item => item.id === settings.activeEmbeddingPresetId);
+  return preset ? computeEmbeddingModelFingerprint(preset) : null;
+}
+
+export function compatibleEmbedding(metadata: VectorMetadata | undefined, fingerprint?: string | null) {
+  if (metadata?.representationVersion !== undefined && metadata.representationVersion !== 1) return false;
+  if (!fingerprint) return true;
+  return metadata?.modelFingerprint === fingerprint && metadata.representationVersion === 1;
 }
 
 export function resolveApiEndpoint(baseUrl: string, target: ApiEndpointTarget): ResolvedApiEndpoint {
@@ -168,6 +185,8 @@ async function withTimeout<T>(seconds: number, external: AbortSignal | Array<Abo
     if (aborted) controller.signal.removeEventListener('abort', aborted);
   }
 }
+let requestSequence = 0;
+
 async function checkedResponse(response: Response): Promise<Response> {
   if (!response.ok) throw new Error(`API HTTP ${response.status}: ${redactText(await response.text()).slice(0, 500)}`);
   return response;
@@ -306,7 +325,7 @@ export class LlmClient {
   private async performComplete(preset: LlmApiPreset, messages: LlmMessage[], signal: AbortSignal | undefined, options: LlmCompletionOptions) {
     registerSecrets([preset.apiKey]);
     const started = Date.now();
-    const metadata = { channel: preset.name, protocol: preset.protocol, model: preset.model, stream: preset.stream, thinkingEffort: preset.thinkingEffort, excludedParams: preset.excludedParams };
+    const metadata = { requestId: ++requestSequence, channel: preset.name, protocol: preset.protocol, model: preset.model, stream: preset.stream, thinkingEffort: preset.thinkingEffort, excludedParams: preset.excludedParams };
     const configured = options.bypassGuard ? undefined : options.guardOverride ?? this.options.getGuardConfig?.();
     const resolved = configured ? resolveEffectiveLlmGuard(configured) : undefined;
     let guard = resolved?.effective;
@@ -397,7 +416,7 @@ export class LlmClient {
         this.logger.log('info', 'llm', 'LLM 请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus, responseLength: result.text.length, usedTool: result.usedTool, layers: guardMeta?.layers ?? [] });
         return { ...result, layers: guardMeta?.layers ?? [], pausedByExternalGuard: resolved?.pausedByExternalGuard ?? false };
       }
-    } catch (error) { this.logger.log('error', 'llm', 'LLM 请求失败', { ...metadata, phase, durationMs: Date.now() - started, httpStatus, error }); throw error; }
+    } catch (error) { this.logger.log('error', 'llm', 'LLM 请求失败', { requestId: metadata.requestId, protocol: preset.protocol, phase, durationMs: Date.now() - started, httpStatus, error: requestErrorForLog(error, this.logger.debugLogging) }); throw error; }
   }
   async fetchModels(preset: LlmApiPreset): Promise<string[]> { return fetchModelIds(preset, this.transport, this.logger); }
   async testPreset(preset: LlmApiPreset, options?: { useGuard?: boolean }): Promise<PresetTestResult> {
@@ -412,7 +431,7 @@ export class LlmClient {
 async function fetchModelIds(preset: LlmApiPreset | EmbeddingApiPreset | RerankApiPreset, transport: CompatibleFetch, logger: DevLogger): Promise<string[]> {
   registerSecrets([preset.apiKey]);
   const started = Date.now(), scope = 'protocol' in preset ? 'llm' : 'topN' in preset ? 'recall' : 'embed';
-  const metadata = { channel: preset.name, protocol: 'protocol' in preset ? preset.protocol : 'openai', model: preset.model, stream: false, excludedParams: preset.excludedParams };
+  const metadata = { requestId: ++requestSequence, channel: preset.name, protocol: 'protocol' in preset ? preset.protocol : 'openai', model: preset.model, stream: false, excludedParams: preset.excludedParams };
   let httpStatus: number | undefined, responseLength: number | undefined;
   logger.log('debug', scope, '模型列表请求开始', metadata);
   try {
@@ -430,7 +449,7 @@ async function fetchModelIds(preset: LlmApiPreset | EmbeddingApiPreset | RerankA
       logger.log('info', scope, '模型列表请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus, responseLength, models: ids.length });
       return [...new Set(ids)].sort();
     });
-  } catch (error) { logger.log('error', scope, '模型列表请求或 JSON 解析失败', { ...metadata, durationMs: Date.now() - started, httpStatus, responseLength, error }); throw error; }
+  } catch (error) { logger.log('error', scope, '模型列表请求或 JSON 解析失败', { requestId: metadata.requestId, protocol: metadata.protocol, endpoint: 'models', durationMs: Date.now() - started, httpStatus, error: requestErrorForLog(error, logger.debugLogging) }); throw error; }
 }
 
 const isRetryableEmbedError = (httpStatus: number | undefined, error: unknown, fetchStarted: boolean): boolean => {
@@ -477,7 +496,7 @@ export class EmbeddingClient {
     registerSecrets([preset.apiKey]);
     if (!input.length) return [];
     const started = Date.now();
-    const metadata = { channel: preset.name, protocol: 'openai', model: preset.model, stream: false, excludedParams: preset.excludedParams, inputCount: input.length };
+    const metadata = { requestId: ++requestSequence, channel: preset.name, protocol: 'openai', model: preset.model, stream: false, excludedParams: preset.excludedParams, inputCount: input.length };
     const endpointUrl = requestUrl(preset.baseUrl, { kind: 'embedding' });
     const channelKey = `${endpointUrl}|${preset.model}|${preset.dimensions ?? ''}`;
     let cached = this.batchSizeCache.get(channelKey);
@@ -560,7 +579,7 @@ export class EmbeddingClient {
       controller.signal.throwIfAborted();
       this.logger.log('info', 'embed', 'Embedding 请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus: state.httpStatus, vectors: result.length, dimensions: result[0]?.length });
       return result;
-    } catch (error) { this.logger.log('error', 'embed', 'Embedding 请求或 JSON 解析失败', { ...metadata, durationMs: Date.now() - started, httpStatus: state.httpStatus, error }); throw error; }
+    } catch (error) { this.logger.log('error', 'embed', 'Embedding 请求或 JSON 解析失败', { requestId: metadata.requestId, protocol: metadata.protocol, endpoint: 'embedding', durationMs: Date.now() - started, httpStatus: state.httpStatus, error: requestErrorForLog(error, this.logger.debugLogging) }); throw error; }
     finally { for (const { source, abort } of listeners) source.removeEventListener('abort', abort); }
   }
   fetchModels(preset: EmbeddingApiPreset): Promise<string[]> { return fetchModelIds(preset, this.transport, this.logger); }
@@ -582,10 +601,14 @@ export class RerankClient {
     const url = requestUrl(preset.baseUrl, { kind: 'rerank' });
     const payload = excludeParams({ model: preset.model, query, documents, top_n: Math.min(documents.length, Math.max(1, Math.floor(preset.topN || documents.length))) }, preset.excludedParams);
     const started = Date.now();
-    this.logger.log('info', 'recall', 'Rerank 请求开始', { channel: preset.name, model: preset.model, documents: documents.length });
+    let httpStatus: number | undefined;
+    const requestId = ++requestSequence;
+    this.logger.log('info', 'recall', 'Rerank 请求开始', { requestId, channel: preset.name, model: preset.model, documents: documents.length });
     try {
       const rows = await withTimeout(preset.timeoutSec, [signal, this.transport.signal], async requestSignal => {
-        const response = await checkedResponse(await this.transport.fetch(url, { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal }));
+        const response = await this.transport.fetch(url, { method: 'POST', headers: headers(preset), body: JSON.stringify(payload), signal: requestSignal });
+        httpStatus = response.status;
+        await checkedResponse(response);
         const responseText = await response.text();
         let data: { results?: unknown; data?: unknown };
         try { data = JSON.parse(responseText) as typeof data; }
@@ -606,7 +629,7 @@ export class RerankClient {
       });
       this.logger.log('info', 'recall', 'Rerank 请求完成', { durationMs: Date.now() - started, results: rows.length });
       return rows;
-    } catch (error) { this.logger.log('error', 'recall', 'Rerank 请求或 JSON 解析失败', { error, durationMs: Date.now() - started }); throw error; }
+    } catch (error) { this.logger.log('error', 'recall', 'Rerank 请求或 JSON 解析失败', { error: requestErrorForLog(error, this.logger.debugLogging), httpStatus, requestId, endpoint: 'rerank', durationMs: Date.now() - started }); throw error; }
   }
   fetchModels(preset: RerankApiPreset): Promise<string[]> { return fetchModelIds(preset, this.transport, this.logger); }
   async testPreset(preset: RerankApiPreset): Promise<PresetTestResult> {

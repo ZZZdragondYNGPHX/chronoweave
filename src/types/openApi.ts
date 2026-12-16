@@ -1,3 +1,6 @@
+import type { ActorWorldView, BeliefDifference } from '../core/cognitive';
+import type { ActorStyleExemplar, RelationshipTrajectory, L2ConsolidationSummary } from '../core/l2Consolidator';
+import type { CommitmentRecord } from './cognitive';
 import type { ActorKnowledge } from '../core/epistemic';
 import type { StateSlot, describeEventTemporalMeta } from '../core/temporal';
 import type { CognitiveStageSnapshot, ContinuityAlert, CovenantRecord, SwipeBranchDiffReport } from './covenant';
@@ -75,13 +78,75 @@ export interface ChronoWeaveApiStatus extends ApiMetadata {
 }
 
 export interface ChronoWeaveAPI {
-  readonly apiVersion: '1.0.0';
-  readonly schemaVersion: 1;
+  readonly apiVersion: '2.0.0';
+  readonly schemaVersion: 2;
   readonly pluginVersion: string;
-  readonly capabilities: Readonly<Record<'memory' | 'cognition' | 'temporal' | 'world' | 'events' | 'utils' | 'readOnly' | 'localRecall', true>>;
+  readonly capabilities: Readonly<Record<'memory' | 'cognition' | 'temporal' | 'world' | 'events' | 'utils' | 'readOnly' | 'localRecall' | 'scopedFacades' | 'l2Consolidation', true>>;
   isReady(): boolean;
   ready(): Promise<void>;
   getStatus(): ChronoWeaveApiStatus;
+  forActor(actorId: string): ChronoWeaveScopedFacade;
+  forAudience(actorIds: readonly string[]): ChronoWeaveScopedFacade;
+  forDirector(): ChronoWeaveDirectorFacade;
+  readonly events: {
+    on(eventName: ChronoWeaveEventName, listener: (event: ChronoWeaveEvent) => void): () => void;
+  };
+  readonly utils: {
+    cleanTags(text: string): ApiValue<CleanResult>;
+    estimateTokens(text: string): number;
+  };
+}
+
+export interface ApiScopedOptions { asOfFloor?: number }
+export type ApiL2Options = ApiScopedOptions & { maxExemplars?: number };
+interface ScopedTarget<T> {
+  (options?: ApiL2Options): ApiSnapshot<T>;
+  (actorId: string | undefined, options?: ApiL2Options): ApiSnapshot<T>;
+}
+
+export interface ChronoWeaveScopedFacade {
+  readonly memory: {
+    getSnapshot(options?: ApiScopedOptions): ApiSnapshot<ApiGraph>;
+    listEntities(options?: ApiScopedOptions): ApiSnapshot<EntityNode[]>;
+    getEntity(entityId: string, options?: ApiScopedOptions): ApiSnapshot<EntityNode>;
+    resolveEntity(nameOrAlias: string, options?: ApiScopedOptions): ApiSnapshot<EntityNode>;
+    listEvents(options?: ApiScopedOptions): ApiSnapshot<EventNode[]>;
+    listEdges(options?: ApiScopedOptions): ApiSnapshot<GraphEdge[]>;
+    listOpenLoops(options?: ApiScopedOptions): ApiSnapshot<Array<OpenLoopInfo & { eventId: string }>>;
+    listChapters(options?: ApiScopedOptions): ApiSnapshot<ChapterSummaryNode[]>;
+    listSpans(options?: ApiScopedOptions): ApiSnapshot<EvidenceSpan[]>;
+    getChronicle(options?: ApiScopedOptions): ApiSnapshot<FloorChronicleItem[]>;
+    recall(queryText: string, options?: Omit<ApiRecallOptions, 'perspective'>): ApiSnapshot<Omit<RecallSnapshot, 'excludedItems'>>;
+  };
+  readonly cognition: {
+    getActorView(options?: ApiScopedOptions): ApiSnapshot<ActorWorldView>;
+    getAudienceView(options?: ApiScopedOptions): ApiSnapshot<ActorWorldView>;
+    getCharacterProfile: ScopedTarget<{ entity: EntityNode; events: EventNode[]; edges: GraphEdge[]; states: StateSlot[] }>;
+    getStyleExemplars: ScopedTarget<ActorStyleExemplar[]>;
+    getRelationships: ScopedTarget<RelationshipTrajectory[]>;
+    getCommitments: ScopedTarget<CommitmentRecord[]>;
+    compileStage(options?: Omit<ApiTurnOptions, 'perspective'>): ApiSnapshot<CognitiveStageSnapshot>;
+    listCovenants(options?: ApiScopedOptions): ApiSnapshot<CovenantRecord[]>;
+    listContinuityAlerts(options?: ApiScopedOptions): ApiSnapshot<ContinuityAlert[]>;
+  };
+  readonly temporal: {
+    getTimeline(options?: ApiScopedOptions): ApiSnapshot<ProjectedTimeline | null>;
+    getFloorClock(floorId: number, options?: ApiScopedOptions): ApiSnapshot<FloorClockInfo | null>;
+    getTimeSpan(start: number, end: number, options?: ApiScopedOptions): ApiSnapshot<string | null>;
+    getEntityStateHistory(entityId: string, options?: ApiScopedOptions & { slot?: StateSlot['slotPredicate'] }): ApiSnapshot<StateSlot[]>;
+    getStatesAtFloor(entityId: string, floorId: number, options?: { slot?: StateSlot['slotPredicate'] }): ApiSnapshot<StateSlot[]>;
+    getEventTemporalMeta(eventId: string, options?: ApiScopedOptions): ApiSnapshot<ReturnType<typeof describeEventTemporalMeta>>;
+    getSnapshotAsOf(floorId: number, options?: ApiScopedOptions): ApiSnapshot<ApiGraph>;
+  };
+  readonly world: {
+    getStatus(): ApiSnapshot<{ enabled: boolean; available: boolean; running: boolean }>;
+    getSnapshot(options?: ApiScopedOptions & { fogOfWar?: 'player' }): ApiSnapshot<Extract<ApiWorld, { fogOfWar: 'player' }>>;
+    getInjectionPreview(options?: Omit<ApiTurnOptions, 'perspective'>): ApiSnapshot<SimulationInjectionSnapshot>;
+  };
+}
+
+/** 同页浏览器扩展共享 JS 内存。显式导演门面用于防止误用与默认全知泄露，无法提供操作系统级进程沙箱。 */
+export interface ChronoWeaveDirectorFacade {
   readonly memory: {
     getSnapshot(options?: ApiViewOptions): ApiSnapshot<ApiGraph>;
     listEntities(options?: ApiViewOptions): ApiSnapshot<EntityNode[]>;
@@ -98,6 +163,8 @@ export interface ChronoWeaveAPI {
     recall(queryText: string, options?: ApiRecallOptions): ApiSnapshot<RecallSnapshot>;
   };
   readonly cognition: {
+    compareWorldVsActorBeliefs(actorId: string, options?: ApiScopedOptions): ApiSnapshot<BeliefDifference[]>;
+    getL2Summary(options?: ApiL2Options): ApiSnapshot<L2ConsolidationSummary>;
     assessKnowledge(actorId: string, targetId: string, options?: Pick<ApiViewOptions, 'asOfFloor'>): ApiSnapshot<ActorKnowledge>;
     getCharacterProfile(actorId: string, options?: Pick<ApiViewOptions, 'asOfFloor'>): ApiSnapshot<{
       entity: EntityNode; events: EventNode[]; edges: GraphEdge[]; states: StateSlot[];
@@ -123,13 +190,6 @@ export interface ChronoWeaveAPI {
     getStatus(): ApiSnapshot<{ enabled: boolean; available: boolean; running: boolean }>;
     getSnapshot(options?: ApiWorldOptions): ApiSnapshot<ApiWorld>;
     getInjectionPreview(options?: ApiTurnOptions): ApiSnapshot<SimulationInjectionSnapshot>;
-  };
-  readonly events: {
-    on(eventName: ChronoWeaveEventName, listener: (event: ChronoWeaveEvent) => void): () => void;
-  };
-  readonly utils: {
-    cleanTags(text: string): ApiValue<CleanResult>;
-    estimateTokens(text: string): number;
   };
 }
 

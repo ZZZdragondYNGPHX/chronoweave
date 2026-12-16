@@ -1,3 +1,9 @@
+import type { ActorWorldView, KnownEntity } from '../core/cognitive';
+import type { ActorStyleExemplar, RelationshipTrajectory } from '../core/l2Consolidator';
+import type { CommitmentRecord } from './cognitive';
+import type { SeasonExportScope } from '../core/seasonExport';
+export type { SeasonExportScope } from '../core/seasonExport';
+import type { ChapterOptions } from '../core/chapterCompactor';
 import type {
   ChapterSummaryNode,
   EntityKind,
@@ -8,15 +14,16 @@ import type {
   GraphEdge,
   ProjectedGraph,
 } from './graph';
-import type { RecallSnapshot, TruncationPlan } from './recall';
+import type { RecallPerspective, RecallSnapshot, TruncationPlan } from './recall';
 import type {
   CognitiveStageSnapshot, ContinuityAlert, ContinuityAlertResolution, CovenantAction,
   ProjectedCovenantState, SwipeBranchDiffReport,
 } from './covenant';
-import type { ProjectedSimulation, SimulationInjectionSnapshot, SimulationMode, SimulationOverrideAction, SimulationSource, TensionReason, TensionState } from './simulation';
+import type { ProjectedSimulation, SimulationInjectionSnapshot, SimulationMode, SimulationItemGroup, SimulationRecipientState, SimulationOverrideAction, SimulationSource, TensionReason, TensionState } from './simulation';
 import type {
   CleanResult,
   EmbeddingApiPreset,
+  EpistemicGuardMode,
   LlmApiPreset,
   MemoGraphSettings,
   RerankApiPreset,
@@ -84,6 +91,7 @@ export type DevLogScope =
   | 'extract'
   | 'simulation'
   | 'covenant'
+  | 'sentinel'
   | 'stage'
   | 'recall'
   | 'mvu'
@@ -108,6 +116,8 @@ export interface StProfileOption {
 }
 
 export type ManualOverrideAction =
+  | { type: 'record_actor_amnesia'; actorId: string; claimId: string; atFloor?: number }
+  | { type: 'unpin_dangling'; targetId: string; expectedSourceId?: string; expectedSpanId?: string }
   | { type: 'set_floor_time_mark'; floorId: number; swipeId: number; mark: FloorTimeMark | null }
   | { type: 'clear_floor_time_override'; floorId: number; swipeId: number }
   | { type: 'patch_entity'; entityId: string; patch: Partial<EntityNode> }
@@ -138,8 +148,34 @@ export interface PendingRollRecallPrompt {
   previousSummary: string;
 }
 
+export interface RerollIntent {
+  chatId: string;
+  floorId: number;
+  sourceRevision: string;
+  parentHead: string;
+  actorId: string;
+  alertId: string;
+  nonce: string;
+  expiresAt: number;
+  positiveAnchors: string[];
+}
+
+export interface SentinelAuditStatus {
+  chatId: string;
+  floorId: number;
+  swipeId: number;
+  tier1bRan: boolean;
+  vectorParaphraseDegraded: boolean;
+  tier2Status: 'disabled' | 'skipped_local_only' | 'pending' | 'done' | 'error';
+  checkedAt: number;
+}
+
 export interface MemoGraphRuntimeState {
+  tier1aAlerts: ContinuityAlert[];
+  pendingRerollIntent: RerollIntent | null;
+  lastSentinelAudit: SentinelAuditStatus | null;
   initialized: boolean;
+  legacyRegexConflict: boolean;
   workbenchOpen: boolean;
   activeTab: WorkbenchTab;
   activeDomain: WorkbenchDomain;
@@ -186,8 +222,39 @@ export interface DuplicateEntitySuggestion {
   reason: string;
 }
 
+export interface ActorPerspectiveInspection {
+  actorId: string;
+  actorName: string;
+  asOfFloor: number;
+  knownEntities: KnownEntity[];
+  knownFacts: Array<{ claimId: string; text: string; fuzziness: number }>;
+  staleBeliefs: Array<{ claimId: string; text: string; kind: 'stale' | 'false_belief' }>;
+  secondOrderMeta: ActorWorldView['meta'];
+  activeCommitments: CommitmentRecord[];
+  styleExemplars: ActorStyleExemplar[];
+  relationships: RelationshipTrajectory[];
+  hiddenGapSummary: { unawareCount: number; staleCount: number; falseBeliefCount: number };
+}
+
+export interface NearFloorMaskDiffPreview {
+  mode: EpistemicGuardMode;
+  perspective: RecallPerspective;
+  floors: Array<{
+    floorId: number; role: 'system' | 'user' | 'assistant'; speaker: string;
+    originalText: string; maskedText: string; changed: boolean; fullyMasked: boolean;
+    strippedBlockCount: number; reasons: string[];
+  }>;
+  totalFloors: number;
+  changedFloors: number;
+  fullyMaskedFloors: number;
+  strippedBlocks: number;
+}
+
 export interface MemoGraphController {
-  generateChapterSummary(floorStart: number, floorEnd: number, options?: { force?: boolean }): Promise<ChapterSummaryNode | null>;
+  recheckLegacyRegexConflict(): boolean;
+  inspectActorPerspective(actorId: string, options?: { asOfFloor?: number }): ActorPerspectiveInspection | null;
+  previewNearFloorMasking(options?: { perspective?: RecallPerspective; mode?: EpistemicGuardMode }): NearFloorMaskDiffPreview | null;
+  generateChapterSummary(floorStart: number, floorEnd: number, options?: ChapterOptions): Promise<ChapterSummaryNode | null>;
   deleteChapterSummary(chapterId: string): Promise<void>;
   pruneOldSpanVectors(keepRecentFloors?: number): Promise<{ deletedCount: number }>;
   getState(): MemoGraphRuntimeState;
@@ -239,6 +306,7 @@ export interface MemoGraphController {
   reextractFloor(floorId: number): Promise<void>;
   cancelActiveJobs(): void;
   runSimulationStep(options?: { mode?: 'ripple' | 'epoch'; timeAdvance?: FloorTimeMark; floorId?: number; expectedBranch?: ReadonlyArray<SimulationSource> }): Promise<void>;
+  recordSimulationReception(group: SimulationItemGroup, id: string, state: SimulationRecipientState): Promise<boolean>;
   cancelSimulationJob(): void;
   applySimulationOverride(action: SimulationOverrideAction, options?: { expectedBranch?: ReadonlyArray<SimulationSource> }): Promise<void>;
   resetCurrentChatSimulation(): Promise<void>;
@@ -246,6 +314,8 @@ export interface MemoGraphController {
   toggleSimulationForCurrentChat(enabled: boolean): Promise<void>;
   applyCovenantAction?(action: CovenantAction, options?: { expectedBranch?: ReadonlyArray<SimulationSource> }): Promise<void>;
   createCovenantFromEvent?(eventId: string): Promise<void>;
+  requestDirectedReroll(alertId: string): Promise<RerollIntent>;
+  cancelDirectedReroll(): void;
   resolveContinuityAlert?(alertId: string, resolution: ContinuityAlertResolution, note?: string, options?: { expectedBranch?: ReadonlyArray<SimulationSource> }): Promise<void>;
   resolveContinuityAlerts?(alertIds: string[], resolution: ContinuityAlertResolution, note?: string, options?: { expectedBranch?: ReadonlyArray<SimulationSource> }): Promise<void>;
   previewCognitiveStage?(queryOverride?: string): Promise<CognitiveStageSnapshot | null>;
@@ -261,9 +331,9 @@ export interface MemoGraphController {
   getDuplicateEntitySuggestions(): Promise<DuplicateEntitySuggestion[]>;
   jumpToFloor(floorId: number): void;
   exportChatMemoryJson(options?: { includeEmbeddings?: boolean }): Promise<string>;
-  exportSeasonHandover(format: 'markdown' | 'world_info'): Promise<string>;
+  exportSeasonHandover(format: 'markdown' | 'world_info', options?: { scope?: SeasonExportScope; actorId?: string }): Promise<string>;
+  clearLocalChunkCache(): Promise<void>;
   importChatMemoryJson(jsonText: string, options?: { expectedChatId?: string }): Promise<void>;
-  clearLegacyBrowserStorage(): Promise<{ cleared: boolean; migratedChats: number; removedLegacyChats: number; databaseDeleted: boolean }>;
 
   clearDevLogs(): void;
   exportDevLogsText(): string;

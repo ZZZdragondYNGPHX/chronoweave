@@ -75,7 +75,6 @@ export function diffMvu(before: unknown, after: unknown, deep = true): string {
   return changes.join('\n');
 }
 export class MvuObserver {
-  private readonly pending = new Map<string, { timer: ReturnType<typeof setTimeout>; message: ChatMessage }>();
   private readonly hashes = new Map<string, { hash: string; valid: boolean; message: ChatMessage }>();
   private readonly completedUpdates = new Map<string, ChatMessage>();
   private readonly floorGenerations = new Map<string, number>();
@@ -89,7 +88,7 @@ export class MvuObserver {
   private scanning: Promise<void> = Promise.resolve();
   private readonly rescanStates = new Map<string, Set<MvuRescan>>();
   private readonly rescanTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  constructor(private readonly host: HostBridge, private readonly debounceMs: () => number, private readonly onChange?: (floorId: number, snapshot: MvuSnapshot) => Promise<void> | void, private readonly onError: (error: unknown) => void = () => {}, private readonly logger: DevLogger = devLogger) {}
+  constructor(private readonly host: HostBridge, private readonly onChange?: (floorId: number, snapshot: MvuSnapshot) => Promise<void> | void, private readonly onError: (error: unknown) => void = () => {}, private readonly logger: DevLogger = devLogger) {}
   private key(chatId: string, floorId: number, swipeId: number): string { return JSON.stringify([chatId, floorId, swipeId]); }
   private floorKey(chatId: string, floorId: number): string { return JSON.stringify([chatId, floorId]); }
   private clearRescans(floorKey: string): void {
@@ -185,12 +184,7 @@ export class MvuObserver {
     this.clearRescans(this.floorKey(chatId, floorId));
     if ((previousValidHash !== undefined || hadInvalidEntry) && this.onChange) {
       this.logger.log('info', 'mvu', 'MVU 变更归属', { chatId, floorId, swipeId, previousHash: previousValidHash, hash: snapshot.hash });
-      clearTimeout(this.pending.get(key)?.timer);
-      this.pending.set(key, { message, timer: setTimeout(() => {
-        this.pending.delete(key);
-        if (!isCurrent()) return;
-        void Promise.resolve(this.onChange!(floorId, snapshot)).catch(this.onError);
-      }, Math.max(0, this.debounceMs())) });
+      await this.onChange(floorId, snapshot);
     }
     return true;
   }
@@ -285,8 +279,6 @@ export class MvuObserver {
     }
     for (const [key, item] of this.tracked) {
       if (item.chatId !== chatId || !floorIds.has(item.floorId)) continue;
-      const pending = this.pending.get(key);
-      if (!onlyMessage || pending?.message === onlyMessage) { clearTimeout(pending?.timer); this.pending.delete(key); }
       if (!onlyMessage || this.hashes.get(key)?.message === onlyMessage) this.hashes.delete(key);
       if (!onlyMessage || this.completedUpdates.get(key) === onlyMessage) this.completedUpdates.delete(key);
       if (!onlyMessage) this.tracked.delete(key);
@@ -297,8 +289,7 @@ export class MvuObserver {
     this.revision++;
     for (const timer of this.rescanTimers.values()) clearTimeout(timer);
     this.rescanTimers.clear(); this.rescanStates.clear();
-    for (const { timer } of this.pending.values()) clearTimeout(timer);
-    this.pending.clear(); this.hashes.clear(); this.tracked.clear(); this.completedUpdates.clear(); this.floorGenerations.clear();
+    this.hashes.clear(); this.tracked.clear(); this.completedUpdates.clear(); this.floorGenerations.clear();
     this.historicalBaseline = undefined;
     this.lastChange = undefined;
     for (const listeners of [...this.waiting.values()]) for (const waiter of [...listeners]) waiter.finish();

@@ -19,9 +19,9 @@ export interface RecallDecisionResult {
   latencyMs: number;
 }
 
-export type RecallChannelId = 'bm25f' | 'entity' | 'concept' | 'openLoop' | 'vector' | 'ppr' | 'pmi' | 'prf';
+export type RecallChannelId = 'bm25f' | 'entity' | 'concept' | 'openLoop' | 'vector' | 'ppr';
 
-export type RecallFusionMode = 'legacy_linear' | 'uniform_rrf' | 'intent_rrf';
+export type RecallFusionMode = 'uniform_rrf' | 'intent_rrf';
 
 export interface RecallSeedScore {
   decisionRank?: number;
@@ -156,8 +156,10 @@ export interface RecallIntent {
 }
 
 export interface NextRecallOptions {
+  cacheKeyGraph?: ProjectedGraph;
+  policyRevision?: string;
+  snapshotRevision?: string | number;
   useHierarchy?: boolean;
-  budgetMode?: 'legacy' | 'marginal';
   perspective?: RecallPerspective;
   asOfFloor?: number;
   useTemporal?: boolean;
@@ -176,22 +178,16 @@ export interface NextRecallOptions {
   eventPoolSize?: number;
   enableEmptyGating?: boolean;
   /** Defaults: relation PPR, damping 0.70, graph-aware MMR with lambda 0.75. */
-  pprMode?: 'none' | 'legacy' | 'relation';
+  pprMode?: 'none' | 'relation';
   pprDamping?: number;
   useMmr?: boolean;
   mmrLambda?: number;
   /** Hard edge cap; default min(64, max(8, floor(totalTokens / 32))), with at most two expansion layers. */
   maxClosureEdges?: number;
-  /** Experimental statistical PPMI co-occurrence expansion channel (WP5). */
-  usePmi?: boolean;
-  /** Experimental bounded 1-round PRF / fact-path reconstruction channel (WP5). */
-  usePrf?: boolean;
-  pmiMinSupport?: number;
-  pmiMaxNeighbors?: number;
-  prfMaxDepth?: number;
 }
 
 export interface RecallRequest {
+  deliveredSpanIds?: string[];
   nextOptions?: NextRecallOptions;
   decisionResult?: RecallDecisionResult;
   decisionAllowSkipRecall?: boolean;
@@ -202,6 +198,7 @@ export interface RecallRequest {
   queryEmbedding?: number[];
   queries?: string[];
   queryEmbeddings?: number[][];
+  embeddingFingerprint?: string | null;
   nodeEmbeddings?: ReadonlyMap<string, ArrayLike<number>>;
   activeEntityAnchors?: Array<{ entityId: string; weight: number }>;
   plannerEntityIds?: string[];
@@ -220,7 +217,6 @@ export interface RecallRequest {
 }
 
 export interface WireEncodeInput {
-  budgetMode?: 'legacy' | 'marginal';
   /** Gap targets in the historical slice, including evidence on already sent floors. */
   epistemicGapTargetIds?: ReadonlySet<string>;
   candidateScores?: ReadonlyMap<string, number>;

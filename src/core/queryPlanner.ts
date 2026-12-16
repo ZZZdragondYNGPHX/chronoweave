@@ -1,3 +1,4 @@
+import { isPendingLoop } from '../types/graph';
 import type { FloorDelta, ProjectedGraph } from '../types/graph';
 import type { RecallIntent, RecallIntentKind, RecallIntentTimeConstraint, TruncationPlan } from '../types/recall';
 import type { LlmApiPreset } from '../types/settings';
@@ -7,7 +8,7 @@ import { LlmClient } from './llmClient';
 import { devLogger, type DevLogger } from './devLogger';
 import { getOrBuildRetrievalIndex, type RetrievalIndex } from './retrievalIndex';
 import { normalizeForMatching, tokenizeText } from './tokenizer';
-import { collectDeletedEventFloors, isFloorDeltaValid } from './ledger';
+import { isFloorDeltaValid } from './ledger';
 
 const uniqueTexts = (texts: string[]) => [...new Set(texts.map(text => text.trim()).filter(Boolean))];
 const CONTEXT_CHARS = 256;
@@ -124,13 +125,7 @@ const REPLY_PROMPT_RE = /[？?]|要不要|想不想|愿不愿意|可不可以|�
 
 function resolveCanonicalEntityId(id: string, graph?: ProjectedGraph): string {
   if (!graph) return id;
-  let current = id;
-  const visited = new Set<string>();
-  while (graph.manualOverrides.mergedEntities[current] && !visited.has(current)) {
-    visited.add(current);
-    current = graph.manualOverrides.mergedEntities[current];
-  }
-  return current;
+  return graph.world?.mergedEntities.get(id) ?? id;
 }
 
 function extractTimeConstraint(text: string, hasHistorySignal: boolean): RecallIntentTimeConstraint | undefined {
@@ -199,7 +194,7 @@ function mentionsOpenLoop(text: string, index?: RetrievalIndex, graph?: Projecte
   if (!terms.size) return false;
   for (const id of index.searchOpenLoops(text).keys()) {
     const event = graph.events.get(id);
-    if (event?.openLoop?.status !== 'open') continue;
+    if (!event || !isPendingLoop(event.openLoop)) continue;
     const cues = [event.openLoop.description, event.openLoop.triggerCondition, ...(event.retrievalCues?.implicitCues ?? [])];
     if (tokenizeText(cues.join(' ')).tokens.some(token => terms.has(token))) return true;
   }
@@ -419,7 +414,6 @@ export function buildLocalRecallContext(input: LocalRecallContextInput): {
   intent: LocalRecallIntent;
 } {
   const { graph, truncationPlan: plan } = input;
-  const deletedEventFloors = collectDeletedEventFloors(graph, input.deltas);
   const sent = new Set(plan.sentFloorIds);
   const activeSwipes = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
   const latestFloor = Math.max(-1, ...sent);
@@ -429,15 +423,23 @@ export function buildLocalRecallContext(input: LocalRecallContextInput): {
     && !(delta.floorId === 0 && plan.alwaysKeptFloor0 && latestFloor > 1 && !sent.has(1)))
     .sort((a, b) => a.floorId - b.floorId)
     .map(delta => ({ ...delta,
-      upsertEvents: delta.upsertEvents.filter(event => graph.events.has(event.id) && !graph.manualOverrides.deletedEventIds.includes(event.id))
-        .map(event => graph.events.get(event.id)!),
+      nextTurnHooks: delta.upsertEvents.every(e => graph.events.has(e.id) && !graph.world?.retractions.has(e.id))
+        && graph.floorDeltaStatus.get(delta.floorId) !== 'stale_edit' ? delta.nextTurnHooks : undefined,
+      upsertEvents: delta.upsertEvents.flatMap(({ id }) => {
+        const event = graph.events.get(id);
+        if (!event || graph.world?.retractions.has(id)) return [];
+        // A visible proposition can share its original span with hidden material.
+        // Do not turn the redacted floor back into a continuation cue.
+        if (delta.evidenceSpans.some(span => span.eventIds.includes(id) && !graph.spans.has(span.id))) return [];
+        return [event];
+      }),
       upsertEdges: delta.upsertEdges.filter(edge => graph.edges.has(edge.id)).map(edge => graph.edges.get(edge.id)!),
       evidenceSpans: delta.evidenceSpans.filter(span => graph.spans.has(span.id)).map(span => graph.spans.get(span.id)!),
     }));
   const latest = deltas.at(-1);
   const anchors = new Map<string, number>();
   const addAnchor = (id: string, weight: number) => {
-    const canonical = graph.manualOverrides.mergedEntities[id] ?? id;
+    const canonical = graph.world?.mergedEntities.get(id) ?? id;
     if (graph.entities.has(canonical)) anchors.set(canonical, Math.max(anchors.get(canonical) ?? 0, weight));
   };
   for (const delta of deltas) {
@@ -462,6 +464,16 @@ export function buildLocalRecallContext(input: LocalRecallContextInput): {
     retrievalIndex,
   });
 
+  // In a one-message window an acknowledgement can follow a recently fulfilled
+  // promise. Use the authorized resolution, never the truncated assistant prose.
+  const resolution = sent.size === 1 && intent.primary === 'low_info' && shortReplyContext(input) === ''
+    ? [...graph.events.values()].find(({ openLoop }) => openLoop?.status === 'resolved'
+      && openLoop.resolvedAtFloor !== undefined && openLoop.resolvedAtFloor >= latestFloor - 2 && openLoop.resolvedAtFloor < latestFloor)
+    : undefined;
+  if (resolution) {
+    intent.primary = 'continue';
+    intent.kinds = ['continue'];
+  }
   const shortContinue = intent.primary === 'continue';
   let queries: string[];
   if (shortContinue) {
@@ -469,8 +481,8 @@ export function buildLocalRecallContext(input: LocalRecallContextInput): {
     if (previous) for (const id of retrievalIndex.matchEntities(previous).keys()) addAnchor(id, 1);
     const atoms = deltas.slice(-3).flatMap(delta => delta.upsertEvents.map(event => event.atom)).slice(-3).reverse();
     queries = compactRecallQueries([
-      previous || atoms.shift() || '',
-      ...(latest && !deletedEventFloors.has(latest.floorId) ? latest.nextTurnHooks?.cues ?? [] : []),
+      previous || resolution?.atom || atoms.shift() || '',
+      ...(latest?.nextTurnHooks?.cues ?? []),
       ...(!previous ? [input.latestAssistantText || input.recentTexts.filter(text => !isShortContinueMessage(text)).at(-1) || ''] : []),
       ...atoms,
     ]);

@@ -1,5 +1,6 @@
 import {
   Activity,
+  AlertTriangle,
   BookOpen,
   Compass,
   Cpu,
@@ -10,6 +11,7 @@ import {
   Moon,
   Orbit,
   Radar,
+  RefreshCw,
   Search,
   Shield,
   SlidersHorizontal,
@@ -22,6 +24,7 @@ import {
   Zap,
 } from 'lucide-preact';
 import type { ComponentChildren } from 'preact';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   isSimulationEnabledForChat,
   type GeneralSubTab,
@@ -125,6 +128,24 @@ export function WorkbenchShell({
   children,
 }: WorkbenchShellProps) {
   const isExtracting = state.activeJobs.length > 0;
+  const [legacyConflictDismissed, setLegacyConflictDismissed] = useState(false);
+  const [legacyConflictStillActiveHint, setLegacyConflictStillActiveHint] = useState(false);
+  const prevLegacyConflictRef = useRef(state.legacyRegexConflict);
+
+  useEffect(() => {
+    if (!prevLegacyConflictRef.current && state.legacyRegexConflict) {
+      setLegacyConflictDismissed(false);
+      setLegacyConflictStillActiveHint(false);
+    } else if (!state.legacyRegexConflict) {
+      setLegacyConflictStillActiveHint(false);
+    }
+    prevLegacyConflictRef.current = state.legacyRegexConflict;
+  }, [state.legacyRegexConflict]);
+
+  const handleRecheckLegacyRegex = () => {
+    const stillActive = controller.recheckLegacyRegexConflict();
+    setLegacyConflictStillActiveHint(stillActive);
+  };
   const primaryJob = state.activeJobs[0];
   const simJob = state.simulationJob;
   const simEnabledForChat = isSimulationEnabledForChat(state.settings.simulation, state.chatId);
@@ -560,6 +581,45 @@ export function WorkbenchShell({
               </button>
             ))}
           </nav>
+
+          {/* Legacy MemoGraph Truncation Regex Conflict Banner */}
+          {state.legacyRegexConflict && !legacyConflictDismissed && (
+            <div class="mg-legacy-conflict-wrap">
+              <div class="mg-alert mg-alert--warning mg-legacy-conflict-banner" role="alert">
+                <AlertTriangle
+                  size={16}
+                  style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-warning)' }}
+                />
+                <div class="mg-legacy-conflict-content">
+                  <div>
+                    检测到旧版 MemoGraph 截断正则仍在启用，可能与 ChronoWeave 新版截断冲突。ChronoWeave
+                    不会自动修改旧规则，请在 SillyTavern 正则扩展中手动停用或删除{' '}
+                    <code class="mg-mono">memograph-managed-truncate-regex</code>。
+                  </div>
+                  {legacyConflictStillActiveHint && (
+                    <div class="mg-legacy-conflict-status">仍检测到旧正则处于启用状态</div>
+                  )}
+                </div>
+                <div class="mg-legacy-conflict-actions">
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--xs"
+                    onClick={handleRecheckLegacyRegex}
+                  >
+                    <RefreshCw size={12} />
+                    重新检测
+                  </button>
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--xs mg-btn--ghost"
+                    onClick={() => setLegacyConflictDismissed(true)}
+                  >
+                    暂不提醒
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Active Domain Body */}
           <main class="mg-body">{children}</main>

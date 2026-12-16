@@ -1,4 +1,4 @@
-import type { ChapterSummaryNode, EventNode, EvidenceSpan, ProjectedTimeline } from '../types/graph';
+import { isPendingLoop, type ChapterSummaryNode, type EventNode, type EvidenceSpan, type ProjectedTimeline } from '../types/graph';
 import type { HierarchyPlan, RecallIntent, SceneGroup } from '../types/recall';
 
 export type { HierarchyPlan, SceneGroup } from '../types/recall';
@@ -50,7 +50,7 @@ export function coordinateHierarchy(input: {
   const scoreMultipliers = new Map<string, number>();
   const exemptEventIds = new Set<string>([...input.protectedEventIds ?? [], ...input.directEventIds ?? [], ...input.epistemicEventIds ?? []]);
   for (const event of input.events) {
-    if (event.salience >= 0.75 || event.openLoop?.status === 'open' || event.mvuDiscrepancy) exemptEventIds.add(event.id);
+    if (event.salience >= 0.75 || isPendingLoop(event.openLoop) || event.mvuDiscrepancy) exemptEventIds.add(event.id);
   }
   const chapters = input.chapters.filter(chapter => chapter.status === 'ok');
   const relevantChapters = chapters.filter(chapter => (input.candidateScores?.get(chapter.id) ?? 1) > 0);

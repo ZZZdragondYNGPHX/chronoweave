@@ -155,22 +155,51 @@ export function isAutoTriggerMode(mode: TriggerMode): boolean {
 
 export function normalizeTriggerSettings(raw: unknown): MemoGraphSettings['trigger'] {
   const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-  const { mode, autoWaitMvu, mvuWaitTimeoutMs, mvuChangeAction, mvuDebounceSec, extractUserFloors } = value;
+  const { mode, autoWaitMvu, mvuWaitTimeoutMs, extractUserFloors } = value;
   return {
     mode: mode === 'auto_async' || mode === 'auto_previous' ? mode : 'manual_qr',
     autoWaitMvu: typeof autoWaitMvu === 'boolean' ? autoWaitMvu : true,
     mvuWaitTimeoutMs: typeof mvuWaitTimeoutMs === 'number' && Number.isInteger(mvuWaitTimeoutMs)
       ? Math.min(30_000, Math.max(1000, mvuWaitTimeoutMs)) : 8000,
-    mvuChangeAction: mvuChangeAction === 'debounce_auto' ? mvuChangeAction : 'mark_stale',
-    mvuDebounceSec: typeof mvuDebounceSec === 'number' && Number.isInteger(mvuDebounceSec)
-      ? Math.min(60, Math.max(2, mvuDebounceSec)) : 8,
     extractUserFloors: typeof extractUserFloors === 'boolean' ? extractUserFloors : false,
   };
 }
 
 export type ManuscriptTheme = 'warm_parchment' | 'night_study';
 
-export type EpistemicGuardMode = 'off' | 'advisory' | 'strict';
+export type EpistemicGuardMode = 'off' | 'advisory_affirmative' | 'scene_partitioned' | 'strict_speaker';
+export type MemoryRecallMode = 'local_only' | 'hybrid_recall' | 'semantic_curated' | 'custom';
+export interface SentinelSettings {
+  disabledChatIds: string[];
+  tier1aEnabled: boolean;
+  tier1bEnabled: boolean;
+  tier2Enabled: boolean;
+  tier2PresetId: string | null;
+  rerollEnabled: boolean;
+}
+
+export function createDefaultSentinelSettings(): SentinelSettings {
+  return { disabledChatIds: [], tier1aEnabled: true, tier1bEnabled: true, tier2Enabled: false, tier2PresetId: null, rerollEnabled: true };
+}
+
+export function normalizeSentinelSettings(raw: unknown): SentinelSettings {
+  const settings = createDefaultSentinelSettings();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return settings;
+  const value = raw as Record<string, unknown>;
+  for (const key of ['tier1aEnabled', 'tier1bEnabled', 'tier2Enabled', 'rerollEnabled'] as const) {
+    if (typeof value[key] === 'boolean') settings[key] = value[key];
+  }
+  if (Array.isArray(value.disabledChatIds)) {
+    settings.disabledChatIds = [...new Set(value.disabledChatIds.filter((id): id is string => typeof id === 'string' && !!id.trim()))];
+  }
+  if (typeof value.tier2PresetId === 'string') settings.tier2PresetId = value.tier2PresetId.trim() || null;
+  return settings;
+}
+
+export function isSentinelEnabledForChat(settings: SentinelSettings, chatId: string | null): boolean {
+  return !!chatId && !settings.disabledChatIds.includes(chatId);
+}
+
 export interface CovenantStageSettings {
   enabled: boolean;
   disabledChatIds: string[];
@@ -178,6 +207,10 @@ export interface CovenantStageSettings {
   proactiveInitiation: boolean;
   stageBriefingEnabled: boolean;
   epistemicGuardMode: EpistemicGuardMode;
+  maskNearFloorExplicitTags: boolean;
+  maskNearFloorParentheticalThoughts: boolean;
+  dualPassIsolatedGeneration: boolean;
+  dualPassPresetId: string | null;
   continuityAuditEnabled: boolean;
   injectTokenBudget: number;
 }
@@ -185,7 +218,9 @@ export interface CovenantStageSettings {
 export function createDefaultCovenantStageSettings(): CovenantStageSettings {
   return {
     enabled: true, disabledChatIds: [], autoExtractCovenants: true, proactiveInitiation: true,
-    stageBriefingEnabled: true, epistemicGuardMode: 'advisory', continuityAuditEnabled: true, injectTokenBudget: 480,
+    stageBriefingEnabled: true, epistemicGuardMode: 'scene_partitioned',
+    maskNearFloorExplicitTags: true, maskNearFloorParentheticalThoughts: false,
+    dualPassIsolatedGeneration: false, dualPassPresetId: null, continuityAuditEnabled: true, injectTokenBudget: 480,
   };
 }
 
@@ -193,14 +228,20 @@ export function normalizeCovenantStageSettings(raw: unknown): CovenantStageSetti
   const settings = createDefaultCovenantStageSettings();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return settings;
   const value = raw as Record<string, unknown>;
-  for (const key of ['enabled', 'autoExtractCovenants', 'proactiveInitiation', 'stageBriefingEnabled', 'continuityAuditEnabled'] as const) {
+  for (const key of ['enabled', 'autoExtractCovenants', 'proactiveInitiation', 'stageBriefingEnabled', 'continuityAuditEnabled',
+    'maskNearFloorExplicitTags', 'maskNearFloorParentheticalThoughts', 'dualPassIsolatedGeneration'] as const) {
     if (typeof value[key] === 'boolean') settings[key] = value[key];
   }
   if (Array.isArray(value.disabledChatIds)) {
     settings.disabledChatIds = [...new Set(value.disabledChatIds.filter((id): id is string => typeof id === 'string' && !!id.trim()))];
   }
-  const mode = value.epistemicGuardMode;
-  if (mode === 'off' || mode === 'advisory' || mode === 'strict') settings.epistemicGuardMode = mode;
+  const mode = value.epistemicGuardMode === 'strict' ? 'strict_speaker'
+    : value.epistemicGuardMode === 'advisory' ? 'advisory_affirmative' : value.epistemicGuardMode;
+  if (mode === 'off' || mode === 'advisory_affirmative' || mode === 'scene_partitioned' || mode === 'strict_speaker') {
+    settings.epistemicGuardMode = mode;
+  }
+  if (settings.epistemicGuardMode === 'scene_partitioned' && settings.dualPassIsolatedGeneration) settings.maskNearFloorExplicitTags = true;
+  if (typeof value.dualPassPresetId === 'string') settings.dualPassPresetId = value.dualPassPresetId.trim() || null;
   if (typeof value.injectTokenBudget === 'number' && Number.isFinite(value.injectTokenBudget)) {
     settings.injectTokenBudget = Math.max(0, Math.floor(value.injectTokenBudget));
   }
@@ -211,11 +252,17 @@ export function isCovenantStageEnabledForChat(settings: CovenantStageSettings, c
   return settings.enabled && !!chatId && !settings.disabledChatIds.includes(chatId);
 }
 
+export function isRestrictedCovenantChat(settings: CovenantStageSettings, chatId: string | null): boolean {
+  return isCovenantStageEnabledForChat(settings, chatId)
+    && (settings.epistemicGuardMode === 'strict_speaker' || settings.epistemicGuardMode === 'scene_partitioned');
+}
+
 export type RollRecallMode = 'rerun' | 'reuse' | 'ask';
 
 export interface MemoGraphSettings {
   simulation: SimulationSettings;
   covenant: CovenantStageSettings;
+  sentinel: SentinelSettings;
   quickButtons: { extract: boolean; reextract: boolean; simulate: boolean; rollRecall: boolean };
   enabled: boolean;
   theme: ManuscriptTheme;
@@ -235,6 +282,7 @@ export interface MemoGraphSettings {
   };
 
   retrieval: {
+    mode?: MemoryRecallMode;
     rollRecallMode: RollRecallMode;
     decisionEnabled: boolean;
     decisionPresetId: string | null;
@@ -271,8 +319,6 @@ export interface MemoGraphSettings {
     mode: TriggerMode;
     autoWaitMvu: boolean;
     mvuWaitTimeoutMs: number;
-    mvuChangeAction: 'mark_stale' | 'debounce_auto';
-    mvuDebounceSec: number;
     extractUserFloors: boolean;
   };
 
@@ -290,7 +336,8 @@ export interface MemoGraphSettings {
   };
 }
 
-export const MANAGED_TRUNCATION_REGEX_ID = 'memograph-managed-truncate-regex';
+export const MANAGED_TRUNCATION_REGEX_ID = 'chronoweave-managed-truncate-regex';
+export const LEGACY_MANAGED_TRUNCATION_REGEX_ID = 'memograph-managed-truncate-regex';
 
 export const DEFAULT_TAG_RULES: TagCleanRule[] = [
   {
@@ -470,6 +517,7 @@ export function createDefaultSettings(): MemoGraphSettings {
   return {
     simulation: createDefaultSimulationSettings(),
     covenant: createDefaultCovenantStageSettings(),
+    sentinel: createDefaultSentinelSettings(),
     quickButtons: { extract: true, reextract: true, simulate: true, rollRecall: true },
     enabled: true,
     theme: 'warm_parchment',

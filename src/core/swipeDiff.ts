@@ -58,6 +58,7 @@ function projectBranch(input: SwipeBranchDiffInput, path: SimulationSource[], ne
     hiddenFloorIds: input.hiddenFloorIds, preserveDeletions: true,
     historical: input.activeFloorSwipes.some(source => source.floorId > input.floorId),
   });
+  for (const [id, status] of graph.world!.floorDeltaStatus) if (status === 'stale_edit') staleFloors.add(id);
   const projected = projectCovenants({ graph, deltas, activeFloorSwipes: path, manualOverrides: input.manualCovenantOverrides,
     hiddenFloorIds: input.hiddenFloorIds, pairedUserHash: input.pairedUserHash });
   const facts = new Map<string, SwipeFact>(), epistemic = new Map<string, SwipeEdge>(), states = new Map<string, SwipeEdge>();

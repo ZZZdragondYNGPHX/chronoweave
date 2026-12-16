@@ -3,9 +3,17 @@ import type { RecallPerspective } from './recall';
 import type { SimulationItemGroup, SimulationItemPatch, SimulationSource } from './simulation';
 
 export type CovenantKind = 'secret_signal' | 'shared_ritual' | 'private_pact' | 'taboo_boundary' | 'code_phrase';
-export type CovenantKnowledgeStatus = 'originator' | 'learned' | 'suspected' | 'misunderstood' | 'revoked';
+export type CovenantKnowledgeStatus = 'originator' | 'learned' | 'observed_signal' | 'suspected' | 'misunderstood' | 'revoked';
 export type CovenantLifecycle = 'dormant' | 'armed' | 'awaiting_response' | 'answered' | 'intercepted' | 'missed' | 'broken' | 'retired';
-export type CovenantOutcomeKind = 'initiated' | 'answered' | 'intercepted' | 'missed' | 'refused' | 'modified' | 'learned' | 'revoked';
+export type CovenantOutcomeKind = 'initiated' | 'answered' | 'intercepted' | 'missed' | 'refused' | 'modified' | 'observed_signal' | 'learned' | 'revoked';
+
+export interface CovenantOriginatorAwareness {
+  originatorId: string;
+  thirdPartyId: string;
+  awareness: 'unaware' | 'suspected' | 'known';
+  floorId: number;
+  evidenceEventId?: string;
+}
 
 export interface CovenantParticipantKnowledge {
   entityId: string;
@@ -51,6 +59,7 @@ export interface CovenantRecord {
   sceneCues: string[];
   initiatorIds: string[];
   participants: CovenantParticipantKnowledge[];
+  originatorAwareness?: CovenantOriginatorAwareness[];
   lifecycle: CovenantLifecycle;
   pendingOffer?: CovenantPendingOffer;
   history: CovenantHistoryEntry[];
@@ -101,7 +110,14 @@ export type ContinuityAlertKind = 'epistemic_leak' | 'canon_contradiction' | 'co
 export type ContinuityAlertSeverity = 'high' | 'medium' | 'low';
 export type ContinuityAlertResolution = 'open' | 'confirmed_retcon' | 'marked_guess' | 'dismissed' | 'resolved';
 
+export type ContinuityAlertTier = 'tier1a' | 'tier1b' | 'tier2';
+export type ContinuityAlertDetector = 'fast_lex' | 'sequential_audit' | 'stale_state' | 'identity_leak' | 'covenant_breach'
+  | 'vector_paraphrase' | 'semantic_judge' | 'canon_contradiction' | 'covenant_missed' | 'timeline_paradox';
+
 export interface ContinuityAlert {
+  tier?: ContinuityAlertTier;
+  detector?: ContinuityAlertDetector;
+  vectorParaphraseDegraded?: boolean;
   id: string;
   kind: ContinuityAlertKind;
   severity: ContinuityAlertSeverity;
@@ -113,6 +129,8 @@ export interface ContinuityAlert {
   epistemicMatch?: 'direct' | 'overlap';
   involvedEntityIds: string[];
   relatedEventIds: string[];
+  triggerEventIds?: string[];
+  prerequisiteClaimIds?: string[];
   relatedEdgeIds?: string[];
   relatedCovenantId?: string;
   resolution: ContinuityAlertResolution;
@@ -140,7 +158,7 @@ interface CovenantOperation { sourcePath: SimulationSource[]; createdAt: number 
 
 export interface ManualCovenantOverrides {
   creations: CovenantRecord[];
-  patches: Array<CovenantOperation & { id: string; patch: Partial<CovenantRecord> }>;
+  patches: Array<CovenantOperation & { id: string; patch: Partial<CovenantRecord>; evidenceEventId?: string; relatedOutcomeId?: string }>;
   deletions: Array<CovenantOperation & { id: string }>;
   locks: Array<CovenantOperation & { id: string; locked: boolean; snapshot?: CovenantRecord }>;
   vetoes: Array<CovenantOperation & { id: string; vetoed: boolean }>;
@@ -168,7 +186,7 @@ export function nextCovenantCreatedAt(overrides = createEmptyManualCovenantOverr
   return next;
 }
 
-export interface CovenantMetaPayload { version: 2; chatId: string; overrides: ManualCovenantOverrides }
+export interface CovenantMetaPayload { version: 3; chatId: string; overrides: ManualCovenantOverrides }
 export interface CovenantExportSlice { overrides: ManualCovenantOverrides }
 
 export type CovenantAction =

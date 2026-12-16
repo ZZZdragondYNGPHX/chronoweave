@@ -145,7 +145,7 @@ export function ExtractionTriggerSection({
             </button>
           </div>
 
-          {/* Collapsible Advanced MVU Timeout & Change Handling */}
+          {/* Collapsible Advanced MVU Timeout */}
           <div class="mg-guard-collapse">
             <button
               type="button"
@@ -156,14 +156,9 @@ export function ExtractionTriggerSection({
               <div class="mg-row" style={{ gap: '8px' }}>
                 {advancedOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                 <SlidersHorizontal size={14} style={{ color: 'var(--mg-event)' }} />
-                <span class="mg-guard-collapse-title">进阶超时与 MVU 变更参数</span>
+                <span class="mg-guard-collapse-title">进阶 MVU 等待超时</span>
               </div>
-              <span class="mg-badge mg-mono">
-                {settings.trigger.mvuWaitTimeoutMs}ms ·{' '}
-                {settings.trigger.mvuChangeAction === 'debounce_auto'
-                  ? `防抖 ${settings.trigger.mvuDebounceSec}s`
-                  : '仅标记'}
-              </span>
+              <span class="mg-badge mg-mono">{settings.trigger.mvuWaitTimeoutMs}ms</span>
             </button>
 
             {advancedOpen && (
@@ -192,52 +187,6 @@ export function ExtractionTriggerSection({
                       }
                     />
                   </div>
-
-                  <div class="mg-field">
-                    <label class="mg-label">MVU 后续变更处理</label>
-                    <select
-                      class="mg-select"
-                      value={settings.trigger.mvuChangeAction}
-                      onChange={(e) =>
-                        void controller.updateSettings((prev) => ({
-                          ...prev,
-                          trigger: {
-                            ...prev.trigger,
-                            mvuChangeAction: (e.target as HTMLSelectElement)
-                              .value as MemoGraphSettings['trigger']['mvuChangeAction'],
-                          },
-                        }))
-                      }
-                    >
-                      <option value="mark_stale">仅标记，不自动重抽</option>
-                      <option value="debounce_auto">防抖后自动同步重抽</option>
-                    </select>
-                  </div>
-
-                  {settings.trigger.mvuChangeAction === 'debounce_auto' && (
-                    <div class="mg-field">
-                      <label class="mg-label">重抽防抖间隔（秒）</label>
-                      <input
-                        type="number"
-                        min={2}
-                        max={60}
-                        class="mg-input mg-mono"
-                        value={settings.trigger.mvuDebounceSec}
-                        onInput={(e) =>
-                          void controller.updateSettings((prev) => ({
-                            ...prev,
-                            trigger: {
-                              ...prev.trigger,
-                              mvuDebounceSec: Math.min(
-                                60,
-                                Math.max(2, Number((e.target as HTMLInputElement).value) || 8),
-                              ),
-                            },
-                          }))
-                        }
-                      />
-                    </div>
-                  )}
                 </div>
               </div>
             )}

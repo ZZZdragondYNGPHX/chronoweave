@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   BookOpen,
   Download,
   FileCode2,
@@ -7,8 +8,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
-import type { MemoGraphController, ProjectedGraph } from '../../../types';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { MemoGraphController, ProjectedGraph, SeasonExportScope } from '../../../types';
 
 interface StorageBackupViewProps {
   chatId: string | null;
@@ -30,6 +31,8 @@ export function StorageBackupView({
   const importInputRef = useRef<HTMLInputElement>(null);
   const prevNonNullChatIdRef = useRef<string | null>(chatId);
 
+  const [exportScope, setExportScope] = useState<SeasonExportScope>('public');
+  const [selectedActorId, setSelectedActorId] = useState('');
   const [exportingHandover, setExportingHandover] = useState<'markdown' | 'world_info' | null>(
     null,
   );
@@ -38,14 +41,42 @@ export function StorageBackupView({
     text: string;
   } | null>(null);
 
-  const [clearingLegacyStorage, setClearingLegacyStorage] = useState(false);
-  const [legacyCleanupFeedback, setLegacyCleanupFeedback] = useState<{
-    level: 'success' | 'info' | 'error';
+  const [clearingChunkCache, setClearingChunkCache] = useState(false);
+  const [cacheFeedback, setCacheFeedback] = useState<{
+    level: 'success' | 'error';
     text: string;
   } | null>(null);
 
+  const characterEntities = useMemo(() => {
+    if (!projectedGraph) return [];
+    return [...projectedGraph.entities.values()]
+      .filter((e) => e.kind === 'character')
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id.localeCompare(b.id));
+  }, [projectedGraph]);
+
+  const effectiveActorId = useMemo(() => {
+    if (characterEntities.length === 0) return '';
+    return characterEntities.some((c) => c.id === selectedActorId)
+      ? selectedActorId
+      : characterEntities[0].id;
+  }, [characterEntities, selectedActorId]);
+
+  const mountedRef = useRef(true);
+  const handoverOpSeqRef = useRef(0);
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    handoverOpSeqRef.current += 1;
+    setExportingHandover(null);
     setHandoverFeedback(null);
+    setExportScope('public');
+    setSelectedActorId('');
   }, [projectedGraph?.chatId, chatId]);
 
   useEffect(() => {
@@ -114,15 +145,23 @@ export function StorageBackupView({
   };
 
   const handleExportSeasonHandover = async (format: 'markdown' | 'world_info') => {
+    const scope = exportScope;
+    const actorId = effectiveActorId;
+    if (scope === 'actor' && !actorId) return;
+    const opSeq = ++handoverOpSeqRef.current;
     setExportingHandover(format);
     setHandoverFeedback(null);
     try {
-      const content = await controller.exportSeasonHandover(format);
+      const content = await controller.exportSeasonHandover(
+        format,
+        scope === 'actor' ? { scope: 'actor', actorId } : { scope },
+      );
+      if (!mountedRef.current || handoverOpSeqRef.current !== opSeq) return;
       const dateStr = new Date().toISOString().slice(0, 10);
       const isMd = format === 'markdown';
       const filename = isMd
-        ? `chronoweave-season-handover-${dateStr}.md`
-        : `chronoweave-world-info-${dateStr}.json`;
+        ? `chronoweave-season-${scope}-${dateStr}.md`
+        : `chronoweave-world-info-${scope}-${dateStr}.json`;
       const mimeType = isMd
         ? 'text/markdown;charset=utf-8'
         : 'application/json;charset=utf-8';
@@ -135,46 +174,40 @@ export function StorageBackupView({
       URL.revokeObjectURL(url);
       setHandoverFeedback({ level: 'success', text: `已导出 ${filename}` });
     } catch (err) {
+      if (!mountedRef.current || handoverOpSeqRef.current !== opSeq) return;
       setHandoverFeedback({
         level: 'error',
         text: `导出失败：${err instanceof Error ? err.message : String(err)}`,
       });
     } finally {
-      setExportingHandover(null);
+      if (mountedRef.current && handoverOpSeqRef.current === opSeq) {
+        setExportingHandover(null);
+      }
     }
   };
 
-  const handleClearLegacyBrowserStorage = async () => {
-    setClearingLegacyStorage(true);
-    setLegacyCleanupFeedback(null);
+  const handleClearLocalChunkCache = async () => {
+    setClearingChunkCache(true);
+    setCacheFeedback(null);
     try {
-      const res = await controller.clearLegacyBrowserStorage();
-      if (res.cleared) {
-        const migratedPart =
-          res.migratedChats > 0 ? `，已先迁移 ${res.migratedChats} 个未打开聊天` : '';
-        setLegacyCleanupFeedback({
-          level: 'success',
-          text: `已清理当前账号的旧浏览器缓存${migratedPart}。`,
-        });
-      } else {
-        setLegacyCleanupFeedback({
-          level: 'info',
-          text: '未检测到需要清理的旧浏览器缓存。',
-        });
-      }
+      await controller.clearLocalChunkCache();
+      setCacheFeedback({
+        level: 'success',
+        text: '已清理当前浏览器的本地分片缓存（不影响服务器文件存档）。',
+      });
     } catch (err) {
-      setLegacyCleanupFeedback({
+      setCacheFeedback({
         level: 'error',
         text: `清理失败：${err instanceof Error ? err.message : String(err)}`,
       });
     } finally {
-      setClearingLegacyStorage(false);
+      setClearingChunkCache(false);
     }
   };
 
   return (
     <div class="mg-page mg-page--narrow">
-      {/* Card 1: Local File Storage & Legacy Cache Cleanup */}
+      {/* Card 1: Local File Storage & Chunk Cache Cleanup */}
       <div class="mg-card" style={{ padding: '18px 20px' }}>
         <div class="mg-row-between" style={{ marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
           <h2 class="mg-section-heading mg-row" style={{ gap: '7px', margin: 0 }}>
@@ -184,34 +217,30 @@ export function StorageBackupView({
           <span class="mg-badge mg-badge--success">跨浏览器同步已就绪</span>
         </div>
         <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-          记忆图谱与世界推演账本保存在 SillyTavern 本地目录{' '}
+          记忆图谱与世界推演账本以独立命名空间保存在 SillyTavern 本地目录{' '}
           <code class="mg-mono">data/&lt;账号&gt;/user/files/</code>
-          ，切换设备或浏览器不会丢失；旧版浏览器缓存会自动迁移。
+          ，切换设备或浏览器不会丢失；浏览器本地仅保留可随时重建的只读分片缓存。
         </p>
 
         <div class="mg-row" style={{ gap: '10px', flexWrap: 'wrap' }}>
           <button
             type="button"
             class="mg-btn"
-            disabled={clearingLegacyStorage}
-            onClick={handleClearLegacyBrowserStorage}
+            disabled={clearingChunkCache}
+            onClick={handleClearLocalChunkCache}
           >
-            {clearingLegacyStorage ? <Loader2 size={14} class="mg-spin" /> : <Trash2 size={14} />}
-            {clearingLegacyStorage ? '迁移并清理中…' : '迁移并清理旧浏览器缓存'}
+            {clearingChunkCache ? <Loader2 size={14} class="mg-spin" /> : <Trash2 size={14} />}
+            {clearingChunkCache ? '清理缓存中…' : '清理本地分片缓存'}
           </button>
-          {legacyCleanupFeedback && (
+          {cacheFeedback && (
             <span
               class="mg-hint"
               style={{
                 color:
-                  legacyCleanupFeedback.level === 'error'
-                    ? 'var(--mg-danger)'
-                    : legacyCleanupFeedback.level === 'success'
-                      ? 'var(--mg-success)'
-                      : 'var(--mg-ink-muted)',
+                  cacheFeedback.level === 'error' ? 'var(--mg-danger)' : 'var(--mg-success)',
               }}
             >
-              {legacyCleanupFeedback.text}
+              {cacheFeedback.text}
             </span>
           )}
         </div>
@@ -223,7 +252,7 @@ export function StorageBackupView({
           当前对话完整备份（JSON）
         </h2>
         <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-          导出与导入均同时包含当前对话的记忆图谱、章节弧、人工修订以及世界推演状态。
+          导出与导入均同时包含当前对话的记忆图谱、章节弧、人工修订以及世界推演状态（仅支持 ChronoWeave Next v2 备份格式）。
         </p>
 
         <div class="mg-col" style={{ gap: '12px' }}>
@@ -294,15 +323,126 @@ export function StorageBackupView({
           新季继承包
         </h2>
         <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-          准备开新聊天续写下一季时使用：自动汇总章节弧、角色现状、认知关系与未决伏笔。
+          准备开新聊天续写下一季时使用：按所选认知范围导出章节弧、角色现状与伏笔，防止未授权秘密借世界书侧门回灌主模型。
         </p>
 
-        <div class="mg-col" style={{ gap: '10px' }}>
+        <div class="mg-col" style={{ gap: '12px' }}>
+          <div class="mg-field">
+            <div class="mg-label">导出认知范围</div>
+            <div class="mg-mode-cards mg-mode-cards--3col" role="radiogroup" aria-label="新季导出认知范围">
+              {(
+                [
+                  {
+                    scope: 'public',
+                    title: '公开世界资料（默认 · 安全）',
+                    tag: '推荐',
+                    desc: '仅导出公共世界事实与共享章节，自动剥离秘密、认知差与私人默契，可直接作为公共世界书使用。',
+                  },
+                  {
+                    scope: 'actor',
+                    title: '指定角色视角资料',
+                    tag: '单角色',
+                    desc: '仅导出所选角色自身获知的内容，不含其他角色的场外秘密与全知章节。',
+                  },
+                  {
+                    scope: 'director',
+                    title: '作者全知归档（默认停用）',
+                    tag: '全知',
+                    desc: '完整保留全知视角下的角色秘密与认知差，仅供作者留档参考。',
+                  },
+                ] as const
+              ).map((item) => {
+                const isSelected = exportScope === item.scope;
+                return (
+                  <button
+                    key={item.scope}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    disabled={exportingHandover !== null}
+                    class={`mg-mode-card ${isSelected ? 'mg-mode-card--active' : ''}`}
+                    onClick={() => {
+                      handoverOpSeqRef.current += 1;
+                      setExportingHandover(null);
+                      setExportScope(item.scope);
+                      setHandoverFeedback(null);
+                    }}
+                  >
+                    <div class="mg-mode-card-head">
+                      <span class="mg-mode-card-title">{item.title}</span>
+                      <span
+                        class={`mg-badge ${
+                          isSelected
+                            ? item.scope === 'director'
+                              ? 'mg-badge--warning'
+                              : 'mg-badge--success'
+                            : 'mg-mode-card-tag'
+                        }`}
+                      >
+                        {item.tag}
+                      </span>
+                    </div>
+                    <div class="mg-mode-card-desc">{item.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {exportScope === 'actor' && (
+            <div class="mg-field">
+              <label class="mg-label" for="mg-season-export-actor-select">
+                <span>选择目标角色</span>
+              </label>
+              {characterEntities.length === 0 ? (
+                <div class="mg-alert mg-alert--info">
+                  <span>当前图谱暂无角色实体可供选择</span>
+                </div>
+              ) : (
+                <select
+                  id="mg-season-export-actor-select"
+                  class="mg-select"
+                  disabled={exportingHandover !== null}
+                  value={effectiveActorId}
+                  onChange={(e) => {
+                    handoverOpSeqRef.current += 1;
+                    setExportingHandover(null);
+                    setSelectedActorId((e.target as HTMLSelectElement).value);
+                    setHandoverFeedback(null);
+                  }}
+                >
+                  {characterEntities.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
+
+          {exportScope === 'director' && (
+            <div class="mg-alert mg-alert--warning" role="alert">
+              <AlertTriangle
+                size={15}
+                style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-warning)' }}
+              />
+              <div>
+                包含全知视角下的角色秘密与认知差，仅供作者留档参考。导出为 World Info JSON
+                时所有条目均会默认停用（disable: true），切勿在防全知对话中直接批量启用。
+              </div>
+            </div>
+          )}
+
           <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
             <button
               type="button"
               class="mg-btn"
-              disabled={!chatId || exportingHandover !== null}
+              disabled={
+                !chatId ||
+                exportingHandover !== null ||
+                (exportScope === 'actor' && !effectiveActorId)
+              }
               onClick={() => handleExportSeasonHandover('markdown')}
             >
               {exportingHandover === 'markdown' ? (
@@ -315,7 +455,11 @@ export function StorageBackupView({
             <button
               type="button"
               class="mg-btn"
-              disabled={!chatId || exportingHandover !== null}
+              disabled={
+                !chatId ||
+                exportingHandover !== null ||
+                (exportScope === 'actor' && !effectiveActorId)
+              }
               onClick={() => handleExportSeasonHandover('world_info')}
             >
               {exportingHandover === 'world_info' ? (

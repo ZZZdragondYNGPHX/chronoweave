@@ -1,9 +1,30 @@
 import type { CleanResult, TagCleanRule } from '../types/settings';
 import { DEFAULT_TAG_RULES } from '../types/settings';
 
-export function cleanTags(raw: string, rules: TagCleanRule[] = DEFAULT_TAG_RULES, options: { stripInvisibleChars?: boolean } = {}): CleanResult {
-  const result: CleanResult = { raw, cleanedProse: options.stripInvisibleChars === false ? raw : raw.replace(/[\u200B-\u200D\uFEFF\u2800]/g, ''), channels: {}, removedSegments: [], appliedRuleIds: [], warnings: [] };
+type Options = { stripInvisibleChars?: boolean };
+export interface ProseMapping {
+  cleanedProse: string;
+  /** UTF-16 offsets. Replacement literals have no source character and use -1. */
+  rawOffsets: number[];
+  wrapperOffsets: number[];
+  trimmedOffsets?: number[];
+}
+
+function clean(raw: string, rules: TagCleanRule[], options: Options, track: boolean) {
+  const result: CleanResult = { raw, cleanedProse: raw, channels: {}, removedSegments: [], appliedRuleIds: [], warnings: [] };
+  let offsets = track ? Array.from({ length: raw.length }, (_, i) => i) : [];
+  const wrapperOffsets: number[] = [];
+  if (options.stripInvisibleChars !== false) {
+    const invisible = /[\u200B-\u200D\uFEFF\u2800]/;
+    if (track) offsets = offsets.filter(i => !invisible.test(raw[i]));
+    result.cleanedProse = raw.replace(new RegExp(invisible, 'g'), '');
+  }
   for (const rule of [...rules].filter(r => r.enabled).sort((a, b) => a.order - b.order)) {
+    const text = result.cleanedProse;
+    const next: number[] = [];
+    const copy = (start: number, end: number, target = next) => {
+      if (track) for (let i = start; i < end; i++) target.push(offsets[i]);
+    };
     let touched = false;
     const record = (rawBlock: string, content: string): string => {
       touched = true;
@@ -13,63 +34,101 @@ export function cleanTags(raw: string, rules: TagCleanRule[] = DEFAULT_TAG_RULES
     };
     if (rule.mode === 'custom_regex') {
       const pattern = rule.pattern ?? '';
-      // JS regex execution cannot be interrupted. Reject common exponential patterns before execution.
-      if (result.cleanedProse.length > 262144 || /\([^)]*[+*][^)]*\)[+*{]|\\[1-9]/.test(pattern)) {
+      if (text.length > 262144 || /\([^)]*[+*][^)]*\)[+*{]|\\[1-9]/.test(pattern)) {
         result.warnings.push(`${rule.name}: 正则超出安全执行范围`);
         continue;
       }
       let regex: RegExp;
-      try { regex = new RegExp(pattern, rule.flags ?? 'gis'); }
-      catch (error) { result.warnings.push(`${rule.name}: ${String(error)}`); continue; }
-      let matches = 0;
-      result.cleanedProse = result.cleanedProse.replace(regex, (...args: unknown[]) => {
-        if (++matches > 10000) return String(args[0]);
-        const content = typeof args[1] === 'string' ? args[1] : String(args[0]);
-        const replacement = record(String(args[0]), content);
-        if (rule.replaceWith === undefined) return replacement;
-        const groups = args.at(-1);
-        const offsetIndex = typeof groups === 'object' ? args.length - 3 : args.length - 2;
-        const offset = args[offsetIndex] as number;
-        const source = args[offsetIndex + 1] as string;
-        return rule.replaceWith.replace(/\$([$&`']|\d{1,2})/g, (token, key: string) => {
-          if (key === '$') return '$';
-          if (key === '&') return String(args[0]);
-          if (key === '`') return source.slice(0, offset);
-          if (key === "'") return source.slice(offset + String(args[0]).length);
-          return Number(key) < offsetIndex ? String(args[Number(key)] ?? '') : token;
-        });
-      });
+      try {
+        const flags = rule.flags ?? 'gis';
+        regex = new RegExp(pattern, flags.includes('d') ? flags : flags + 'd');
+      } catch (error) { result.warnings.push(`${rule.name}: ${String(error)}`); continue; }
+      const single = regex.global ? undefined : regex.exec(text);
+      const output: string[] = [];
+      let cursor = 0, matches = 0;
+      for (const match of regex.global ? text.matchAll(regex) : single ? [single] : []) {
+        if (++matches > 10000) break;
+        const [start, end] = match.indices![0];
+        output.push(text.slice(cursor, start));
+        copy(cursor, start);
+        cursor = end;
+        const content = match[1] ?? match[0];
+        record(match[0], content);
+        const capture = (index: number) => {
+          const range = match.indices![index];
+          if (range) copy(...range);
+          output.push(match[index] ?? '');
+        };
+        if (rule.replaceWith === undefined) {
+          if (rule.action === 'unwrap_keep') capture(match[1] === undefined ? 0 : 1);
+          continue;
+        }
+        for (const [token, key] of rule.replaceWith.matchAll(/\$([$&`']|\d{1,2})|[^$]+|\$/g)) {
+          if (key === '&') capture(0);
+          else if (key === '`') { output.push(text.slice(0, start)); copy(0, start); }
+          else if (key === "'") { output.push(text.slice(end)); copy(end, text.length); }
+          else if (Number(key) < match.length) capture(Number(key));
+          else {
+            const literal = key === '$' ? '$' : token;
+            output.push(literal);
+            if (track) for (let i = 0; i < literal.length; i++) next.push(-1);
+          }
+        }
+      }
       if (matches > 10000) result.warnings.push(`${rule.name}: 已达到 10000 次匹配上限`);
+      if (!matches) continue;
+      output.push(text.slice(cursor));
+      copy(cursor, text.length);
+      result.cleanedProse = output.join('');
     } else if (rule.tagName) {
       const name = rule.tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const tokens = new RegExp(`<\\s*(/?)\\s*${name}(?=[\\s/>]|$)(?:"[^"]*"|'[^']*'|[^'">])*(?:>|$)`, 'gi');
-      const text = result.cleanedProse;
-      interface Frame { start: number; contentStart: number; parts: string[] }
       const root: string[] = [];
-      const stack: Frame[] = [];
+      const stack: { start: number; parts: string[] }[] = [];
       const output = () => stack.at(-1)?.parts ?? root;
       let cursor = 0;
+      const emit = (end: number) => {
+        output().push(text.slice(cursor, end));
+        if (!stack.length || rule.action === 'unwrap_keep') copy(cursor, end);
+      };
       for (const token of text.matchAll(tokens)) {
         const start = token.index!;
-        output().push(text.slice(cursor, start));
+        emit(start);
         cursor = start + token[0].length;
+        if (rule.action === 'unwrap_keep') copy(start, cursor, wrapperOffsets);
         if (token[1]) {
           const frame = stack.pop();
           if (frame) output().push(record(text.slice(frame.start, cursor), frame.parts.join('')));
           else record(token[0], '');
         } else if (/\/\s*>$/.test(token[0])) output().push(record(token[0], ''));
-        else stack.push({ start, contentStart: cursor, parts: [] });
+        else stack.push({ start, parts: [] });
       }
-      output().push(text.slice(cursor));
+      if (!cursor) continue;
+      emit(text.length);
       while (stack.length) {
         const frame = stack.pop()!;
         output().push(record(text.slice(frame.start), frame.parts.join('')));
       }
       result.cleanedProse = root.join('');
     }
-    if (touched) result.appliedRuleIds.push(rule.id);
+    if (touched) {
+      result.appliedRuleIds.push(rule.id);
+      offsets = next;
+    }
   }
+  const start = result.cleanedProse.length - result.cleanedProse.trimStart().length;
   result.cleanedProse = result.cleanedProse.trim();
-  return result;
+  const end = start + result.cleanedProse.length;
+  return { result, rawOffsets: offsets.slice(start, end), wrapperOffsets,
+    trimmedOffsets: offsets.slice(0, start).concat(offsets.slice(end)) };
+}
+
+export function cleanTagsWithMapping(raw: string, rules: TagCleanRule[] = DEFAULT_TAG_RULES, options: Options = {}) {
+  const { result, ...mapping } = clean(raw, rules, options, true);
+  return { ...result, ...mapping };
+}
+
+export function cleanTags(raw: string, rules: TagCleanRule[] = DEFAULT_TAG_RULES, options: Options = {}): CleanResult {
+  return clean(raw, rules, options, false).result;
 }
 export const cleanText = cleanTags;

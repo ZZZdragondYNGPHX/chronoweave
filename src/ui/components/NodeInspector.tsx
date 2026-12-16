@@ -32,7 +32,6 @@ import { getEdgeBeforeAlertGrant } from '../../core/ledger';
 import type {
   ContinuityAlert,
   EdgeKind,
-  EntityKind,
   EventModality,
   GraphEdge,
   MemoGraphController,
@@ -84,7 +83,6 @@ export function NodeInspector({
 
   // Entity edit state
   const [entName, setEntName] = useState('');
-  const [entKind, setEntKind] = useState<EntityKind>('character');
   const [entSummary, setEntSummary] = useState('');
   const [entAliases, setEntAliases] = useState<string[]>([]);
   const [newAlias, setNewAlias] = useState('');
@@ -237,7 +235,6 @@ export function NodeInspector({
   useEffect(() => {
     if (!entity) return;
     setEntName(entity.name);
-    setEntKind(entity.kind);
     setEntSummary(entity.summary);
     setEntAliases([...entity.aliases]);
   }, [selection?.kind, selection?.id, entity]);
@@ -394,7 +391,6 @@ export function NodeInspector({
           entityId: entity.id,
           patch: {
             name: entName.trim() || entity.name,
-            kind: entKind,
             summary: entSummary.trim(),
             aliases: entAliases.map((a) => a.trim()).filter(Boolean),
           },
@@ -650,17 +646,13 @@ export function NodeInspector({
               </div>
               <div class="mg-field">
                 <label class="mg-label">实体类型</label>
-                <select
-                  class="mg-select"
-                  value={entKind}
-                  onChange={(e) => setEntKind((e.target as HTMLSelectElement).value as EntityKind)}
-                >
-                  {(Object.keys(ENTITY_KIND_LABELS) as EntityKind[]).map((k) => (
-                    <option key={k} value={k}>
-                      {ENTITY_KIND_LABELS[k]} ({k})
-                    </option>
-                  ))}
-                </select>
+                <input
+                  type="text"
+                  class="mg-input"
+                  value={`${ENTITY_KIND_LABELS[entity.kind]} (${entity.kind})`}
+                  disabled
+                />
+                <span class="mg-hint">创建后不可修改</span>
               </div>
             </div>
 

@@ -78,7 +78,6 @@ export function registerCommands(host: HostBridge, controller: MemoGraphControll
       return 'ChronoWeave：推演已排队';
     } },
   };
-  for (const suffix of ['open', 'extract', 'reextract', 'xray', 'status']) commands[`mg-${suffix}`] = commands[`cw-${suffix}`];
   for (const [name, command] of Object.entries(commands)) {
     const callback = async (_args: unknown, value: unknown) => {
       try { return await command.run(value); }

@@ -8689,3 +8689,196 @@
     justify-content: center;
   }
 }
+
+/* ==========================================================================
+   P4-2 Workbench Upgrades: Legacy Regex Banner, Actor Perspective,
+   Near-Floor Masking Diff Preview & Dangling Pins Cleanup
+   ========================================================================== */
+#memograph-root .mg-legacy-conflict-wrap {
+  flex-shrink: 0;
+  padding: 10px 20px 0;
+  background: var(--mg-bg);
+}
+
+#memograph-root .mg-legacy-conflict-banner {
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+#memograph-root .mg-legacy-conflict-content {
+  flex: 1 1 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+#memograph-root .mg-legacy-conflict-status {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mg-warning);
+}
+
+#memograph-root .mg-legacy-conflict-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+#memograph-root .mg-perspective-controls,
+#memograph-root .mg-mask-preview-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-bg);
+  border: 1px solid var(--mg-border);
+}
+
+#memograph-root .mg-perspective-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-bg);
+  border: 1px solid color-mix(in srgb, var(--mg-border) 80%, transparent);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+#memograph-root .mg-perspective-item--stack {
+  flex-direction: column;
+  gap: 6px;
+}
+
+#memograph-root .mg-perspective-text {
+  color: var(--mg-ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+#memograph-root .mg-perspective-quote {
+  color: var(--mg-ink-secondary);
+  padding-left: 10px;
+  border-left: 2px solid var(--mg-entity-border);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#memograph-root .mg-mask-preview-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  font-size: 12.5px;
+  color: var(--mg-ink-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+#memograph-root .mg-mask-preview-checkbox input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--mg-entity);
+  cursor: pointer;
+}
+
+#memograph-root .mg-mask-diff-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-bg);
+  border: 1px solid var(--mg-border);
+}
+
+#memograph-root .mg-mask-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+#memograph-root .mg-mask-diff-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-surface);
+  border: 1px solid var(--mg-border);
+  min-width: 0;
+}
+
+#memograph-root .mg-mask-diff-pane--changed {
+  border-color: var(--mg-warning);
+  background: color-mix(in srgb, var(--mg-warning-soft) 36%, var(--mg-surface));
+}
+
+#memograph-root .mg-mask-diff-pane-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--mg-ink-muted);
+}
+
+#memograph-root .mg-mask-diff-text {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--mg-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+#memograph-root .mg-dangling-pin-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-bg);
+  border: 1px solid var(--mg-border);
+}
+
+#memograph-root .mg-dangling-pin-id {
+  font-size: 12px;
+  color: var(--mg-ink);
+  word-break: break-all;
+}
+
+@media (max-width: 768px) {
+  #memograph-root .mg-legacy-conflict-wrap {
+    padding: 8px 12px 0;
+  }
+
+  #memograph-root .mg-mask-diff-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #memograph-root .mg-perspective-item {
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  #memograph-root .mg-dangling-pin-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  #memograph-root .mg-dangling-pin-item .mg-btn {
+    align-self: flex-end;
+  }
+}

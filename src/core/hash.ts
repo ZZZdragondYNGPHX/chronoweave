@@ -35,5 +35,14 @@ export function hashChatId(chatId: string): string {
   return mix64(h1).toString(16).padStart(16, '0') + mix64(h2).toString(16).padStart(16, '0').slice(0, 8);
 }
 export const hashJson = (value: unknown): string => hashText(canonicalJson(value));
-export const hashPairedUser = (speaker: string, prose: string): string => hashJson([speaker, prose]);
+// 保持默认分支的既有指纹。同文 Swipe 也有独立的配对证据，不能复用另一分支的抽取。
+export const hashPairedUser = (speaker: string, prose: string, swipeId = 0): string =>
+  hashJson(swipeId === 0 ? [speaker, prose] : [speaker, prose, swipeId]);
 export const hashInput = (prose: string, mvu: unknown, pairedUserHash?: string): string => hashJson(pairedUserHash === undefined ? [prose, mvu ?? null] : [prose, mvu ?? null, pairedUserHash]);
+
+/** 缺少配对与显式空串等价。未提供现场快照时，调用方保留已记录的哈希。 */
+export function matchesProseHashes(stored: { proseHash: string; pairedUserProseHash?: string },
+  proseHash: string | undefined, pairedUserProseHash: string | undefined): boolean {
+  return !!stored.proseHash && (proseHash === undefined || stored.proseHash === proseHash)
+    && (stored.pairedUserProseHash ?? '') === (pairedUserProseHash ?? '');
+}

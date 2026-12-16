@@ -17,7 +17,7 @@ export function resolveSimulationStage(graph: ProjectedGraph, floorId: number, a
   const events = [...graph.events.values()];
   const projectedFloorEvents = events.filter(event => event.floorId === floorId);
   const provenance = getProjectionSource(graph);
-  const deletedEventIds = new Set(graph.manualOverrides.deletedEventIds);
+  const deletedEventIds = new Set(graph.world?.retractions.keys() ?? []);
   const seenFloorEventIds = provenance?.projectedFloorEventIds?.get(floorId);
   const floorEventsSkipped = provenance?.skippedEventFloors?.has(floorId) ?? false;
   const currentFloorEvents = projectedFloorEvents.length > 0

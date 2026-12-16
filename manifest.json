@@ -6,7 +6,7 @@
   "js": "dist/index.js",
   "css": "dist/style.css",
   "author": "chronoweave",
-  "version": "0.4.0",
+  "version": "1.0.0-alpha.0",
   "homePage": "https://github.com/ZZZdragondYNGPHX/chronoweave",
   "generate_interceptor": "chronoweaveGenerateInterceptor",
   "hooks": {

@@ -1,5 +1,5 @@
 /**
- * Entity-aware Chinese & Chinese-English mixed tokenizer for MemoGraph Next (WP1).
+ * Entity-aware Chinese & Chinese-English mixed tokenizer for ChronoWeave Next (WP1).
  *
  * Strictly produces derived index tokens from NFKC-normalized lowercased copies;
  * never mutates source prose or verbatimQuotes.

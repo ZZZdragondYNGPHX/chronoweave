@@ -39,6 +39,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { getHostContext } from '../../../st/hostBridge';
 import {
   isCovenantStageEnabledForChat,
+  isSentinelEnabledForChat,
   type ContinuityAlert,
   type ContinuityAlertKind,
   type ContinuityAlertResolution,
@@ -61,15 +62,19 @@ import {
   type SwipeFact,
   type SwipeSimulationItem,
 } from '../../../types';
+import { isAlertEligibleForDirectedReroll } from '../../../core/sentinel';
 import { FocusDrawer } from '../../components/FocusDrawer';
 import {
+  ALERT_DETECTOR_LABELS,
   ALERT_KIND_LABELS,
   ALERT_RESOLUTION_LABELS,
   ALERT_SEVERITY_LABELS,
+  ALERT_TIER_LABELS,
   COVENANT_KIND_LABELS,
   COVENANT_KNOWLEDGE_LABELS,
   COVENANT_LIFECYCLE_LABELS,
   COVENANT_OPPORTUNITY_MODE_LABELS,
+  COVENANT_ORIGINATOR_AWARENESS_LABELS,
   COVENANT_OUTCOME_LABELS,
   DELTA_STATUS_LABELS,
   EDGE_KIND_LABELS,
@@ -101,9 +106,14 @@ const ALERT_KINDS = Object.keys(ALERT_KIND_LABELS) as ContinuityAlertKind[];
 const MANUAL_COVENANT_LIFECYCLES = (
   Object.keys(COVENANT_LIFECYCLE_LABELS) as CovenantLifecycle[]
 ).filter((lc): lc is ManualCovenantLifecycle => lc !== 'awaiting_response');
-const COVENANT_KNOWLEDGE_STATUSES = Object.keys(
-  COVENANT_KNOWLEDGE_LABELS,
-) as CovenantKnowledgeStatus[];
+const COVENANT_KNOWLEDGE_STATUSES: readonly CovenantKnowledgeStatus[] = [
+  'originator',
+  'learned',
+  'observed_signal',
+  'suspected',
+  'misunderstood',
+  'revoked',
+];
 const SWIPE_DIMENSIONS: readonly SwipeDiffDimension[] = [
   'facts',
   'epistemic',
@@ -148,6 +158,11 @@ function getLifecycleBadgeClass(lifecycle: CovenantLifecycle): string {
   if (lifecycle === 'missed') return 'mg-badge--warning';
   if (lifecycle === 'broken') return 'mg-badge--danger';
   return 'mg-badge--muted';
+}
+
+function getKnowledgeBadgeClass(status: CovenantKnowledgeStatus): string {
+  if (status === 'observed_signal') return 'mg-cov-person-pill mg-badge--entity';
+  return `mg-cov-person-pill mg-cov-person-pill--${status}`;
 }
 
 function getSeverityBadgeClass(severity: ContinuityAlertSeverity): string {
@@ -236,6 +251,47 @@ export function CovenantStageView({
   const graph = state.projectedGraph;
   const projectedCovenants = state.projectedCovenants ?? null;
   const alerts = state.continuityAlerts ?? [];
+  const tier1aAlerts = state.tier1aAlerts ?? [];
+  const sentinelSettings = state.settings.sentinel;
+  const sentinelEnabledForChat = isSentinelEnabledForChat(sentinelSettings, state.chatId);
+  const sentinelAnyTierEnabled =
+    sentinelSettings.tier1aEnabled ||
+    sentinelSettings.tier1bEnabled ||
+    sentinelSettings.tier2Enabled;
+  const sentinelDisabledNotice = !sentinelEnabledForChat || !sentinelAnyTierEnabled;
+  const latestFloor = state.chronicle.length > 0 ? state.chronicle[state.chronicle.length - 1] : null;
+  const canRequestDirectedReroll = (alert: ContinuityAlert): boolean =>
+    isAlertEligibleForDirectedReroll({
+      enabled: state.settings.enabled,
+      sentinel: sentinelSettings,
+      chatId: state.chatId,
+      graph,
+      alert,
+      tailFloor: latestFloor
+        ? {
+            floorId: latestFloor.floorId,
+            swipeId: latestFloor.swipeId,
+            isAssistant: latestFloor.role === 'assistant',
+            isHidden: latestFloor.isHidden,
+            hasText: Boolean(latestFloor.rawText.trim()),
+          }
+        : null,
+      matchesSourcePath: (sourcePath) =>
+        sourcePath.every((entry) => {
+          const item = state.chronicle[entry.floorId];
+          if (!item || item.swipeId !== entry.swipeId) return false;
+          const liveHash = graph?.floorProseHashes?.get(entry.floorId);
+          return !entry.proseHash || liveHash === undefined || liveHash === entry.proseHash;
+        }),
+    }).eligible;
+  const lastSentinelAudit =
+    state.lastSentinelAudit && state.lastSentinelAudit.chatId === state.chatId
+      ? state.lastSentinelAudit
+      : null;
+  const activeRerollIntent =
+    state.pendingRerollIntent && state.pendingRerollIntent.chatId === state.chatId
+      ? state.pendingRerollIntent
+      : null;
   const briefing =
     state.lastStageBriefing && state.lastStageBriefing.chatId === state.chatId
       ? state.lastStageBriefing
@@ -512,10 +568,22 @@ export function CovenantStageView({
     [allCovenants, selectedCovenantId],
   );
 
-  const selectedAlert = useMemo(
-    () => (selectedAlertId ? alerts.find((a) => a.id === selectedAlertId) ?? null : null),
-    [alerts, selectedAlertId],
+  const tier1aAlertIdSet = useMemo(
+    () => new Set(tier1aAlerts.map((a) => a.id)),
+    [tier1aAlerts],
   );
+
+  const selectedAlert = useMemo(
+    () =>
+      selectedAlertId
+        ? tier1aAlerts.find((a) => a.id === selectedAlertId) ??
+          alerts.find((a) => a.id === selectedAlertId) ??
+          null
+        : null,
+    [tier1aAlerts, alerts, selectedAlertId],
+  );
+
+  const isSelectedAlertTier1a = selectedAlert ? tier1aAlertIdSet.has(selectedAlert.id) : false;
 
   const awaitingCount = useMemo(
     () => allCovenants.filter((c) => !c.vetoed && c.lifecycle === 'awaiting_response').length,
@@ -549,17 +617,17 @@ export function CovenantStageView({
 
   const sentinelKindOptions = useMemo(() => {
     const counts = new Map<ContinuityAlertKind, number>();
-    for (const alert of sentinelStatusAlerts) {
+    for (const alert of [...tier1aAlerts, ...sentinelStatusAlerts]) {
       counts.set(alert.kind, (counts.get(alert.kind) ?? 0) + 1);
     }
     return ALERT_KINDS.filter((kind) => (counts.get(kind) ?? 0) > 0).map((kind) => ({
       kind,
       count: counts.get(kind)!,
     }));
-  }, [sentinelStatusAlerts]);
+  }, [tier1aAlerts, sentinelStatusAlerts]);
 
   const showSentinelKindFilter =
-    sentinelStatusAlerts.length > 0 &&
+    tier1aAlerts.length + sentinelStatusAlerts.length > 0 &&
     (sentinelKindOptions.length >= 2 ||
       sentinelKindOptions.some((opt) => opt.kind === 'epistemic_leak'));
 
@@ -592,17 +660,27 @@ export function CovenantStageView({
     [sortedAlerts],
   );
 
+  const visibleTier1aAlerts = useMemo(
+    () =>
+      effectiveSentinelKindFilter === 'all'
+        ? tier1aAlerts
+        : tier1aAlerts.filter((a) => a.kind === effectiveSentinelKindFilter),
+    [tier1aAlerts, effectiveSentinelKindFilter],
+  );
+
+  const totalOpenAlertCount = openAlerts.length + tier1aAlerts.length;
+
   const alertSeverityCounts = useMemo(() => {
     let high = 0;
     let medium = 0;
     let low = 0;
-    for (const alert of openAlerts) {
+    for (const alert of [...tier1aAlerts, ...openAlerts]) {
       if (alert.severity === 'high') high += 1;
       else if (alert.severity === 'medium') medium += 1;
       else low += 1;
     }
     return { high, medium, low };
-  }, [openAlerts]);
+  }, [tier1aAlerts, openAlerts]);
 
   const swipeFloorCandidates = useMemo(() => {
     const hostChat = getHostContext()?.chat;
@@ -664,11 +742,15 @@ export function CovenantStageView({
   }, [allCovenants, selectedCovenantId, editingTarget, participantEditorTarget, confirmDeleteId]);
 
   useEffect(() => {
-    if (selectedAlertId && !alerts.some((a) => a.id === selectedAlertId)) {
+    if (
+      selectedAlertId &&
+      !tier1aAlerts.some((a) => a.id === selectedAlertId) &&
+      !alerts.some((a) => a.id === selectedAlertId)
+    ) {
       setSelectedAlertId(null);
       setAlertNoteDraft('');
     }
-  }, [alerts, selectedAlertId]);
+  }, [tier1aAlerts, alerts, selectedAlertId]);
 
   useEffect(() => {
     if (
@@ -1018,6 +1100,12 @@ export function CovenantStageView({
     );
   };
 
+  const handleRequestDirectedReroll = (alert: ContinuityAlert) => {
+    void runAction(`reroll:${alert.id}`, async () => {
+      await controller.requestDirectedReroll(alert.id);
+    });
+  };
+
   const handleComputeSwipeDiff = async () => {
     if (!controller.computeSwipeDiff || selectedDiffFloor === null || computingDiff) return;
     const startedChatId = state.chatId;
@@ -1165,7 +1253,7 @@ export function CovenantStageView({
           >
             <ShieldAlert size={14} />
             <span>哨兵告警</span>
-            {openAlerts.length > 0 ? (
+            {totalOpenAlertCount > 0 ? (
               <span
                 class={`mg-subnav-count mg-mono ${
                   alertSeverityCounts.high > 0
@@ -1173,7 +1261,7 @@ export function CovenantStageView({
                     : 'mg-subnav-count--warn'
                 }`}
               >
-                {openAlerts.length}
+                {totalOpenAlertCount}
               </span>
             ) : (
               <span class="mg-mono mg-hint">{alerts.length}</span>
@@ -1831,14 +1919,14 @@ export function CovenantStageView({
                   class={`mg-chip ${sentinelFilter === 'open' ? 'mg-chip--active' : ''}`}
                   onClick={() => setSentinelFilter('open')}
                 >
-                  仅待裁决 ({openAlerts.length})
+                  仅待裁决 ({totalOpenAlertCount})
                 </button>
                 <button
                   type="button"
                   class={`mg-chip ${sentinelFilter === 'all' ? 'mg-chip--active' : ''}`}
                   onClick={() => setSentinelFilter('all')}
                 >
-                  全部告警 ({alerts.length})
+                  全部告警 ({alerts.length + tier1aAlerts.length})
                 </button>
               </div>
 
@@ -1889,16 +1977,62 @@ export function CovenantStageView({
             </div>
           </div>
 
-          {!covSettings.continuityAuditEnabled && (
+          {sentinelDisabledNotice && (
             <div class="mg-alert mg-alert--info">
               <ShieldAlert size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
               <span>
-                自动防吃书与穿帮哨兵目前处于关闭状态，可在「推演策略」开启后在每次楼层抽取后自动巡检。
+                防穿帮哨兵当前未在本次对话启用，可在「推演策略」中独立开启 Tier 1A / Tier 1B / Tier 2。
               </span>
             </div>
           )}
 
-          {sortedAlerts.length === 0 ? (
+          {activeRerollIntent && (
+            <div class="mg-alert mg-alert--warning">
+              <Sparkles size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+              <div
+                class="mg-row-between"
+                style={{ flex: 1, flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}
+              >
+                <span>
+                  已为第 #{activeRerollIntent.floorId} 楼（
+                  {resolveEntityName(graph, activeRerollIntent.actorId)}
+                  ）装载一次性正向定向重 Roll 锚点（共 {activeRerollIntent.positiveAnchors.length}{' '}
+                  条正向锚点）。请在 SillyTavern 中点击重新生成或向右滑动生成新分支；翻看旧 Swipe 或发送新消息将自动撤销。
+                </span>
+                <button
+                  type="button"
+                  class="mg-btn mg-btn--xs"
+                  onClick={() => controller.cancelDirectedReroll()}
+                >
+                  撤销定向重 Roll
+                </button>
+              </div>
+            </div>
+          )}
+
+          {lastSentinelAudit &&
+            (lastSentinelAudit.vectorParaphraseDegraded ||
+              lastSentinelAudit.tier2Status === 'pending' ||
+              lastSentinelAudit.tier2Status === 'skipped_local_only') && (
+              <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                {lastSentinelAudit.vectorParaphraseDegraded && (
+                  <span class="mg-badge mg-badge--muted">
+                    本地向量改写检测已降级（缺少兼容本地向量，未发起远程请求）
+                  </span>
+                )}
+                {lastSentinelAudit.tier2Status === 'pending' && (
+                  <span class="mg-badge mg-badge--entity">
+                    <Loader2 size={10} class="mg-spin" />
+                    Tier 2 语义裁判运行中…
+                  </span>
+                )}
+                {lastSentinelAudit.tier2Status === 'skipped_local_only' && (
+                  <span class="mg-badge mg-badge--muted">Tier 2 已因纯本地模式跳过</span>
+                )}
+              </div>
+            )}
+
+          {sortedAlerts.length === 0 && visibleTier1aAlerts.length === 0 ? (
             <div class="mg-card mg-cov-empty">
               <div class="mg-empty-emblem" style={{ color: 'var(--mg-success)' }}>
                 <ShieldCheck size={24} />
@@ -1923,9 +2057,90 @@ export function CovenantStageView({
             </div>
           ) : (
             <div class="mg-col" style={{ gap: '8px' }}>
+              {visibleTier1aAlerts.map((alert) => {
+                const isRerollArmed = activeRerollIntent?.alertId === alert.id;
+                const isRerollLoading = busyKey === `reroll:${alert.id}`;
+                const canReroll = canRequestDirectedReroll(alert);
+
+                return (
+                  <article
+                    key={`tier1a:${alert.id}`}
+                    class={`mg-card mg-sentinel-row mg-sentinel-card--${alert.severity}`}
+                    onClick={() => openAlertDrawer(alert)}
+                  >
+                    <div class="mg-sentinel-row-main">
+                      <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                        <span class={`mg-badge ${getSeverityBadgeClass(alert.severity)}`}>
+                          {ALERT_SEVERITY_LABELS[alert.severity]}
+                        </span>
+                        <span class="mg-badge mg-badge--event">
+                          {ALERT_TIER_LABELS[alert.tier ?? 'tier1a']}
+                        </span>
+                        <span class="mg-badge mg-badge--muted">待抽取</span>
+                        {alert.detector && (
+                          <span class="mg-badge mg-badge--entity">
+                            {ALERT_DETECTOR_LABELS[alert.detector]}
+                          </span>
+                        )}
+                        <span class="mg-badge">{ALERT_KIND_LABELS[alert.kind]}</span>
+                        <button
+                          type="button"
+                          class="mg-badge mg-mono"
+                          title="跳转至 SillyTavern 原对话楼层"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            controller.jumpToFloor(alert.floorId);
+                          }}
+                        >
+                          #{alert.floorId}
+                          <ExternalLink size={9} />
+                        </button>
+                      </div>
+
+                      <div class="mg-sentinel-row-text">
+                        <strong class="mg-serif" style={{ fontSize: '13.5px' }}>
+                          {alert.title}
+                        </strong>
+                        <span class="mg-hint mg-line-clamp-1">{alert.summary}</span>
+                      </div>
+                    </div>
+
+                    <div
+                      class="mg-sentinel-row-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {canReroll && (
+                        <button
+                          type="button"
+                          class={`mg-btn mg-btn--xs ${
+                            isRerollArmed ? 'mg-btn--ghost' : 'mg-btn--accent'
+                          }`}
+                          disabled={isRerollArmed || isRerollLoading}
+                          onClick={() => handleRequestDirectedReroll(alert)}
+                        >
+                          {isRerollLoading && <Loader2 size={11} class="mg-spin" />}
+                          {isRerollArmed ? '已装载重 Roll' : '定向纠偏重 Roll'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        class="mg-btn mg-btn--xs"
+                        onClick={() => openAlertDrawer(alert)}
+                      >
+                        详情
+                        <ChevronRight size={11} />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+
               {sortedAlerts.map((alert) => {
                 const isBusy = busyKey === `alert:${alert.id}` || busyKey === 'alerts:batch-dismiss';
                 const isOpen = alert.resolution === 'open';
+                const isRerollArmed = activeRerollIntent?.alertId === alert.id;
+                const isRerollLoading = busyKey === `reroll:${alert.id}`;
+                const canReroll = canRequestDirectedReroll(alert);
 
                 return (
                   <article
@@ -1940,6 +2155,16 @@ export function CovenantStageView({
                         <span class={`mg-badge ${getSeverityBadgeClass(alert.severity)}`}>
                           {ALERT_SEVERITY_LABELS[alert.severity]}
                         </span>
+                        {alert.tier && (
+                          <span class="mg-badge mg-badge--tom">
+                            {ALERT_TIER_LABELS[alert.tier]}
+                          </span>
+                        )}
+                        {alert.detector && (
+                          <span class="mg-badge mg-badge--entity">
+                            {ALERT_DETECTOR_LABELS[alert.detector]}
+                          </span>
+                        )}
                         <span class="mg-badge">{ALERT_KIND_LABELS[alert.kind]}</span>
                         <span class={`mg-badge ${getResolutionBadgeClass(alert.resolution)}`}>
                           {ALERT_RESOLUTION_LABELS[alert.resolution]}
@@ -1970,6 +2195,19 @@ export function CovenantStageView({
                       class="mg-sentinel-row-actions"
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {canReroll && (
+                        <button
+                          type="button"
+                          class={`mg-btn mg-btn--xs ${
+                            isRerollArmed ? 'mg-btn--ghost' : 'mg-btn--accent'
+                          }`}
+                          disabled={isRerollArmed || isRerollLoading}
+                          onClick={() => handleRequestDirectedReroll(alert)}
+                        >
+                          {isRerollLoading && <Loader2 size={11} class="mg-spin" />}
+                          {isRerollArmed ? '已装载重 Roll' : '定向纠偏重 Roll'}
+                        </button>
+                      )}
                       {isOpen ? (
                         <>
                           <button
@@ -3135,7 +3373,7 @@ export function CovenantStageView({
                       <button
                         key={`${selectedCovenant.id}:${p.entityId}`}
                         type="button"
-                        class={`mg-cov-person-pill mg-cov-person-pill--${p.status}`}
+                        class={getKnowledgeBadgeClass(p.status)}
                         title={`${resolveEntityName(graph, p.entityId)} · ${COVENANT_KNOWLEDGE_LABELS[p.status]} @f${p.acquiredAtFloor}${p.detail ? ` — ${p.detail}` : ''}（点击编辑）`}
                         onClick={() => openParticipantEditor(selectedCovenant, p)}
                       >
@@ -3251,6 +3489,29 @@ export function CovenantStageView({
                 </div>
               )}
             </div>
+
+            {selectedCovenant.originatorAwareness &&
+              selectedCovenant.originatorAwareness.length > 0 && (
+                <div class="mg-drawer-section">
+                  <div class="mg-drawer-section-title mg-row" style={{ gap: '5px', margin: 0 }}>
+                    <Eye size={12} />
+                    缔结方察觉态
+                  </div>
+                  <div class="mg-col" style={{ gap: '4px' }}>
+                    {selectedCovenant.originatorAwareness.map((item, idx) => (
+                      <div
+                        key={`${item.originatorId}:${item.thirdPartyId}:${item.floorId}:${idx}`}
+                        class="mg-stage-mini-item"
+                        style={{ fontSize: '12px' }}
+                      >
+                        {resolveEntityName(graph, item.originatorId)} 对{' '}
+                        {resolveEntityName(graph, item.thirdPartyId)}：
+                        {COVENANT_ORIGINATOR_AWARENESS_LABELS[item.awareness]}（#{item.floorId}）
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
             {/* Interaction History Track */}
             <div class="mg-drawer-section">
@@ -3380,13 +3641,26 @@ export function CovenantStageView({
         width="md"
         headerBadge={
           selectedAlert ? (
-            <div class="mg-row" style={{ gap: '5px' }}>
+            <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
               <span class={`mg-badge ${getSeverityBadgeClass(selectedAlert.severity)}`}>
                 {ALERT_SEVERITY_LABELS[selectedAlert.severity]}
               </span>
-              <span class={`mg-badge ${getResolutionBadgeClass(selectedAlert.resolution)}`}>
-                {ALERT_RESOLUTION_LABELS[selectedAlert.resolution]}
-              </span>
+              {selectedAlert.tier && (
+                <span class="mg-badge mg-badge--tom">
+                  {ALERT_TIER_LABELS[selectedAlert.tier]}
+                </span>
+              )}
+              {isSelectedAlertTier1a && <span class="mg-badge mg-badge--muted">待抽取</span>}
+              {selectedAlert.detector && (
+                <span class="mg-badge mg-badge--entity">
+                  {ALERT_DETECTOR_LABELS[selectedAlert.detector]}
+                </span>
+              )}
+              {!isSelectedAlertTier1a && (
+                <span class={`mg-badge ${getResolutionBadgeClass(selectedAlert.resolution)}`}>
+                  {ALERT_RESOLUTION_LABELS[selectedAlert.resolution]}
+                </span>
+              )}
             </div>
           ) : undefined
         }
@@ -3406,58 +3680,103 @@ export function CovenantStageView({
                 跳转 #{selectedAlert.floorId}
               </button>
 
-              {selectedAlert.resolution === 'open' ? (
-                <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+              {(() => {
+                const isRerollArmed = activeRerollIntent?.alertId === selectedAlert.id;
+                const isRerollLoading = busyKey === `reroll:${selectedAlert.id}`;
+                const canReroll = canRequestDirectedReroll(selectedAlert);
+
+                const rerollButton = canReroll ? (
+                  <button
+                    type="button"
+                    class={`mg-btn mg-btn--xs ${
+                      isRerollArmed ? 'mg-btn--ghost' : 'mg-btn--accent'
+                    }`}
+                    disabled={isRerollArmed || isRerollLoading}
+                    onClick={() => handleRequestDirectedReroll(selectedAlert)}
+                  >
+                    {isRerollLoading && <Loader2 size={11} class="mg-spin" />}
+                    {isRerollArmed ? '已装载重 Roll' : '定向纠偏重 Roll'}
+                  </button>
+                ) : null;
+
+                if (isSelectedAlertTier1a) {
+                  return <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>{rerollButton}</div>;
+                }
+
+                if (selectedAlert.resolution === 'open') {
+                  return (
+                    <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                      {rerollButton}
+                      {selectedAlert.kind === 'epistemic_leak' && (
+                        <button
+                          type="button"
+                          class="mg-btn mg-btn--xs"
+                          disabled={
+                            busyKey === `alert:${selectedAlert.id}` ||
+                            busyKey === 'alerts:batch-dismiss'
+                          }
+                          onClick={() =>
+                            handleResolveAlert(selectedAlert, 'marked_guess', alertNoteDraft)
+                          }
+                        >
+                          标为角色猜测
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        class="mg-btn mg-btn--xs"
+                        disabled={
+                          busyKey === `alert:${selectedAlert.id}` ||
+                          busyKey === 'alerts:batch-dismiss'
+                        }
+                        onClick={() =>
+                          handleResolveAlert(selectedAlert, 'confirmed_retcon', alertNoteDraft)
+                        }
+                      >
+                        {selectedAlert.kind === 'epistemic_leak'
+                          ? '确认已知情（同步图谱）'
+                          : '确认为新设定'}
+                      </button>
+                      <button
+                        type="button"
+                        class="mg-btn mg-btn--xs mg-btn--primary"
+                        disabled={
+                          busyKey === `alert:${selectedAlert.id}` ||
+                          busyKey === 'alerts:batch-dismiss'
+                        }
+                        onClick={() => handleResolveAlert(selectedAlert, 'resolved', alertNoteDraft)}
+                      >
+                        已手动修正
+                      </button>
+                      <button
+                        type="button"
+                        class="mg-btn mg-btn--xs mg-btn--ghost"
+                        disabled={
+                          busyKey === `alert:${selectedAlert.id}` ||
+                          busyKey === 'alerts:batch-dismiss'
+                        }
+                        onClick={() =>
+                          handleResolveAlert(selectedAlert, 'dismissed', alertNoteDraft)
+                        }
+                      >
+                        忽略误报
+                      </button>
+                    </div>
+                  );
+                }
+
+                return (
                   <button
                     type="button"
                     class="mg-btn mg-btn--xs"
-                    disabled={busyKey === `alert:${selectedAlert.id}` || busyKey === 'alerts:batch-dismiss'}
-                    onClick={() =>
-                      handleResolveAlert(selectedAlert, 'marked_guess', alertNoteDraft)
-                    }
+                    disabled={busyKey === `alert:${selectedAlert.id}`}
+                    onClick={() => handleResolveAlert(selectedAlert, 'open', '')}
                   >
-                    标为角色猜测
+                    <RotateCcw size={11} />
+                    恢复为待裁决
                   </button>
-                  <button
-                    type="button"
-                    class="mg-btn mg-btn--xs"
-                    disabled={busyKey === `alert:${selectedAlert.id}` || busyKey === 'alerts:batch-dismiss'}
-                    onClick={() =>
-                      handleResolveAlert(selectedAlert, 'confirmed_retcon', alertNoteDraft)
-                    }
-                  >
-                    {selectedAlert.kind === 'epistemic_leak'
-                      ? '确认已知情（同步图谱）'
-                      : '确认为新设定'}
-                  </button>
-                  <button
-                    type="button"
-                    class="mg-btn mg-btn--xs mg-btn--primary"
-                    disabled={busyKey === `alert:${selectedAlert.id}` || busyKey === 'alerts:batch-dismiss'}
-                    onClick={() => handleResolveAlert(selectedAlert, 'resolved', alertNoteDraft)}
-                  >
-                    已手动修正
-                  </button>
-                  <button
-                    type="button"
-                    class="mg-btn mg-btn--xs mg-btn--ghost"
-                    disabled={busyKey === `alert:${selectedAlert.id}` || busyKey === 'alerts:batch-dismiss'}
-                    onClick={() => handleResolveAlert(selectedAlert, 'dismissed', alertNoteDraft)}
-                  >
-                    忽略误报
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  class="mg-btn mg-btn--xs"
-                  disabled={busyKey === `alert:${selectedAlert.id}`}
-                  onClick={() => handleResolveAlert(selectedAlert, 'open', '')}
-                >
-                  <RotateCcw size={11} />
-                  恢复为待裁决
-                </button>
-              )}
+                );
+              })()}
             </div>
           ) : undefined
         }
@@ -3522,36 +3841,40 @@ export function CovenantStageView({
               </div>
             )}
 
-            {selectedAlert.kind === 'epistemic_leak' && selectedAlert.resolution === 'open' && (
-              <div class="mg-alert mg-alert--info">
-                <span>
-                  「确认已知情」会从 #{selectedAlert.floorId} 楼起补建知情边并结束旧不知情/误信边；「忽略误报」会抑制同一秘密的重复告警。
-                </span>
-              </div>
-            )}
-
-            <div class="mg-drawer-section">
-              <div class="mg-field">
-                <label class="mg-label">裁决备注（可选）</label>
-                <textarea
-                  class="mg-textarea"
-                  rows={2}
-                  disabled={selectedAlert.resolution !== 'open'}
-                  placeholder="可记录裁决依据，如：角色系合理推断、已手动修订楼层正文…"
-                  value={
-                    selectedAlert.resolution === 'open'
-                      ? alertNoteDraft
-                      : (selectedAlert.resolutionNote ?? '')
-                  }
-                  onInput={(e) => setAlertNoteDraft((e.target as HTMLTextAreaElement).value)}
-                />
-              </div>
-              {selectedAlert.resolution !== 'open' && (
-                <div class="mg-hint">
-                  当前已裁决为「{ALERT_RESOLUTION_LABELS[selectedAlert.resolution]}」。如需修改，可先点击下方「恢复为待裁决」。
+            {selectedAlert.resolution === 'open' &&
+              !isSelectedAlertTier1a &&
+              selectedAlert.kind === 'epistemic_leak' && (
+                <div class="mg-alert mg-alert--info">
+                  <span>
+                    「确认已知情」会从 #{selectedAlert.floorId} 楼起补建知情边并结束旧不知情/误信边；「忽略误报」会抑制同一秘密的重复告警。标为角色猜测会写入「怀疑」信念而不解锁原秘密片段。
+                  </span>
                 </div>
               )}
-            </div>
+
+            {!isSelectedAlertTier1a && (
+              <div class="mg-drawer-section">
+                <div class="mg-field">
+                  <label class="mg-label">裁决备注（可选）</label>
+                  <textarea
+                    class="mg-textarea"
+                    rows={2}
+                    disabled={selectedAlert.resolution !== 'open'}
+                    placeholder="可记录裁决依据，如：角色系合理推断、已手动修订楼层正文…"
+                    value={
+                      selectedAlert.resolution === 'open'
+                        ? alertNoteDraft
+                        : (selectedAlert.resolutionNote ?? '')
+                    }
+                    onInput={(e) => setAlertNoteDraft((e.target as HTMLTextAreaElement).value)}
+                  />
+                </div>
+                {selectedAlert.resolution !== 'open' && (
+                  <div class="mg-hint">
+                    当前已裁决为「{ALERT_RESOLUTION_LABELS[selectedAlert.resolution]}」。如需修改，可先点击下方「恢复为待裁决」。
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </FocusDrawer>

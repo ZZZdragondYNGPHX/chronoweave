@@ -1,4 +1,4 @@
-import { ArrowRight, GitMerge, Loader2, Search, Trash2 } from 'lucide-preact';
+import { ArrowRight, GitMerge, Loader2, Search, Trash2, Unlock } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
   DuplicateEntitySuggestion,
@@ -24,7 +24,10 @@ function computeProjectedSwipeKey(graph: ProjectedGraph | null): string {
 
 function computeProjectedGraphSignature(graph: ProjectedGraph | null): string {
   if (!graph) return '';
-  const mergedKeys = Object.keys(graph.manualOverrides.mergedEntities).sort().join(',');
+  const mergedKeys = [...(graph.world?.mergedEntities.entries() ?? [])]
+    .map(([from, into]) => `${from}->${into}`)
+    .sort()
+    .join(',');
   const entitiesSig = [...graph.entities.values()]
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((e) => `${e.id}:${e.kind}:${e.name}:${e.aliases.join('\u001f')}:${e.summary}`)
@@ -57,6 +60,73 @@ export function GovernanceSection({
     level: 'success' | 'info' | 'error';
     text: string;
   } | null>(null);
+
+  const [unpinningTargetId, setUnpinningTargetId] = useState<string | null>(null);
+  const [danglingFeedback, setDanglingFeedback] = useState<{
+    level: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const danglingOpSeqRef = useRef(0);
+  const currentSwipeKey = computeProjectedSwipeKey(projectedGraph);
+
+  useEffect(() => {
+    danglingOpSeqRef.current += 1;
+    setDanglingFeedback(null);
+    setUnpinningTargetId(null);
+  }, [projectedGraph?.chatId, currentSwipeKey]);
+
+  const danglingPins = useMemo(() => {
+    const map = projectedGraph?.world?.danglingPins;
+    if (!map || map.size === 0) return [];
+    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [projectedGraph]);
+
+  const handleUnpinDangling = async (
+    targetId: string,
+    pin: { sourceId?: string; spanId?: string },
+  ) => {
+    const snapshotGraph = latestProjectedGraphRef.current;
+    if (!snapshotGraph) return;
+    const expectedBranch = snapshotGraph.activeFloorSwipes.map(({ floorId, swipeId }) => {
+      const proseHash = snapshotGraph.floorProseHashes?.get(floorId);
+      return proseHash !== undefined ? { floorId, swipeId, proseHash } : { floorId, swipeId };
+    });
+    const opSeq = ++danglingOpSeqRef.current;
+    setUnpinningTargetId(targetId);
+    setDanglingFeedback(null);
+    try {
+      await controller.applyManualOverride(
+        {
+          type: 'unpin_dangling',
+          targetId,
+          ...(pin.sourceId !== undefined ? { expectedSourceId: pin.sourceId } : {}),
+          ...(pin.spanId !== undefined ? { expectedSpanId: pin.spanId } : {}),
+        },
+        { expectedBranch },
+      );
+      if (!mountedRef.current || danglingOpSeqRef.current !== opSeq) return;
+      setDanglingFeedback({ level: 'success', text: `已解除悬空锁定 ${targetId}` });
+    } catch (err) {
+      if (!mountedRef.current || danglingOpSeqRef.current !== opSeq) return;
+      setDanglingFeedback({
+        level: 'error',
+        text: `解除失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      if (mountedRef.current && danglingOpSeqRef.current === opSeq) {
+        setUnpinningTargetId(null);
+      }
+    }
+  };
 
   const projectedGraphSignature = useMemo(
     () => computeProjectedGraphSignature(projectedGraph),
@@ -563,6 +633,93 @@ export function GovernanceSection({
             })}
           </div>
         ) : null}
+      </div>
+
+      {/* Dangling Pins Cleanup */}
+      <div class="mg-card" style={{ padding: '18px 20px' }}>
+        <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+          <h2 class="mg-section-heading" style={{ margin: 0 }}>
+            悬空锁定清理
+          </h2>
+          <span
+            class={`mg-badge mg-mono ${
+              danglingPins.length > 0 ? 'mg-badge--warning' : 'mg-badge--success'
+            }`}
+          >
+            {danglingPins.length > 0 ? `${danglingPins.length} 条待处理` : '0 条'}
+          </span>
+        </div>
+        <p class="mg-hint" style={{ margin: '0 0 12px' }}>
+          当原楼层被编辑、删除或切换分支导致已锁定的实体、事件或关系失去来源依据时，旧锁定会转入悬空列表，可在此核查并安全解除。
+        </p>
+
+        {danglingFeedback && (
+          <div
+            class={`mg-alert ${
+              danglingFeedback.level === 'error' ? 'mg-alert--danger' : 'mg-alert--success'
+            }`}
+            style={{ padding: '8px 11px', fontSize: '12px', marginBottom: '12px' }}
+          >
+            <span>{danglingFeedback.text}</span>
+          </div>
+        )}
+
+        {danglingPins.length === 0 ? (
+          <div class="mg-hint">当前图谱没有悬空锁定。</div>
+        ) : (
+          <div class="mg-col" style={{ gap: '8px' }}>
+            {danglingPins.map(([targetId, pin]) => {
+              const kindLabel =
+                pin.targetKind === 'entity'
+                  ? '实体'
+                  : pin.targetKind === 'claim'
+                    ? '事件/命题'
+                    : pin.targetKind === 'assertion'
+                      ? '关系/断言'
+                      : '锁定项';
+              const kindTone =
+                pin.targetKind === 'entity'
+                  ? 'mg-badge--entity'
+                  : pin.targetKind === 'claim'
+                    ? 'mg-badge--event'
+                    : pin.targetKind === 'assertion'
+                      ? 'mg-badge--tom'
+                      : '';
+              const isUnpinning = unpinningTargetId === targetId;
+
+              return (
+                <div key={targetId} class="mg-dangling-pin-item">
+                  <div class="mg-col" style={{ gap: '4px', minWidth: 0, flex: 1 }}>
+                    <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                      <span class={`mg-badge ${kindTone}`}>{kindLabel}</span>
+                      <code class="mg-mono mg-dangling-pin-id">{targetId}</code>
+                    </div>
+                    {(pin.sourceId || pin.spanId) && (
+                      <div class="mg-row" style={{ gap: '10px', flexWrap: 'wrap' }}>
+                        {pin.sourceId && (
+                          <span class="mg-hint mg-mono">来源：{pin.sourceId}</span>
+                        )}
+                        {pin.spanId && (
+                          <span class="mg-hint mg-mono">片段：{pin.spanId}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    class="mg-btn mg-btn--xs"
+                    disabled={unpinningTargetId !== null}
+                    onClick={() => void handleUnpinDangling(targetId, pin)}
+                  >
+                    {isUnpinning ? <Loader2 size={12} class="mg-spin" /> : <Unlock size={12} />}
+                    {isUnpinning ? '解除中…' : '解除锁定'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

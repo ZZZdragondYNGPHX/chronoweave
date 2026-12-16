@@ -1,6 +1,6 @@
 {
   "name": "chronoweave",
-  "version": "0.4.0",
+  "version": "1.0.0-alpha.0",
   "private": true,
   "type": "module",
   "description": "Graph memory and world-pulse simulation extension for SillyTavern",

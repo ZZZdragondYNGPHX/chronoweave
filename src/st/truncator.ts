@@ -1,5 +1,5 @@
 import type { MemoGraphSettings } from '../types/settings';
-import { MANAGED_TRUNCATION_REGEX_ID } from '../types/settings';
+import { LEGACY_MANAGED_TRUNCATION_REGEX_ID, MANAGED_TRUNCATION_REGEX_ID } from '../types/settings';
 import type { TruncationPlan } from '../types/recall';
 import type { ChatMessage } from './hostBridge';
 import { devLogger, type DevLogger } from '../core/devLogger';
@@ -43,12 +43,19 @@ export function computeTruncationPlan(chat: ReadonlyArray<CoreMessage>, settings
   const bridgeFloorIds = bridgeMax <= 0 ? [] : truncatedFloorIds.filter(id => id < boundary).slice(-bridgeMax);
   return { totalFloors: chat.length, sentFloorIds, truncatedFloorIds, hiddenFloorIds, alwaysKeptFloor0, bridgeFloorIds, farTruncatedFloorIds: truncatedFloorIds.filter(id => !bridgeFloorIds.includes(id)) };
 }
+export function hasActiveLegacyTruncationRegex(host: { extensionSettings: Record<string, unknown> }): boolean {
+  const disabled = host.extensionSettings.disabledExtensions;
+  if (Array.isArray(disabled) && disabled.includes('regex')) return false;
+  const scripts = host.extensionSettings.regex;
+  return Array.isArray(scripts) && scripts.some(rule => rule?.id === LEGACY_MANAGED_TRUNCATION_REGEX_ID && !rule.disabled);
+}
+
 export function syncManagedTruncationRegex(host: { extensionSettings: Record<string, unknown>; saveSettings?: () => void }, settings: MemoGraphSettings, chat: number | ReadonlyArray<CoreMessage>, options: { generationType?: string; enable?: boolean; toolsSupported?: boolean; logger?: DevLogger } = {}): void {
   const toolsSupported = options.toolsSupported !== false;
   const list = host.extensionSettings.regex;
   if (list !== undefined && !Array.isArray(list)) throw new Error('宿主 extension_settings.regex 格式无效');
   const scripts = (list ?? []) as Array<Record<string, unknown>>;
-  const previous = scripts.find(script => script.id === MANAGED_TRUNCATION_REGEX_ID);
+  const previous = scripts.find(script => script?.id === MANAGED_TRUNCATION_REGEX_ID);
   const keep = Math.max(0, Math.floor(settings.truncation.keepRecentFloors));
   let length = typeof chat === 'number' ? chat : chat.filter(message => participates(message, toolsSupported)).length;
   if (options.generationType === 'swipe' || (options.generationType === 'regenerate' && typeof chat !== 'number' && !!chat.at(-1) && !chat.at(-1)!.is_user && participates(chat.at(-1)!, toolsSupported))) length--;
@@ -74,7 +81,7 @@ export function disableManagedTruncationRegex(host: { extensionSettings: Record<
 }
 export function removeManagedTruncationRegex(host: { extensionSettings: Record<string, unknown>; saveSettings?: () => void }): void {
   const scripts = host.extensionSettings.regex;
-  if (Array.isArray(scripts)) { host.extensionSettings.regex = scripts.filter(script => script?.id !== MANAGED_TRUNCATION_REGEX_ID); host.saveSettings?.(); }
+  if (Array.isArray(scripts) && scripts.some(script => script?.id === MANAGED_TRUNCATION_REGEX_ID)) { host.extensionSettings.regex = scripts.filter(script => script?.id !== MANAGED_TRUNCATION_REGEX_ID); host.saveSettings?.(); }
 }
 export function applyInterceptorTruncation<T extends CoreMessage>(chatCopy: T[], settings: MemoGraphSettings, fullChat: ReadonlyArray<CoreMessage> = chatCopy, plan: TruncationPlan | undefined = undefined, toolsSupported = true): T[] {
   if (!settings.enabled || settings.truncation.mode !== 'interceptor') return [...chatCopy];

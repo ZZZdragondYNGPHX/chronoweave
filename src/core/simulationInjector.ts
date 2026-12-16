@@ -2,6 +2,7 @@ import type { ProjectedGraph } from '../types/graph';
 import type { RecallPerspective } from '../types/recall';
 import { collectSimulationEntityIds, isSimulationEnabledForChat, type CausalBeat, type ProjectedSimulation, type SimulationInjectionSnapshot, type SimulationItem, type SimulationSettings } from '../types/simulation';
 import { resolvePerspectiveView } from './cognitiveStage';
+import { isSimulationSuppressed, observableSimulationSummary } from './simulationLedger';
 import { estimateTokens } from './wireEncoder';
 
 export interface SimulationInjectionInput {
@@ -40,11 +41,14 @@ export function encodeSimulationInjection({ chatId, simulation, settings, active
     ...(settings.modules.npcAutonomy ? [...simulation.npcAgendas.values()].map(item => ({ item, kind: '人物迹象' })) : []),
     ...(settings.modules.factionDynamics ? [...simulation.factionStates.values()].map(item => ({ item, kind: '势力表征' })) : []),
   ];
-  snapshot.suppressedLatentCount = all.filter(({ item }) => item.visibility === 'latent').length;
+  snapshot.suppressedLatentCount = all.filter(({ item }) => isSimulationSuppressed(item)).length;
   const currentFloor = graph ? Math.max(-1, ...graph.activeFloorSwipes.map(path => path.floorId)) : -1;
   const active = new Set(activeEntityIds ?? [...(graph?.events.values() ?? [])].filter(event => event.floorId === currentFloor).flatMap(event => [...event.actorIds, ...event.targetIds]));
   const related = (item: SimulationItem) => collectSimulationEntityIds(item).some(id => active.has(id));
-  const candidates = all.filter(({ item }) => item.status === 'active' && (item.visibility === 'rumor' || item.visibility === 'surfaced') && visible(item))
+  const candidates = all.flatMap(({ item, kind }) => {
+    const summary = observableSimulationSummary(item);
+    return summary && item.status === 'active' && visible(item) ? [{ item, kind, summary }] : [];
+  })
     .sort((a, b) => Number(related(b.item)) - Number(related(a.item)) || Number(b.item.visibility === 'surfaced') - Number(a.item.visibility === 'surfaced') || a.item.id.localeCompare(b.item.id));
   const header = 'ChronoWeave World Live\n';
   const guard = settings.injectStyle === 'proactive'
@@ -56,10 +60,9 @@ export function encodeSimulationInjection({ chatId, simulation, settings, active
     const line = `当前推演时钟：${clock.label}${clock.anchor ? `（${clock.anchor}）` : ''}`;
     if (!containsSecret?.(line) && estimateTokens(header + line + guard) <= settings.injectTokenBudget) lines.push(line);
   }
-  for (const { item, kind } of candidates) {
-    const summary = item.observableSummary;
-    if (!summary?.trim() || containsSecret?.(summary) || containsSecret?.(item.id)) continue;
-    const line = `${item.visibility === 'rumor' ? '风声' : kind}：${summary.trim()}`;
+  for (const { item, kind, summary } of candidates) {
+    if (containsSecret?.(summary) || containsSecret?.(item.id)) continue;
+    const line = `${item.visibility === 'rumor' ? '风声' : kind}：${summary}`;
     const text = header + [...lines, line].join('\n') + guard;
     if (estimateTokens(text) > settings.injectTokenBudget) continue;
     lines.push(line); snapshot.injectedItemIds.push(item.id);

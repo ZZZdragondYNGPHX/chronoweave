@@ -1,15 +1,43 @@
 import {
   createEmptyManualCovenantOverrides, type ActiveCovenantOpportunity, type ContinuityAlert, type CovenantDeltaUpdate,
-  type CovenantDraftInput, type CovenantHistoryEntry, type CovenantParticipantKnowledge, type CovenantRecord,
+  type CovenantDraftInput, type CovenantHistoryEntry, type CovenantOriginatorAwareness, type CovenantParticipantKnowledge, type CovenantRecord,
   type ManualCovenantOverrides, type ProjectedCovenantState, type StageDeliveryRecord,
 } from '../types/covenant';
 import type { EntityNode, EventNode, FloorDelta, GraphEdge, ProjectedGraph } from '../types/graph';
 import type { RecallPerspective } from '../types/recall';
 import type { SimulationSource } from '../types/simulation';
 import { tokenize } from './bm25';
+import { isRestrictedSpan, projectActorView, type ActorWorldView } from './cognitive';
 import { filterByPerspective } from './epistemic';
-import { isFloorDeltaValid } from './ledger';
+import { matchesProseHashes } from './hash';
+import { hasHiddenPair, isFloorDeltaValid } from './ledger';
 import { normalizeForIndex } from './tokenizer';
+
+export function orderCovenantUpdates(updates: readonly CovenantDeltaUpdate[], events: readonly EventNode[]) {
+  const positions = new Map(events.map((event, index) => [event.id, event.sequence ?? index]));
+  // A legacy floor with no events only has floor-level knowledge. Retain its
+  // update order and apply that knowledge at the end of the floor.
+  return updates.map((update, order) => ({ update, order,
+    sequence: positions.get(update.evidenceEventId ?? '') ?? (events.length ? order : Infinity),
+  })).sort((a, b) => a.sequence - b.sequence || a.order - b.order);
+}
+
+/** 同一楼层新建默契的 origin 只有在证据事件早于回应时才构成授权。 */
+export function isParticipantAuthorizedAtSequence(
+  participant: CovenantParticipantKnowledge | undefined,
+  floorId: number,
+  sequence: number,
+  floorEvents: readonly EventNode[],
+): boolean {
+  if (!participant || !knowsCovenantMeaning(participant.status)) return false;
+  if (participant.acquiredAtFloor < floorId) return true;
+  if (participant.acquiredAtFloor > floorId) return false;
+  if (participant.status !== 'originator' || !participant.sourceEventId) return true;
+  const index = floorEvents.findIndex(event => event.id === participant.sourceEventId);
+  if (index < 0) return true;
+  const originSeq = floorEvents[index].sequence ?? index;
+  return originSeq < sequence;
+}
 
 export function matchesBranchSourcePath(
   path: readonly SimulationSource[] | undefined,
@@ -54,6 +82,23 @@ export function createCovenantRecord(draft: CovenantDraftInput, sourcePath: Simu
   };
 }
 
+export function isParticipantVisibleToAudience(record: CovenantRecord, person: CovenantParticipantKnowledge,
+  viewers: readonly string[], canSeeEvent: (id: string) => boolean, throughFloor: number) {
+  if (person.acquiredAtFloor > throughFloor) return false;
+  if (person.status === 'originator') return true;
+  const others = viewers.filter(v => v !== person.entityId);
+  if (!others.length) return true;
+  for (const viewer of others) {
+    if (!record.participants.some(p => p.entityId === viewer && p.status === 'originator')) continue;
+    const awareness = record.originatorAwareness?.filter(row => row.originatorId === viewer
+      && row.thirdPartyId === person.entityId && row.floorId <= throughFloor).sort((a, b) => b.floorId - a.floorId)[0];
+    if (!awareness || awareness.awareness === 'unaware' || awareness.evidenceEventId && !canSeeEvent(awareness.evidenceEventId)) return false;
+  }
+  const independent = (id?: string) => !!id && !record.sourceEventIds.includes(id) && canSeeEvent(id);
+  return independent(person.sourceEventId) || record.history.some(h => h.floorId <= throughFloor
+    && (h.actorId === person.entityId || h.responderId === person.entityId) && independent(h.evidenceEventId));
+}
+
 function upsertParticipant(record: CovenantRecord, participant: CovenantParticipantKnowledge) {
   const index = record.participants.findIndex(item => item.entityId === participant.entityId);
   if (index < 0) record.participants.push(participant);
@@ -64,6 +109,20 @@ export function canRelearnCovenant(participant: CovenantParticipantKnowledge | u
   if (participant?.status !== 'revoked') return true;
   const revokedAt = Math.max(participant.acquiredAtFloor, participant.sourcePath?.at(-1)?.floorId ?? -1);
   return !!evidence && evidence.floorId > revokedAt;
+}
+
+export function knowsCovenantMeaning(status?: CovenantParticipantKnowledge['status']) {
+  return status === 'originator' || status === 'learned';
+}
+
+export function outcomeKnowledge({ outcome, newKnowledgeStatus }: Pick<CovenantDeltaUpdate, 'outcome' | 'newKnowledgeStatus'>,
+  prior?: CovenantParticipantKnowledge) {
+  // 看到动作不会揭示含义、撤回既有理解或解除遗忘限制。
+  if (outcome === 'observed_signal' || newKnowledgeStatus === 'observed_signal') {
+    return prior ? undefined : 'observed_signal';
+  }
+  const status = newKnowledgeStatus ?? (outcome === 'learned' || outcome === 'revoked' ? outcome : undefined);
+  return status === 'learned' && prior?.status === 'originator' ? undefined : status;
 }
 
 function startOffer(record: CovenantRecord, offeredByEntityId: string, floorId: number, swipeId: number,
@@ -78,12 +137,14 @@ function recordOutcome(record: CovenantRecord, entry: CovenantHistoryEntry, upda
   if (record.history.some(item => item.id === entry.id)) return;
   const { outcome, floorId, swipeId, sourcePath, actorId, responderId } = entry;
   const entityId = responderId?.trim() || actorId?.trim();
-  if (!entityId && ['answered', 'intercepted', 'learned', 'revoked'].includes(outcome)) return;
+  if (!entityId && ['answered', 'intercepted', 'observed_signal', 'learned', 'revoked'].includes(outcome)) return;
+  const prior = record.participants.find(item => item.entityId === entityId);
+  if (outcome === 'initiated' && record.participants.some(p => p.entityId === actorId && p.status === 'observed_signal')) return;
   if (outcome === 'modified') entry.signalBefore = record.signal;
   record.history.push(entry);
   record.updatedAt = Math.max(record.updatedAt, entry.createdAt);
-  const status = update?.newKnowledgeStatus ?? (outcome === 'learned' || outcome === 'revoked' ? outcome : undefined);
-  if (entityId && status && !(status === 'learned' && record.participants.some(item => item.entityId === entityId && item.status === 'originator'))) {
+  const status = outcomeKnowledge(update ?? entry, prior);
+  if (entityId && status) {
     upsertParticipant(record, { entityId, status, acquiredAtFloor: floorId, acquiredAtSwipeId: swipeId,
       sourceEventId: entry.evidenceEventId, detail: entry.note, sourcePath });
   }
@@ -131,21 +192,25 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
   const unavailable = new Set(input.hiddenFloorIds);
   for (const delta of newest.values()) {
     const userFloor = delta.floorId - 1;
-    const hiddenPair = input.hiddenFloorIds?.has(userFloor) && (delta.pairedUserProseHash
-      || delta.evidenceSpans.some(span => span.role === 'user' && span.floorId === userFloor));
-    const stalePair = delta.pairedUserProseHash && (!active.has(userFloor)
-      || (input.pairedUserHash && input.pairedUserHash(userFloor) !== delta.pairedUserProseHash));
-    if (hiddenPair || stalePair) unavailable.add(delta.floorId);
+    const paired = input.pairedUserHash ? input.pairedUserHash(userFloor) : delta.pairedUserProseHash;
+    if (hasHiddenPair(delta, input.hiddenFloorIds) || (delta.pairedUserProseHash && !active.has(userFloor))
+      || graph.floorDeltaStatus.get(delta.floorId) === 'stale_edit'
+      || !matchesProseHashes(delta, hashes.get(delta.floorId), paired)) unavailable.add(delta.floorId);
   }
   // The generation graph has already omitted hidden events. Resolve their IDs against the active Delta.
   const hiddenEvents = new Set<string>();
   for (const floorId of unavailable) {
     for (const event of newest.get(floorId)?.upsertEvents ?? []) hiddenEvents.add(event.id);
   }
+  const erasedFloors = new Set([...graph.world?.erasedSourceIds ?? []].map(id => graph.world?.sources.get(id)?.floorId));
+  const liveEvent = (id: string) => {
+    const event = graph.events.get(id);
+    return !!event && !hiddenEvents.has(id) && !graph.world?.retractions.has(id) && !erasedFloors.has(event.floorId);
+  };
   const visibleSource = (record: CovenantRecord) => {
     const source = record.source ?? record.sourcePath?.at(-1);
     return (!source || (!unavailable.has(source.floorId) && matches([source])))
-      && !record.sourceEventIds.some(id => hiddenEvents.has(id))
+      && record.sourceEventIds.every(liveEvent) && (!source || !erasedFloors.has(source.floorId))
       && !record.history.some(entry => unavailable.has(entry.floorId))
       && (!record.pendingOffer || !unavailable.has(record.pendingOffer.offeredAtFloor));
   };
@@ -172,12 +237,19 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
       if (to?.modality === 'FACT' && from && to.floorId > from.floorId) contradicted.add(from.id);
     }
   }
-  const syncKnowledge = (record: CovenantRecord, throughFloor: number) => {
+  const syncKnowledge = (record: CovenantRecord, throughFloor: number, sequence = Infinity) => {
     if (record.locked || record.vetoed) return;
     for (const sourceEventId of record.sourceEventIds) {
       for (const edge of knowledge.get(sourceEventId) ?? []) {
         if (Math.max(edge.validFromFloor, edge.sourceFloor) > throughFloor) continue;
+        if (edge.sourceFloor === throughFloor && (edge.sequence ?? Number.MAX_SAFE_INTEGER) >= sequence) continue;
         if (record.participants.some(item => item.entityId === edge.fromId)) continue;
+        // 仅当同楼不晚于该 KNOWS 边的显式目击记录存在时，才以仅见信号优先；更晚的目击不得倒推屏蔽先前合法获知。
+        const edgeFloorDelta = newest.get(edge.sourceFloor);
+        const edgeSeq = edge.sequence ?? Infinity;
+        if (edgeFloorDelta && orderCovenantUpdates(edgeFloorDelta.covenantUpdates ?? [], edgeFloorDelta.upsertEvents).some(({ update, sequence: updateSeq }) =>
+          update.covenantId === record.id && (update.responderId || update.actorId) === edge.fromId
+          && outcomeKnowledge(update) === 'observed_signal' && updateSeq <= edgeSeq)) continue;
         upsertParticipant(record, {
           entityId: edge.fromId, status: 'learned', acquiredAtFloor: edge.validFromFloor,
           acquiredAtSwipeId: edge.sourceSwipeId, sourceEventId, sourcePath: paths.filter(path => path.floorId <= edge.sourceFloor),
@@ -240,7 +312,7 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
         if (fields.lifecycle && fields.lifecycle !== 'awaiting_response') delete record.pendingOffer;
         if (record.lifecycle === 'awaiting_response' && !record.pendingOffer) {
           const eligible = record.participants.filter(person => person.entityId.trim() && person.acquiredAtFloor <= floorId
-            && (person.status === 'originator' || person.status === 'learned'));
+            && knowsCovenantMeaning(person.status));
           const actor = record.initiatorIds.find(id => eligible.some(person => person.entityId === id)) ?? eligible[0]?.entityId;
           const swipeId = active.get(floorId);
           if (actor && swipeId !== undefined) startOffer(record, actor, floorId, swipeId, op.sourcePath);
@@ -269,7 +341,7 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
         if (draft.sourceEventId && hiddenEvents.has(draft.sourceEventId)) continue;
         if (draft.sourceEventId && !graph.events.has(draft.sourceEventId)
           && (!delta.upsertEvents.some(event => event.id === draft.sourceEventId && event.floorId === floorId)
-            || graph.manualOverrides.deletedEventIds.includes(draft.sourceEventId))) continue;
+            || graph.world?.retractions.has(draft.sourceEventId))) continue;
         const record = createCovenantRecord(draft, paths.slice(0, index + 1), delta.extractedAt);
         if (!prior) covenants.set(record.id, record);
         else {
@@ -281,7 +353,7 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
           }
         }
       }
-      for (const [order, update] of (delta.covenantUpdates ?? []).entries()) {
+      for (const { order, update, sequence } of orderCovenantUpdates(delta.covenantUpdates ?? [], delta.upsertEvents)) {
         const record = covenants.get(update.covenantId);
         if (!record || record.locked || record.vetoed || record.lifecycle === 'retired') continue;
         const { actorId, responderId, outcome, evidenceEventId } = update;
@@ -292,11 +364,10 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
         if (response && (!offer || record.lifecycle !== 'awaiting_response' || floorId < offer.offeredAtFloor)) continue;
         if ((response || outcome === 'refused') && (record.lifecycle === 'missed'
           || (offer && floorId > offer.offeredAtFloor + offer.expiresAfterFloors))) continue;
-        syncKnowledge(record, floorId);
+        syncKnowledge(record, floorId, sequence);
         const responder = responderId?.trim() || actorId?.trim();
         const participant = record.participants.find(person => person.entityId === responder);
-        if (response && (!responder || !participant || participant.acquiredAtFloor > floorId
-          || (participant.status !== 'originator' && participant.status !== 'learned'))) continue;
+        if (response && (!responder || !isParticipantAuthorizedAtSequence(participant, floorId, sequence, delta.upsertEvents))) continue;
         if ((outcome === 'learned' || update.newKnowledgeStatus === 'learned') && !canRelearnCovenant(participant, evidence)) continue;
         recordOutcome(record, {
           id: `${record.id}::${floorId}::${swipeId}::${order}`, floorId, swipeId, outcome, actorId, responderId,
@@ -333,6 +404,7 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
     }
   }
   for (const record of covenants.values()) {
+    if (record.sourceEventIds.some(id => graph.world?.retractions.has(id))) { covenants.delete(record.id); continue; }
     if (record.locked || record.vetoed) continue;
     syncKnowledge(record, latestFloor);
     const invalidState = record.requiredStateEdgeIds?.some(id => {
@@ -341,9 +413,80 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
     });
     if (invalidState || record.sourceEventIds.some(id => contradicted.has(id))) record.lifecycle = 'broken';
   }
+  deriveAwareness(graph, covenants, validFloor, latestFloor);
   const deliveries = manualOverrides.deliveries.filter(item => active.get(item.floorId) === item.swipeId && matches(item.sourcePath))
     .sort((a, b) => a.createdAt - b.createdAt);
   return { chatId, activeFloorSwipes: paths, covenants, alerts: [...alerts.values()], deliveries, manualOverrides };
+}
+
+function deriveAwareness(graph: ProjectedGraph, records: ReadonlyMap<string, CovenantRecord>,
+  validFloor: (floorId: number) => boolean, latestFloor: number) {
+  if (!records.size) return;
+  const { world } = graph;
+  const sources = new Set([...records.values()].flatMap(record => record.sourceEventIds));
+  const views = new Map<string, ActorWorldView>();
+  const view = (id: string) => {
+    if (!world) return;
+    if (!views.has(id)) views.set(id, projectActorView(world, [id]));
+    return views.get(id)!;
+  };
+  const publicEvidence = (ids: readonly string[]) => ids.length > 0 && ids.every(id => {
+    const span = world?.spans.get(id);
+    return span && !isRestrictedSpan(span) && span.perception.channel !== 'internal';
+  });
+  // 角色视图会隐藏观察时间。先按原始证据索引截胡当时的目击，避免事后听说倒填早先的判断。
+  const interceptions = new Set<string>();
+  for (const record of records.values()) for (const entry of record.history) {
+    if (entry.outcome === 'intercepted' && entry.evidenceEventId) interceptions.add(entry.evidenceEventId);
+  }
+  const witnessedAt = new Map<string, Map<string, number>>();
+  if (interceptions.size) for (const o of world?.observations.values() ?? []) {
+    if (!interceptions.has(o.claim) || (o.via !== 'witness' && o.via !== 'heard') || !publicEvidence(o.evidence)) continue;
+    const observers = witnessedAt.get(o.claim) ?? new Map<string, number>();
+    observers.set(o.observer, Math.min(observers.get(o.observer) ?? Infinity, o.at.floorOrder));
+    witnessedAt.set(o.claim, observers);
+  }
+  const evidence = new Map<string, CovenantOriginatorAwareness[]>();
+  for (const a of world?.assertions.values() ?? []) {
+    const s = a.scope, floorId = a.acquiredAt.floorOrder;
+    if (s.kind !== 'meta' || !sources.has(a.claim) || floorId > latestFloor || !validFloor(floorId)
+      || !publicEvidence(a.evidence) || !view(s.holder)?.claims.has(a.claim)) continue;
+    const rows = evidence.get(a.claim) ?? [];
+    rows.push({ originatorId: s.holder, thirdPartyId: s.subject, floorId, evidenceEventId: a.claim,
+      awareness: s.assumed === 'accepts' ? 'known' : s.assumed === 'suspects' ? 'suspected' : 'unaware' });
+    evidence.set(a.claim, rows);
+  }
+  for (const record of records.values()) {
+    const origins = record.participants.filter(person => person.status === 'originator');
+    const thirdParties = record.participants.filter(person => person.status !== 'originator');
+    const slots = new Map<string, CovenantOriginatorAwareness>();
+    const put = (row: CovenantOriginatorAwareness) => {
+      const key = JSON.stringify([row.originatorId, row.thirdPartyId]);
+      if ((slots.get(key)?.floorId ?? -1) <= row.floorId) slots.set(key, row);
+    };
+    for (const { entityId: originatorId, acquiredAtFloor } of origins) {
+      for (const { entityId: thirdPartyId } of thirdParties) {
+        put({ originatorId, thirdPartyId, awareness: 'unaware', floorId: acquiredAtFloor });
+      }
+      for (const id of record.sourceEventIds) for (const row of evidence.get(id) ?? []) {
+        if (row.originatorId === originatorId && !origins.some(p => p.entityId === row.thirdPartyId)) put(row);
+      }
+      for (const entry of record.history) {
+        const { evidenceEventId, floorId } = entry, thirdPartyId = entry.responderId ?? entry.actorId;
+        if (entry.outcome !== 'intercepted' || !thirdPartyId || !evidenceEventId || !validFloor(floorId)
+          || origins.some(p => p.entityId === thirdPartyId)) continue;
+        const event = graph.events.get(evidenceEventId);
+        if (!event || event.modality !== 'FACT' || event.floorId > floorId || !validFloor(event.floorId)) continue;
+        const witnessed = world ? (witnessedAt.get(evidenceEventId)?.get(originatorId) ?? Infinity) <= floorId
+          && view(originatorId)?.observations.some(o => o.claim === evidenceEventId && (o.via === 'witness' || o.via === 'heard'))
+          : event.actorIds.includes(originatorId) ||
+            [...graph.edges.values()].some(e => e.kind === 'KNOWS' && e.fromId === originatorId && e.toId === event.id
+              && e.invalidAtFloor === undefined && e.validFromFloor <= floorId);
+        if (witnessed) put({ originatorId, thirdPartyId, awareness: 'known', floorId, evidenceEventId });
+      }
+    }
+    if (slots.size) record.originatorAwareness = [...slots.values()];
+  }
 }
 
 export interface ForegroundCovenantInput {
@@ -463,10 +606,7 @@ export function matchForegroundCovenant(input: ForegroundCovenantInput): ActiveC
     const { id, title, meaning, expectedResponse, lifecycle, participants, pendingOffer: offer } = record;
     if (delivered.has(id) || record.vetoed || lifecycle === 'broken' || lifecycle === 'retired') continue;
     const knowledge = (entityId: string) => participants.find(person => person.entityId === entityId && person.acquiredAtFloor <= currentFloor)?.status;
-    if (viewers && !viewers.every(viewer => {
-      const status = knowledge(viewer);
-      return status === 'originator' || status === 'learned';
-    })) continue;
+    if (viewers && !viewers.every(viewer => knowsCovenantMeaning(knowledge(viewer)))) continue;
     if (viewers && record.sourceEventIds.some(id => !canSeeEvent(id))) continue;
     const signal = viewers ? visibleCovenantSignal(record, viewers, canSeeEvent, offer) : offer?.signalText || record.signal;
     if (!signal) continue;
@@ -501,9 +641,12 @@ export function matchForegroundCovenant(input: ForegroundCovenantInput): ActiveC
             `默契余波【${title}】：前文发出的「${signal}」未获回应而被错过；${actorName}不必强行说破，但可在神态、疏离感或自我防备中体现这次落空的余温。`);
         } else {
           const responder = last.responderId ?? last.actorId;
-          if (responder && (!viewers || viewers.every(viewer => viewer === responder || (last.evidenceEventId &&
-            [...graph.edges.values()].some(edge => edge.kind === 'KNOWS' && edge.fromId === viewer && edge.toId === last.evidenceEventId
-              && edge.invalidAtFloor === undefined && edge.validFromFloor <= currentFloor))))) {
+          const witnessed = (viewer: string) => last.evidenceEventId && canSeeEvent(last.evidenceEventId)
+            && (record.originatorAwareness?.some(row => row.originatorId === viewer && row.thirdPartyId === responder
+              && row.evidenceEventId === last.evidenceEventId && row.awareness === 'known' && row.floorId <= currentFloor)
+              || !record.originatorAwareness && [...graph.edges.values()].some(edge => edge.kind === 'KNOWS' && edge.fromId === viewer && edge.toId === last.evidenceEventId
+                && edge.invalidAtFloor === undefined && edge.validFromFloor <= currentFloor));
+          if (responder && (!viewers || viewers.every(viewer => viewer === responder || witnessed(viewer)))) {
             const responderName = name(responder);
             consider(id, 'aftermath_intercepted', actor.entityId, score,
               `默契余波【${title}】：前文「${signal}」由非原约定方${responderName}接手；${actorName}已察觉专属默契可能外泄，可在言行间自然流露试探、疑虑或克制追问。`);
@@ -514,10 +657,10 @@ export function matchForegroundCovenant(input: ForegroundCovenantInput): ActiveC
     if (!input.proactiveInitiation || !record.allowProactiveInitiation || !['dormant', 'armed', 'answered'].includes(lifecycle)
       || elapsed < record.cooldownFloors) continue;
     const actor = record.initiatorIds.find(entityId => canAct(entityId) && visibleActor(entityId)
-      && ['originator', 'learned'].includes(knowledge(entityId) ?? ''));
+      && knowsCovenantMeaning(knowledge(entityId)));
     if (!actor) continue;
     const recipients = [...onstage].filter(other => other !== actor && graph.entities.get(other)?.kind === 'character'
-      && visibleActor(other) && ['originator', 'learned'].includes(knowledge(other) ?? ''));
+      && visibleActor(other) && knowsCovenantMeaning(knowledge(other)));
     const playerPresent = !players.size || recipients.some(id => players.has(id));
     if (!playerPresent && !recipients.length) continue;
     const score = contextualScore(record, text, tokens);

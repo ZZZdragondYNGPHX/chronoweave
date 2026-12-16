@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Eye,
   FileCode2,
   GitBranch,
   Info,
@@ -18,6 +19,7 @@ import {
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { detectMemoryMode, getMemoryModeLabel } from '../../core/memoryMode';
 import type {
+  Attitude,
   ChapterSummaryNode,
   CognitiveStageSnapshot,
   MemoGraphController,
@@ -55,8 +57,6 @@ const CHANNEL_LABELS: Record<RecallChannelId, string> = {
   openLoop: '伏笔',
   vector: '向量',
   ppr: '图谱扩散',
-  pmi: 'PMI',
-  prf: 'PRF',
 };
 
 const BUDGET_REASON_LABELS: Record<WireBudgetDiagnostics['reason'], string> = {
@@ -65,6 +65,16 @@ const BUDGET_REASON_LABELS: Record<WireBudgetDiagnostics['reason'], string> = {
   protected_over_budget: '保护项超预算降级',
   non_positive_gain: '低增益/冗余项自动过滤',
 };
+
+const SECOND_ORDER_ATTITUDE_LABELS: Record<Attitude | 'unaware', string> = {
+  accepts: '认为其已接受',
+  suspects: '认为其怀疑',
+  rejects: '认为其否认',
+  suspends: '认为其存疑',
+  unaware: '认为其不知情',
+};
+
+const PERSPECTIVE_FACTS_PAGE_SIZE = 25;
 
 interface RecallXRayViewProps {
   chatId: string | null;
@@ -78,7 +88,7 @@ interface RecallXRayViewProps {
   onOpenRetrievalSettings?: () => void;
 }
 
-type XRayDrawerMode = 'wire' | 'stage' | null;
+type XRayDrawerMode = 'wire' | 'stage' | 'perspective' | null;
 
 export function RecallXRayView({
   chatId,
@@ -98,12 +108,69 @@ export function RecallXRayView({
   const [queryExpanded, setQueryExpanded] = useState(false);
   const [stageRefreshing, setStageRefreshing] = useState(false);
   const [stageCopied, setStageCopied] = useState(false);
+  const [selectedActorId, setSelectedActorId] = useState('');
+  const [asOfFloorInput, setAsOfFloorInput] = useState('');
+  const [factsExpanded, setFactsExpanded] = useState(false);
+
+  const characterEntities = useMemo(() => {
+    if (!graph) return [];
+    return [...graph.entities.values()]
+      .filter((e) => e.kind === 'character')
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id.localeCompare(b.id));
+  }, [graph]);
 
   useEffect(() => {
     setQueryInput('');
     setQueryExpanded(false);
     setActiveDrawer(null);
+    setSelectedActorId('');
+    setAsOfFloorInput('');
+    setFactsExpanded(false);
   }, [chatId]);
+
+  const effectiveActorId = useMemo(() => {
+    if (characterEntities.length === 0) return '';
+    return characterEntities.some((c) => c.id === selectedActorId)
+      ? selectedActorId
+      : characterEntities[0].id;
+  }, [characterEntities, selectedActorId]);
+
+  useEffect(() => {
+    setFactsExpanded(false);
+  }, [effectiveActorId, asOfFloorInput]);
+
+  const parsedAsOfFloor = useMemo(():
+    | { valid: true; value: number | undefined }
+    | { valid: false } => {
+    const trimmed = asOfFloorInput.trim();
+    if (trimmed === '') return { valid: true, value: undefined };
+    const num = Number(trimmed);
+    if (!Number.isInteger(num) || num < 0) return { valid: false };
+    return { valid: true, value: num };
+  }, [asOfFloorInput]);
+
+  const perspectiveInspection = useMemo(() => {
+    if (activeDrawer !== 'perspective' || !effectiveActorId || !parsedAsOfFloor.valid) {
+      return null;
+    }
+    return controller.inspectActorPerspective(
+      effectiveActorId,
+      parsedAsOfFloor.value !== undefined ? { asOfFloor: parsedAsOfFloor.value } : undefined,
+    );
+  }, [activeDrawer, controller, effectiveActorId, parsedAsOfFloor, graph, chatId]);
+
+  const perspectiveLookups = useMemo(() => {
+    const entityNames = new Map<string, string>();
+    const factTexts = new Map<string, string>();
+    if (!perspectiveInspection) return { entityNames, factTexts };
+    for (const ent of perspectiveInspection.knownEntities) {
+      entityNames.set(ent.id, ent.knownName || ent.id);
+    }
+    for (const fact of perspectiveInspection.knownFacts) {
+      factTexts.set(fact.claimId, fact.text);
+    }
+    return { entityNames, factTexts };
+  }, [perspectiveInspection]);
 
   useEffect(() => {
     setQueryExpanded(false);
@@ -354,6 +421,15 @@ export function RecallXRayView({
                 {lastStageBriefing.estimatedTokens}t
               </span>
             )}
+          </button>
+          <button
+            type="button"
+            class="mg-btn mg-btn--sm"
+            title="在抽屉中以指定角色的主观视野透视其已知事实、过时信念与二阶心智"
+            onClick={() => setActiveDrawer('perspective')}
+          >
+            <Eye size={13} />
+            角色主观视野
           </button>
           <button
             type="button"
@@ -1152,6 +1228,356 @@ export function RecallXRayView({
                 <div class="mg-hint">本轮认知舞台未产生需注入的文本。</div>
               )}
             </div>
+          </div>
+        )}
+      </FocusDrawer>
+
+      {/* Drawer 3: Actor Subjective Perspective Inspector */}
+      <FocusDrawer
+        open={activeDrawer === 'perspective'}
+        title="角色主观视野透视"
+        subtitle="以单个角色的主观认知边界查看其已知事实、记忆清晰度、二阶心智与待履行承诺。"
+        headerBadge={
+          perspectiveInspection ? (
+            <span class="mg-badge mg-badge--tom mg-mono">
+              截至 f{perspectiveInspection.asOfFloor}
+            </span>
+          ) : undefined
+        }
+        width="lg"
+        onClose={() => setActiveDrawer(null)}
+      >
+        {!graph || characterEntities.length === 0 ? (
+          <div class="mg-card" style={{ padding: '28px 18px', textAlign: 'center' }}>
+            <div class="mg-hint">
+              当前图谱暂无角色实体可供透视，请先打开对话并抽取包含人物的楼层。
+            </div>
+          </div>
+        ) : (
+          <div class="mg-col" style={{ gap: '14px' }}>
+            {/* Top Control Bar */}
+            <div class="mg-perspective-controls">
+              <div class="mg-field" style={{ flex: '1 1 200px' }}>
+                <label class="mg-label" for="mg-perspective-actor-select">
+                  <span>目标角色</span>
+                </label>
+                <select
+                  id="mg-perspective-actor-select"
+                  class="mg-select"
+                  value={effectiveActorId}
+                  onChange={(e) => setSelectedActorId((e.target as HTMLSelectElement).value)}
+                >
+                  {characterEntities.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div class="mg-field" style={{ flex: '0 1 180px' }}>
+                <label class="mg-label" for="mg-perspective-floor-input">
+                  <span>切面楼层</span>
+                </label>
+                <input
+                  id="mg-perspective-floor-input"
+                  type="number"
+                  min={0}
+                  step={1}
+                  inputMode="numeric"
+                  class="mg-input mg-mono"
+                  placeholder="留空=最新楼层"
+                  value={asOfFloorInput}
+                  onInput={(e) => setAsOfFloorInput((e.target as HTMLInputElement).value)}
+                />
+              </div>
+            </div>
+
+            {!parsedAsOfFloor.valid ? (
+              <div class="mg-alert mg-alert--danger">
+                <span>切面楼层须为非负整数（留空=最新楼层）。</span>
+              </div>
+            ) : !perspectiveInspection ? (
+              <div class="mg-card" style={{ padding: '24px 18px', textAlign: 'center' }}>
+                <div class="mg-hint">该角色在所选切面楼层下尚无主观视野数据。</div>
+              </div>
+            ) : (
+              <div class="mg-col" style={{ gap: '14px' }}>
+                {/* Overview Badges */}
+                <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                  <span class="mg-badge mg-badge--entity mg-mono">
+                    已知实体 {perspectiveInspection.knownEntities.length}
+                  </span>
+                  <span class="mg-badge mg-badge--success mg-mono">
+                    已知事实 {perspectiveInspection.knownFacts.length}
+                  </span>
+                  <span class="mg-badge mg-badge--loop mg-mono">
+                    待履行承诺 {perspectiveInspection.activeCommitments.length}
+                  </span>
+                  <span class="mg-badge mg-badge--tom mg-mono">
+                    二阶心智 {perspectiveInspection.secondOrderMeta.length}
+                  </span>
+                </div>
+
+                {/* Hidden Gap Summary (counts only — never reads omniscient secret text) */}
+                <div class="mg-alert mg-alert--info mg-col" style={{ gap: '8px' }}>
+                  <div>
+                    以下为该角色相对于客观世界线的认知盲区计数（仅统计数量，不展示未授权秘密原文）：
+                  </div>
+                  <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                    <span class="mg-badge mg-badge--muted mg-mono">
+                      尚不知晓 {perspectiveInspection.hiddenGapSummary.unawareCount}
+                    </span>
+                    <span class="mg-badge mg-badge--warning mg-mono">
+                      过时信念 {perspectiveInspection.hiddenGapSummary.staleCount}
+                    </span>
+                    <span class="mg-badge mg-badge--danger mg-mono">
+                      错误认知 {perspectiveInspection.hiddenGapSummary.falseBeliefCount}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Section 1: Stale / False Beliefs */}
+                <div class="mg-drawer-section">
+                  <div class="mg-drawer-section-title">
+                    当前过时/误信念 ({perspectiveInspection.staleBeliefs.length})
+                  </div>
+                  {perspectiveInspection.staleBeliefs.length === 0 ? (
+                    <div class="mg-hint">暂无过时或错误信念</div>
+                  ) : (
+                    <div class="mg-col" style={{ gap: '6px' }}>
+                      {perspectiveInspection.staleBeliefs.map((b) => (
+                        <div key={`${b.kind}-${b.claimId}`} class="mg-perspective-item">
+                          <span
+                            class={`mg-badge ${
+                              b.kind === 'stale' ? 'mg-badge--warning' : 'mg-badge--danger'
+                            }`}
+                          >
+                            {b.kind === 'stale' ? '过时状态' : '错误认知'}
+                          </span>
+                          <span class="mg-perspective-text">{b.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 2: Known Facts & Memory Clarity */}
+                <div class="mg-drawer-section">
+                  <div class="mg-row-between" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                    <div class="mg-drawer-section-title">
+                      已知事实与记忆清晰度 ({perspectiveInspection.knownFacts.length})
+                    </div>
+                    {perspectiveInspection.knownFacts.length > PERSPECTIVE_FACTS_PAGE_SIZE && (
+                      <button
+                        type="button"
+                        class="mg-btn mg-btn--xs mg-btn--ghost"
+                        onClick={() => setFactsExpanded((prev) => !prev)}
+                      >
+                        {factsExpanded
+                          ? '收起部分'
+                          : `展开全部 (${perspectiveInspection.knownFacts.length})`}
+                      </button>
+                    )}
+                  </div>
+                  {perspectiveInspection.knownFacts.length === 0 ? (
+                    <div class="mg-hint">该视角下暂无已确认事实</div>
+                  ) : (
+                    <div class="mg-col" style={{ gap: '6px' }}>
+                      {(factsExpanded
+                        ? perspectiveInspection.knownFacts
+                        : perspectiveInspection.knownFacts.slice(0, PERSPECTIVE_FACTS_PAGE_SIZE)
+                      ).map((f) => {
+                        const clarityLabel =
+                          f.fuzziness >= 0.45
+                            ? '记忆模糊'
+                            : f.fuzziness >= 0.2
+                              ? '略有淡化'
+                              : '记忆清晰';
+                        const clarityTone =
+                          f.fuzziness >= 0.45
+                            ? 'mg-badge--warning'
+                            : f.fuzziness >= 0.2
+                              ? 'mg-badge--loop'
+                              : 'mg-badge--success';
+                        return (
+                          <div key={f.claimId} class="mg-perspective-item">
+                            <div class="mg-row" style={{ gap: '5px', flexShrink: 0 }}>
+                              <span class={`mg-badge ${clarityTone}`}>{clarityLabel}</span>
+                              <span class="mg-badge mg-mono">
+                                清晰度 {Math.round((1 - f.fuzziness) * 100)}%
+                              </span>
+                            </div>
+                            <span class="mg-perspective-text">{f.text}</span>
+                          </div>
+                        );
+                      })}
+                      {!factsExpanded &&
+                        perspectiveInspection.knownFacts.length > PERSPECTIVE_FACTS_PAGE_SIZE && (
+                          <div>
+                            <button
+                              type="button"
+                              class="mg-btn mg-btn--xs"
+                              onClick={() => setFactsExpanded(true)}
+                            >
+                              展开全部（剩余{' '}
+                              {perspectiveInspection.knownFacts.length -
+                                PERSPECTIVE_FACTS_PAGE_SIZE}{' '}
+                              条）
+                            </button>
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 3: Bounded Second-Order Meta (strictly resolved from inspection.knownEntities & inspection.knownFacts) */}
+                <div class="mg-drawer-section">
+                  <div class="mg-drawer-section-title">
+                    有界二阶心智 ({perspectiveInspection.secondOrderMeta.length})
+                  </div>
+                  {perspectiveInspection.secondOrderMeta.length === 0 ? (
+                    <div class="mg-hint">暂无有证据支撑的二阶心智判断</div>
+                  ) : (
+                    <div class="mg-col" style={{ gap: '6px' }}>
+                      {perspectiveInspection.secondOrderMeta.map((m, idx) => {
+                        if (m.scope.kind !== 'meta') return null;
+                        const subjectName =
+                          perspectiveLookups.entityNames.get(m.scope.subject) ?? m.scope.subject;
+                        const claimText = perspectiveLookups.factTexts.get(m.claim) ?? m.claim;
+                        const attitudeLabel =
+                          SECOND_ORDER_ATTITUDE_LABELS[m.scope.assumed] ?? m.scope.assumed;
+                        return (
+                          <div
+                            key={`${m.claim}-${m.scope.subject}-${m.scope.assumed}-${idx}`}
+                            class="mg-perspective-item"
+                          >
+                            <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                              <strong>{subjectName}</strong>
+                              <span class="mg-badge mg-badge--tom">{attitudeLabel}</span>
+                            </div>
+                            <span class="mg-perspective-text">{claimText}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 4: Authentic Style Exemplars */}
+                <div class="mg-drawer-section">
+                  <div class="mg-drawer-section-title">
+                    真实言行风格实例 ({perspectiveInspection.styleExemplars.length})
+                  </div>
+                  {perspectiveInspection.styleExemplars.length === 0 ? (
+                    <div class="mg-hint">暂无已巩固的真实言行实例</div>
+                  ) : (
+                    <div class="mg-col" style={{ gap: '6px' }}>
+                      {perspectiveInspection.styleExemplars.map((e, idx) => (
+                        <div
+                          key={`${e.floorId}-${e.sequence}-${idx}`}
+                          class="mg-perspective-item mg-perspective-item--stack"
+                        >
+                          <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                            <span class="mg-badge mg-mono">f{e.floorId}</span>
+                            <span
+                              class={`mg-badge ${
+                                e.kind === 'dialogue' ? 'mg-badge--entity' : 'mg-badge--event'
+                              }`}
+                            >
+                              {e.kind === 'dialogue' ? '对白' : '动作'}
+                            </span>
+                          </div>
+                          <div class="mg-serif mg-perspective-quote">{e.quote}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 5: Relationship Trajectories */}
+                <div class="mg-drawer-section">
+                  <div class="mg-drawer-section-title">
+                    关系轨迹 ({perspectiveInspection.relationships.length})
+                  </div>
+                  {perspectiveInspection.relationships.length === 0 ? (
+                    <div class="mg-hint">暂无可展示的关系轨迹</div>
+                  ) : (
+                    <div class="mg-col" style={{ gap: '8px' }}>
+                      {perspectiveInspection.relationships.map((r) => (
+                        <div
+                          key={r.otherEntityId}
+                          class="mg-perspective-item mg-perspective-item--stack"
+                        >
+                          <div class="mg-row-between" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                            <strong class="mg-serif" style={{ fontSize: '13.5px' }}>
+                              {r.otherName}
+                            </strong>
+                            {r.recentInteractionFloors.length > 0 && (
+                              <span class="mg-hint mg-mono">
+                                最近互动：
+                                {r.recentInteractionFloors.map((fl) => `f${fl}`).join('、')}
+                              </span>
+                            )}
+                          </div>
+                          {r.trustSignals.length > 0 && (
+                            <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                              {r.trustSignals.map((sig, idx) => (
+                                <span
+                                  key={`${r.otherEntityId}-sig-${idx}`}
+                                  class="mg-badge mg-badge--entity"
+                                >
+                                  {sig}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {r.activeCovenantTitles.length > 0 && (
+                            <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                              <span class="mg-hint">活跃默契：</span>
+                              {r.activeCovenantTitles.map((title, idx) => (
+                                <span
+                                  key={`${r.otherEntityId}-cov-${idx}`}
+                                  class="mg-badge mg-badge--loop"
+                                >
+                                  {title}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 6: Active Commitments */}
+                <div class="mg-drawer-section">
+                  <div class="mg-drawer-section-title">
+                    活跃承诺 ({perspectiveInspection.activeCommitments.length})
+                  </div>
+                  {perspectiveInspection.activeCommitments.length === 0 ? (
+                    <div class="mg-hint">暂无待履行承诺</div>
+                  ) : (
+                    <div class="mg-col" style={{ gap: '6px' }}>
+                      {perspectiveInspection.activeCommitments.map((c) => (
+                        <div key={c.id} class="mg-perspective-item mg-perspective-item--stack">
+                          <div class="mg-row-between" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                            <span class="mg-perspective-text" style={{ fontWeight: 500 }}>
+                              {c.description}
+                            </span>
+                            <span class="mg-badge mg-mono">f{c.sourceFloor}</span>
+                          </div>
+                          <div class="mg-hint">
+                            触发条件：{c.triggerCondition || '未注明'}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </FocusDrawer>

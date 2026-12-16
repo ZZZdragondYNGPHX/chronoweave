@@ -46,7 +46,7 @@ export function replayTimeline(
   deltaByPath: ReadonlyMap<string, FloorDelta>,
   blockedFloors: ReadonlySet<number>,
   entityOnlyFloors: ReadonlySet<number> = new Set(),
-  floorTimeMarks: Record<string, FloorTimeMark | null> = {},
+  manualMarks: Record<string, FloorTimeMark | null> = {},
 ): ProjectedTimeline {
   const timeline: ProjectedTimeline = { active: false, floorClocks: new Map(), milestones: [] };
   const preActiveFloors: Array<{ floorId: number; overridden: boolean }> = [];
@@ -54,8 +54,8 @@ export function replayTimeline(
   for (const { floorId, swipeId } of [...activeFloorSwipes].sort((a, b) => a.floorId - b.floorId)) {
     const key = `${floorId}:${swipeId}`, delta = deltaByPath.get(key);
     if (!isFloorDeltaValid(delta) || blockedFloors.has(floorId) || entityOnlyFloors.has(floorId)) continue;
-    const overridden = Object.hasOwn(floorTimeMarks, key);
-    const rawMark = overridden ? floorTimeMarks[key] : delta.timeMark;
+    const overridden = Object.hasOwn(manualMarks, key);
+    const rawMark = overridden ? manualMarks[key] : delta.timeMark;
     const movement = normalizeFloorTimeMark(rawMark);
     const nextPhase = movement?.jump ? phase + 1 : phase;
     const nextDay = movement?.jump ? 1 : day + (movement?.days ?? 0);

@@ -1,3 +1,4 @@
+import { isPendingLoop, pendingLoopSnapshot } from '../types/graph';
 import type { EntityNode, EventNode, GraphEdge, ProjectedGraph } from '../types/graph';
 import type { ExtractionInput } from './extractor';
 import { classifyKnowsEdge, collectEpistemicGapTargetIds, EPISTEMIC_GAP_KINDS, isRoutineKnowsSignal } from './epistemic';
@@ -139,7 +140,7 @@ export function rankOpenLoops(
       event => {
         if (maxFloorExclusive !== undefined && event.floorId >= maxFloorExclusive) return false;
         if (!event.openLoop) return false;
-        if (event.openLoop.status === 'open') return true;
+        if (isPendingLoop(event.openLoop)) return true;
         // If resolved/broken at or after `maxFloorExclusive`, the loop was still open prior to that floor.
         return maxFloorExclusive !== undefined
           && event.openLoop.resolvedAtFloor !== undefined
@@ -152,8 +153,7 @@ export function rankOpenLoops(
         && event.openLoop?.resolvedAtFloor !== undefined
         && event.openLoop.resolvedAtFloor >= maxFloorExclusive
       ) {
-        const { resolvedAtFloor: _, ...loop } = event.openLoop;
-        return { ...event, openLoop: { ...loop, status: 'open' as const } };
+        return { ...event, openLoop: pendingLoopSnapshot(event.openLoop) };
       }
       return event;
     })
@@ -180,8 +180,7 @@ export function selectExtractionContext(
     .filter(event => event.floorId < maxFloorExclusive)
     .map(event => {
       if (event.openLoop?.resolvedAtFloor !== undefined && event.openLoop.resolvedAtFloor >= maxFloorExclusive) {
-        const { resolvedAtFloor: _, ...loop } = event.openLoop;
-        return { ...event, openLoop: { ...loop, status: 'open' as const } };
+        return { ...event, openLoop: pendingLoopSnapshot(event.openLoop) };
       }
       return event;
     });
@@ -263,9 +262,9 @@ export function selectExtractionContext(
     for (const event of rows) {
       if (selected.size >= maxEvents) break;
       if (selected.has(event.id)) continue;
-      if (capOpenLoops && event.openLoop?.status === 'open' && selectedOpenLoopCount >= 30) continue;
+      if (capOpenLoops && isPendingLoop(event.openLoop) && selectedOpenLoopCount >= 30) continue;
       selected.set(event.id, event);
-      if (event.openLoop?.status === 'open') selectedOpenLoopCount++;
+      if (isPendingLoop(event.openLoop)) selectedOpenLoopCount++;
     }
   };
 
@@ -284,9 +283,9 @@ export function selectExtractionContext(
   const eventTiers = new Map<string, ContextTier>(
     [...selected.values()].map(event => [
       event.id,
-      event.openLoop?.status === 'open' && highPriority([...event.actorIds, ...event.targetIds])
+      isPendingLoop(event.openLoop) && highPriority([...event.actorIds, ...event.targetIds])
         ? 1
-        : event.openLoop?.status === 'open' || event.floorId >= input.floorId - 8
+        : isPendingLoop(event.openLoop) || event.floorId >= input.floorId - 8
           ? 2
           : 3,
     ]),

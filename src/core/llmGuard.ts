@@ -175,10 +175,10 @@ export function applyGuardToPayload(preset: LlmApiPreset, payload: Payload, mess
       contents.splice(index, 1, { role: 'user', parts: [{ text: trigger }] }, { role: 'model', parts: [{ functionCall: { name: input.name, args: {} }, thoughtSignature: 'skip_thought_signature_validator' }] }, { role: 'user', parts: [{ functionResponse: { name: input.name, response: { payload: task.content } } }] });
     } else if (preset.protocol === 'anthropic') {
       const entries = payload.messages as unknown[];
-      entries.splice(index, 1, { role: 'user', content: trigger }, { role: 'assistant', content: [{ type: 'tool_use', id: 'memograph_task_payload', name: input.name, input: {} }] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'memograph_task_payload', content: task.content }] });
+      entries.splice(index, 1, { role: 'user', content: trigger }, { role: 'assistant', content: [{ type: 'tool_use', id: 'chronoweave_task_payload', name: input.name, input: {} }] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'chronoweave_task_payload', content: task.content }] });
     } else {
       const entries = payload.messages as unknown[];
-      entries.splice(index, 1, { role: 'user', content: trigger }, { role: 'assistant', content: null, tool_calls: [{ id: 'memograph_task_payload', type: 'function', function: { name: input.name, arguments: '{}' }, thoughtSignature: 'skip_thought_signature_validator' }] }, { role: 'tool', tool_call_id: 'memograph_task_payload', content: task.content });
+      entries.splice(index, 1, { role: 'user', content: trigger }, { role: 'assistant', content: null, tool_calls: [{ id: 'chronoweave_task_payload', type: 'function', function: { name: input.name, arguments: '{}' }, thoughtSignature: 'skip_thought_signature_validator' }] }, { role: 'tool', tool_call_id: 'chronoweave_task_payload', content: task.content });
     }
   }
   if (preset.protocol === 'gemini' && config.geminiDisableSafety && !excludesGuardParam(preset, ['safetySettings'])) payload.safetySettings = ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT', 'HARM_CATEGORY_CIVIC_INTEGRITY'].map(category => ({ category, threshold: 'BLOCK_NONE' }));
