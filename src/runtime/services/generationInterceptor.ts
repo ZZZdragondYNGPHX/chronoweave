@@ -139,9 +139,13 @@ export class GenerationInterceptor {
       if (mode === 'regex' && truncated.has(floorId)) {
         const extra = { ...message.extra };
         const hasAttachments = !!(extra.file || extra.files || extra.media || extra.tool_invocations || extra.display_text);
-        for (const key of ['file', 'files', 'fileLength', 'media', 'tool_invocations', 'display_text']) delete extra[key];
+        for (const key of ['file', 'files', 'fileLength', 'media', 'tool_invocations', 'display_text',
+          'reasoning', 'reasoning_duration', 'reasoning_signature', 'reasoning_display_text', 'swipe_info']) delete extra[key];
         if (hasAttachments) this.session.logger.log('warn', 'truncator', '已清除截断楼层在 Regex 后拼入的附件文本与临时引用', { floorId });
-        result.push({ ...message, mes: '', extra });
+        const scrubbed: ChatMessage = { ...message, mes: '', extra };
+        delete scrubbed.swipes;
+        delete scrubbed.swipe_info;
+        result.push(scrubbed);
         continue;
       }
       const masked = turn.maskedMessages.get(floorId);
@@ -214,7 +218,7 @@ export class GenerationInterceptor {
     let rollbackSavedRecall: (() => Promise<void>) | undefined;
     let snapshot: RecallSnapshot | null = null;
     let injected = false, abortedFailClosed = false;
-    const failClosed = (reason: keyof typeof warnings) => {
+    const failClosed = (reason: keyof typeof warnings, detail?: object) => {
       abortedFailClosed = true;
       const message = warnings[reason];
       try {
@@ -223,7 +227,7 @@ export class GenerationInterceptor {
       } finally {
         try { abort?.(true); }
         finally {
-          this.session.logger.log('warn', 'runtime', message);
+          this.session.logger.log('warn', 'runtime', message, detail);
           this.session.toast('warning', message);
         }
       }
@@ -231,7 +235,7 @@ export class GenerationInterceptor {
     let generationPlan: TruncationPlan | undefined;
     try {
       generationPlan = this.session.truncationPlan(generationType === 'regenerate' && this.session.regenerationRemoved ? undefined : generationType, chatCopy);
-      await refreshPromise;
+      await Promise.all([refreshPromise, this.session.host.ensurePromptHelpersLoaded()]);
       let writes, covenantWrites;
       do {
         writes = this.session.simulationWrites; covenantWrites = this.session.covenantWrites;
@@ -255,8 +259,8 @@ export class GenerationInterceptor {
         // A remote veto can change the projection without changing the memory graph.
         const staleProjection = () => cancelled() || projectionVersion !== this.session.projectionVersion;
         const staleWorld = () => staleProjection() || simResetEpoch !== this.session.simResetEpoch || injectionRevision !== this.session.simulationInjectionRevision;
-        const prepared = this.actions.prepareTurn(this.session.state.projectedGraph, plan, undefined, undefined, chatCopy);
-        if (prepared.failClosedReason) return failClosed(prepared.failClosedReason);
+        const prepared = this.actions.prepareTurn(this.session.state.projectedGraph, plan, undefined, undefined, chatCopy, generationType);
+        if (prepared.failClosedReason) return failClosed(prepared.failClosedReason, prepared.failClosedDetail);
         const turn: PreparedTurn = prepared;
         if (pending && pending === this.session.state.pendingRerollIntent) turn.reroll = this.session.sentinel.match(turn, generationType);
         const isolated = requiresIsolatedGeneration(turn.turnContext.policy);
@@ -324,7 +328,10 @@ export class GenerationInterceptor {
           continue;
         }
         const copy = this.deliveryCopy(chatCopy, turn, plan, settings);
-        if (copy === null) return failClosed('ambiguous_floor_mapping');
+        if (copy === null) return failClosed('ambiguous_floor_mapping', {
+          stage: 'delivery', reason: 'mapping_invalid', copyCount: chatCopy.length,
+          mappedCount: turn.floorIds?.length, sentCount: plan.sentFloorIds.length,
+        });
         if (staleProjection() || graphRevision !== this.session.graphRevision || contentVersion !== this.session.graphContentVersion) return;
         const currentIntent = turn.reroll && this.session.sentinel.match(turn, generationType);
         if (turn.reroll && (!briefing || turn.reroll.nonce !== currentIntent?.nonce

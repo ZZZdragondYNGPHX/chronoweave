@@ -1,7 +1,7 @@
 import type { NearFloorMaskDiffPreview, RerollIntent } from '../../types/runtime';
 import type { ChatMessage } from '../../st/hostBridge';
 import { mapInterceptorFloors } from '../../st/truncator';
-import { maskChatCopy, MASKED_FLOOR } from '../../core/chatCopyMasker';
+import { maskChatCopy, MASKED_FLOOR, withPromptSource, type MappingFailure } from '../../core/chatCopyMasker';
 import { requiresIsolatedGeneration, resolveAccessPolicy } from '../../core/epistemicPolicy';
 import type { FloorDelta, ProjectedGraph } from '../../types/graph';
 import type { EpistemicGuardMode, LlmApiPreset, MemoGraphSettings } from '../../types/settings';
@@ -132,12 +132,16 @@ export class TurnAssembler {
     const spanMasked = (delta: FloorDelta) => (maskRestricted || erased.has(delta.floorId))
       && graph.floorDeltaStatus.get(delta.floorId) === 'ok' && delta.evidenceSpans.some(span => span.floorId === delta.floorId)
       && (!!delta.revision || stripped.has(delta.floorId));
+    // Legacy evidence describes the original whole floor. Keep recall on the final
+    // prompt text, but prove it against the intact body before ST's regex pass.
+    const evidenceText = (id: number, text: string) => result.replayedWholeFloors.has(id)
+      ? clean(this.session.host.chat[id].mes) : text;
     const checkedWholeFloors = new Set<number>(), missing = new Set<number>();
     if (perspective.mode === 'character') for (const id of floorIds) {
       const delta = active.get(id), text = texts.get(id), message = maskedMessages.get(id)!;
       // 未抽取的新消息已经按显式块脱敏。只有旧 Delta 缺少独立片段授权时，才要求整楼证明。
       if (!text || message.is_user || (delta ? spanMasked(delta) : masking)) continue;
-      if (delta && wholeFloorVisible(graph, perspective, delta, text)) {
+      if (delta && wholeFloorVisible(graph, perspective, delta, evidenceText(id, text))) {
         checkedWholeFloors.add(id);
         continue;
       }
@@ -148,7 +152,7 @@ export class TurnAssembler {
         missing.add(id);
       }
     }
-    return { texts, maskedMessages, checkedWholeFloors, stripped, spanMasked, clean, missing };
+    return { texts, maskedMessages, checkedWholeFloors, stripped, spanMasked, clean, evidenceText, missing };
   }
 
   previewNearFloorMasking(options: { mode?: EpistemicGuardMode; perspective?: RecallPerspective } = {}): NearFloorMaskDiffPreview | null {
@@ -184,37 +188,61 @@ export class TurnAssembler {
   }
 
   prepareTurn(projected: ProjectedGraph, plan: TruncationPlan, queryOverride?: string,
-    apiView?: { perspective?: RecallPerspective }, chatCopy?: readonly ChatMessage[]) {
+    apiView?: { perspective?: RecallPerspective }, chatCopy?: readonly ChatMessage[], generationType?: string) {
     const { session } = this, { host, state } = session, { settings } = state;
     const { graph, authorityGraph: historicalAuthority } = this.actions.getOrBuildHistoricalGraph(projected, plan, !apiView);
     const authorityGraph = historicalAuthority.activeFloorSwipes.length === projected.activeFloorSwipes.length ? projected : historicalAuthority;
     const { chatId } = authorityGraph;
     const effectiveMaxFloor = authorityGraph.activeFloorSwipes.at(-1)?.floorId ?? -1;
     const { access, policy, maskRestricted, masking, cleanProse, chat, sent, active, erasedFloors } = this.maskingPolicy(authorityGraph, plan, apiView?.perspective);
-    if (policy.failClosedReason) return { failClosedReason: policy.failClosedReason };
+    if (policy.failClosedReason) return { failClosedReason: policy.failClosedReason, failClosedDetail: { stage: 'policy', reason: policy.failClosedReason } };
     const { perspective } = policy;
     const restricted = perspective.mode === 'character';
     const expected = new Set([...plan.sentFloorIds, ...plan.truncatedFloorIds]);
     const floorIds = chatCopy && mapInterceptorFloors(chatCopy, chat, host.toolCallingSupported);
     const byFloor = new Map<number, ChatMessage>();
+    const mappingFailure = (stage: 'mapping' | 'mask', reason: MappingFailure | 'unexpected_floor' | 'duplicate_floor'
+      | 'role_mismatch' | 'missing_floor', floorId?: number) => ({
+      failClosedReason: 'ambiguous_floor_mapping' as const,
+      failClosedDetail: { stage, reason, floorId, hostCount: chat.length, copyCount: chatCopy?.length,
+        sentCount: plan.sentFloorIds.length, mappedCount: byFloor.size },
+    });
     if (chatCopy && floorIds) {
       for (const [index, id] of floorIds.entries()) {
         const message = chatCopy[index];
-        if (masking && !message.is_system && (id < 0 || !expected.has(id))) return { failClosedReason: 'ambiguous_floor_mapping' as const };
+        if (masking && !message.is_system && (id < 0 || !expected.has(id))) return mappingFailure('mapping', 'unexpected_floor', id);
         if (!sent.has(id)) continue;
-        if (masking && (byFloor.has(id) || !!message.is_user !== !!chat[id].is_user)) {
-          return { failClosedReason: 'ambiguous_floor_mapping' as const };
+        if (masking && byFloor.has(id)) return mappingFailure('mapping', 'duplicate_floor', id);
+        if (masking && (!!message.is_user !== !!chat[id].is_user || !!message.is_system !== !!chat[id].is_system)) {
+          return mappingFailure('mapping', 'role_mismatch', id);
         }
+        if (masking && ((message.swipe_id ?? 0) !== (chat[id].swipe_id ?? 0) || message.name !== chat[id].name)) return mappingFailure('mapping', 'source_conflict', id);
         byFloor.set(id, message);
       }
     } else {
       for (const id of sent) if (chat[id]) byFloor.set(id, { ...chat[id] });
     }
     if (masking && (byFloor.size !== sent.size || sent.size !== plan.sentFloorIds.length)) {
-      return { failClosedReason: 'ambiguous_floor_mapping' as const };
+      const missing = plan.sentFloorIds.find(id => !byFloor.has(id));
+      return mappingFailure('mapping', missing === undefined ? 'duplicate_floor' : 'missing_floor', missing);
     }
     const sentFloorIds = plan.sentFloorIds.filter(id => byFloor.has(id));
-    const sentMessages = sentFloorIds.map(id => byFloor.get(id)!);
+    // The isolated pass remasks the same validated inputs for each actor. Derive
+    // original coreChat positions from host.chat rather than an already-cropped/reordered copy.
+    let sources: ReturnType<typeof host.promptSources> | undefined;
+    if (masking && floorIds) {
+      const coreFloorIds = chat.flatMap((message, id) => expected.has(id)
+        && (!message.is_system || host.toolCallingSupported && Array.isArray(message.extra?.tool_invocations)) ? [id] : []);
+      try {
+        sources = host.promptSources(chat, coreFloorIds, sent, generationType);
+      } catch {
+        return mappingFailure('mask', 'prompt_transform_failed');
+      }
+    }
+    const sentMessages = sentFloorIds.map(id => {
+      const message = byFloor.get(id)!;
+      return sources ? withPromptSource(message, sources.get(id)!) : message;
+    });
     const newest = [...sentFloorIds].reverse();
     const queryFloorId = newest.find(id => chat[id].is_user) ?? newest[0];
     const latestAssistantId = newest.find(id => !chat[id].is_user);
@@ -223,10 +251,13 @@ export class TurnAssembler {
     const onWithheldText = withheld && ((text: string) => { if (text.trim()) withheld.add(normalizeSecretText(text)); });
     const maskResult = maskChatCopy({ chatCopy: sentMessages, floorIds: sentFloorIds, queryFloorId,
       world: authorityGraph.world, authorityGraph, cleanProse, erasedFloors, policy, onWithheldText });
-    if (masking && maskResult.report.ambiguousFloorMapping) return { failClosedReason: 'ambiguous_floor_mapping' as const };
+    if (masking && maskResult.report.ambiguousFloorMapping) {
+      const diagnostic = maskResult.report.diagnostics.find(d => d.code === 'ambiguous_floor_mapping');
+      return mappingFailure('mask', diagnostic?.reason ?? 'mapping_invalid', diagnostic?.floorId);
+    }
 
     // Keep the ST copy in its original format. Only the text used for recall is tag-cleaned.
-    const { texts, maskedMessages, checkedWholeFloors, stripped, spanMasked, clean } = this.checkFloorEvidence(
+    const { texts, maskedMessages, checkedWholeFloors, stripped, spanMasked, clean, evidenceText } = this.checkFloorEvidence(
       authorityGraph, perspective, sentFloorIds, maskResult, active, erasedFloors, maskRestricted, masking, onWithheldText);
     const override = queryOverride === undefined ? undefined : clean(masking
       ? maskChatCopy({ chatCopy: [{ mes: queryOverride, is_user: true }], policy }).sanitizedQueryText
@@ -276,7 +307,7 @@ export class TurnAssembler {
           || !delta.upsertEvents.some(event => !event.actorIds.length && !localGraph.events.has(event.id));
       }
       if (restricted && !(authorityForCheck === authorityGraph && checkedWholeFloors.has(id))
-        && !wholeFloorVisible(authorityForCheck, perspective, delta, text, upperFloor)) return false;
+        && !wholeFloorVisible(authorityForCheck, perspective, delta, evidenceText(id, text), upperFloor)) return false;
       return !delta.upsertEvents.some(event => authorityForCheck.world?.retractions.has(event.id) || !localGraph.events.has(event.id));
     };
     const allowedFloors = new Set(sentFloorIds.filter(allowed));
@@ -292,6 +323,8 @@ export class TurnAssembler {
     // A historical cut has no indexed permissions for later floors. Never reclassify them as live dialogue in Pass 1.
     const actorMessages = requiresIsolatedGeneration(policy) ? sentMessages.map((message, i) => {
       const id = sentFloorIds[i], delta = active.get(id);
+      // An erased source can be absent from the historical actor graph.
+      if (erasedFloors.has(id)) return { mes: MASKED_FLOOR };
       if (!inRange(id)) return id === queryFloorId && message.is_user ? maskedMessages.get(id)! : { mes: MASKED_FLOOR };
       if (delta && !spanMasked(delta) && !delta.evidenceSpans.length) return maskedMessages.get(id)!;
       return message;

@@ -22,9 +22,29 @@ export interface ConnectionService {
   sendRequest(profileId: string, prompt: Array<{ role: string; content: string }>, maxTokens: number, options: Record<string, unknown>, overridePayload: Record<string, unknown>): Promise<unknown>;
   getSupportedProfiles?(): StProfileOption[];
 }
+type PromptRegex = (raw: string, placement: number, options: { isPrompt: true; depth: number }) => string;
+type RegexPlacements = { USER_INPUT: number; AI_OUTPUT: number; REASONING: number };
+interface ReasoningSettings {
+  add_to_prompts: boolean;
+  max_additions: number;
+  prefix?: string;
+  separator?: string;
+  suffix?: string;
+}
+export interface PromptSource {
+  raw: string;
+  transformPromptMessage: (text: string) => string;
+  continueReasoningPrefix?: boolean;
+  reasoning?: { text: string; format: (body: string) => string };
+}
 export interface StContext {
   chat?: ChatMessage[];
   name1?: string;
+  name2?: string;
+  getRegexedString?: PromptRegex;
+  regex_placement?: RegexPlacements;
+  powerUserSettings?: { reasoning?: ReasoningSettings };
+  substituteParams?: (text: string) => string;
   chatMetadata?: Record<string, unknown>;
   extensionSettings?: Record<string, unknown> & { chronoweave?: MemoGraphSettings };
   eventSource?: EventSource;
@@ -75,6 +95,61 @@ export class HostBridge {
   private accountResolved = false;
   private scriptHeadersLoad?: Promise<void>;
   private scriptGetRequestHeaders?: () => Record<string, string>;
+  private promptHelpersLoad?: Promise<void>;
+  private regexEngine?: { getRegexedString: PromptRegex; regex_placement: RegexPlacements };
+  ensurePromptHelpersLoaded(): Promise<void> {
+    const ctx = this.getContext();
+    if (!ctx || ctx.getRegexedString || typeof window === 'undefined') return Promise.resolve();
+    return this.promptHelpersLoad ??= (async () => {
+      try {
+        const path = '/scripts/extensions/regex/engine.js';
+        this.regexEngine = await import(/* @vite-ignore */ path);
+      } catch {
+        this.promptHelpersLoad = undefined;
+        devLogger.log('warn', 'host', '无法加载酒馆正则引擎，仅接受与宿主原文一致的消息');
+      }
+    })();
+  }
+  // Use original coreChat positions before any interceptor cropping/reordering.
+  // Never construct PromptReasoning: its constructor replaces ST's active continuation state.
+  promptSources(chat: readonly ChatMessage[], coreFloorIds: readonly number[], sent: ReadonlySet<number>, generationType?: string) {
+    const ctx = this.getContext();
+    const regex = ctx?.getRegexedString ?? this.regexEngine?.getRegexedString;
+    const placement = ctx?.regex_placement ?? this.regexEngine?.regex_placement ?? { USER_INPUT: 1, AI_OUTPUT: 2, REASONING: 6 };
+    const settings = ctx?.powerUserSettings?.reasoning;
+    const groupSpeaker = ctx?.groupId ? ctx.name2 ?? this.characterName : undefined;
+    const substitute = (value = '') => ctx?.substituteParams ? ctx.substituteParams(value) : value;
+    const continuing = generationType === 'continue';
+    const sources = new Map<number, PromptSource>();
+    let additions = 0;
+    for (let i = coreFloorIds.length - 1; i >= 0; i--) {
+      const id = coreFloorIds[i], message = chat[id];
+      if (!message) continue;
+      const isPrefix = continuing && i === coreFloorIds.length - 1;
+      const canAdd = settings && (isPrefix || settings.add_to_prompts && additions < settings.max_additions);
+      if (!sent.has(id) && !canAdd) continue;
+      const depth = coreFloorIds.length - i - (continuing ? 2 : 1);
+      const apply = (text: string, type: number) => regex ? regex(text, type, { isPrompt: true, depth }) : text;
+      const type = message.is_user ? placement.USER_INPUT : placement.AI_OUTPUT;
+      const source: PromptSource = { raw: message.mes, transformPromptMessage: text => apply(text, type) };
+      if (sent.has(id)) sources.set(id, source);
+      if (!canAdd || groupSpeaker !== undefined && message.name !== groupSpeaker) continue;
+      const raw = String(message.extra?.reasoning ?? '');
+      if (!raw) continue;
+      const text = apply(raw, placement.REASONING);
+      if (!text || text === '\u200B') continue;
+      additions++;
+      if (isPrefix) {
+        source.continueReasoningPrefix = true;
+        continue;
+      }
+      source.reasoning = {
+        text,
+        format: () => substitute(settings.prefix) + text + substitute(settings.suffix) + substitute(settings.separator),
+      };
+    }
+    return sources;
+  }
   ensureAccountResolved(): Promise<void> {
     return this.accountResolution ??= this.initializeAccount();
   }
