@@ -411,9 +411,17 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
       const edge = graph.edges.get(id);
       return !edge || edge.kind !== 'STATE' || !validEdge(edge);
     });
-    if (invalidState || record.sourceEventIds.some(id => contradicted.has(id))) record.lifecycle = 'broken';
+    if (record.lifecycle !== 'retired' && (invalidState || record.sourceEventIds.some(id => contradicted.has(id)))) record.lifecycle = 'broken';
   }
   deriveAwareness(graph, covenants, validFloor, latestFloor);
+  // 仅按最终默契状态隐藏告警，保留原始告警和裁决供取消否决、解封或历史回放使用。
+  for (const alert of alerts.values()) {
+    if (!alert.relatedCovenantId) continue;
+    const linked = covenants.get(alert.relatedCovenantId);
+    if (!linked || linked.vetoed || (alert.kind === 'covenant_missed' && (linked.lifecycle === 'retired' || linked.lifecycle === 'broken'))) {
+      alerts.delete(alert.id);
+    }
+  }
   const deliveries = manualOverrides.deliveries.filter(item => active.get(item.floorId) === item.swipeId && matches(item.sourcePath))
     .sort((a, b) => a.createdAt - b.createdAt);
   return { chatId, activeFloorSwipes: paths, covenants, alerts: [...alerts.values()], deliveries, manualOverrides };

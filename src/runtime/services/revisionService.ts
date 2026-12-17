@@ -211,8 +211,20 @@ export class RevisionService {
               if ([...ids].some(id => !byId.has(id))) throw new Error('当前对话分支不存在该告警，请刷新后重试');
               const active = getProjectionSource(graph)?.activeAlertGrants;
               const { resolution, note } = action;
+              const silence = (resolution === 'dismissed' || resolution === 'resolved') && !note?.trim();
+              const descendantDecisions = new Set<string>();
+              if (silence) {
+                // 兄弟分支上的既有裁决也必须保留，不能用更短的路径覆盖它。
+                for (const history of [overrides.alertResolutions, manual.alertKnowledgeGrants ?? [], manual.alertGuessBeliefs ?? []]) {
+                  for (const { alertId, sourcePath } of history) {
+                    if (!ids.has(alertId) || descendantDecisions.has(alertId)) continue;
+                    const alert = byId.get(alertId)!;
+                    if (sourcePath.some(step => step.floorId > alert.floorId)) descendantDecisions.add(alertId);
+                  }
+                }
+              }
               let timestamp = nextGrantCreatedAt(manual, createdAt);
-              let changed = false;
+              const graphChanges = new Set<string>();
               for (const alertId of ids) {
                 const alert = byId.get(alertId)!;
                 const scope = { sourcePath, createdAt: timestamp++ };
@@ -230,7 +242,7 @@ export class RevisionService {
                   if (changeGuess && claimId) {
                     (manual.alertGuessBeliefs ??= []).push({ ...scope, id: guessId, alertId, actorId, claimId,
                       floorId: alert.floorId, swipeId: alert.swipeId, active: resolution === 'marked_guess' });
-                    changed = true;
+                    graphChanges.add(alertId);
                   }
                   if (resolution === 'confirmed_retcon' && claimId) {
                     const edge: GraphEdge = {
@@ -240,15 +252,20 @@ export class RevisionService {
                     if (prior && alert.resolution === resolution && alert.resolvedAt === prior.createdAt
                       && hashJson(prior.sourcePath) === hashJson(sourcePath) && hashJson(prior.edge) === hashJson(edge)) continue;
                     (manual.alertKnowledgeGrants ??= []).push({ ...scope, id, alertId, active: true, edge });
-                    changed = true;
+                    graphChanges.add(alertId);
                   } else if (prior) {
                     revokeAlertKnowledge(manual, alertId, sourcePath, scope.createdAt);
-                    changed = true;
+                    graphChanges.add(alertId);
                   }
+                }
+                const mutatesGraph = graphChanges.has(alertId);
+                if (silence && !mutatesGraph && !descendantDecisions.has(alertId)) {
+                  const alertPrefix = sourcePath.filter(step => step.floorId <= alert.floorId);
+                  if (alertPrefix.length) scope.sourcePath = alertPrefix;
                 }
                 overrides.alertResolutions.push({ ...scope, alertId, resolution, note });
               }
-              if (changed) updatedGraph = await updateOverrides(current => Object.assign(current, manual));
+              if (graphChanges.size) updatedGraph = await updateOverrides(current => Object.assign(current, manual));
               break;
             }
           }

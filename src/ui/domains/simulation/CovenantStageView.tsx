@@ -610,6 +610,14 @@ export function CovenantStageView({
 
   const openAlerts = useMemo(() => alerts.filter((a) => a.resolution === 'open'), [alerts]);
 
+  const selectedCovenantOpenAlerts = useMemo(
+    () =>
+      selectedCovenant
+        ? openAlerts.filter((a) => a.relatedCovenantId === selectedCovenant.id)
+        : [],
+    [openAlerts, selectedCovenant],
+  );
+
   const sentinelStatusAlerts = useMemo(
     () => (sentinelFilter === 'open' ? openAlerts : alerts),
     [alerts, openAlerts, sentinelFilter],
@@ -1100,6 +1108,34 @@ export function CovenantStageView({
     );
   };
 
+  const handleDismissSelectedCovenantAlerts = () => {
+    if (!selectedCovenant || selectedCovenantOpenAlerts.length === 0 || busyKey !== null) {
+      return;
+    }
+    if (selectedCovenantOpenAlerts.length === 1) {
+      handleResolveAlert(selectedCovenantOpenAlerts[0], 'dismissed');
+      return;
+    }
+    if (!controller.resolveContinuityAlerts) return;
+    const targetIds = selectedCovenantOpenAlerts.map((a) => a.id);
+    const expectedBranch = currentExpectedBranch;
+    void runAction(`alerts:covenant-dismiss:${selectedCovenant.id}`, () =>
+      controller.resolveContinuityAlerts!(targetIds, 'dismissed', undefined, { expectedBranch }),
+    );
+  };
+
+  const handleViewSelectedCovenantAlerts = () => {
+    const singleAlert =
+      selectedCovenantOpenAlerts.length === 1 ? selectedCovenantOpenAlerts[0] : null;
+    closeCovenantDrawer();
+    setActivePanel('sentinel');
+    setSentinelFilter('open');
+    setSentinelKindFilter('all');
+    if (singleAlert) {
+      openAlertDrawer(singleAlert);
+    }
+  };
+
   const handleRequestDirectedReroll = (alert: ContinuityAlert) => {
     void runAction(`reroll:${alert.id}`, async () => {
       await controller.requestDirectedReroll(alert.id);
@@ -1185,6 +1221,16 @@ export function CovenantStageView({
   const isDrawerCovBusy = Boolean(
     selectedCovenant && busyKey !== null && busyKey.endsWith(selectedCovenant.id),
   );
+  const canDismissSelectedCovenantAlerts =
+    selectedCovenantOpenAlerts.length === 1
+      ? Boolean(controller.resolveContinuityAlert)
+      : Boolean(controller.resolveContinuityAlerts);
+  const isDismissingSelectedCovenantAlerts =
+    selectedCovenantOpenAlerts.length === 1
+      ? busyKey === `alert:${selectedCovenantOpenAlerts[0].id}`
+      : Boolean(
+          selectedCovenant && busyKey === `alerts:covenant-dismiss:${selectedCovenant.id}`,
+        );
 
   return (
     <div class="mg-page mg-page--narrow">
@@ -3116,6 +3162,51 @@ export function CovenantStageView({
                         : `即将过期（#${deadline}）`;
                     })()}
                   </span>
+                </div>
+              </div>
+            )}
+
+            {/* Related Open Sentinel Alerts Banner */}
+            {selectedCovenantOpenAlerts.length > 0 &&
+              !isDrawerCovEditing &&
+              !isDrawerCovPartEditing && (
+              <div class="mg-alert mg-alert--warning" role="status">
+                <ShieldAlert size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div
+                  class="mg-row-between"
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    alignItems: 'center',
+                  }}
+                >
+                  <span style={{ flex: '1 1 200px', minWidth: 0 }}>
+                    {selectedCovenantOpenAlerts.length === 1
+                      ? `关联待裁决哨兵告警：${selectedCovenantOpenAlerts[0].title}（#${selectedCovenantOpenAlerts[0].floorId}）`
+                      : `存在 ${selectedCovenantOpenAlerts.length} 条关联待裁决哨兵告警`}
+                  </span>
+                  <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap', flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs"
+                      disabled={!canDismissSelectedCovenantAlerts || busyKey !== null}
+                      onClick={handleDismissSelectedCovenantAlerts}
+                    >
+                      {isDismissingSelectedCovenantAlerts && (
+                        <Loader2 size={11} class="mg-spin" />
+                      )}
+                      忽略告警
+                    </button>
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs"
+                      onClick={handleViewSelectedCovenantAlerts}
+                    >
+                      查看告警
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
