@@ -425,6 +425,16 @@ export const DEFAULT_TAG_RULES: TagCleanRule[] = [
     order: 60,
   },
   {
+    id: 'builtin-unwrap-user-input',
+    name: '去壳保留 <user_input> 用户输入',
+    enabled: true,
+    builtIn: true,
+    mode: 'tag_name',
+    tagName: 'user_input',
+    action: 'unwrap_keep',
+    order: 65,
+  },
+  {
     id: 'builtin-drop-status-placeholder',
     name: '移除 <StatusPlaceHolderImpl/> 占位符',
     enabled: true,

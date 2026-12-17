@@ -75,6 +75,31 @@ const SECOND_ORDER_ATTITUDE_LABELS: Record<Attitude | 'unaware', string> = {
 };
 
 const PERSPECTIVE_FACTS_PAGE_SIZE = 25;
+const BRIDGE_EVENTS_PREVIEW_LIMIT = 6;
+
+function formatFloorRanges(floorIds: readonly number[] | undefined): string {
+  if (!floorIds || floorIds.length === 0) return '';
+  const sorted = Array.from(
+    new Set(floorIds.filter((n) => Number.isInteger(n) && n >= 0)),
+  ).sort((a, b) => a - b);
+  if (sorted.length === 0) return '';
+
+  const segments: string[] = [];
+  let start = sorted[0];
+  let end = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (cur === end + 1) {
+      end = cur;
+    } else {
+      segments.push(start === end ? `f${start}` : `f${start}–f${end}`);
+      start = cur;
+      end = cur;
+    }
+  }
+  segments.push(start === end ? `f${start}` : `f${start}–f${end}`);
+  return segments.join(', ');
+}
 
 interface RecallXRayViewProps {
   chatId: string | null;
@@ -106,6 +131,7 @@ export function RecallXRayView({
   const [copied, setCopied] = useState(false);
   const [activeDrawer, setActiveDrawer] = useState<XRayDrawerMode>(null);
   const [queryExpanded, setQueryExpanded] = useState(false);
+  const [bridgeEventsExpanded, setBridgeEventsExpanded] = useState(false);
   const [stageRefreshing, setStageRefreshing] = useState(false);
   const [stageCopied, setStageCopied] = useState(false);
   const [selectedActorId, setSelectedActorId] = useState('');
@@ -122,6 +148,7 @@ export function RecallXRayView({
   useEffect(() => {
     setQueryInput('');
     setQueryExpanded(false);
+    setBridgeEventsExpanded(false);
     setActiveDrawer(null);
     setSelectedActorId('');
     setAsOfFloorInput('');
@@ -174,6 +201,7 @@ export function RecallXRayView({
 
   useEffect(() => {
     setQueryExpanded(false);
+    setBridgeEventsExpanded(false);
   }, [lastRecall?.id]);
 
   const handleRunPreview = async () => {
@@ -278,6 +306,17 @@ export function RecallXRayView({
     (lastRecall.skipReason === 'no_truncated_floors' ||
       lastRecall.truncationPlan.truncatedFloorIds.length === 0);
   const isBridgeOnly = !isNoTruncated && lastRecall?.skipReason === 'bridge_only';
+
+  const sentFloorIds = lastRecall?.truncationPlan.sentFloorIds ?? [];
+  const bridgeFloorIds = lastRecall?.truncationPlan.bridgeFloorIds ?? [];
+  const farTruncatedFloorIds = lastRecall?.truncationPlan.farTruncatedFloorIds ?? [];
+  const sentRange = useMemo(() => formatFloorRanges(sentFloorIds), [sentFloorIds]);
+  const bridgeRange = useMemo(() => formatFloorRanges(bridgeFloorIds), [bridgeFloorIds]);
+  const farRange = useMemo(() => formatFloorRanges(farTruncatedFloorIds), [farTruncatedFloorIds]);
+  const bridgeEventIds = lastRecall?.bridgeEventIds ?? [];
+  const visibleBridgeEventIds = bridgeEventsExpanded
+    ? bridgeEventIds
+    : bridgeEventIds.slice(0, BRIDGE_EVENTS_PREVIEW_LIMIT);
 
   const rawQueryText = lastRecall?.queryText ?? '';
   const effectiveQueryText = lastRecall?.effectiveQueryText || rawQueryText;
@@ -584,6 +623,39 @@ export function RecallXRayView({
                   剩余可用 <strong class="mg-mono">{remainingTokens}</strong>
                 </span>
               </div>
+
+              {!isNoTruncated &&
+                (Boolean(sentRange) || Boolean(bridgeRange) || Boolean(farRange)) && (
+                  <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                    {sentRange && (
+                      <span
+                        class="mg-badge mg-mono"
+                        style={{ whiteSpace: 'normal', maxWidth: '100%' }}
+                        title="已直接包含在当前发送上下文中的活跃楼层"
+                      >
+                        活跃窗 {sentRange}（{sentFloorIds.length}楼）
+                      </span>
+                    )}
+                    {bridgeRange && (
+                      <span
+                        class="mg-badge mg-badge--loop mg-mono"
+                        style={{ whiteSpace: 'normal', maxWidth: '100%' }}
+                        title="截断后紧邻活跃窗的连续桥楼层，通过 @BRIDGE 直接注入"
+                      >
+                        连续桥 {bridgeRange}（{bridgeFloorIds.length}楼）
+                      </span>
+                    )}
+                    {farRange && (
+                      <span
+                        class="mg-badge mg-badge--entity mg-mono"
+                        style={{ whiteSpace: 'normal', maxWidth: '100%' }}
+                        title="进入多通道召回与候选评分的远期截断楼层"
+                      >
+                        远期检索 {farRange}（{farTruncatedFloorIds.length}楼）
+                      </span>
+                    )}
+                  </div>
+                )}
             </div>
           )}
 
@@ -856,12 +928,74 @@ export function RecallXRayView({
                 </div>
               )}
 
+              {/* Injected Bridge Events */}
+              {bridgeEventIds.length > 0 && (
+                <div>
+                  <div
+                    class="mg-label"
+                    style={{ marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}
+                  >
+                    <span>连续桥已注入事件（{bridgeEventIds.length}）</span>
+                    <div class="mg-row" style={{ gap: '6px' }}>
+                      <span class="mg-hint mg-mono">
+                        @BRIDGE{bridgeRange ? ` · ${bridgeRange}` : ''}
+                      </span>
+                      {bridgeEventIds.length > BRIDGE_EVENTS_PREVIEW_LIMIT && (
+                        <button
+                          type="button"
+                          class="mg-btn mg-btn--xs mg-btn--ghost mg-xray-query-toggle"
+                          aria-expanded={bridgeEventsExpanded}
+                          onClick={() => setBridgeEventsExpanded((prev) => !prev)}
+                        >
+                          {bridgeEventsExpanded ? (
+                            <>
+                              <ChevronUp size={12} />
+                              收起
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown size={12} />
+                              展开全部
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div class="mg-xray-subqueries">
+                    {visibleBridgeEventIds.map((id, idx) => {
+                      const ev = graph?.events.get(id);
+                      const fullTitle = ev
+                        ? `#${ev.floorId} ${ev.atom} (${id})`
+                        : `${resolveName(id)} (${id})`;
+                      return (
+                        <span
+                          key={`${id}-${idx}`}
+                          class="mg-xray-subquery-pill"
+                          title={fullTitle}
+                        >
+                          {resolveName(id)}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Seed Scores Table */}
               {!isNoTruncated && (
                 <div>
-                  <div class="mg-label" style={{ marginBottom: '6px' }}>
+                  <div
+                    class="mg-label"
+                    style={{ marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}
+                  >
                     <span>
                       候选节点评分（Top {Math.min(14, lastRecall.seedScores.length)}）
+                      {farTruncatedFloorIds.length > 0 && farRange ? (
+                        <span class="mg-hint mg-mono" style={{ marginLeft: '6px', fontWeight: 400 }}>
+                          远期检索范围 {farRange}
+                        </span>
+                      ) : null}
                     </span>
                     <span class="mg-hint mg-mono">
                       BM25 / 向量{showAnchorCol ? ' / 锚点' : ''} / 融合 / PPR

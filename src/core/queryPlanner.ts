@@ -19,9 +19,55 @@ const SHARED_SOURCE_CHARS = 160;
 const localQueryLists = new WeakSet<readonly string[]>();
 export const isLocalQueryList = (queries: readonly string[]) => localQueryLists.has(queries);
 
+// Match ASCII XML/HTML tags (keeping quoted ">" inside attributes and trailing "/>" on unquoted values).
+// Only paired tags, self-closing tags, line breaks, and orphan closing tags are unwrapped so prose like
+// `<书名>`, `从<Alice>的视角`, or `a<b c>d` stays intact.
+const RETRIEVAL_TAG_TOKEN_RE = /<(\/?)([a-zA-Z][a-zA-Z0-9_:-]*)(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|(?:[^\s"'=<>\x60/]|\/(?!>))+))?)*\s*(\/?)>/g;
+
+function unwrapRetrievalTags(text: string): string {
+  if (!text.includes('<')) return text;
+  const openByTag = new Map<string, number[]>();
+  const tokens: Array<{ start: number; end: number; value?: string }> = [];
+  let hasEdit = false;
+  for (const match of text.matchAll(RETRIEVAL_TAG_TOKEN_RE)) {
+    const start = match.index!;
+    const end = start + match[0].length;
+    const isClose = match[1] === '/';
+    const name = match[2].toLowerCase();
+    const isSelfClose = match[3] === '/';
+    const idx = tokens.length;
+    if (!isClose && (isSelfClose || name === 'br' || name === 'hr')) {
+      tokens.push({ start, end, value: name === 'br' || name === 'hr' ? ' ' : '' });
+      hasEdit = true;
+      continue;
+    }
+    if (isClose) {
+      const openIdx = openByTag.get(name)?.pop();
+      if (openIdx !== undefined) tokens[openIdx].value = '';
+      tokens.push({ start, end, value: '' });
+      hasEdit = true;
+      continue;
+    }
+    tokens.push({ start, end });
+    let stack = openByTag.get(name);
+    if (!stack) openByTag.set(name, stack = []);
+    stack.push(idx);
+  }
+  if (!hasEdit) return text;
+  let out = '';
+  let cursor = 0;
+  for (const token of tokens) {
+    if (token.value === undefined) continue;
+    out += text.slice(cursor, token.start) + token.value;
+    cursor = token.end;
+  }
+  return out + text.slice(cursor);
+}
+
 /** Strip chat decorations on the retrieval copy only. Keep question marks for intent. */
 export function retrievalText(text: string): string {
-  const clean = text.replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f]/gu, '').trim();
+  const clean = unwrapRetrievalTags(text)
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f]/gu, '').trim();
   const ooc = clean.match(/^[（(\[【]*\s*ooc\s*[:：]\s*([\s\S]*?)\s*[）)\]】]*$/i);
   const body = (ooc?.[1] ?? clean).trim();
   return /[\p{L}\p{N}]/u.test(body) ? body : '';
@@ -45,7 +91,7 @@ export function compactRecallQueries(texts: readonly string[], primary?: string)
 }
 
 export function isShortContinueMessage(text: string): boolean {
-  const compact = text.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+  const compact = retrievalText(text).toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
   return !compact || CONTINUE_DIRECTIVE_RE.test(compact) || SHORT_REPLY_RE.test(compact);
 }
 
@@ -174,12 +220,12 @@ export interface LocalRecallIntent extends RecallIntent {
 
 /** Undefined for substantive queries and explicit continuation commands. */
 export function shortReplyContext(input: ClassifyRecallIntentInput): string | undefined {
-  const latest = input.latestUserText.trim();
+  const latest = retrievalText(input.latestUserText);
   if (!SHORT_REPLY_RE.test(latest.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, ''))) return;
-  const previous = input.latestAssistantText?.trim()
-    || input.recentTexts?.filter(text => text.trim() && text.trim() !== latest).at(-1);
+  const previous = retrievalText(input.latestAssistantText ?? '')
+    || input.recentTexts?.map(retrievalText).filter(text => text && text !== latest).at(-1);
   if (!previous) return '';
-  if (previous.length <= SHARED_SOURCE_CHARS) return retrievalText(previous);
+  if (previous.length <= SHARED_SOURCE_CHARS) return previous;
   // The reply may answer an early line of dialogue followed by a long description.
   let prompt: string | undefined;
   for (const [sentence] of previous.matchAll(/[^。！？!?.\r\n]+[。！？!?.]?/gu)) {
@@ -207,15 +253,16 @@ function mentionsOpenLoop(text: string, index?: RetrievalIndex, graph?: Projecte
  * (explicit union recent anchors), extracts time/POV hints, and distinguishes short continue vs low-info chitchat.
  */
 export function classifyRecallIntent(input: ClassifyRecallIntentInput): LocalRecallIntent {
-  const queryText = input.latestUserText;
-  const cleaned = retrievalText(queryText);
+  const povText = unwrapRetrievalTags(input.latestUserText);
+  const cleaned = retrievalText(povText);
   const compact = cleaned.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
   const index = input.retrievalIndex ?? (input.graph ? getOrBuildRetrievalIndex(input.graph, { includeSpans: false }) : undefined);
   const trie = index?.entityTrie;
 
   // A POV names the audience even when the same actor must be omitted from retrieval.
-  const povMatches = trie?.match(queryText) ?? [];
-  const matches = cleaned === queryText ? povMatches : trie?.match(cleaned) ?? [];
+  // Emoji can be part of a character's registered name. Keep POV offsets on that same text.
+  const matches = trie?.match(cleaned) ?? [];
+  const povMatches = cleaned === povText ? matches : trie?.match(povText) ?? [];
   const retrievalChars = matches.length ? Array.from(normalizeForMatching(cleaned)) : [];
   const excluded = new Set<string>();
   for (const match of matches) {
@@ -259,7 +306,7 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): LocalRec
   const scores = new Map<RecallIntentKind, number>();
   if (cleaned) {
     for (const rule of INTENT_RULES) {
-      const text = rule.kind === 'epistemic' ? queryText : cleaned;
+      const text = rule.kind === 'epistemic' ? povText : cleaned;
       const strongHit = rule.strong.test(text);
       const moderateHit = rule.moderate ? rule.moderate.test(text) : false;
       if (rule.kind === 'fact') {
@@ -287,20 +334,20 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): LocalRec
   const explicitPovIds: string[] = [];
   const explicitPovSeen = new Set<string>();
   if (povMatches.length > 0) {
-    const normChars = cleaned === queryText ? retrievalChars : Array.from(normalizeForMatching(queryText));
+    const povChars = cleaned === povText ? retrievalChars : Array.from(normalizeForMatching(povText));
     const groups: typeof povMatches[] = [];
     for (const match of povMatches) {
       const group = groups.at(-1);
       const previous = group?.at(-1);
-      const connector = previous ? normChars.slice(previous.end, match.start).join('').replace(/\s+/g, ' ').trim() : '';
+      const connector = previous ? povChars.slice(previous.end, match.start).join('').replace(/\s+/g, ' ').trim() : '';
       if (group && previous && ((match.start === previous.start && match.end === previous.end)
         || /^(?:['’‘＇]s?\s*)?(?:(?:以及|还有|连同|加上|乃至|并且|并|和|与|及|跟|同|、|,|，|&|\band\b)\s*)+$/i.test(connector))) group.push(match);
       else groups.push([match]);
     }
     for (const group of groups) {
       const first = group[0], last = group.at(-1)!;
-      const prefix = normChars.slice(Math.max(0, first.start - 36), first.start).join('').replace(/\s+/g, ' ');
-      const suffix = normChars.slice(last.end, Math.min(normChars.length, last.end + 64)).join('').replace(/\s+/g, ' ').trimStart();
+      const prefix = povChars.slice(Math.max(0, first.start - 36), first.start).join('').replace(/\s+/g, ' ');
+      const suffix = povChars.slice(last.end, Math.min(povChars.length, last.end + 64)).join('').replace(/\s+/g, ' ').trimStart();
       const povSuffix = POV_SUFFIX_RE.exec(suffix);
       // Plural English viewpoints need a request frame; "their perspectives differ" is ordinary prose.
       const explicitPovFrame = (!!povSuffix && (POV_PREFIX_RE.test(prefix) || !/\b(?:perspectives|povs)$/i.test(povSuffix[0])))
@@ -394,9 +441,12 @@ export interface LocalRecallContextInput {
 export function contextualQueries(latest: string, recent: readonly string[], intent: RecallIntent, index: RetrievalIndex, assistant?: string): string[] {
   const primary = retrievalText(latest);
   if (intent.primary === 'low_info') return primary ? [primary] : [];
-  const context = uniqueTexts(recent.filter(text => !isShortContinueMessage(text)))
-    .filter(text => text !== latest.trim()).reverse();
-  if (!context.length && assistant && !isShortContinueMessage(assistant)) context.push(assistant);
+  const context = uniqueTexts(recent.map(retrievalText))
+    .filter(text => text !== primary && !isShortContinueMessage(text)).reverse();
+  if (!context.length && assistant) {
+    const fallback = retrievalText(assistant);
+    if (fallback !== primary && !isShortContinueMessage(fallback)) context.push(fallback);
+  }
   if (intent.primary === 'continue') return compactRecallQueries(context.slice(0, 3));
   const length = Array.from(primary.replace(/[^\p{L}\p{N}]/gu, '')).length;
   if (length >= 8 && !DEICTIC_REF_RE.test(primary)) {
@@ -480,10 +530,15 @@ export function buildLocalRecallContext(input: LocalRecallContextInput): {
     const previous = shortReplyContext(input);
     if (previous) for (const id of retrievalIndex.matchEntities(previous).keys()) addAnchor(id, 1);
     const atoms = deltas.slice(-3).flatMap(delta => delta.upsertEvents.map(event => event.atom)).slice(-3).reverse();
+    const fallbackContext = !previous
+      ? [input.latestAssistantText, ...[...input.recentTexts].reverse()]
+        .map(text => text ? retrievalText(text) : '')
+        .find(text => text && !isShortContinueMessage(text)) ?? ''
+      : '';
     queries = compactRecallQueries([
       previous || resolution?.atom || atoms.shift() || '',
       ...(latest?.nextTurnHooks?.cues ?? []),
-      ...(!previous ? [input.latestAssistantText || input.recentTexts.filter(text => !isShortContinueMessage(text)).at(-1) || ''] : []),
+      ...(fallbackContext ? [fallbackContext] : []),
       ...atoms,
     ]);
   } else {
