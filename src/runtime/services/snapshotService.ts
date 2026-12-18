@@ -41,6 +41,7 @@ export class SnapshotService {
   ) {}
 
   clearLoadedChat(): void {
+    this.session.autoRetryFailures.clear();
     this.session.cancelL2?.();
     this.session.l2Summary = undefined;
     this.session.sentinel.reset();

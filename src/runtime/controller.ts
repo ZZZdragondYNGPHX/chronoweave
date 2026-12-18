@@ -9,7 +9,7 @@ import { registerCommands } from '../st/commands';
 import { RuntimeSession, type RuntimeActions } from './services/runtimeSession';
 import { SettingsService } from './services/settingsService';
 import { SnapshotService } from './services/snapshotService';
-import { ExtractionService } from './services/extractionService';
+import { ExtractionService, isExtractionAbort } from './services/extractionService';
 import { ConsolidationService } from './services/consolidationService';
 import { RevisionService } from './services/revisionService';
 import { TurnAssembler } from './services/turnAssembler';
@@ -153,9 +153,9 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     }
     for (const event of ['MESSAGE_RECEIVED', 'MESSAGE_SENT']) this.session.unsubscribe.push(this.session.host.on(event, (...args) => {
       this.session.sentinel.onMessage(event, args);
-      const previous = this.session.state.settings.trigger.mode === 'auto_previous';
-      void this.onMessage(event, args).catch(error => {
-        if (previous && error instanceof DOMException && error.name === 'AbortError') return;
+      let reported = false;
+      void this.onMessage(event, args, () => { reported = true; }).catch(error => {
+        if (reported || isExtractionAbort(error)) return;
         this.reportError(error);
       });
     }));

@@ -129,6 +129,7 @@ export class RuntimeSession {
   unloading = false;
   overrides: ManualGraphOverrides = createEmptyManualOverrides();
   readonly jobs = new Map<string, Job>();
+  readonly autoRetryFailures = new Map<string, { proseHash: string; pairedUserProseHash?: string; presetId: string | null; count: number }>();
   queue: Job[] = [];
   running = false;
   readonly preparingBatches = new Set<ExtractionBatch>();

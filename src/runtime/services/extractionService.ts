@@ -6,6 +6,7 @@ import type { ExtractionJobInfo } from '../../types/runtime';
 import { applySimulationReceptions, detectSimulationReceptions } from '../../core/simulationLedger';
 import { isSimulationEnabledForChat } from '../../types/simulation';
 import { projectCovenants } from '../../core/covenantEngine';
+import { hashPairedUser } from '../../core/hash';
 import { getAuditRestatementDependencies } from '../../core/continuityAuditor';
 import { isFloorDeltaValid, projectGraph, stampRestatementDependencies } from '../../core/ledger';
 import { projectGraphAsOfFloor } from '../../core/temporal';
@@ -14,7 +15,9 @@ import { type ChatMessage } from '../../st/hostBridge';
 import { diffMvu, findPreviousValidMvuSnapshot, readMvuSnapshot } from '../../st/mvuObserver';
 import { type RuntimeSession, type ExtractionBatch, type Job, type RuntimeActions } from './runtimeSession';
 
-function isExtractionAbort(error: unknown): boolean {
+const AUTO_RETRY_LIMIT = 2;
+
+export function isExtractionAbort(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
 }
 interface TimeMarkSnapshot {
@@ -39,6 +42,9 @@ function resolveAutoPreviousTargetFloor(eventFloorId: number, chat: ReadonlyArra
 }
 
 export class ExtractionService {
+  private readonly reportedJobs = new WeakSet<Promise<void>>();
+  private previousSends = new WeakMap<ChatMessage, { target: ChatMessage; isCurrent: () => boolean }>();
+
   constructor(
     private readonly session: RuntimeSession,
     private readonly actions: Pick<RuntimeActions,
@@ -162,7 +168,7 @@ export class ExtractionService {
       }
     }
   }
-  async onMessage(event: string, args: unknown[]): Promise<void> {
+  async onMessage(event: string, args: unknown[], onReported?: () => void): Promise<void> {
     if (this.session.disposed) return;
     for (const lane of ['generation', 'preview'] as const) {
       const state = this.session.recallLanes[lane];
@@ -193,18 +199,97 @@ export class ExtractionService {
       await this.actions.refresh();
       if (cancelled || !isTargetCurrent()) return;
       this.session.settleTimers.delete(pending);
+      const currentSettings = this.session.state.settings;
+      if (!isFloorAutoExtractable(floorId, message, currentSettings)) return;
+      if (mode === 'auto_previous' && resolveAutoPreviousTargetFloor(eventFloorId, this.session.host.chat, currentSettings) !== floorId) return;
+      const id = `${chatId}::${floorId}::${swipeId}`;
+      if (isFloorDeltaValid(this.deltaForMessage(id, message))) return;
+      let sameTurn = false;
       if (mode === 'auto_previous') {
-        if (resolveAutoPreviousTargetFloor(eventFloorId, this.session.host.chat, this.session.state.settings) !== floorId) return;
-        const id = `${chatId}::${floorId}::${swipeId}`;
-        if (isFloorDeltaValid(this.deltaForMessage(id, message))) return;
-        const existing = this.session.jobs.get(id);
-        if (existing?.message === message) { existing.independent = true; return; }
-        await this.actions.extractFloor(floorId, { isPreviousTargetCurrent: isTargetCurrent });
-      } else await this.actions.extractFloor(floorId);
+        // Receipt may advance to the user floor, but send already reserved this turn's retries.
+        const sent = this.session.host.chat[event === 'MESSAGE_SENT' ? eventFloorId : eventFloorId - 1];
+        if (event === 'MESSAGE_RECEIVED' && sent) {
+          const prior = this.previousSends.get(sent);
+          if (prior?.isCurrent()) {
+            if (prior.target === message) return;
+            sameTurn = true;
+          }
+        }
+        if (sent && event === 'MESSAGE_SENT') this.previousSends.set(sent, { target: message, isCurrent: isTargetCurrent });
+      }
+      // Reserve both the retries and the independent target before yielding to a second event.
+      if (!sameTurn) this.enqueueFailedFloors(chatId, floorId, currentSettings);
+      const existing = this.session.jobs.get(id);
+      if (existing?.message === message) {
+        existing.independent = true;
+        this.orderQueue();
+        this.publishJobs();
+        return;
+      }
+      const task = mode === 'auto_previous'
+        ? this.actions.extractFloor(floorId, { isPreviousTargetCurrent: isTargetCurrent })
+        : this.actions.extractFloor(floorId);
+      try { await task; }
+      catch (error) {
+        if (this.reportedJobs.has(task)) onReported?.();
+        throw error;
+      }
     } finally { clearTimeout(timer); this.session.settleTimers.delete(pending); }
+  }
+  private pairedUserInputHash(floorId: number, settings: MemoGraphSettings): string | undefined {
+    const message = this.session.host.chat[floorId];
+    const previous = floorId > 0 ? this.session.host.chat[floorId - 1] : undefined;
+    if (!message || message.is_user || settings.trigger.extractUserFloors || !previous?.is_user || previous.is_system) return;
+    return hashPairedUser(previous.name ?? '', this.session.cachedProse(previous).cleanedProse, previous.swipe_id);
+  }
+  private enqueueFailedFloors(chatId: string, target: number, settings: MemoGraphSettings): void {
+    const { chronicle } = this.session.state;
+    const { chat } = this.session.host;
+    const generation = this.session.batchCancelGeneration;
+    const presetId = settings.activeExtractPresetId;
+    const cancelled = () => generation !== this.session.batchCancelGeneration || this.session.disposed
+      || this.session.host.chatId !== chatId || !this.session.state.settings.enabled
+      || this.session.state.settings.trigger.mode !== settings.trigger.mode || this.session.state.settings.activeExtractPresetId !== presetId;
+    let batch: ExtractionBatch | undefined;
+    for (let prior = 0; prior < target; prior++) {
+      const item = chronicle[prior], message = chat[prior];
+      if (item?.status !== 'error' || item.isHidden || !message || (message.swipe_id ?? 0) !== item.swipeId
+        || !isFloorAutoExtractable(prior, message, settings) || this.session.guardsSwipe(chatId, prior, item.swipeId)) continue;
+      const id = `${chatId}::${prior}::${item.swipeId}`;
+      if (this.session.jobs.has(id)) continue;
+      const text = message.mes, { proseHash } = this.session.cachedProse(message);
+      const pairedUserProseHash = this.pairedUserInputHash(prior, settings);
+      const previous = this.session.autoRetryFailures.get(id);
+      const count = previous?.proseHash === proseHash && previous.pairedUserProseHash === pairedUserProseHash
+        && previous.presetId === presetId ? previous.count : 0;
+      if (count >= AUTO_RETRY_LIMIT) continue;
+
+      const isCurrent = () => !cancelled() && this.session.host.chat[prior] === message && message.mes === text
+        && (message.swipe_id ?? 0) === item.swipeId && !message.is_system && !this.session.guardsSwipe(chatId, prior, item.swipeId)
+        && isFloorAutoExtractable(prior, message, this.session.state.settings)
+        && this.pairedUserInputHash(prior, this.session.state.settings) === pairedUserProseHash;
+      batch ??= { chatId, start: prior, end: target - 1, cancelled, skipSimulation: true };
+      // drain reports and persists failures. Only the target's promise belongs to onMessage.
+      void this.enqueueFloor(prior, { isPreviousTargetCurrent: isCurrent }, batch).catch(error => {
+        if (isExtractionAbort(error) || !isCurrent()) return;
+        this.session.autoRetryFailures.set(id, { proseHash, pairedUserProseHash, presetId, count: count + 1 });
+        if (count + 1 === AUTO_RETRY_LIMIT) {
+          this.session.logger.log('warn', 'extract', `第 ${prior} 楼自动补抽已失败 ${AUTO_RETRY_LIMIT} 次，已暂停自动补抽，请手动处理`, { chatId, floorId: prior, swipeId: item.swipeId });
+        }
+      });
+    }
+    if (batch) {
+      this.orderQueue();
+      this.publishJobs();
+      // Also start the batch if the target action throws or returns without queueing.
+      queueMicrotask(() => void this.drain());
+    }
   }
   private deltaForMessage(id: string, message: ChatMessage): FloorDelta | undefined {
     return this.session.deltas.find(delta => delta.key === id && this.session.matchesSwipeProse(message, delta));
+  }
+  private orderQueue(): void {
+    this.session.queue.sort((a, b) => a.floorId - b.floorId);
   }
   private publishJobs(): void {
     const current = this.session.currentJob;
@@ -288,6 +373,7 @@ export class ExtractionService {
       get skipSimulation() { return !this.independent && [...this.batches].some(owner => owner.skipSimulation); },
     };
     this.session.jobs.set(id, job); this.session.queue.push(job);
+    this.orderQueue();
     if (!batch) {
       this.publishJobs();
       // Allow a batch submitted in the same turn to order this job before it starts.
@@ -315,13 +401,16 @@ export class ExtractionService {
           await this.performExtraction(job, abort.signal);
           abort.signal.throwIfAborted();
           if (!this.extractionPublished(job)) this.stopFollowingJobs(job);
+          else this.session.autoRetryFailures.delete(job.id);
           job.resolve();
         } catch (error) {
+          if (job.isPreviousTargetCurrent?.() === false) error = new DOMException('上楼层抽取已取消', 'AbortError');
           // Explicit cancellation already detached this job. Its late rejection must not stop a retry.
           if (!abort.signal.aborted) this.stopFollowingJobs(job);
           if (!abort.signal.aborted && !isExtractionAbort(error)) {
             this.publishJobs();
             this.actions.reportError(error);
+            this.reportedJobs.add(job.promise);
             await this.recordExtractionFailure(job, initialIdentity, error).catch(storageError => this.actions.reportError(storageError));
             if (!abort.signal.aborted) this.stopFollowingJobs(job);
           }
@@ -369,6 +458,7 @@ export class ExtractionService {
     await this.session.ready;
     if (this.session.deletionWrites) await this.session.latestRefresh;
     signal.throwIfAborted();
+    if (job.isPreviousTargetCurrent?.() === false) throw new DOMException('上楼层抽取已取消', 'AbortError');
     if (job.chatId !== this.session.host.chatId) throw new Error('聊天已切换，抽取取消');
     if (this.session.guardsSwipe(job.chatId, job.floorId, job.swipeId)) {
       await this.retrySwipeDeletes(job.chatId);
@@ -385,10 +475,10 @@ export class ExtractionService {
     const embedding = settings.embeddingPresets.find(item => item.id === settings.activeEmbeddingPresetId);
     const message = job.message;
     if (this.session.host.chat[job.floorId] !== message || (message.swipe_id ?? 0) !== job.swipeId) throw new DOMException('楼层消息已替换', 'AbortError');
-    if (job.isPreviousTargetCurrent?.() === false) return;
     // A replacement can be queued before the deletion event's refresh publishes.
     if (!job.force && isFloorDeltaValid(this.deltaForMessage(job.id, message))) return;
-    if (settings.trigger.mode === 'auto_async' && settings.trigger.autoWaitMvu) {
+    // Historical retries read the saved MVU snapshot. Only the live floor expects an update.
+    if (!job.isPreviousTargetCurrent && settings.trigger.mode === 'auto_async' && settings.trigger.autoWaitMvu) {
       const initial = await readMvuSnapshot(job.floorId, message, this.session.logger);
       const previousMessage = this.session.host.chat[job.floorId - 1];
       const previousSnapshot = !initial.detected && !this.session.state.mvuDetected && job.floorId > 0 && previousMessage ? await readMvuSnapshot(job.floorId - 1, previousMessage, this.session.logger) : null;
@@ -616,9 +706,7 @@ export class ExtractionService {
         () => batch.stop?.floorId === item.floorId ? 'failed' : 'ok',
         error => isExtractionAbort(error) ? 'cancelled' : 'failed',
       ));
-      const ordered = this.session.queue.filter(job => job.batches.size).sort((a, b) => a.floorId - b.floorId);
-      let index = 0;
-      this.session.queue = this.session.queue.map(job => job.batches.size ? ordered[index++] : job);
+      this.orderQueue();
       this.publishJobs();
     } finally {
       this.session.preparingBatches.delete(batch);
@@ -637,6 +725,7 @@ export class ExtractionService {
   }
   reextractFloor(floorId: number): Promise<void> { return this.actions.extractFloor(floorId, { force: true }); }
   cancelActiveJobs(): void {
+    this.previousSends = new WeakMap();
     this.session.batchCancelGeneration++;
     this.session.preparingBatches.clear();
     for (const pending of this.session.settleTimers) pending.cancel();

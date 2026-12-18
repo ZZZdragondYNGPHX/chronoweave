@@ -1,4 +1,4 @@
-import type { EntityNode, ProjectedGraph } from '../types/graph';
+import type { EntityNode, EvidenceSpan, ProjectedGraph } from '../types/graph';
 import type { RecallPerspective } from '../types/recall';
 import { isCovenantStageEnabledForChat, type CovenantStageSettings, type EpistemicGuardMode } from '../types/settings';
 import { isRestrictedSpan } from './cognitive/spanSplitter';
@@ -42,33 +42,49 @@ function matchingCharacters(characters: Iterable<EntityNode>, name?: string | nu
     [e.name, ...e.aliases].some(value => normalizeForIndex(value.trim()) === key));
 }
 
-// Only the latest active scene counts. A target, a user mention or an offstage actor
-// is not evidence of attendance. Hooks cannot promote a private-only participant.
+function isPublicSceneSpan(graph: ProjectedGraph, span: EvidenceSpan) {
+  const world = graph.world;
+  if (span.role !== 'assistant' || !world) return false;
+  const status = graph.floorDeltaStatus.get(span.floorId);
+  if (status !== 'ok' && status !== 'stale_mvu') return false;
+  const source = world.spans.get(span.id);
+  return !!source && !world.erasedSourceIds.has(source.sourceId) && !world.erasedSpanIds.has(span.id)
+    && !isRestrictedSpan(source) && source.perception.audience === 'scene'
+    && !source.perception.recipients && !source.perception.excluded?.length;
+}
+
 function activeCharacters(graph: ProjectedGraph, floor: number, characters: Map<string, EntityNode>) {
-  const recent = new Map<string, boolean>();
+  // Count public assistant floors even without actors. Pending extractions and private
+  // interludes must neither evict the scene nor extend it past two public turns.
+  let latest = -1, previous = -1;
   for (const span of graph.spans.values()) {
-    if (span.floorId > floor || span.floorId < floor - 2) continue;
-    const source = graph.world?.spans.get(span.id);
-    const publicScene = span.role === 'assistant' && (!source || (!isRestrictedSpan(source)
-      && source.perception.audience === 'scene' && !source.perception.recipients && !source.perception.excluded?.length));
+    const id = span.floorId;
+    if (id > floor || id <= previous || id === latest || !isPublicSceneSpan(graph, span)) continue;
+    if (id > latest) {
+      previous = latest;
+      latest = id;
+    } else previous = id;
+  }
+  if (latest < 0) return [];
+
+  // Any cross-floor or non-public evidence disqualifies the entire event.
+  const publicEvents = new Map<string, boolean>();
+  for (const span of graph.spans.values()) {
+    const visible = (span.floorId === latest || span.floorId === previous) && isPublicSceneSpan(graph, span);
     for (const id of span.eventIds) {
-      const sameFloor = graph.events.get(id)?.floorId === span.floorId;
-      recent.set(id, sameFloor && publicScene && recent.get(id) !== false);
+      const event = graph.events.get(id);
+      if (!event || (event.floorId !== latest && event.floorId !== previous)) continue;
+      publicEvents.set(id, event.floorId === span.floorId && visible && publicEvents.get(id) !== false);
     }
   }
-  const participants = new Map<number, Set<string>>();
+  const current = new Set<string>(), prior = new Set<string>();
   for (const event of graph.events.values()) {
-    if (event.floorId > floor || event.floorId < floor - 2) continue;
-    if (event.modality !== 'FACT' || recent.get(event.id) !== true) continue;
-    if (!participants.has(event.floorId)) participants.set(event.floorId, new Set());
-    for (const id of event.actorIds) if (characters.has(id)) participants.get(event.floorId)!.add(id);
+    if (event.floorId !== latest && event.floorId !== previous) continue;
+    if (event.modality !== 'FACT' || !publicEvents.get(event.id)) continue;
+    const active = event.floorId === latest ? current : prior;
+    for (const id of event.actorIds) if (characters.has(id)) active.add(id);
   }
-  for (let age = 0; age <= 2; age++) {
-    const f = floor - age;
-    const active = participants.get(f) ?? new Set<string>();
-    if (active.size) return [...active];
-  }
-  return [];
+  return [...(current.size ? current : prior)];
 }
 
 /** No query, intent, or retrieval result participates in the authorization decision. */
