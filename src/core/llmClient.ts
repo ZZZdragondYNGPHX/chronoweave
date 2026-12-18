@@ -413,7 +413,8 @@ export class LlmClient {
           this.logger.log('warn', 'llm', '响应判定为拒答或空响应', { reason: refusal.reason, finishReason: responseContent.finishReason, toolCalls: responseContent.toolCalls.length });
           throw new Error(`模型拒答或触发上游内容审核（${refusal.reason}）`);
         }
-        this.logger.log('info', 'llm', 'LLM 请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus, responseLength: result.text.length, usedTool: result.usedTool, layers: guardMeta?.layers ?? [] });
+        this.logger.log('info', 'llm', 'LLM 请求完成', { ...metadata, durationMs: Date.now() - started, httpStatus, responseLength: result.text.length,
+          finishReason: responseContent.finishReason ?? null, usedTool: result.usedTool, layers: guardMeta?.layers ?? [] });
         return { ...result, layers: guardMeta?.layers ?? [], pausedByExternalGuard: resolved?.pausedByExternalGuard ?? false };
       }
     } catch (error) { this.logger.log('error', 'llm', 'LLM 请求失败', { requestId: metadata.requestId, protocol: preset.protocol, phase, durationMs: Date.now() - started, httpStatus, error }); throw error; }

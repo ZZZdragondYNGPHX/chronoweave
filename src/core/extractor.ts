@@ -98,6 +98,9 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
   messages[1].content = JSON.stringify(payload);
   return messages;
 }
+
+class ModelJsonError extends Error {}
+
 export function splitLeadingThinking(raw: string): { outerThought: string; rest: string } {
   let rest = raw.replace(/^[\s\u200B-\u200D\uFEFF]+/, '');
   let unwrappedFence = false;
@@ -139,7 +142,7 @@ export function splitLeadingThinking(raw: string): { outerThought: string; rest:
       else if (!/\/\s*>$/.test(match[0])) depth++;
       if (depth === 0) { closing = match; break; }
     }
-    if (!closing) throw new Error('模型思考块未闭合');
+    if (!closing) throw new ModelJsonError('模型思考块未闭合');
     const content = rest.slice(tagEnd, closing.index).trim();
     if (content) blocks.push(content);
     rest = `${rest.slice(0, tagStart)}${rest.slice(pattern.lastIndex)}`;
@@ -188,7 +191,7 @@ export function parseModelJson(raw: string): Record<string, any> {
   const { rest } = splitLeadingThinking(raw);
   const text = rest.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   const start = text.indexOf('{');
-  if (start < 0) throw new Error('抽取结果没有 JSON 对象');
+  if (start < 0) throw new ModelJsonError('抽取结果没有 JSON 对象');
   let depth = 0, quoted = false, escaped = false, json = '';
   for (let index = start; index < text.length; index++) {
     const char = text[index];
@@ -201,14 +204,18 @@ export function parseModelJson(raw: string): Record<string, any> {
       let value: unknown;
       try { value = JSON.parse(escapeJsonStringControlChars(json)); }
       catch (error) {
-        if (error instanceof SyntaxError) throw new Error('抽取结果 JSON 语法无效: ' + error.message);
+        if (error instanceof SyntaxError) {
+          // V8 可能在错误消息中附带截断的原文，完整凭证脱敏无法覆盖这些片段。
+          const position = error.message.match(/at position \d+(?: \(line \d+ column \d+\))?$/)?.[0];
+          throw new ModelJsonError('抽取结果 JSON 语法无效: ' + (position ?? 'JSON 解析失败'));
+        }
         throw error;
       }
-      if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('抽取结果必须是 JSON 对象');
+      if (!value || Array.isArray(value) || typeof value !== 'object') throw new ModelJsonError('抽取结果必须是 JSON 对象');
       return value as Record<string, any>;
     }
   }
-  throw new Error('抽取 JSON 未闭合');
+  throw new ModelJsonError('抽取 JSON 未闭合');
 }
 const covenantKinds = new Set<CovenantKind>(['secret_signal', 'shared_ritual', 'private_pact', 'taboo_boundary', 'code_phrase']);
 const covenantOutcomes = new Set<CovenantOutcomeKind>(['initiated', 'answered', 'intercepted', 'missed', 'refused', 'modified', 'observed_signal', 'learned', 'revoked']);
@@ -380,13 +387,23 @@ export class Extractor {
     stage?.('calling_llm');
     const prompt = buildExtractionPrompt(input);
     const sentOpenLoops = (JSON.parse(prompt[1].content).openLoops ?? []) as Array<{ eventId: string; floorId: number; description: string; triggerCondition: string }>;
-    const raw = await this.llm.complete(preset, prompt, signal);
     let delta: FloorDelta;
-    try { delta = createFloorDelta(input, raw, input.previousDelta, this.logger, sentOpenLoops); }
-    catch (error) {
-      this.logger.log('error', 'extract', '抽取 JSON 校验失败', { floorId: input.floorId, responseLength: raw.length,
-        error: String(error), rawOutput: Array.from(redactText(raw)).slice(0, 6000).join('') });
-      throw error;
+    for (let attempt = 0; ; attempt++) {
+      const raw = await this.llm.complete(preset, prompt, signal);
+      try {
+        delta = createFloorDelta(input, raw, input.previousDelta, this.logger, sentOpenLoops);
+        break;
+      } catch (error) {
+        const detail = { floorId: input.floorId, responseLength: raw.length, error: redactText(String(error)) };
+        if (attempt === 0 && error instanceof ModelJsonError && !signal?.aborted) {
+          this.logger.log('warn', 'extract', '抽取 JSON 校验失败，自动重试一次', detail);
+          continue;
+        }
+        this.logger.log('error', 'extract', '抽取 JSON 校验失败', {
+          ...detail, rawOutput: Array.from(redactText(raw)).slice(0, 6000).join(''),
+        });
+        throw error;
+      }
     }
     if (embeddingPreset) {
       stage?.('embedding');

@@ -826,6 +826,17 @@
   color: var(--mg-ink-muted);
 }
 
+#memograph-root .mg-badge--wrap {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  padding: 3px 9px;
+  border-radius: 10px;
+}
+
 #memograph-root .mg-mono {
   font-family: var(--mg-font-mono);
 }
@@ -2558,6 +2569,15 @@
   padding-top: 6px;
   border-top: 1px dashed var(--mg-divider);
   font-size: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+#memograph-root .mg-xray-excluded-list {
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 #memograph-root .mg-xray-subqueries {

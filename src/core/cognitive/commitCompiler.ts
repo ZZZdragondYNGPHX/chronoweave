@@ -112,6 +112,8 @@ const proseOf = (m: Message) => m.prose ?? m.cleanedProse ?? '';
 const speakerOf = (m: Message) => m.speakerName ?? m.speaker;
 const position = (s: CognitiveSpan): Position => ({ sourceId: s.sourceId, floorOrder: s.floorId, sequence: s.sequence });
 
+const referenceId = /^[A-Za-z0-9_.:-]+$/;
+
 export function compileExtractionToRevision(input: CognitiveExtractionInput, parsedOutput: unknown, options: CompileOptions = {}): CompileResult {
   const { chatId, floorId, swipeId, pairedUserMessage: paired, graph } = input;
   const output = row(parsedOutput), world = options.world ?? input.world ?? graph?.world;
@@ -387,7 +389,7 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
     return belief?.scope.kind === 'belief' && belief.scope.attitude === 'accepts' && comparePosition(belief.acquiredAt, at) <= 0;
   };
   const restricted = (s: CognitiveSpan) => isRestrictedSpan(s) || s.perception.audience !== 'scene'
-    || !!s.perception.recipients || !!s.perception.excluded?.length;
+    || s.perception.channel === 'internal' || !!s.perception.recipients || !!s.perception.excluded?.length;
   function validTime(holder: EntityId, claim: ClaimId, anchor: Anchor) {
     const origin = originOf(claim);
     return !!origin && comparePosition(anchor.at, origin.at) >= 0 || blocked(holder);
@@ -428,6 +430,7 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
       if (state.reverse) [subject, value.id] = [value.id, subject];
     }
     const p = row(r.perception);
+    const hasExplicitRecipients = Array.isArray(p.recipients) ? p.recipients.length > 0 : p.recipients !== undefined;
     const recipients = ids(p.recipients), excluded = ids(p.excluded ?? r.excluded);
     for (const s of anchor.spans) {
       if (excluded.length) s.perception.excluded = [...new Set([...(s.perception.excluded ?? []), ...excluded])];
@@ -438,9 +441,11 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
         }
         continue;
       }
-      if (p.audience === 'explicit' || p.audience === 'self' || p.audience === 'unknown' || p.recipients !== undefined) {
-        const allowed = p.audience === 'self' ? actors : [...actors, ...recipients];
-        s.perception.audience = p.audience === 'unknown' ? 'unknown' : p.audience === 'self' ? 'self' : 'explicit';
+      if (p.channel === 'internal' || p.audience === 'explicit' || p.audience === 'self' || p.audience === 'unknown' || hasExplicitRecipients) {
+        const self = p.audience === 'self' || (p.channel === 'internal' && p.audience !== 'explicit'
+          && p.audience !== 'unknown' && !hasExplicitRecipients);
+        const allowed = self ? actors : [...actors, ...recipients];
+        s.perception.audience = p.audience === 'unknown' ? 'unknown' : self ? 'self' : 'explicit';
         s.perception.recipients = s.perception.recipients?.filter(id => allowed.includes(id)) ?? allowed;
       }
       s.perception.channel = oneOf(p.channel, ['sight', 'hearing', 'message', 'internal'], s.perception.channel);
@@ -532,19 +537,20 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
   // 当面反应优先于默认推断。只比较同一命题与同一可见片段，不查询接收者的最终信念。
   const assumptions: { holder: EntityId; subject: EntityId; claim: ClaimId; anchor: Anchor }[] = [];
   const utterances = new Map<string, ClaimId>();
-  function statement(value: PropValue, subject: EntityId, predicate: string, anchor: Anchor, temp = '') {
+  function statement(value: PropValue, subject: EntityId, anchor: Anchor, temp = '') {
     // 同一句话的直达、偷听记录共享托词，旁听者不能引入第二条未授权的命题。
-    const key = JSON.stringify([subject, predicate, value, anchor.spans.map(s => s.id)]);
+    const key = JSON.stringify([subject, value, anchor.spans.map(s => s.id)]);
     const existing = utterances.get(key);
     if (existing) {
       if (temp && !references.has(temp)) references.set(temp, existing);
       return existing;
     }
-    const id = persist({ subject, predicate, value, modality: 'CLAIM' }, anchor, temp);
+    const id = persist({ subject, predicate: 'event', value, modality: 'CLAIM' }, anchor, temp);
     utterances.set(key, id);
     return id;
   }
   const reactions = new Set<string>();
+  const knownReference = (id: string) => ambiguous.has(id) || references.has(id) || claims.has(id) || graph?.events.has(id);
   const reactionKey = (subject: EntityId, claim: ClaimId, span: CognitiveSpan, holder?: EntityId) =>
     JSON.stringify([subject, claim, span.id, holder]);
   for (const t of rows(output.transmissions)) {
@@ -555,12 +561,25 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
       continue;
     }
     const inline = row(t.claim);
-    const ref = str(t.claimId ?? t.eventId ?? inline.id ?? t.claim);
-    const inlineValue = inline.predicate || inline.value !== undefined ? propValue(inline.value ?? inline.object) :
-      ref && ref === t.claim && !references.has(ref) && !claims.has(ref) && !graph?.events.has(ref)
-        && anchor.spans.some(s => s.text.includes(ref)) ? propValue(ref) : undefined;
-    const claim = inlineValue ? statement(inlineValue, entityId(inline.subject) ?? speaker,
-      normalizePredicateLabel(str(inline.predicate) || 'event'), anchor, str(t.id)) : reference(ref);
+    const claimId = str(t.claimId);
+    const idRef = claimId || str(t.eventId) || str(inline.id);
+    const claimText = typeof t.claim === 'string' ? str(t.claim) : '';
+    const ref = [idRef, claimText].find(knownReference);
+    const anchorText = () => anchor.spans.map(s => s.text).join('');
+    let inlineValue: PropValue | undefined;
+    // 结构化命题只能引用已有 ID。自由文本只用于定位原话，归纳句回退到完整锚点。
+    const hasStructuredClaim = t.claim !== null && typeof t.claim === 'object';
+    if (!ref && !hasStructuredClaim) {
+      const freeText = claimText || (claimId && !referenceId.test(claimId) ? claimId : '');
+      if (freeText && anchor.spans.some(s => s.text.includes(freeText))) {
+        inlineValue = propValue(freeText);
+      } else if (freeText && !referenceId.test(freeText)) {
+        const value = anchorText();
+        if (!value) continue;
+        inlineValue = { kind: 'text', value };
+      }
+    }
+    const claim = inlineValue ? statement(inlineValue, speaker, anchor, str(t.id)) : reference(ref || idRef || claimText);
     if (!claim) continue;
     schedule(anchor, 1, () => {
       if (!validTime(speaker, claim, anchor) || !canPerceive(speaker, anchor)) return;
@@ -584,9 +603,10 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
       }
       const hiddenFrom = ids(t.concealFrom);
       const deceptive = t.deceptive === true;
-      const quotedHere = claims.get(claim)?.modality === 'CLAIM' || originOf(claim)!.spans.some(s => anchor.spans.includes(s));
-      const received = deceptive && !inlineValue && (protectedOrigin || !quotedHere)
-        ? statement({ kind: 'text', value: anchor.spans.map(s => s.text).join('') }, speaker, 'event', anchor)
+      const originSpans = originOf(claim)!.spans;
+      const quotedHere = originSpans.length > 0 && originSpans.every(s => anchor.spans.includes(s));
+      const received = deceptive && (protectedOrigin || !quotedHere)
+        ? statement({ kind: 'text', value: anchorText() }, speaker, anchor)
         : claim;
       for (const recipient of recipients) {
         if (hiddenFrom.includes(recipient) || recipient === speaker) continue;
@@ -606,7 +626,7 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
   }
   for (const shift of rows(output.explicitMentalShifts)) {
     const holder = entityId(shift.holder ?? shift.actor ?? shift.actorId);
-    const claim = reference(shift.claim ?? shift.claimId ?? shift.eventId);
+    const claim = reference(str(shift.claim) || str(shift.claimId) || str(shift.eventId));
     if (!holder || !claim) continue;
     const kind = str(shift.kind ?? shift.attitude);
     const anchor = anchorFor(shift);

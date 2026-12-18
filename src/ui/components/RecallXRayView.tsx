@@ -74,6 +74,43 @@ const SECOND_ORDER_ATTITUDE_LABELS: Record<Attitude | 'unaware', string> = {
   unaware: '认为其不知情',
 };
 
+const EXCLUSION_REASON_LABELS: Record<string, string> = {
+  'character perspective has no audience': '当前视角无在场角色（请检查认知防护模式）',
+  'missing personal evidence': '缺少当前角色亲历证据',
+  'span references unavailable event': '片段关联事件不可用',
+};
+
+const EXCLUSION_COGNITIVE_STATUS_LABELS: Record<string, string> = {
+  UNKNOWN: '角色未知',
+  UNAWARE: '角色不知情',
+  MISBELIEVED: '角色误信',
+  CONFLICTED: '认知冲突',
+  BELIEVED: '角色仅主观相信',
+  KNOWN: '角色已知',
+};
+
+function formatExclusionReason(reason: string): string {
+  const trimmed = reason.trim();
+  const exact = EXCLUSION_REASON_LABELS[trimmed];
+  if (exact) return exact;
+
+  const afterMatch = /^after asOfFloor (\d+)$/.exec(trimmed);
+  if (afterMatch) return `晚于时间锚点 #${afterMatch[1]}`;
+
+  const beforeMatch = /^before fromFloor (\d+)$/.exec(trimmed);
+  if (beforeMatch) return `早于起始楼层 #${beforeMatch[1]}`;
+
+  const statusParts = trimmed.split(',').map((part) => part.trim());
+  if (
+    statusParts.length > 0 &&
+    statusParts.every((part) => Object.prototype.hasOwnProperty.call(EXCLUSION_COGNITIVE_STATUS_LABELS, part))
+  ) {
+    return statusParts.map((part) => EXCLUSION_COGNITIVE_STATUS_LABELS[part]).join('、');
+  }
+
+  return reason;
+}
+
 const PERSPECTIVE_FACTS_PAGE_SIZE = 25;
 const BRIDGE_EVENTS_PREVIEW_LIMIT = 6;
 
@@ -898,16 +935,19 @@ export function RecallXRayView({
                       <div class="mg-hint" style={{ marginBottom: '4px' }}>
                         时序 / 视角排除项（{excludedItems.length}）
                       </div>
-                      <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
-                        {excludedItems.slice(0, 8).map((item) => (
-                          <span
-                            key={`${item.nodeType}:${item.id}`}
-                            class="mg-badge mg-badge--loop"
-                            title={`${resolveName(item.id)} (${item.nodeType}:${item.id}) · ${item.reason}`}
-                          >
-                            {resolveName(item.id)} · {item.reason}
-                          </span>
-                        ))}
+                      <div class="mg-row mg-xray-excluded-list">
+                        {excludedItems.slice(0, 8).map((item) => {
+                          const formattedReason = formatExclusionReason(item.reason);
+                          return (
+                            <span
+                              key={`${item.nodeType}:${item.id}`}
+                              class="mg-badge mg-badge--loop mg-badge--wrap"
+                              title={`${resolveName(item.id)} (${item.nodeType}:${item.id}) · ${formattedReason} [${item.reason}]`}
+                            >
+                              {resolveName(item.id)} · {formattedReason}
+                            </span>
+                          );
+                        })}
                         {excludedItems.length > 8 && (
                           <span class="mg-hint mg-mono">+{excludedItems.length - 8} 项</span>
                         )}
