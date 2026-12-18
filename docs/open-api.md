@@ -171,4 +171,4 @@ if (api?.isReady() && typeof api.forPlayer === 'function') {
 }
 ```
 
-完整开箱即用的酒馆助手导入包见 [scripts/chronoweave-action-bar.json](../scripts/chronoweave-action-bar.json)（可读源码见 [scripts/chronoweave-action-bar.js](../scripts/chronoweave-action-bar.js)，安装说明见 [scripts/README.md](../scripts/README.md)）。
+完整开箱即用的酒馆助手导入包见 [scripts/chronoweave-action-bar.json](../scripts/chronoweave-action-bar.json)（安装说明见 [scripts/README.md](../scripts/README.md)）。

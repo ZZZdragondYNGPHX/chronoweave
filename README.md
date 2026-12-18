@@ -48,7 +48,7 @@ ChronoWeave 是面向 SillyTavern 的**认知隔离、活态默契、网状记�
 ### 6. 三域工作台、认知安全导出与 Open API v2
 - **工作台诊断升级**：包含**角色主观视野透视器**（已知实体/事实与记忆清晰度、过时信念、二阶心智、L2 风格实例与关系轨迹、隐藏盲区计数）、**近楼层脱敏对比预览**、**悬空锁定清理**及**旧版正则冲突只读横幅**。
 - **认知安全新季 / 世界书导出**：显式分为**公开世界资料（默认）**、**指定角色视角资料**与**作者全知归档**三档；作者全知归档导出为 World Info JSON 时全部条目强制标记 `disable: true`、`constant: false`，防止全知秘密经世界书侧门回灌主模型。
-- **Open API v2（`2.0.0`）与独立酒馆助手脚本**：废弃默认全知顶层入口，显式提供 `forPlayer()`、`forActor(actorId)`、`forAudience(actorIds)` 与 `forDirector()` 四类深度冻结只读门面，以及纯本地防剧透行动提示 `cognition.getActionHints()`，详见 [开放 API v2 文档](docs/open-api.md)。外围玩家交互（如玩家行动草稿条）与记忆内核物理隔离，提供可直接由酒馆助手导入的 [scripts/chronoweave-action-bar.json](scripts/chronoweave-action-bar.json) 与可读源码 [scripts/chronoweave-action-bar.js](scripts/chronoweave-action-bar.js)（用法见 [scripts/README.md](scripts/README.md)），不打入 `dist/index.js`。
+- **Open API v2（`2.0.0`）与独立酒馆助手脚本**：废弃默认全知顶层入口，显式提供 `forPlayer()`、`forActor(actorId)`、`forAudience(actorIds)` 与 `forDirector()` 四类深度冻结只读门面，以及纯本地防剧透行动提示 `cognition.getActionHints()`，详见 [开放 API v2 文档](docs/open-api.md)。外围玩家交互（如玩家行动草稿条）与记忆内核物理隔离，作为可直接由酒馆助手导入的独立脚本包提供于 [scripts/chronoweave-action-bar.json](scripts/chronoweave-action-bar.json)（用法见 [scripts/README.md](scripts/README.md)），不打入 `dist/index.js`。
 
 ## 常用斜杠命令
 
