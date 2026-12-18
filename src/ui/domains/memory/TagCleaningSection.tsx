@@ -72,7 +72,7 @@ export function TagCleaningSection({
   const [selectedSandboxFloor, setSelectedSandboxFloor] = useState('');
   const [sandboxTab, setSandboxTab] = useState<'prose' | 'removed'>('prose');
 
-  // Inkframe sync state
+  // SceneWeave sync state
   const [syncStatus, setSyncStatus] = useState<{
     available: boolean;
     mode: 'bridge' | 'settings' | 'none';
@@ -260,13 +260,13 @@ export function TagCleaningSection({
       setSyncStatus(controller.getInkframeTagCleanSyncStatus());
       setSyncFeedback({
         level: 'success',
-        message: `已从 Inkframe 拉取 ${result.count} 条规则到${scopeLabel}`,
+        message: `已从 SceneWeave 拉取 ${result.count} 条规则到${scopeLabel}`,
       });
     } catch (err) {
       setSyncStatus(controller.getInkframeTagCleanSyncStatus());
       setSyncFeedback({
         level: 'danger',
-        message: err instanceof Error ? err.message : '从 Inkframe 拉取规则失败',
+        message: err instanceof Error ? err.message : '从 SceneWeave 拉取规则失败',
       });
     } finally {
       setSyncBusy(null);
@@ -282,13 +282,13 @@ export function TagCleaningSection({
       setSyncStatus(controller.getInkframeTagCleanSyncStatus());
       setSyncFeedback({
         level: 'success',
-        message: `已将 ${result.count} 条${scopeLabel}推送到 Inkframe`,
+        message: `已将 ${result.count} 条${scopeLabel}推送到 SceneWeave`,
       });
     } catch (err) {
       setSyncStatus(controller.getInkframeTagCleanSyncStatus());
       setSyncFeedback({
         level: 'danger',
-        message: err instanceof Error ? err.message : '推送规则到 Inkframe 失败',
+        message: err instanceof Error ? err.message : '推送规则到 SceneWeave 失败',
       });
     } finally {
       setSyncBusy(null);
@@ -387,7 +387,7 @@ export function TagCleaningSection({
             }}
           >
             <RefreshCw size={13} />
-            Inkframe 同步
+            SceneWeave 同步
             {syncStatus.available && <span class="mg-subtab-dot mg-subtab-dot--on" />}
           </button>
           <button
@@ -957,10 +957,10 @@ export function TagCleaningSection({
         </div>
       </FocusDrawer>
 
-      {/* Drawer 3: Inkframe Cross-Plugin Sync */}
+      {/* Drawer 3: SceneWeave Cross-Plugin Sync */}
       <FocusDrawer
         open={drawerMode === 'sync'}
-        title="与 Inkframe 同步"
+        title="与 SceneWeave 同步"
         subtitle={`当前操作作用域：${scopeLabel}`}
         headerBadge={
           syncStatus.mode === 'bridge' ? (
@@ -979,18 +979,18 @@ export function TagCleaningSection({
             <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
               <span class="mg-label">连接状态</span>
               {syncStatus.mode === 'bridge' ? (
-                <span class="mg-badge mg-badge--success">已连接 Inkframe（实时）</span>
+                <span class="mg-badge mg-badge--success">已连接 SceneWeave（实时）</span>
               ) : syncStatus.mode === 'settings' ? (
-                <span class="mg-badge mg-badge--entity">已检测到 Inkframe 配置</span>
+                <span class="mg-badge mg-badge--entity">已检测到 SceneWeave 配置</span>
               ) : (
-                <span class="mg-badge mg-badge--muted">未检测到 Inkframe</span>
+                <span class="mg-badge mg-badge--muted">未检测到 SceneWeave</span>
               )}
             </div>
             <button
               type="button"
               class="mg-icon-btn"
-              aria-label="重新检测 Inkframe 连接状态"
-              title="重新检测 Inkframe 连接状态"
+              aria-label="重新检测 SceneWeave 连接状态"
+              title="重新检测 SceneWeave 连接状态"
               disabled={syncBusy !== null}
               onClick={handleRefreshSyncStatus}
             >
@@ -1007,11 +1007,11 @@ export function TagCleaningSection({
               type="button"
               class="mg-btn"
               style={{ width: '100%' }}
-              aria-label="从 Inkframe 拉取标签清洗规则"
+              aria-label="从 SceneWeave 拉取标签清洗规则"
               title={
                 syncStatus.available
-                  ? `从 Inkframe 拉取规则到${scopeLabel}`
-                  : '未检测到 Inkframe，请先启用 Inkframe'
+                  ? `从 SceneWeave 拉取规则到${scopeLabel}`
+                  : '未检测到 SceneWeave，请先启用 SceneWeave'
               }
               disabled={syncBusy !== null || !syncStatus.available}
               onClick={handleSyncPull}
@@ -1021,18 +1021,18 @@ export function TagCleaningSection({
               ) : (
                 <Download size={14} />
               )}
-              从 Inkframe 拉取到{scopeLabel}
+              从 SceneWeave 拉取到{scopeLabel}
             </button>
 
             <button
               type="button"
               class="mg-btn"
               style={{ width: '100%' }}
-              aria-label="推送标签清洗规则到 Inkframe"
+              aria-label="推送标签清洗规则到 SceneWeave"
               title={
                 syncStatus.available
-                  ? `将当前${scopeLabel}推送到 Inkframe`
-                  : '未检测到 Inkframe，请先启用 Inkframe'
+                  ? `将当前${scopeLabel}推送到 SceneWeave`
+                  : '未检测到 SceneWeave，请先启用 SceneWeave'
               }
               disabled={syncBusy !== null || !syncStatus.available}
               onClick={handleSyncPush}
@@ -1042,7 +1042,7 @@ export function TagCleaningSection({
               ) : (
                 <Upload size={14} />
               )}
-              将当前{scopeLabel}推送到 Inkframe
+              将当前{scopeLabel}推送到 SceneWeave
             </button>
           </div>
 

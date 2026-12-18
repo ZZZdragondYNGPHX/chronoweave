@@ -1,7 +1,11 @@
 import { resolveRetrievalNetworkPolicy } from '../../core/memoryMode';
 import type { EmbeddingApiPreset, LlmApiPreset, MemoGraphSettings, RerankApiPreset, TagCleanPreset } from '../../types/settings';
 import { createDefaultSettings, MANAGED_TRUNCATION_REGEX_ID, normalizeCovenantStageSettings, normalizeSentinelSettings, normalizeQuickButtons, normalizeSimulationSettings, normalizeTriggerSettings } from '../../types/settings';
-import { detectInkframePeer, fromSharedTagCleanRules, getTagCleanBridge, readInkframeFallbackRules, toSharedTagCleanRules, writeInkframeFallbackRules, type TagCleanSyncPayload } from '../../core/tagCleanSync';
+import {
+  detectInkframePeer, fromSharedTagCleanRules, isTagCleanSyncSource, readInkframeFallbackRules,
+  resolveSceneWeavePeer, toSharedTagCleanRules, writeInkframeFallbackRules,
+  type TagCleanBridgeScopes, type TagCleanExportOptions, type TagCleanSyncPayload,
+} from '../../core/tagCleanSync';
 import { canonicalJson } from '../../core/hash';
 import { normalizeLlmGuardConfig } from '../../core/llmGuard';
 import { registerSecrets } from '../../core/devLogger';
@@ -138,36 +142,61 @@ export class SettingsService {
   getInkframeTagCleanSyncStatus(): { available: boolean; mode: 'bridge' | 'settings' | 'none' } {
     return detectInkframePeer(this.session.host.extensionSettings);
   }
-  exportTagCleanRules(scope?: 'global' | 'character'): TagCleanSyncPayload {
-    const rules = scope === 'global' ? this.session.state.settings.tagRules : this.session.getEffectiveTagRules();
-    return { version: 1, source: 'chronoweave', updatedAt: Date.now(), stripInvisibleChars: this.session.state.settings.compatibility.stripInvisibleChars, rules: toSharedTagCleanRules(rules) };
+  exportTagCleanRules(scopeOrOptions?: TagCleanExportOptions | 'global' | 'character'): TagCleanSyncPayload {
+    const options = typeof scopeOrOptions === 'string' ? { scope: scopeOrOptions } : scopeOrOptions;
+    const scope = options?.scope ?? 'effective';
+    const { tagRules, characterRuleOverrides, compatibility } = this.session.state.settings;
+    const payload = {
+      version: 1, source: 'chronoweave', updatedAt: Date.now(), stripInvisibleChars: compatibility.stripInvisibleChars,
+    } as const;
+    if (scope !== 'global') {
+      const requestedKey = scope === 'character' ? options?.characterKey : undefined;
+      const characterKey = requestedKey ?? this.session.host.characterKey;
+      if (characterKey && Array.isArray(characterRuleOverrides[characterKey])) {
+        return { ...payload, scope: 'character', characterKey, rules: toSharedTagCleanRules(characterRuleOverrides[characterKey]) };
+      }
+      if (requestedKey !== undefined) throw new Error('未找到该角色的 ChronoWeave 覆盖规则');
+    }
+    return { ...payload, scope: 'global', rules: toSharedTagCleanRules(tagRules) };
+  }
+  listTagCleanScopes(): TagCleanBridgeScopes {
+    const activeCharacterKey = this.session.host.characterKey ?? null;
+    const { tagRules, characterRuleOverrides } = this.session.state.settings;
+    return {
+      activeCharacterKey,
+      hasActiveOverride: Boolean(activeCharacterKey && Array.isArray(characterRuleOverrides[activeCharacterKey])),
+      globalCount: tagRules.length,
+      overrides: Object.entries(characterRuleOverrides)
+        .filter(([, list]) => Array.isArray(list))
+        .map(([key, list]) => ({ key, count: list.length })),
+    };
   }
   async importTagCleanRules(payload: TagCleanSyncPayload, scope: 'global' | 'character'): Promise<number> {
-    if (payload?.version !== 1 || !['inkframe', 'chronoweave'].includes(payload.source) || typeof payload.updatedAt !== 'number' || !Number.isFinite(payload.updatedAt) || !Array.isArray(payload.rules) || typeof payload.stripInvisibleChars !== 'boolean') throw new Error('不支持的标签清洗同步数据');
+    if (payload?.version !== 1 || !isTagCleanSyncSource(payload.source) || typeof payload.updatedAt !== 'number' || !Number.isFinite(payload.updatedAt) || !Array.isArray(payload.rules) || typeof payload.stripInvisibleChars !== 'boolean') throw new Error('不支持的标签清洗同步数据');
     const characterKey = scope === 'character' ? this.session.host.characterKey : null;
     const existingRules = characterKey ? this.session.getEffectiveTagRules() : this.session.state.settings.tagRules;
     const rules = fromSharedTagCleanRules(payload.rules, existingRules);
-    await this.applyTagCleanPreset({ id: 'sync', name: 'Inkframe 同步', stripInvisibleChars: payload.stripInvisibleChars, rules }, scope);
+    await this.applyTagCleanPreset({ id: 'sync', name: 'SceneWeave 同步', stripInvisibleChars: payload.stripInvisibleChars, rules }, scope);
     return rules.length;
   }
   async pullTagCleanRulesFromInkframe(scope: 'global' | 'character' = 'global'): Promise<{ count: number; mode: 'bridge' | 'settings' }> {
-    const { mode } = this.getInkframeTagCleanSyncStatus();
-    if (mode === 'none') throw new Error('未检测到 Inkframe，请先启用 Inkframe');
-    const payload = mode === 'bridge' ? getTagCleanBridge()!.inkframe!.exportRules() : readInkframeFallbackRules(this.session.host.extensionSettings);
-    if (!payload) throw new Error('Inkframe 尚无可同步的标签清洗规则');
+    const { mode, peer } = resolveSceneWeavePeer(this.session.host.extensionSettings);
+    if (mode === 'none') throw new Error('未检测到 SceneWeave，请先启用 SceneWeave');
+    const payload = mode === 'bridge' ? peer.exportRules() : readInkframeFallbackRules(this.session.host.extensionSettings);
+    if (!payload) throw new Error('SceneWeave 尚无可同步的标签清洗规则');
     const count = await this.importTagCleanRules(payload, scope);
-    this.session.toast('success', `已从 Inkframe 同步 ${count} 条标签清洗规则`);
+    this.session.toast('success', `已从 SceneWeave 同步 ${count} 条标签清洗规则`);
     return { count, mode };
   }
   async pushTagCleanRulesToInkframe(scope: 'global' | 'character' = 'global'): Promise<{ count: number; mode: 'bridge' | 'settings' }> {
-    const { mode } = this.getInkframeTagCleanSyncStatus();
-    if (mode === 'none') throw new Error('未检测到 Inkframe，请先启用 Inkframe');
+    const { mode, peer } = resolveSceneWeavePeer(this.session.host.extensionSettings);
+    if (mode === 'none') throw new Error('未检测到 SceneWeave，请先启用 SceneWeave');
     const payload = this.exportTagCleanRules(scope);
     const count = mode === 'bridge'
-      ? (await getTagCleanBridge()!.inkframe!.importRules(payload)).count
+      ? (await peer.importRules(payload)).count
       : writeInkframeFallbackRules(this.session.host.extensionSettings, payload);
     if (mode === 'settings') this.session.host.saveSettings();
-    this.session.toast('success', `已向 Inkframe 同步 ${count} 条标签清洗规则`);
+    this.session.toast('success', `已向 SceneWeave 同步 ${count} 条标签清洗规则`);
     return { count, mode };
   }
   recheckLegacyRegexConflict(): boolean {

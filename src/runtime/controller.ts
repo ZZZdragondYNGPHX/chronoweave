@@ -92,7 +92,8 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.settings.warnIfLegacyRegexActive();
     this.session.tagCleanBridgePlugin = {
       id: 'chronoweave', displayName: 'ChronoWeave',
-      exportRules: () => this.settings.exportTagCleanRules(),
+      exportRules: options => this.settings.exportTagCleanRules(options),
+      listScopes: () => this.settings.listTagCleanScopes(),
       importRules: async payload => {
         if (this.session.disposed) throw new Error('ChronoWeave 已关闭');
         const characterKey = this.session.host.characterKey;

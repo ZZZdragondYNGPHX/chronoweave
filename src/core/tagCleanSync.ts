@@ -17,18 +17,37 @@ export interface SharedTagCleanRule {
   order: number;
 }
 
+const sceneWeaveIds = ['sceneweave', 'inkframe'] as const;
+
+export type TagCleanExportScope = 'effective' | 'global' | 'character';
+
+export interface TagCleanExportOptions {
+  scope?: TagCleanExportScope;
+  characterKey?: string;
+}
+
+export interface TagCleanBridgeScopes {
+  activeCharacterKey: string | null;
+  hasActiveOverride: boolean;
+  globalCount: number;
+  overrides: Array<{ key: string; count: number }>;
+}
+
 export interface TagCleanSyncPayload {
   version: 1;
-  source: 'inkframe' | 'chronoweave';
+  source: typeof sceneWeaveIds[number] | 'chronoweave';
+  scope?: 'global' | 'character';
+  characterKey?: string;
   updatedAt: number;
   stripInvisibleChars: boolean;
   rules: SharedTagCleanRule[];
 }
 
 export interface TagCleanBridgePlugin {
-  id: 'inkframe' | 'chronoweave';
+  id: TagCleanSyncPayload['source'];
   displayName: string;
-  exportRules(): TagCleanSyncPayload;
+  exportRules(options?: TagCleanExportOptions | 'global' | 'character'): TagCleanSyncPayload;
+  listScopes?(): TagCleanBridgeScopes;
   importRules(payload: TagCleanSyncPayload): Promise<{ count: number }> | { count: number };
 }
 
@@ -104,31 +123,57 @@ export function fromSharedTagCleanRules(shared: SharedTagCleanRule[], existingRu
   });
 }
 
+export function isTagCleanSyncSource(source: unknown): source is TagCleanSyncPayload['source'] {
+  return source === 'chronoweave' || sceneWeaveIds.some(id => id === source);
+}
+
+function getSceneWeaveBridgePeer(): TagCleanBridgePlugin | undefined {
+  const bridge = getTagCleanBridge();
+  for (const id of sceneWeaveIds) {
+    const peer = bridge?.[id];
+    if (peer && sceneWeaveIds.some(value => value === peer.id)
+      && typeof peer.exportRules === 'function' && typeof peer.importRules === 'function') return peer;
+  }
+}
+
+function getSceneWeaveSettings(extensionSettings?: Record<string, unknown>) {
+  for (const source of sceneWeaveIds) {
+    const settings = extensionSettings?.[source];
+    if (isRecord(settings)) return { source, settings };
+  }
+}
+
+export function resolveSceneWeavePeer(extensionSettings?: Record<string, unknown>) {
+  const peer = getSceneWeaveBridgePeer();
+  if (peer) return { mode: 'bridge', peer } as const;
+  return { mode: getSceneWeaveSettings(extensionSettings) ? 'settings' : 'none' } as const;
+}
+
 export function detectInkframePeer(extensionSettings?: Record<string, unknown>): { available: boolean; mode: 'bridge' | 'settings' | 'none' } {
-  const peer = getTagCleanBridge()?.inkframe;
-  if (peer?.id === 'inkframe' && typeof peer.exportRules === 'function' && typeof peer.importRules === 'function') return { available: true, mode: 'bridge' };
-  if (isRecord(extensionSettings?.inkframe)) return { available: true, mode: 'settings' };
-  return { available: false, mode: 'none' };
+  const { mode } = resolveSceneWeavePeer(extensionSettings);
+  return { available: mode !== 'none', mode };
 }
 
 export function readInkframeFallbackRules(extensionSettings?: Record<string, unknown>): TagCleanSyncPayload | null {
-  const inkframe = extensionSettings?.inkframe;
-  const cleaning = isRecord(inkframe) ? inkframe.textCleaning : undefined;
+  const target = getSceneWeaveSettings(extensionSettings);
+  if (!target) return null;
+  const cleaning = target.settings.textCleaning;
   if (!isRecord(cleaning) || !Array.isArray(cleaning.rules)) return null;
   return {
-    version: 1, source: 'inkframe', updatedAt: Date.now(),
+    version: 1, source: target.source, updatedAt: Date.now(),
     stripInvisibleChars: cleaning.stripInvisibleChars !== false,
     rules: toSharedTagCleanRules(normalizeSharedRules(cleaning.rules)),
   };
 }
 
 export function writeInkframeFallbackRules(extensionSettings: Record<string, unknown>, payload: TagCleanSyncPayload): number {
-  const inkframe = extensionSettings.inkframe;
-  if (!isRecord(inkframe)) throw new Error('未检测到 Inkframe 标签清洗配置');
-  const cleaning = isRecord(inkframe.textCleaning) ? inkframe.textCleaning : {};
+  const target = getSceneWeaveSettings(extensionSettings);
+  if (!target) throw new Error('未检测到 SceneWeave 标签清洗配置');
+  const { settings } = target;
+  const cleaning = isRecord(settings.textCleaning) ? settings.textCleaning : {};
   const rules = toSharedTagCleanRules(normalizeSharedRules(payload.rules)).map(({ channelName, ...rule }) => ({
     ...rule, action: rule.action === 'extract_channel' ? 'drop_block' : rule.action,
   }));
-  inkframe.textCleaning = { ...cleaning, enabled: typeof cleaning.enabled === 'boolean' ? cleaning.enabled : true, presets: Array.isArray(cleaning.presets) ? cleaning.presets : [], stripInvisibleChars: payload.stripInvisibleChars, rules };
+  settings.textCleaning = { ...cleaning, enabled: typeof cleaning.enabled === 'boolean' ? cleaning.enabled : true, presets: Array.isArray(cleaning.presets) ? cleaning.presets : [], stripInvisibleChars: payload.stripInvisibleChars, rules };
   return rules.length;
 }
