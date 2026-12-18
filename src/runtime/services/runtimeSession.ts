@@ -15,7 +15,8 @@ import { effectiveFloorDeltaStatus, getProjectionSource, hasHiddenPair, isFloorD
 import { projectGraphAsOfFloor } from '../../core/temporal';
 import { cleanTags } from '../../core/tagCleaner';
 import { type TagCleanBridgePlugin } from '../../core/tagCleanSync';
-import { hashJson, hashPairedUser, hashText, matchesProseHashes } from '../../core/hash';
+import { hashJson, hashPairedUser, hashText } from '../../core/hash';
+import { matchesProseHashes } from '../../core/proseValidity';
 import { Extractor } from '../../core/extractor';
 import { EmbeddingClient, LlmClient, RerankClient } from '../../core/llmClient';
 import { estimateTokens } from '../../core/wireEncoder';
@@ -293,7 +294,10 @@ export class RuntimeSession {
     for (const delta of deltas) {
       if (delta.chatId !== graph.chatId) continue;
       for (const op of delta.revision?.operations ?? []) {
-        if (op.kind === 'register_source' && op.source.privacyErased) hashes.add(op.source.contentHash);
+        if (op.kind !== 'register_source' || !op.source.privacyErased) continue;
+        const { floorId, swipeId, contentHash } = op.source;
+        hashes.add(contentHash);
+        if (chat[floorId] && (chat[floorId].swipe_id ?? 0) === swipeId && delta.proseHash) erased.add(floorId);
       }
     }
     if (hashes.size) {
@@ -321,6 +325,7 @@ export class RuntimeSession {
     const rules = this.getEffectiveTagRules(), rulesKey = this.proseRulesKey(rules);
     return {
       hiddenFloorIds: new Set(chat.flatMap((message, floorId) => message.is_system ? [floorId] : [])),
+      pairedSwipeId: (floorId: number) => chat[floorId]?.swipe_id ?? 0,
       pairedUserHash: (floorId: number) => {
         const user = chat[floorId];
         if (chat[floorId + 1]?.is_user || paired && !paired.has(floorId + 1)) return;
@@ -349,10 +354,16 @@ export class RuntimeSession {
     const context = this.covenantContext(chat, deltas);
     const liveBranchPath = this.liveBranchPath(chat);
     const liveProseHashes = new Map(liveBranchPath.map(({ floorId, proseHash }) => [floorId, proseHash]));
+    const currentProse = new Map<number, string>();
+    const currentRawProse = new Map<number, string>();
     const activeDeltas = new Map<number, FloorDelta>();
     const checkedDeltas = deltas.map(delta => {
       const { floorId, swipeId } = delta;
       const active = liveBranchPath[floorId]?.swipeId === swipeId;
+      if (active && delta.proseHash !== liveProseHashes.get(floorId)) {
+        currentProse.set(floorId, this.cachedProse(chat[floorId]).cleanedProse);
+        currentRawProse.set(floorId, chat[floorId].mes);
+      }
       if (active && delta.status !== 'error' && delta.status !== 'pending' && !this.matchesSwipeProse(chat[floorId], delta, liveProseHashes.get(floorId), context)) {
         delta = { ...delta, status: 'stale_edit', proseHash: '' };
       } else {
@@ -364,13 +375,28 @@ export class RuntimeSession {
     });
     // Only the floor being extracted adopts its edited text before the new Delta is committed.
     const branchProseHashes = new Map<number, string>();
+    // 联合抽取的玩家楼没有独立 Delta，也要沿用轻微编辑前的分支身份。
+    for (const delta of activeDeltas.values()) {
+      if (!delta.pairedUserProseHash || !isFloorDeltaValid(delta) || !delta.revision || extractingFloor === delta.floorId) continue;
+      for (const op of delta.revision.operations) {
+        if (op.kind !== 'register_source' || op.source.role !== 'user') continue;
+        const { floorId, swipeId, contentHash, id } = op.source;
+        if (liveBranchPath[floorId]?.swipeId !== swipeId || liveProseHashes.get(floorId) === contentHash || activeDeltas.has(floorId) || extractingFloor === floorId) continue;
+        const prose = this.cachedProse(chat[floorId]).cleanedProse;
+        currentProse.set(floorId, prose);
+        currentRawProse.set(floorId, chat[floorId].mes);
+        if (matchesProseHashes({ proseHash: contentHash, revision: delta.revision, sourceId: id }, liveProseHashes.get(floorId), undefined, prose, undefined, chat[floorId].mes)) {
+          branchProseHashes.set(floorId, contentHash);
+        }
+      }
+    }
     const branchPath = liveBranchPath.map(source => {
       const delta = activeDeltas.get(source.floorId);
-      const proseHash = source.floorId !== extractingFloor && isFloorDeltaValid(delta) ? delta.proseHash : source.proseHash;
+      const proseHash = source.floorId !== extractingFloor && isFloorDeltaValid(delta) ? delta.proseHash : branchProseHashes.get(source.floorId) ?? source.proseHash;
       branchProseHashes.set(source.floorId, proseHash);
       return proseHash === source.proseHash ? source : { ...source, proseHash };
     });
-    return { checkedDeltas, activeDeltas, liveProseHashes, branchProseHashes, liveBranchPath, branchPath };
+    return { checkedDeltas, activeDeltas, currentProse, currentRawProse, liveProseHashes, branchProseHashes, liveBranchPath, branchPath };
   }
   /** 现场正文相同也可能发生并发重抽。写入前比较真实落盘的来源，避免将旧决策套到新来源。 */
   matchesPublishedSources(deltas: FloorDelta[], path: readonly SimulationSource[]) {
@@ -393,7 +419,9 @@ export class RuntimeSession {
   }
   matchesSwipeProse(message: ChatMessage, delta: FloorDelta, currentHash?: string, context = this.covenantContext()) {
     return !this.guardsSwipe(delta.chatId, delta.floorId, delta.swipeId) && !hasHiddenPair(delta, context.hiddenFloorIds)
-      && matchesProseHashes(delta, currentHash ?? this.cachedProse(message).proseHash, context.pairedUserHash(delta.floorId - 1));
+      && matchesProseHashes(delta, currentHash ?? this.cachedProse(message).proseHash, context.pairedUserHash(delta.floorId - 1),
+        currentHash === delta.proseHash ? undefined : this.cachedProse(message).cleanedProse, context.pairedSwipeId(delta.floorId - 1),
+        currentHash === delta.proseHash ? undefined : message.mes);
   }
   captureChatIdentity(): ChatIdentity {
     const ctx = this.host.getContext();
@@ -634,7 +662,7 @@ export class RuntimeSession {
       return cached;
     }
     const deltas = provenance?.deltas ?? this.deltas;
-    const projection = { userFloorIds: provenance?.options.userFloorIds, currentProseHashes: liveProseHashes, branchProseHashes, currentPairedUserProseHashes, branchFloorSwipes: fullBranchFloorSwipes, hiddenFloorIds: hidden };
+    const projection = { userFloorIds: provenance?.options.userFloorIds, currentProse: provenance?.options.currentProse, currentRawProse: provenance?.options.currentRawProse, currentProseHashes: liveProseHashes, branchProseHashes, currentPairedUserProseHashes, branchFloorSwipes: fullBranchFloorSwipes, hiddenFloorIds: hidden };
     const authorityGraph = fullPaths.length === fullBranchFloorSwipes.length
       ? projected
       : projectGraphAsOfFloor(projected.chatId, fullPaths, deltas, Math.max(0, maxFloor), this.overrides,

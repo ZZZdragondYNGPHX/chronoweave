@@ -7,7 +7,7 @@ import { comparePosition } from '../../types/cognitive';
 import { hashJson, hashPairedUser, hashText } from '../hash';
 import { parseFloorTimeMark } from '../timeline';
 import { sanitizeRetrievalCues } from './retrievalCues';
-import type { DevLogger } from '../devLogger';
+import { devLogger, type DevLogger } from '../devLogger';
 import { normalizePredicateLabel, predicateScope, statePredicate } from './predicateRegistry';
 import { isRestrictedSpan, splitProseIntoSpans, type SpanSplitDiagnostic } from './spanSplitter';
 import type { WorldSnapshot } from './worldModel';
@@ -124,7 +124,7 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
       messageId: m.messageId, variantId: m.variantId, rawSpeaker: speakerOf(m), contentHash: hashText(proseOf(m)),
       ...(m === input ? { parent: options.parentSource, mvuHash: hashJson(input.mvuSnapshot ?? null),
         pairedUserProseHash: paired && hashPairedUser(speakerOf(paired) ?? '', proseOf(paired), paired.swipeId) } : {}) });
-    const split = splitProseIntoSpans({ ...m, prose: proseOf(m), sourceId: source.id, role, swipeId: source.swipeId,
+    const split = splitProseIntoSpans({ unclosedStrategy: 'paragraph', ...m, prose: proseOf(m), sourceId: source.id, role, swipeId: source.swipeId,
       speakerName: source.rawSpeaker });
     diagnostics.push(...split.diagnostics);
     spans.push(...split.spans);
@@ -696,13 +696,14 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
     }
     if (loops.length === 1) return loops[0].id;
   }
+  const logger = options.logger ?? devLogger;
   function resolveLoop(id: string, status: LoopResolution, at: Position, replacement?: string, spanIds?: SpanId[]) {
     const claimId = loopReference(id);
     const loop = claimId && (graph?.events.get(claimId) ?? claims.get(claimId))?.openLoop;
     const next = replacement && loopReference(replacement);
     if (!claimId || !loop || resolved.has(claimId) || !isPendingLoop(loop)
       || (replacement && (!next || next === claimId || !(claims.get(next) ?? graph?.events.get(next))?.openLoop))) {
-      options.logger?.log('warn', 'extract', '跳过无效或重复的伏笔回收记录', { floorId, id });
+      logger.log('warn', 'extract', '跳过无效或重复的伏笔回收记录', { floorId, id });
       return;
     }
     resolved.add(claimId);
@@ -712,11 +713,16 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
     replacements.map(({ old, claimId, at, evidence }, order) => ({ id: old, status: 'superseded', at, replacement: claimId, evidence, order }));
   for (const item of list(output.resolveLoopIds)) {
     const r = row(item), id = str(r.eventId ?? r.claimId ?? r.loopId ?? item);
-    const status = r.status === undefined ? 'resolved' : r.status;
+    const status = r.status === undefined || r.status === 'fulfilled' ? 'resolved' : r.status;
     if (status !== 'resolved' && status !== 'broken' && status !== 'cancelled' && status !== 'superseded' && status !== 'expired') {
-      throw new Error('无效伏笔回收记录');
+      logger.log('warn', 'extract', '跳过无法识别的伏笔回收状态', { floorId, id });
+      continue;
     }
     const anchor = anchorFor(r);
+    if (r.segments !== undefined && !anchor) {
+      logger.log('warn', 'extract', '跳过片段引用无效的伏笔回收记录', { floorId, id });
+      continue;
+    }
     const at = anchor?.at ?? { sourceId: source.id, floorOrder: floorId, sequence: spans.filter(s => s.sourceId === source.id).length };
     resolutions.push({ id, status, at, evidence: anchor?.spans.map(s => s.id), order: resolutions.length,
       replacement: status === 'superseded' ? str(r.supersededBy ?? r.supersededByClaimId) : undefined });
@@ -729,8 +735,12 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
     // Preserve an independently quoted repeat for audiences that missed the first date.
     const timeline = graph?.timeline, label = timeline?.currentAnchorLabel;
     const repeated = label && spans.some(span => span.sourceId === source.id && span.text.includes(label));
-    const mark = parseFloorTimeMark(output.timeMark, timeline && repeated ? { ...timeline, currentAnchorLabel: undefined } : timeline);
-    if (mark) ops.push({ kind: 'set_time_mark', floorId, swipeId, mark });
+    try {
+      const mark = parseFloorTimeMark(output.timeMark, timeline && repeated ? { ...timeline, currentAnchorLabel: undefined } : timeline);
+      if (mark) ops.push({ kind: 'set_time_mark', floorId, swipeId, mark });
+    } catch (error) {
+      logger.log('warn', 'extract', '跳过无效的 timeMark', { floorId, error });
+    }
   }
   const resolvedIds = new Map<string, string>(remap);
   for (const [key, id] of references) if (!ambiguous.has(key)) resolvedIds.set(key, id);

@@ -86,9 +86,7 @@ export function RollRecallModal({ prompt, controller }: RollRecallModalProps) {
           </span>
         </div>
 
-        <p class="mg-roll-modal-desc">
-          检测到与上次生成相同的历史上下文，请选择本次正文注入的记忆方式：
-        </p>
+        <p class="mg-roll-modal-desc">历史上下文未变，选择本次记忆方式：</p>
 
         <div class="mg-roll-modal-summary-box">
           <div class="mg-roll-modal-meta mg-mono">

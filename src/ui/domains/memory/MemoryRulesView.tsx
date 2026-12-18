@@ -129,7 +129,6 @@ export function MemoryRulesView({
       <SubViewFrame
         parentLabel="记忆规则"
         title="抽取与触发"
-        subtitle="控制记忆抽取时机、用户楼层范围以及与 MVU 插件的协同等待。"
         badge={<span class={`mg-badge ${triggerMeta.tone}`}>{triggerMeta.label}</span>}
         onBack={() => setActiveSubView(null)}
       >
@@ -143,7 +142,6 @@ export function MemoryRulesView({
       <SubViewFrame
         parentLabel="记忆规则"
         title="截断与预算"
-        subtitle="配置活跃发送窗截断方式、Token 注入预算与通道占比。"
         badge={
           <span class="mg-badge mg-badge--entity mg-mono">
             近 {settings.truncation.keepRecentFloors} 楼 · {settings.budget.totalTokens}t
@@ -161,7 +159,6 @@ export function MemoryRulesView({
       <SubViewFrame
         parentLabel="记忆规则"
         title="记忆检索"
-        subtitle="配置抽取模型、记忆模式与检索增强。"
         badge={
           <span
             class={`mg-badge ${
@@ -187,7 +184,6 @@ export function MemoryRulesView({
       <SubViewFrame
         parentLabel="记忆规则"
         title="标签清洗"
-        subtitle="抽取前剥离思维链、状态栏与 OOC 标签，只在副本中处理，绝不改动原聊天。"
         badge={
           <span class="mg-badge mg-badge--entity mg-mono">
             {effectiveRulesSummary.enabled}/{effectiveRulesSummary.total} 条生效
@@ -212,7 +208,6 @@ export function MemoryRulesView({
       <SubViewFrame
         parentLabel="记忆规则"
         title="压缩与治理"
-        subtitle="自动章节弧压缩、旧切片向量释放与图谱实体去重合并。"
         badge={
           <span class="mg-badge mg-mono">
             {projectedGraph ? `${projectedGraph.entities.size} 实体` : '图谱未加载'}
@@ -313,14 +308,9 @@ export function MemoryRulesView({
   return (
     <div class="mg-page mg-page--narrow">
       <div class="mg-hub-intro">
-        <div>
-          <h2 class="mg-section-heading" style={{ marginBottom: '3px' }}>
-            记忆规则中枢
-          </h2>
-          <p class="mg-hint" style={{ margin: 0 }}>
-            按模块查看当前生效策略，点击任一卡片进入专注子界面细调。
-          </p>
-        </div>
+        <h2 class="mg-section-heading" style={{ margin: 0 }}>
+          记忆规则中枢
+        </h2>
       </div>
 
       <div class="mg-hub-grid" role="list" aria-label="记忆规则模块">

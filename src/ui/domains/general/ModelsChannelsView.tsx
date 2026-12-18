@@ -571,7 +571,6 @@ export function ModelsChannelsView({
       <SubViewFrame
         parentLabel="模型与渠道"
         title="外观与快捷按钮"
-        subtitle="切换工作台视觉主题，管理聊天输入框旁的手动快捷按钮。"
         badge={
           <span class="mg-badge">
             {settings.theme === 'warm_parchment' ? '暖色典籍手稿' : '夜间书房'} ·{' '}
@@ -584,12 +583,9 @@ export function ModelsChannelsView({
           {/* Theme Selection Card */}
           <div class="mg-card mg-section-card">
             <div style={{ marginBottom: '12px' }}>
-              <h3 class="mg-section-heading" style={{ marginBottom: '2px' }}>
+              <h3 class="mg-section-heading" style={{ marginBottom: 0 }}>
                 界面主题
               </h3>
-              <p class="mg-hint" style={{ margin: 0 }}>
-                严格限定在 ChronoWeave 工作台内部生效，不影响 SillyTavern 宿主主题。
-              </p>
             </div>
 
             <div class="mg-theme-cards">
@@ -606,7 +602,7 @@ export function ModelsChannelsView({
                 </span>
                 <div class="mg-col" style={{ gap: '2px', textAlign: 'left' }}>
                   <strong style={{ fontSize: '13px' }}>暖色典籍手稿</strong>
-                  <span class="mg-hint">羊皮纸底色与墨青朱砂标注，日间阅读柔和不刺眼</span>
+                  <span class="mg-hint">羊皮纸日间配色</span>
                 </div>
               </button>
 
@@ -623,7 +619,7 @@ export function ModelsChannelsView({
                 </span>
                 <div class="mg-col" style={{ gap: '2px', textAlign: 'left' }}>
                   <strong style={{ fontSize: '13px' }}>夜间书房</strong>
-                  <span class="mg-hint">深胡桃木与暖烛光配色，契合暗色 SillyTavern 界面</span>
+                  <span class="mg-hint">深胡桃木暗色配色</span>
                 </div>
               </button>
             </div>
@@ -636,8 +632,7 @@ export function ModelsChannelsView({
                 聊天框手动快捷按钮
               </h3>
               <p class="mg-hint" style={{ margin: 0 }}>
-                只放常用手动动作；打开完整工作台请点击魔法棒菜单「ChronoWeave」或输入{' '}
-                <code class="mg-mono">/cw-open</code>。
+                命令 <code class="mg-mono">/cw-open</code> 可打开工作台。
               </p>
             </div>
 
@@ -645,7 +640,7 @@ export function ModelsChannelsView({
               <div class="mg-quickbtn-tile">
                 <div>
                   <div class="mg-label">📝 抽取记忆</div>
-                  <div class="mg-hint">补抽当前对话未处理楼层</div>
+                  <div class="mg-hint">补抽未处理楼层</div>
                 </div>
                 <button
                   type="button"
@@ -679,7 +674,7 @@ export function ModelsChannelsView({
               <div class="mg-quickbtn-tile">
                 <div>
                   <div class="mg-label">🌀 推演一拍</div>
-                  <div class="mg-hint">仅当前对话开启推演时自动显示</div>
+                  <div class="mg-hint">开启推演时显示</div>
                 </div>
                 <button
                   type="button"
@@ -696,7 +691,7 @@ export function ModelsChannelsView({
               <div class="mg-quickbtn-tile">
                 <div>
                   <div class="mg-label">🔁 Roll 记忆策略</div>
-                  <div class="mg-hint">在聊天框旁一键切换 Roll 正文时重召、沿用或询问记忆</div>
+                  <div class="mg-hint">切换 Roll 记忆方式</div>
                 </div>
                 <button
                   type="button"
@@ -741,7 +736,6 @@ export function ModelsChannelsView({
                   {settings.enabled ? '运行中' : '已停用'}
                 </span>
               </div>
-              <div class="mg-hint">关闭后暂停全部记忆注入、后台抽取、世界推演与快捷按钮。</div>
             </div>
           </div>
           <button
@@ -786,14 +780,9 @@ export function ModelsChannelsView({
       {/* Module Routing */}
       <div class="mg-card mg-section-card">
         <div class="mg-row-between" style={{ marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-          <div>
-            <h2 class="mg-section-heading" style={{ marginBottom: '2px' }}>
-              模块分流
-            </h2>
-            <p class="mg-hint" style={{ margin: 0 }}>
-              各模块的开关与模型在对应策略页配置。
-            </p>
-          </div>
+          <h2 class="mg-section-heading" style={{ marginBottom: 0 }}>
+            模块分流
+          </h2>
           <span class="mg-badge mg-mono">{settings.llmPresets.length} 个模型</span>
         </div>
 
@@ -847,14 +836,9 @@ export function ModelsChannelsView({
       {/* Clean Single-Column LLM Model Configuration */}
       <div class="mg-col" style={{ gap: '10px' }}>
         <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-          <div>
-            <h2 class="mg-section-heading" style={{ marginBottom: '2px' }}>
-              LLM 模型配置
-            </h2>
-            <p class="mg-hint" style={{ margin: 0 }}>
-              独立于 SillyTavern 正文模型，供抽取、检索与推演共用。
-            </p>
-          </div>
+          <h2 class="mg-section-heading" style={{ marginBottom: 0 }}>
+            LLM 模型配置
+          </h2>
           <button type="button" class="mg-btn mg-btn--sm mg-btn--accent" onClick={handleAddLlmPreset}>
             <Plus size={14} />
             新增 LLM 模型
@@ -863,12 +847,9 @@ export function ModelsChannelsView({
 
         {settings.llmPresets.length === 0 ? (
           <div class="mg-card" style={{ padding: '28px 20px', textAlign: 'center' }}>
-            <div class="mg-serif" style={{ fontSize: '15.5px', fontWeight: 700, marginBottom: '6px' }}>
+            <div class="mg-serif" style={{ fontSize: '15.5px', fontWeight: 700, marginBottom: '12px' }}>
               暂无 LLM 模型
             </div>
-            <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-              建议选用响应快、结构化输出稳定的模型。
-            </p>
             <button
               type="button"
               class="mg-btn mg-btn--sm mg-btn--accent"
@@ -966,7 +947,6 @@ export function ModelsChannelsView({
       <FocusDrawer
         open={editingPresetId !== null && llmDraft !== null}
         title={llmDraft ? `编辑模型：${llmDraft.name || '未命名'}` : '编辑 LLM 模型'}
-        subtitle="保存后立即生效。"
         headerBadge={
           llmDraft ? <span class="mg-badge mg-mono">{llmDraft.protocol}</span> : undefined
         }
@@ -1138,10 +1118,7 @@ export function ModelsChannelsView({
               </div>
 
               <div class="mg-field mg-form-span-2">
-                <label class="mg-label">
-                  <span>模型</span>
-                  <span class="mg-hint">可手填或点击右侧拉取</span>
-                </label>
+                <label class="mg-label">模型</label>
                 <div class="mg-row">
                   <input
                     type="text"
@@ -1217,9 +1194,7 @@ export function ModelsChannelsView({
                     <div class="mg-row" style={{ gap: '8px' }}>
                       {advancedParamsOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                       <SlidersHorizontal size={14} style={{ color: 'var(--mg-entity)' }} />
-                      <span class="mg-guard-collapse-title">
-                        生成与传输参数（温度 / Token / 超时 / 思考 / 流式）
-                      </span>
+                      <span class="mg-guard-collapse-title">生成与传输参数</span>
                     </div>
                     <span class="mg-badge mg-mono">
                       {llmDraft.maxTokens}t · {llmDraft.thinkingEffort} ·{' '}
@@ -1316,12 +1291,7 @@ export function ModelsChannelsView({
 
                         <div class="mg-field mg-form-span-2">
                           <div class="mg-row-between">
-                            <div>
-                              <div class="mg-label">流式传输（Stream SSE）</div>
-                              <div class="mg-hint">
-                                建议开启，减少长响应超时并自动过滤推理段。
-                              </div>
-                            </div>
+                            <div class="mg-label">流式传输（Stream SSE）</div>
                             <button
                               type="button"
                               role="switch"

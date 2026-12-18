@@ -50,48 +50,45 @@ const GUARD_MODES: readonly EpistemicGuardMode[] = [
 const COVENANT_MODULE_TOGGLES = [
   {
     key: 'stageBriefingEnabled',
-    label: '本轮认知舞台简报注入',
-    desc: '向正文主模型注入在场角色认知边界、到期伏笔与活跃默契契机（chronoweave_stage）。',
+    label: '注入认知舞台简报',
   },
   {
     key: 'proactiveInitiation',
-    label: '允许角色无关键词主动发起默契',
-    desc: '在场景语境契合且过冷却时，引导角色自然动用私人暗号并将回应权留给玩家。',
+    label: '允许角色主动发起默契',
   },
   {
     key: 'autoExtractCovenants',
-    label: '抽取记忆时顺带捕获私人默契',
-    desc: '复用现有楼层抽取结果自动识别暗号、仪式与互动结果，零额外模型请求。',
+    label: '抽取记忆时自动捕获默契',
   },
   {
     key: 'narrativePacingEnabled',
-    label: '适时推进剧情 · 授权视角单步节拍（实验 · 零新增请求）',
-    desc: '默认关闭；仅在单角色受限视角下，当使用续写或玩家发送“继续”/短应答且出现停滞、到期伏笔或已知疑点时，纯本地向舞台补充 1 条 ≤64 Token 正向推进提示，绝不越权泄密或替玩家做决定。',
+    label: '适时推进剧情（实验）',
   },
 ] as const;
 
-const SENTINEL_TIER_TOGGLES = [
+const SENTINEL_TIER_TOGGLES: ReadonlyArray<{
+  key: 'tier1aEnabled' | 'tier1bEnabled' | 'rerollEnabled' | 'tier2Enabled';
+  label: string;
+  hint?: string;
+}> = [
   {
     key: 'tier1aEnabled',
-    label: 'Tier 1A · 生成后毫秒级快检（默认开）',
-    desc: '生成前预建受众受限索引，新回复落定后仅扫描新增正文，按句内顺序检出高置信度越权并弹出即时提醒（零网络请求）。',
+    label: 'Tier 1A · 生成后快检',
   },
   {
     key: 'tier1bEnabled',
-    label: 'Tier 1B · 抽取后全量顺序审计（默认开）',
-    desc: '楼层抽取后按事件顺序核查缺席越权、过时状态跳跃、未揭露身份泄密、默契越权与本地向量语义改写（零网络请求）。',
+    label: 'Tier 1B · 抽取后审计',
   },
   {
     key: 'rerollEnabled',
-    label: '允许一键定向纠偏重 Roll（默认开）',
-    desc: '允许对最新助手楼的高危越权告警装载一次性正向心智锚点，在下次重生成或右滑 Swipe 时自动生效并消费销毁（绝不复述违规秘密）。',
+    label: '允许一键定向重 Roll',
   },
   {
     key: 'tier2Enabled',
-    label: 'Tier 2 · 副模型隐性全知语义裁判（可选 · 产生额外调用）',
-    desc: '默认关闭；仅在显式开启且非「纯本地」检索模式时于抽取后后台异步运行，专攻隐性行为全知与二阶心智逻辑穿帮（严禁由 Tier 1 自动绕过开启）。',
+    label: 'Tier 2 · 副模型语义裁判',
+    hint: '额外调副模型',
   },
-] as const;
+];
 
 export function SimulationPolicyView({
   state,
@@ -280,7 +277,6 @@ export function SimulationPolicyView({
     <FocusDrawer
       open={previewDrawerOpen}
       title="世界推演注入预览"
-      subtitle="提前检验下一次发送消息时，实际送往主模型的 ChronoWeave World Live 文本与暗流拦截情况。"
       width="lg"
       headerBadge={
         snapshot ? (
@@ -292,7 +288,7 @@ export function SimulationPolicyView({
       onClose={() => setPreviewDrawerOpen(false)}
       footer={
         <>
-          <span class="mg-hint">仅「风声」与「浮现」条目的外部迹象会进入正文提示词</span>
+          <span />
           <div class="mg-row" style={{ gap: '8px' }}>
             {snapshot?.promptText && (
               <button type="button" class="mg-btn mg-btn--sm" onClick={() => void handleCopyPrompt()}>
@@ -316,19 +312,19 @@ export function SimulationPolicyView({
       <div class="mg-col" style={{ gap: '12px' }}>
         {!chatId ? (
           <div class="mg-alert mg-alert--info">
-            <span>请先在 SillyTavern 中打开一段对话后再预览世界推演注入文本。</span>
+            <span>请先打开对话</span>
           </div>
         ) : !snapshot ? (
           <div class="mg-sim-empty-inline">
             {previewing ? (
               <>
                 <Loader2 size={16} class="mg-spin" />
-                <span>正在计算当前世界脉搏注入快照…</span>
+                <span>正在生成预览…</span>
               </>
             ) : (
               <>
                 <Eye size={16} style={{ color: 'var(--mg-ink-faint)' }} />
-                <span>点击下方「刷新预览」，即时查看实际送往主模型的世界脉搏文本。</span>
+                <span>点击刷新预览</span>
               </>
             )}
           </div>
@@ -352,10 +348,10 @@ export function SimulationPolicyView({
               <div class="mg-alert mg-alert--info">
                 <span>
                   {!chatSimEnabled
-                    ? '当前对话未开启世界推演，不会向主模型注入推演文本。'
+                    ? '当前对话未开启世界推演'
                     : simSettings.injectStyle === 'silent'
-                      ? '当前注入风格为「静默记录」，仅保留后台记录，不向主模型注入文本。'
-                      : '当前没有符合条件的「风声 / 浮现」外部迹象，本次不产生注入。'}
+                      ? '静默记录模式，不注入正文'
+                      : '暂无可注入的外部迹象'}
                 </span>
               </div>
             )}
@@ -382,7 +378,6 @@ export function SimulationPolicyView({
         <SubViewFrame
           parentLabel="推演策略"
           title="默契与认知舞台策略"
-          subtitle="独立于离场世界推演运行，即使关闭 World Pulse 也可使用私人默契、认知防护与连续性哨兵。"
           badge={<span class={`mg-badge ${covStatusBadge.cls}`}>{covStatusBadge.label}</span>}
           actions={
             <button
@@ -403,9 +398,6 @@ export function SimulationPolicyView({
                 <div class="mg-row-between">
                   <div>
                     <div class="mg-label">启用默契与认知舞台（全局）</div>
-                    <div class="mg-hint">
-                      总开关；关闭后不再向正文注入认知舞台简报，也不触发自动默契捕获（防穿帮哨兵由下方独立卡片控制）。
-                    </div>
                   </div>
                   <button
                     type="button"
@@ -436,11 +428,7 @@ export function SimulationPolicyView({
                         </span>
                       )}
                     </div>
-                    <div class="mg-hint">
-                      {chatId
-                        ? `仅控制「${state.characterName || '当前对话'}」是否启用默契捕获与认知舞台简报。`
-                        : '请先在 SillyTavern 中打开对话后再单独控制。'}
-                    </div>
+                    {!chatId && <div class="mg-hint">请先打开对话</div>}
                   </div>
                   <button
                     type="button"
@@ -471,10 +459,7 @@ export function SimulationPolicyView({
                     >
                       <div class="mg-row-between" style={{ gap: '10px', alignItems: 'flex-start' }}>
                         <div style={{ minWidth: 0 }}>
-                          <div class="mg-label" style={{ marginBottom: '2px' }}>
-                            {item.label}
-                          </div>
-                          <div class="mg-hint">{item.desc}</div>
+                          <div class="mg-label">{item.label}</div>
                         </div>
                         <button
                           type="button"
@@ -502,12 +487,9 @@ export function SimulationPolicyView({
             <div class="mg-card mg-section-card">
               <div class="mg-col" style={{ gap: '16px' }}>
                 <div>
-                  <h3 class="mg-section-heading" style={{ marginBottom: '2px', fontSize: '14.5px' }}>
+                  <h3 class="mg-section-heading" style={{ marginBottom: '10px', fontSize: '14.5px' }}>
                     认知边界防护模式
                   </h3>
-                  <p class="mg-hint" style={{ margin: '0 0 10px' }}>
-                    控制角色信息隔离强度，防止正文角色说出尚未获知的秘密或偷听不到的信息。
-                  </p>
                   <div class="mg-mode-cards">
                     {GUARD_MODES.map((mode) => {
                       const opt = EPISTEMIC_GUARD_MODE_OPTIONS[mode];
@@ -562,27 +544,24 @@ export function SimulationPolicyView({
                             class="mg-section-heading"
                             style={{ marginBottom: '2px', fontSize: '14px' }}
                           >
-                            近楼层上下文脱敏（仅处理发送副本，永不修改原始聊天）
+                            近楼层上下文脱敏
                           </h4>
                           {!nearFloorMaskApplicable && (
-                            <div class="mg-hint">
-                              仅在「单卡多角色分仓」或「严格发言者隔离」模式下生效。
-                            </div>
+                            <div class="mg-hint">仅分仓或严格模式可用</div>
                           )}
                         </div>
 
                         <div class="mg-row-between">
                           <div>
-                            <div class="mg-label">自动剥离显式私密块与未见证近楼层</div>
-                            <div class="mg-hint">
-                              发送前自动移除 &lt;private&gt;、&lt;inner_thought&gt;、&lt;平行世界&gt;、&lt;offstage&gt; 等显式认知块，并遮蔽当前视角未见证的近楼片段。
-                              {dualPassLocksMasking && ' 分角色独立生成已开启，此项强制保持启用以保障硬隔离。'}
-                            </div>
+                            <div class="mg-label">剥离近楼层私密块</div>
+                            {dualPassLocksMasking && (
+                              <div class="mg-hint">Dual-Pass 已锁定开启</div>
+                            )}
                           </div>
                           <button
                             type="button"
                             role="switch"
-                            aria-label="自动剥离显式私密块与未见证近楼层"
+                            aria-label="剥离近楼层私密块"
                             disabled={!nearFloorMaskApplicable || dualPassLocksMasking}
                             aria-checked={effectiveMaskExplicitTags}
                             class={`mg-switch ${
@@ -601,15 +580,12 @@ export function SimulationPolicyView({
 
                         <div class="mg-row-between">
                           <div>
-                            <div class="mg-label">同时剥离中文括号心理描写（可选）</div>
-                            <div class="mg-hint">
-                              按角色卡文风按需开启；仅匹配含“暗自/心里/心想/盘算/心道/暗想”等明确心理词的中文括号，避免误伤普通动作描写。
-                            </div>
+                            <div class="mg-label">剥离中文括号心理描写</div>
                           </div>
                           <button
                             type="button"
                             role="switch"
-                            aria-label="同时剥离中文括号心理描写（可选）"
+                            aria-label="剥离中文括号心理描写"
                             disabled={!nearFloorMaskApplicable}
                             aria-checked={covSettings.maskNearFloorParentheticalThoughts}
                             class={`mg-switch ${
@@ -638,10 +614,10 @@ export function SimulationPolicyView({
                             class="mg-section-heading"
                             style={{ marginBottom: '2px', fontSize: '14px' }}
                           >
-                            高敏场景：分角色独立生成
+                            分角色独立生成
                           </h4>
                           {!isScenePartitioned && (
-                            <div class="mg-hint">仅在「单卡多角色分仓」模式下可用。</div>
+                            <div class="mg-hint">仅在分仓模式下可用</div>
                           )}
                         </div>
 
@@ -649,15 +625,13 @@ export function SimulationPolicyView({
                           <>
                             <div class="mg-row-between">
                               <div>
-                                <div class="mg-label">启用分角色独立生成（Dual-Pass 硬隔离）</div>
-                                <div class="mg-hint">
-                                  在场 ≥ 2 位 NPC 时，先为各角色在完全隔离的请求中分别生成公开动作与台词提议，再交主模型织合正文，消除单次调用内的场内软隔离局限（会产生额外副模型调用，且与「纯本地」检索模式互斥）。
-                                </div>
+                                <div class="mg-label">分角色独立生成（Dual-Pass）</div>
+                                <div class="mg-hint">额外调副模型</div>
                               </div>
                               <button
                                 type="button"
                                 role="switch"
-                                aria-label="启用分角色独立生成（Dual-Pass 硬隔离）"
+                                aria-label="分角色独立生成（Dual-Pass）"
                                 aria-checked={covSettings.dualPassIsolatedGeneration}
                                 class={`mg-switch ${
                                   covSettings.dualPassIsolatedGeneration ? 'mg-switch--on' : ''
@@ -713,9 +687,7 @@ export function SimulationPolicyView({
                                       class="mg-row-between"
                                       style={{ flex: 1, flexWrap: 'wrap', gap: '8px' }}
                                     >
-                                      <span>
-                                        当前已关闭「本轮认知舞台简报注入」；多人场景触发分角色独立生成时无法送出公开提议，将安全中止生成。
-                                      </span>
+                                      <span>需先开启舞台简报</span>
                                       <button
                                         type="button"
                                         class="mg-btn mg-btn--sm mg-btn--accent"
@@ -726,7 +698,7 @@ export function SimulationPolicyView({
                                           }))
                                         }
                                       >
-                                        立即开启舞台简报
+                                        开启舞台简报
                                       </button>
                                     </div>
                                   </div>
@@ -738,9 +710,7 @@ export function SimulationPolicyView({
                                       size={15}
                                       style={{ flexShrink: 0, marginTop: '2px' }}
                                     />
-                                    <span>
-                                      当前记忆检索为「纯本地（零网络请求）」模式；若在场 ≥ 2 位角色且开启独立生成，系统将优先遵守零外联原则并安全中断生成。
-                                    </span>
+                                    <span>纯本地模式不调副模型</span>
                                   </div>
                                 )}
 
@@ -754,9 +724,7 @@ export function SimulationPolicyView({
                                       class="mg-row-between"
                                       style={{ flex: 1, flexWrap: 'wrap', gap: '8px' }}
                                     >
-                                      <span>
-                                        请先选择有效的副模型预设或配置记忆抽取模型，否则多人场景触发独立生成时会安全中止。
-                                      </span>
+                                      <span>需配置有效副模型预设</span>
                                       <button
                                         type="button"
                                         class="mg-btn mg-btn--sm mg-btn--accent"
@@ -818,9 +786,6 @@ export function SimulationPolicyView({
                       }}
                     />
                   </div>
-                  <div class="mg-hint">
-                    与记忆图谱和世界推演预算分开计算，互不挤占；推荐保持在 360 ~ 640 tokens（默认 480）。
-                  </div>
                 </div>
               </div>
             </div>
@@ -839,11 +804,8 @@ export function SimulationPolicyView({
                         class="mg-section-heading"
                         style={{ marginBottom: '2px', fontSize: '14.5px' }}
                       >
-                        三级防穿帮哨兵与定向重 Roll（独立于默契开关）
+                        防穿帮哨兵与定向重 Roll
                       </h3>
-                      <p class="mg-hint" style={{ margin: 0 }}>
-                        即使关闭私人默契模块，防穿帮哨兵仍独立守护角色认知边界。
-                      </p>
                     </div>
 
                     <div class="mg-row-between">
@@ -860,11 +822,7 @@ export function SimulationPolicyView({
                             </span>
                           )}
                         </div>
-                        <div class="mg-hint">
-                          {chatId
-                            ? `仅控制「${state.characterName || '当前对话'}」是否运行防穿帮哨兵巡检。`
-                            : '请先在 SillyTavern 中打开对话后再单独控制。'}
-                        </div>
+                        {!chatId && <div class="mg-hint">请先打开对话</div>}
                       </div>
                       <button
                         type="button"
@@ -894,10 +852,10 @@ export function SimulationPolicyView({
                               style={{ gap: '10px', alignItems: 'flex-start' }}
                             >
                               <div style={{ minWidth: 0 }}>
-                                <div class="mg-label" style={{ marginBottom: '2px' }}>
+                                <div class="mg-label" style={item.hint ? { marginBottom: '2px' } : undefined}>
                                   {item.label}
                                 </div>
-                                <div class="mg-hint">{item.desc}</div>
+                                {item.hint && <div class="mg-hint">{item.hint}</div>}
                               </div>
                               <button
                                 type="button"
@@ -954,9 +912,7 @@ export function SimulationPolicyView({
                               size={15}
                               style={{ flexShrink: 0, marginTop: '2px' }}
                             />
-                            <span>
-                              当前记忆检索为「纯本地（零网络请求）」模式，Tier 2 语义裁判将自动跳过以严格遵守零外联原则。
-                            </span>
+                            <span>纯本地模式将跳过 Tier 2</span>
                           </div>
                         )}
 
@@ -970,9 +926,7 @@ export function SimulationPolicyView({
                               class="mg-row-between"
                               style={{ flex: 1, flexWrap: 'wrap', gap: '8px' }}
                             >
-                              <span>
-                                请先选择有效的副模型预设或配置记忆抽取模型，否则 Tier 2 语义裁判不会运行。
-                              </span>
+                              <span>需配置有效副模型预设</span>
                               <button
                                 type="button"
                                 class="mg-btn mg-btn--sm mg-btn--accent"
@@ -1013,8 +967,7 @@ export function SimulationPolicyView({
       <>
         <SubViewFrame
           parentLabel="推演策略"
-          title="世界推演策略（World Pulse）"
-          subtitle="推演完全独立于记忆抽取；关闭全局或当前对话开关后零额外开销。"
+          title="世界推演策略"
           badge={<span class={`mg-badge ${simStatusBadge.cls}`}>{simStatusBadge.label}</span>}
           actions={
             <button
@@ -1039,9 +992,6 @@ export function SimulationPolicyView({
                 <div class="mg-row-between">
                   <div>
                     <div class="mg-label">启用世界推演（全局）</div>
-                    <div class="mg-hint">
-                      关闭后不评估势能、不触发后台推演，也不向正文注入推演内容。
-                    </div>
                   </div>
                   <button
                     type="button"
@@ -1072,11 +1022,7 @@ export function SimulationPolicyView({
                         </span>
                       )}
                     </div>
-                    <div class="mg-hint">
-                      {chatId
-                        ? `仅控制「${state.characterName || '当前对话'}」是否运行推演，关闭后快捷按钮也会自动隐藏。`
-                        : '请先在 SillyTavern 中打开对话后再单独控制。'}
-                    </div>
+                    {!chatId && <div class="mg-hint">请先打开对话</div>}
                   </div>
                   <button
                     type="button"
@@ -1095,9 +1041,6 @@ export function SimulationPolicyView({
                 <div class="mg-row-between">
                   <div>
                     <div class="mg-label">自动世界脉搏</div>
-                    <div class="mg-hint">
-                      新楼层抽取后自动累积势能，满阈值后台推演；补抽与历史回补不触发。
-                    </div>
                   </div>
                   <button
                     type="button"
@@ -1117,7 +1060,6 @@ export function SimulationPolicyView({
                 <div class="mg-field">
                   <label class="mg-label">
                     <span>推演专用副模型渠道</span>
-                    <span class="mg-hint">默认跟随记忆抽取渠道</span>
                   </label>
                   <select
                     class="mg-select"
@@ -1144,7 +1086,7 @@ export function SimulationPolicyView({
                   <div class="mg-alert mg-alert--warning">
                     <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
                     <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '8px' }}>
-                      <span>还没有配置副模型渠道，推演需要至少一个副模型预设。</span>
+                      <span>需配置副模型预设</span>
                       <button
                         type="button"
                         class="mg-btn mg-btn--sm mg-btn--accent"
@@ -1163,12 +1105,9 @@ export function SimulationPolicyView({
             <div class="mg-card mg-section-card">
               <div class="mg-col" style={{ gap: '16px' }}>
                 <div>
-                  <h3 class="mg-section-heading" style={{ marginBottom: '2px', fontSize: '14.5px' }}>
+                  <h3 class="mg-section-heading" style={{ marginBottom: '10px', fontSize: '14.5px' }}>
                     推演节奏模式
                   </h3>
-                  <p class="mg-hint" style={{ margin: '0 0 10px' }}>
-                    势能满 100 自动推演，三档的触发机制与冷却不同。
-                  </p>
                   <div class="mg-mode-cards">
                     {SIM_SENSITIVITY_OPTIONS.map((opt) => {
                       const active = simSettings.sensitivity === opt.id;
@@ -1198,12 +1137,9 @@ export function SimulationPolicyView({
                 <hr class="mg-divider" />
 
                 <div>
-                  <h3 class="mg-section-heading" style={{ marginBottom: '2px', fontSize: '14.5px' }}>
+                  <h3 class="mg-section-heading" style={{ marginBottom: '10px', fontSize: '14.5px' }}>
                     正文注入风格
                   </h3>
-                  <p class="mg-hint" style={{ margin: '0 0 10px' }}>
-                    只允许「风声」和「浮现」条目的外部迹象进入正文模型，暗流永远留在幕后。
-                  </p>
                   <div class="mg-mode-cards">
                     {SIM_INJECT_STYLE_OPTIONS.map((opt) => {
                       const active = simSettings.injectStyle === opt.id;
@@ -1271,9 +1207,6 @@ export function SimulationPolicyView({
                       }}
                     />
                   </div>
-                  <div class="mg-hint">
-                    与记忆图谱预算分开计算，互不挤占；推荐保持在 400 ~ 800 tokens。
-                  </div>
                 </div>
               </div>
             </div>
@@ -1288,9 +1221,6 @@ export function SimulationPolicyView({
                   <h3 class="mg-section-heading" style={{ marginBottom: '2px', fontSize: '14.5px' }}>
                     子模块独立开关
                   </h3>
-                  <p class="mg-hint" style={{ margin: 0 }}>
-                    按需裁剪推演维度，关闭的模块不参与评估、不送入模型，关闭后零消耗。
-                  </p>
                 </div>
                 <span class="mg-badge mg-mono">已启 {enabledSimModules} / 5</span>
               </div>
@@ -1305,10 +1235,7 @@ export function SimulationPolicyView({
                     >
                       <div class="mg-row-between" style={{ gap: '10px', alignItems: 'flex-start' }}>
                         <div style={{ minWidth: 0 }}>
-                          <div class="mg-label" style={{ marginBottom: '2px' }}>
-                            {mod.label}
-                          </div>
-                          <div class="mg-hint">{mod.desc}</div>
+                          <div class="mg-label">{mod.label}</div>
                         </div>
                         <button
                           type="button"
@@ -1372,9 +1299,6 @@ export function SimulationPolicyView({
           <h2 class="mg-section-heading" style={{ marginBottom: '3px' }}>
             推演策略中枢
           </h2>
-          <p class="mg-hint" style={{ margin: 0 }}>
-            默契舞台与世界推演各自独立运行；点击任一策略卡片进入专注子界面细调。
-          </p>
         </div>
 
         <button
@@ -1424,7 +1348,7 @@ export function SimulationPolicyView({
 
           <div class="mg-hub-card-main">
             <div class="mg-hub-card-top">
-              <strong class="mg-hub-card-title">世界推演策略（World Pulse）</strong>
+              <strong class="mg-hub-card-title">世界推演策略</strong>
               <span class={`mg-badge ${worldHubBadge.cls}`}>{worldHubBadge.label}</span>
             </div>
             <p class="mg-hub-card-summary">

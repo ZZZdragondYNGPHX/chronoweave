@@ -186,29 +186,28 @@ export class IndexedDbChunkCache implements ChunkCache {
               db.createObjectStore('chunks');
             }
           };
+          let blocked = false;
           request.onsuccess = () => {
             const db = request.result;
+            if (blocked) { db.close(); return; }
             db.onversionchange = () => {
               db.close();
               this.dbPromise = undefined;
             };
             resolve(db);
           };
-          request.onerror = () => {
-            this.dbPromise = undefined;
-            resolve(null);
-          };
-          request.onblocked = () => {
-            this.dbPromise = undefined;
-            resolve(null);
-          };
+          request.onerror = () => resolve(null);
+          request.onblocked = () => { blocked = true; resolve(null); };
         } catch {
-          this.dbPromise = undefined;
           resolve(null);
         }
       });
     }
-    return this.dbPromise;
+    const pending = this.dbPromise;
+    return pending.then(db => {
+      if (!db && this.dbPromise === pending) this.dbPromise = undefined;
+      return db;
+    });
   }
 
   async get(path: string): Promise<Uint8Array | null> {
@@ -278,7 +277,10 @@ export class IndexedDbChunkCache implements ChunkCache {
         tx.objectStore('chunks').delete(path);
       });
     } catch (error) {
-      if (strict) throw error;
+      if (strict) {
+        await this.close();
+        throw error;
+      }
     }
   }
 

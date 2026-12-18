@@ -46,16 +46,14 @@ export function EndpointPreview({ baseUrl, resolved }: EndpointPreviewProps) {
   const hasInput = baseUrl.trim().length > 0;
   return (
     <>
-      <div class="mg-hint mg-endpoint-hint">
-        支持完整端点地址与 /api/v3 等路径；末尾加 # 可锁定原样地址不自动拼接。
-      </div>
+      <div class="mg-hint mg-endpoint-hint">末尾加 # 可锁定原地址不拼接</div>
       {hasInput && resolved && (!resolved.url || !isPreviewUrlValid(resolved.url)) ? (
         <div
           class="mg-hint"
           role="alert"
           style={{ color: 'var(--mg-danger)', marginTop: '4px' }}
         >
-          API 地址格式无效（不能仅填写 # 或非法地址）。
+          API 地址格式无效。
         </div>
       ) : resolved && resolved.url ? (
         <div class="mg-endpoint-preview">

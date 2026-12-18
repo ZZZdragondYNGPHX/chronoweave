@@ -4,7 +4,6 @@ import type { ChapterSummaryNode, FloorDelta, GraphExportBundle, ManualGraphOver
 import { createEmptyManualOverrides } from '../../types/graph';
 import type { RecallSnapshot } from '../../types/recall';
 import { erasureTargets, scrubMemory } from './privacyErase';
-import { matchesProseHashes } from '../hash';
 import { devLogger } from '../devLogger';
 import { isFloorDeltaValid } from '../ledger';
 import { compileDeltaToRevision, type Revision } from '../cognitive';
@@ -48,6 +47,7 @@ interface CovenantMutationContext extends DeltaMutationContext {
 export interface DeltaStatusUpdate {
   key: string; expectedExtractedAt?: number; expectedStatus?: FloorDelta['status']; expectedProseHash?: string; expectedInputHash?: string;
   status: FloorDelta['status']; invalidateProseHash?: boolean; errorMessage?: string;
+  skipIfValid?: boolean;
   skipIfValidProseHash?: string;
   skipIfValidPairedUserProseHash?: string;
 }
@@ -67,7 +67,8 @@ interface SimulationSaveOptions {
 
 // Legacy stale statuses can be projected as valid, but remain replaceable on disk.
 function hasPublishedDelta(existing: FloorDelta | undefined, proseHash: string | undefined, pairedUserProseHash?: string): boolean {
-  return !!proseHash && isFloorDeltaValid(existing) && existing.status === 'ok' && matchesProseHashes(existing, proseHash, pairedUserProseHash);
+  return !!proseHash && isFloorDeltaValid(existing) && existing.status === 'ok' && existing.proseHash === proseHash
+    && (existing.pairedUserProseHash ?? '') === (pairedUserProseHash ?? '');
 }
 
 const deltaBucket = (floorId: number): string => String(Math.floor(floorId / DELTA_BUCKET_SIZE));
@@ -541,7 +542,7 @@ export class SnapshotRepository {
       const chapters: ChapterSummaryNode[] = meta.chapters
         .map(chapter => structuredClone(chapter))
         .sort(compareChapters);
-      if (options?.includeEmbeddings !== false) await this.indexes.attachVectorsUnlocked(manifest, [], chapters);
+      if (options?.includeEmbeddings !== false) await this.indexes.attachVectorsUnlocked(manifest, [], chapters, true);
       return chapters;
     });
   }
@@ -671,6 +672,7 @@ export class SnapshotRepository {
           if (update.expectedStatus !== undefined && update.expectedStatus !== existing.status) continue;
           if (update.expectedProseHash !== undefined && update.expectedProseHash !== existing.proseHash) continue;
           if (update.expectedInputHash !== undefined && update.expectedInputHash !== existing.inputHash) continue;
+          if (update.skipIfValid && isFloorDeltaValid(existing)) continue;
           if (hasPublishedDelta(existing, update.skipIfValidProseHash, update.skipIfValidPairedUserProseHash)) continue;
           existing.status = update.status;
           if (update.invalidateProseHash) existing.proseHash = '';

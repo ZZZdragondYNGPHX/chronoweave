@@ -14,7 +14,7 @@ import { type SimulationExportSlice, type SimulationSource } from '../../types/s
 import { projectCovenants } from '../../core/covenantEngine';
 import { computeSwipeBranchDiff } from '../../core/swipeDiff';
 import type { RecallPerspective, TruncationPlan } from '../../types/recall';
-import { refreshChapterStatuses } from '../../core/chapterCompactor';
+import { chapterInFarRange, refreshChapterStatuses } from '../../core/chapterCompactor';
 import { effectiveFloorDeltaStatus, getProjectionSource, projectGraph } from '../../core/ledger';
 import { findDuplicateEntitySuggestions } from '../../core/entityDedupe';
 import { type ChatMessage } from '../../st/hostBridge';
@@ -67,8 +67,7 @@ export class SnapshotService {
     const far = new Set(plan.farTruncatedFloorIds), hidden = new Set(plan.hiddenFloorIds);
     return this.session.state.chapters.filter(chapter => {
       if (chapter.status !== 'ok' || chapter.chatId !== this.session.state.chatId || chapter.floorEnd >= plan.totalFloors) return false;
-      for (let f = chapter.floorStart; f <= chapter.floorEnd; f++) if (hidden.has(f) || !far.has(f)) return false;
-      return true;
+      return chapterInFarRange(chapter, far, hidden, plan.alwaysKeptFloor0);
     });
   }
   inspectActorPerspective(id: string, options: { asOfFloor?: number } = {}): ActorPerspectiveInspection | null {
@@ -192,10 +191,15 @@ export class SnapshotService {
       }
       const chat = [...this.session.host.chat];
       const refreshedSwipes = chat.map(message => swipeTexts(message).slice());
+      const { embeddingPresets, activeEmbeddingPresetId } = this.session.state.settings;
+      const includeEmbeddings = embeddingPresets.some(preset => preset.id === activeEmbeddingPresetId);
       const [deltas, overrides, chapters, snapshots] = await Promise.all([
-        this.session.storage.getDeltas(chatId, { includeEmbeddings: false }), this.session.storage.getOverrides(chatId), this.session.storage.getChapters(chatId),
+        this.session.storage.getDeltas(chatId, { includeEmbeddings: false }), this.session.storage.getOverrides(chatId), this.session.storage.getChapters(chatId, { includeEmbeddings }),
         Promise.all(chat.map((message, floorId) => readMvuSnapshot(floorId, message, this.session.logger))),
       ]);
+      if (!includeEmbeddings && chapters.some(chapter => chapter.embeddingMetadata)) {
+        this.session.logger.log('warn', 'embed', '未启用向量预设，章节仅使用关键词召回');
+      }
       let covenantOverrides;
       try { covenantOverrides = await this.session.storage.loadCovenantOverrides(chatId); }
       catch (error) {
@@ -213,12 +217,12 @@ export class SnapshotService {
       }
       if (revision !== this.session.refreshRevision || chatId !== this.session.host.chatId || this.session.disposed) return;
       const rules = this.session.getEffectiveTagRules(), rulesKey = this.session.proseRulesKey(rules);
-      const { checkedDeltas, activeDeltas, liveProseHashes, branchProseHashes } = this.actions.branchSnapshot({ deltas, chat });
+      const { checkedDeltas, activeDeltas, currentProse, currentRawProse, liveProseHashes, branchProseHashes } = this.actions.branchSnapshot({ deltas, chat });
       const plan = this.session.truncationPlan();
       const hiddenFloorIds = new Set(plan.hiddenFloorIds);
       const activeFloorSwipes = chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 }));
       const context = this.session.covenantContext(chat, deltas);
-      const projection = { currentProseHashes: liveProseHashes, branchProseHashes, hiddenFloorIds, userFloorIds: userFloors(chat),
+      const projection = { currentProse, currentRawProse, currentProseHashes: liveProseHashes, branchProseHashes, hiddenFloorIds, userFloorIds: userFloors(chat),
         currentPairedUserProseHashes: this.session.pairedUserHashes(chat, context) };
       const projectedGraph = projectGraph(chatId, activeFloorSwipes, checkedDeltas, overrides, projection);
       const projectedCovenants = covenantOverrides ? projectCovenants({ chatId, activeFloorSwipes, activeProseHashes: branchProseHashes,
@@ -329,7 +333,7 @@ export class SnapshotService {
     const { hiddenFloorIds } = context;
     const currentPairedUserProseHashes = this.session.pairedUserHashes(chat, context);
     const previous = graph && getProjectionSource(graph)?.options;
-    const { branchPath, checkedDeltas, liveProseHashes, branchProseHashes } = this.actions.branchSnapshot({ deltas, chat });
+    const { branchPath, checkedDeltas, currentProse, currentRawProse, liveProseHashes, branchProseHashes } = this.actions.branchSnapshot({ deltas, chat });
     if (!matchesExpectedBranch(branchPath, pinned)) throw new Error('当前对话分支已切换，请刷新后重试');
     if (deltas === this.session.deltas && overrides === this.session.overrides && graph?.chatId === chatId && graph.activeFloorSwipes.length === branchPath.length
       && branchPath.every(({ floorId, swipeId, proseHash }) => graph.activeFloorSwipes[floorId]?.swipeId === swipeId
@@ -337,7 +341,7 @@ export class SnapshotService {
         && previous?.currentPairedUserProseHashes?.get(floorId) === currentPairedUserProseHashes.get(floorId)
         && !!previous?.userFloorIds?.has(floorId) === !!chat[floorId].is_user
         && !!previous?.hiddenFloorIds?.has(floorId) === hiddenFloorIds.has(floorId))) return graph;
-    return projectGraph(chatId, branchPath, checkedDeltas, overrides, { currentProseHashes: liveProseHashes, branchProseHashes, hiddenFloorIds, userFloorIds: userFloors(chat), currentPairedUserProseHashes });
+    return projectGraph(chatId, branchPath, checkedDeltas, overrides, { currentProse, currentRawProse, currentProseHashes: liveProseHashes, branchProseHashes, hiddenFloorIds, userFloorIds: userFloors(chat), currentPairedUserProseHashes });
   }
   async getDuplicateEntitySuggestions(): Promise<DuplicateEntitySuggestion[]> {
     await this.session.ready;

@@ -1,4 +1,4 @@
-import type { FloorClockInfo, FloorDelta, FloorTimeMark, GraphEdge, ProjectedGraph } from '../types/graph';
+import type { EntityNode, FloorClockInfo, FloorDelta, FloorTimeMark, GraphEdge, ProjectedGraph } from '../types/graph';
 import type { Observation, RevisionId, RevisionOp, SourceId } from '../types/cognitive';
 import {
   nextSimulationCreatedAt, type ManualSimulationOverrides, type NpcAgendaRecord, type ProjectedSimulation, type SimulationDelta,
@@ -8,6 +8,7 @@ import {
 import { compileDeltaToRevision, getPredicateSpec, isRestrictedSpan, slotKey, statePredicate } from './cognitive';
 import { hashJson } from './hash';
 import { buildStateSlotIndex } from './temporal';
+import { tokenizeText } from './tokenizer';
 import { evaluateWorldTension } from './tensionEngine';
 import { formatClock, parseFloorTimeMark } from './timeline';
 
@@ -122,54 +123,111 @@ export function applySimulationReceptions(delta: FloorDelta, simulation: Project
 }
 
 const signalText = (text: string) => text.normalize('NFKC').replace(/[\s\p{P}]/gu, '');
-const receiptVerb = /听见|听到|听说|看见|看到|注意到|察觉|发现|目睹|获悉|得知|收到|读到|接到/;
+const receptionAction = /听见|听到|听说|听闻|看见|看到|注意到|察觉|发现|目睹|获悉|得知|收到|读到|接到|拒绝|不信|不相信|否认|驳斥|怀疑|质疑|起疑|存疑|半信半疑|接受|确信|相信|认同|深信|信以为真/;
 function reaction(text: string): SimulationRecipientState['stage'] | undefined {
   if (/拒绝|不信|不相信|否认|驳斥/.test(text)) return 'rejected';
   if (/怀疑|质疑|起疑|存疑|半信半疑/.test(text)) return 'doubted';
   if (/接受|确信|相信|认同|深信|信以为真/.test(text)) return 'accepted';
 }
 
-const noReception = /(?:没(?:有)?|未(?:曾)?|不曾)(?:听|看|收到|察觉|得知|获悉|发现|注意|相信)|心中|暗自|心里|假如|如果|[?？]|询问|质问|问(?:道|他|她|起)?|是否|会不会|真的吗|是不是|打听/;
+const noReception = /(?:没(?:有)?|未(?:曾)?|不曾)(?:听|看|收到|察觉|得知|获悉|发现|注意|相信)|心中|暗自|心里|假如|如果|[?？]|是否|会不会|真的吗|是不是|打听/;
 
-// A joint event can describe different reactions. Only use clauses with an
-// unambiguous named subject, including lists such as “林和小满都听见…”.
-function attributedReception(text: string, actor: string, names: { id: string; name: string }[]) {
-  return text.split(/[，,。；;\n]/u).filter(clause => {
-    let rest = clause.trim();
-    while (rest) {
-      const first = names.find(n => rest.startsWith(n.name));
-      if (!first || names.some(n => n.name === first.name && n.id !== first.id)) return false;
-      if (first.id === actor) return true;
-      rest = rest.slice(first.name.length).trim();
-      if (!/^[和与、及跟]/.test(rest)) return false;
-      rest = rest.slice(1).trim();
-    }
-    return false;
-  }).join('。');
+function characterNames(entities: Iterable<EntityNode>) {
+  return [...entities].filter(e => e.kind === 'character')
+    .flatMap(actor => [actor.name, ...actor.aliases].filter(Boolean).map(name => ({ id: actor.id, name })))
+    .sort((a, b) => b.name.length - a.name.length);
 }
 
-function ownedByActor(text: string, actorId: string, allCharacters: { id: string; name: string }[], jointActorIds: ReadonlySet<string>): boolean {
-  const actorNames = allCharacters.filter(n => n.id === actorId).map(n => n.name);
-  const otherEntries = allCharacters.filter(n => n.id !== actorId);
-  const verb = new RegExp(`(${receiptVerb.source}|拒绝|不信|不相信|否认|驳斥|怀疑|质疑|起疑|存疑|半信半疑|接受|确信|相信|认同|深信|信以为真)`);
-  for (const clause of text.split(/[，,。；;\n]/u)) {
-    const match = verb.exec(clause);
-    if (!match || noReception.test(clause)) continue;
-    const prefix = clause.slice(0, match.index);
-    const actorPos = actorNames.reduce((max, name) => Math.max(max, prefix.lastIndexOf(name)), -1);
-    const actorMatch = actorNames.find(name => actorPos >= 0 && prefix.slice(actorPos, actorPos + name.length) === name);
-    let blockedByOther = false;
-    for (const other of otherEntries) {
-      const otherPos = prefix.lastIndexOf(other.name);
-      if (otherPos < 0 || otherPos <= actorPos) continue;
-      const between = actorPos >= 0 && actorMatch ? prefix.slice(actorPos + actorMatch.length, otherPos).trim() : '';
-      if (actorPos >= 0 && jointActorIds.has(other.id) && /^[和与、及跟]+$/.test(between)) continue;
-      blockedByOther = true;
-      break;
+// Keep the subject, signal and reaction in the same evidence. A later
+// question or another character's reaction cannot decide the whole event.
+function receptionClauses(text: string, actorId: string, characters: ReturnType<typeof characterNames>, actors: ReadonlySet<string>) {
+  return text.split(/[，,。；;！!\n]|(?<=[?？])|(?=追问)/u).filter(clause => {
+    const match = receptionAction.exec(clause);
+    if (!match || noReception.test(clause)) return false;
+    const prefix = clause.slice(0, match.index).trim();
+    if (/问/.test(prefix)) return false;
+    const subjects = characters.filter(n => prefix.includes(n.name))
+      .sort((a, b) => prefix.lastIndexOf(b.name) - prefix.lastIndexOf(a.name));
+    if (!subjects.length) return actors.size === 1;
+    const subject = subjects[0];
+    if (subjects.some(n => n.name === subject.name && n.id !== subject.id)) return false;
+    if (subject.id === actorId) return true;
+    // Joint subjects such as “林和小满都听见…”.
+    if (!actors.has(subject.id)) return false;
+    let end = prefix.lastIndexOf(subject.name);
+    for (const other of subjects.slice(1)) {
+      const start = prefix.lastIndexOf(other.name);
+      if (!actors.has(other.id) || !/^[和与、及跟]+$/.test(prefix.slice(start + other.name.length, end).trim())) return false;
+      if (other.id === actorId) return true;
+      end = start;
     }
-    if (!blockedByOther) return true;
-  }
-  return false;
+    return false;
+  }).map(signalText);
+}
+
+const normalizeReport = (text: string) => text
+  .replace(/城([东南西北])的?(?:大|城)?门/g, '$1门')
+  .replace(/(?:已(?:经)?)?(?:解除|撤销|取消|结束|打破|冲破)(?:了)?(?:的)?封(?:锁|闭|住)/g, '解封')
+  .replace(/(?:已(?:经)?)?(?:解除|撤销|取消|结束)(?:了)?(?:的)?(?:关闭|戒严)/g, '开放')
+  .replace(/(?:已(?:经)?)?(?:取消|中止|放弃|停止)(?:了)?(?:的)?(?:撤离|离开|撤退)/g, '滞留')
+  .replace(/(?:已(?:经)?)?(?:被?封(?:锁|闭|住|了)|被封$)/g, '封锁')
+  .replace(/离开|撤走|撤退/g, '撤离')
+  .replace(/到达/g, '抵达')
+  .replace(/阵亡/g, '死亡')
+  .replace(/生还/g, '存活');
+const reportTerms = (text: string) => new Set(tokenizeText(text).tokens.filter(token => token.length > 1));
+
+// 同义词归一后仍需命中原动作。未识别的谓词只接受完整转述，避免凭地点和助词推断信念。
+const opposingPredicates = [
+  [['撤离'], ['抵达', '进驻', '滞留']],
+  [['封锁', '关闭'], ['解封', '开放', '打开']],
+  [['死亡'], ['存活']],
+  [['失败'], ['成功']],
+  [['背叛'], ['效忠']],
+  [['上涨'], ['下降']],
+  [['占领'], ['失守']],
+] as const;
+const reportPredicates = [...opposingPredicates.flat(2), '增援', '支援', '集结', '投降'];
+const polarityNegation = /解除|撤销|取消|并非|不再|并未|没|未|不|无/;
+
+function deliveredReportMatcher(signal: string, item: SimulationItem, entities: ReadonlyMap<string, EntityNode>, targeted: boolean) {
+  const report = normalizeReport(signal);
+  const anchors = item.involvedEntityIds.flatMap(id => {
+    const entity = entities.get(id);
+    if (!entity) return [];
+    const names = [entity.name, ...entity.aliases].map(name => normalizeReport(signalText(name))).filter(Boolean);
+    const anchor = names.find(name => report.includes(name));
+    return anchor ? [{ anchor, names }] : [];
+  });
+  const gate = report.match(/[东南西北]门/)?.[0];
+  const terms = reportTerms(report);
+  const predicates = reportPredicates.filter(word => report.includes(word));
+  const conflicts = opposingPredicates.flatMap(([left, right]) => [
+    ...(left.some(word => report.includes(word)) ? right : []),
+    ...(right.some(word => report.includes(word)) ? left : []),
+  ]);
+  return (clause: string) => {
+    let text = normalizeReport(clause);
+    if (conflicts.some(word => text.includes(word))) return false;
+    // 显式指向条目可补足“相信了这条消息”一类省略句，不能覆盖明确的相反动作。
+    if (targeted && !reportPredicates.some(word => text.includes(word))) return true;
+    for (const { anchor, names } of anchors) {
+      const alias = names.find(name => text.includes(name));
+      if (!alias) return false;
+      text = text.replace(alias, () => anchor);
+    }
+    if (polarityNegation.test(report) !== polarityNegation.test(text)) return false;
+    if (text.includes(report)) return true;
+    if (!predicates.length || !predicates.every(word => text.includes(word))) return false;
+    if (gate && !text.includes(gate)) return false;
+    // A location alone, or two overlapping bigrams from one name, is insufficient.
+    const words = reportTerms(text);
+    const shared = [...terms].filter(term => words.has(term));
+    if (shared.length < 2 || shared.length * 2 < terms.size) return false;
+    if (shared.every(term => anchors.some(({ anchor }) => anchor.includes(term)))) return false;
+    const first = shared[0], last = shared.at(-1)!;
+    return report.indexOf(first) + first.length <= report.lastIndexOf(last);
+  };
 }
 
 /** Require an attributed action in non-private evidence. A delivery only narrows an explicit reference. */
@@ -180,37 +238,32 @@ export function detectSimulationReceptions(delta: FloorDelta, graph: ProjectedGr
     op.kind === 'upsert_span' ? [[op.span.id, op.span] as const] : []));
   const entities = new Map(graph.entities);
   for (const e of delta.upsertEntities) entities.set(e.id, e);
-  const allCharacters = [...entities.values()].filter(e => e.kind === 'character')
-    .flatMap(actor => [actor.name, ...actor.aliases].filter(Boolean).map(name => ({ id: actor.id, name })))
-    .sort((a, b) => b.name.length - a.name.length);
+  const allCharacters = characterNames(entities.values());
   const events = delta.upsertEvents.map((event, i) => ({ event, sequence: event.sequence ?? i })).sort((a,b) => a.sequence - b.sequence);
   for (const { event } of events) {
     if (event.modality !== 'FACT' || !event.actorIds.length) continue;
     const evidence = delta.evidenceSpans.filter(s => s.eventIds.includes(event.id)).map(s => spans.get(s.id));
     if (!evidence.length || evidence.some(s => !s || s.floorId !== delta.floorId || isRestrictedSpan(s)
       || s.perception.audience !== 'scene' || s.perception.channel === 'internal')) continue;
-    const names = event.actorIds.flatMap(id => {
-      const actor = entities.get(id);
-      return actor?.kind === 'character' ? [actor.name, ...actor.aliases].filter(Boolean).map(name => ({ id, name })) : [];
-    }).sort((a, b) => b.name.length - a.name.length);
+    const jointActors = new Set(event.actorIds);
     const source = evidence.map(s => s!.text).join('。');
     for (const entityId of event.actorIds) {
       if (entities.get(entityId)?.kind !== 'character' || evidence.some(s => s!.perception.excluded?.includes(entityId))) continue;
-      const action = event.actorIds.length === 1 ? event.atom : attributedReception(event.atom, entityId, names);
-      const prose = event.actorIds.length === 1 ? source : attributedReception(source, entityId, names);
-      if (noReception.test(action) || noReception.test(prose)) continue;
-      const jointActors = new Set(event.actorIds);
-      if (!ownedByActor(action, entityId, allCharacters, jointActors) || !ownedByActor(prose, entityId, allCharacters, jointActors)) continue;
-      const decision = reaction(action);
-      if (!decision && !receiptVerb.test(action)) continue;
-      if (!receiptVerb.test(prose) && !reaction(prose)) continue;
-      const text = signalText(action), raw = signalText(prose);
+      const action = receptionClauses(event.atom, entityId, allCharacters, jointActors);
+      const prose = receptionClauses(source, entityId, allCharacters, jointActors);
+      if (!action.length || !prose.length) continue;
       for (const group of SIMULATION_GROUPS) for (const item of simulation[group].values()) {
         const summary = observableSimulationSummary(item);
         if (!summary || item.status !== 'active') continue;
         const signal = signalText(summary);
-        if (!signal || !(text.includes(signal) && raw.includes(signal))
-          && !(delivered.has(item.id) && (event.targetIds.includes(item.id) || text.includes(signal) || raw.includes(signal)))) continue;
+        if (!signal) continue;
+        const matches = delivered.has(item.id)
+          ? deliveredReportMatcher(signal, item, entities, event.targetIds.includes(item.id))
+          : (text: string) => text.includes(signal);
+        const related = action.filter(matches);
+        if (!related.length || !prose.some(matches)) continue;
+        // 听说甲、相信乙时，乙的态度不能写入甲的信念。
+        const decision = reaction(related.join('。'));
         const state = { entityId, floorId: delta.floorId, swipeId: delta.swipeId, evidenceEventId: event.id };
         requests.push({ id: item.id, group, state: { ...state, stage: 'received' } });
         if (decision) requests.push({ id: item.id, group, state: { ...state, stage: decision } });
@@ -231,6 +284,7 @@ const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'
 /** 提案、投影与 Pulse 共用的客观可行性校验器。 */
 export function createObjectiveSimulationRules(graph: ProjectedGraph, floorId = Infinity) {
   const effectiveFloor = Number.isFinite(floorId) ? floorId : Math.max(0, ...graph.activeFloorSwipes.map(p => p.floorId));
+  const characters = characterNames(graph.entities.values());
   const dead = new Set<string>();
   const isDeadText = (value?: string) => !!value && /^(?:死亡|已死|dead)$/i.test(value.trim());
   const deadValue = (value: string) => isDeadText(value) || isDeadText(graph.entities.get(value)?.name);
@@ -290,22 +344,20 @@ export function createObjectiveSimulationRules(graph: ProjectedGraph, floorId = 
     if (agenda.status === 'active' && isDead(agenda.entityId)) return false;
     const items = agenda.involvedEntityIds.filter(id => graph.entities.get(id)?.kind === 'item');
     if (!items.length) return true;
-    const clauses = agenda.summary.split(/[，,；;。！？!?\n]+/u).map(c => c.trim()).filter(Boolean);
-    const useVerb = /(?:使用|携带|出示|拿着|带着|手持|持有|拿出|取出|随身|用.+?(?:打开|开启|解锁))/;
-    const acquireVerb = /(?:偷取|窃取|夺取|抢夺|寻找|打听|搜寻|找回|取回|夺回)/;
+    const clauses = agenda.summary.split(/[，,；;。！!\n]|(?<=[?？])/u);
     for (const id of items) {
       const holder = valueOf(id, 'holder');
       if (!holder || holder === agenda.entityId || graph.entities.get(agenda.entityId)?.name === holder) continue;
       const entity = graph.entities.get(id)!;
       const names = [entity.name, ...entity.aliases].filter(Boolean).map(escapeRegex);
-      const namePattern = names.length ? new RegExp(`(?:${names.join('|')})`) : null;
-      const directUse = names.length ? new RegExp(`(?:使用|携带|出示|拿着|带着|手持|持有|拿出|取出|随身|用)\\s*[^，,；;。！？!?]{0,8}(?:${names.join('|')})`) : null;
-      const directAcquire = names.length ? new RegExp(`(?:偷取|窃取|夺取|抢夺|寻找|打听|搜寻|找回|取回|夺回)\\s*[^，,；;。！？!?]{0,6}(?:${names.join('|')})`) : null;
-      for (const clause of clauses) {
-        if (directUse?.test(clause)) return false;
-        if (items.length === 1 && useVerb.test(clause) && (!namePattern || namePattern.test(clause) || !directAcquire?.test(clause)) && !acquireVerb.test(clause)) {
-          return false;
-        }
+      if (!names.length) continue;
+      // Only match the direct object. “带着地图去寻找钥匙” says nothing about possessing the key.
+      const use = new RegExp(`(?:使用|携带|出示|拿着|带着|手持|持有|拿出|取出|掏出|(?<![备常专租借])用)\\s*了?(?:这|那|一)?(?:把|枚|件|张|个)?\\s*(?:${names.join('|')})(?!的|不在|下落|线索|所在)`, 'gu');
+      for (const clause of clauses) for (const match of clause.matchAll(use)) {
+        const prefix = clause.slice(0, match.index).trim();
+        if (/[?？]|吗$/.test(clause) || /没|未|不|无|失去|丢失|寻找|搜寻|打听|是否|假如|如果|想要|试图|要求|让|请|看见|发现|听说|询问/.test(prefix)) continue;
+        if (characters.some(n => n.id !== agenda.entityId && prefix.includes(n.name))) continue;
+        return false;
       }
     }
     return true;

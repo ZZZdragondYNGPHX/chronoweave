@@ -171,11 +171,13 @@ export class SentinelService {
     if (!check.eligible || !chatId || !graph || !alert) throw new Error(unavailable);
     const { actorId } = check;
     const path = this.session.liveBranchPath();
+    const positiveAnchors = buildPositiveRerollAnchors(graph, actorId, alert);
+    this.cancelDirectedReroll();
+    if (!positiveAnchors.length) throw new Error('目标角色没有可用的正向锚点，无法装载定向纠偏重 Roll');
     const intent: RerollIntent = { chatId, floorId, actorId, alertId, parentHead: hashJson(path.slice(0, floorId)),
       sourceRevision: hashJson(path[floorId]), expiresAt: Date.now() + 120_000,
       nonce: globalThis.crypto?.randomUUID?.() ?? hashJson([Date.now(), Math.random(), alertId]),
-      positiveAnchors: buildPositiveRerollAnchors(graph, actorId, alert) };
-    this.cancelDirectedReroll();
+      positiveAnchors };
     this.rerollAlert = structuredClone(alert);
     this.expiry = setTimeout(() => this.cancelDirectedReroll(), intent.expiresAt - Date.now() + 1);
     this.session.setState({ pendingRerollIntent: intent });
@@ -274,7 +276,7 @@ export class SentinelService {
         if (signal.aborted) return;
         await new Promise(resolve => setTimeout(resolve, 0));
         if (!current()) return;
-        const alerts = await runTier2SemanticJudge({ ...audit, llm: this.session.llm, preset, signal });
+        const alerts = await runTier2SemanticJudge({ ...audit, logger: this.session.logger, llm: this.session.llm, preset, signal });
         if (!current()) return;
         if (alerts.length) {
           const written = await this.session.storage.appendContinuityAlerts(audit.delta, alerts, signal, current);

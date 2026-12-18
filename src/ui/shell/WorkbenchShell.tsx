@@ -59,11 +59,10 @@ interface WorkbenchShellProps {
 const DOMAIN_ITEMS: ReadonlyArray<{
   id: WorkbenchDomain;
   label: string;
-  desc: string;
 }> = [
-  { id: 'memory', label: '记忆', desc: '星图、楼层、召回与记忆规则' },
-  { id: 'simulation', label: '推演', desc: '世界沙盘、默契与舞台、人物势力与事件推演' },
-  { id: 'general', label: '通用', desc: '模型渠道、防护、存储与日志' },
+  { id: 'memory', label: '记忆' },
+  { id: 'simulation', label: '推演' },
+  { id: 'general', label: '通用' },
 ];
 
 const MEMORY_SUBTABS: ReadonlyArray<{ id: MemorySubTab; label: string }> = [
@@ -352,7 +351,7 @@ export function WorkbenchShell({
                   title={
                     hasCovenantBadge
                       ? `${domain.label} · ${covenantAttentionTitle}`
-                      : `${domain.label} · ${domain.desc}`
+                      : domain.label
                   }
                   onClick={() => controller.setActiveDomain(domain.id)}
                 >
@@ -396,7 +395,7 @@ export function WorkbenchShell({
             <button
               type="button"
               class={`mg-rail-util-btn ${searchOpen ? 'mg-rail-util-btn--active' : ''}`}
-              title="搜索实体、事件或伏笔 (/)"
+              title="搜索 (/)"
               aria-label="搜索记忆图谱"
               onClick={onToggleSearch}
             >
@@ -435,8 +434,8 @@ export function WorkbenchShell({
               class="mg-rail-util-btn"
               title={
                 state.settings.theme === 'warm_parchment'
-                  ? '切换至夜间书房主题'
-                  : '切换至暖色典籍主题'
+                  ? '切换夜间主题'
+                  : '切换日间主题'
               }
               aria-label="切换主题"
               onClick={onToggleTheme}
@@ -471,7 +470,7 @@ export function WorkbenchShell({
                   {state.chatId ? ` · ${state.chronicle.length} 楼` : ''}
                 </span>
                 {state.mvuDetected && (
-                  <span class="mg-badge mg-mono mg-topbar-mvu" title="已接入 MVU 变量同步">
+                  <span class="mg-badge mg-mono mg-topbar-mvu" title="已接入 MVU">
                     MVU
                   </span>
                 )}
@@ -591,11 +590,7 @@ export function WorkbenchShell({
                   style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-warning)' }}
                 />
                 <div class="mg-legacy-conflict-content">
-                  <div>
-                    检测到旧版 MemoGraph 截断正则仍在启用，可能与 ChronoWeave 新版截断冲突。ChronoWeave
-                    不会自动修改旧规则，请在 SillyTavern 正则扩展中手动停用或删除{' '}
-                    <code class="mg-mono">memograph-managed-truncate-regex</code>。
-                  </div>
+                  <div>检测到旧版 MemoGraph 截断正则，请在酒馆正则扩展中手动停用。</div>
                   {legacyConflictStillActiveHint && (
                     <div class="mg-legacy-conflict-status">仍检测到旧正则处于启用状态</div>
                   )}

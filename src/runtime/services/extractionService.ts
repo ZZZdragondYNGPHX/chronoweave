@@ -7,8 +7,7 @@ import { applySimulationReceptions, detectSimulationReceptions } from '../../cor
 import { isSimulationEnabledForChat } from '../../types/simulation';
 import { projectCovenants } from '../../core/covenantEngine';
 import { hashPairedUser } from '../../core/hash';
-import { getAuditRestatementDependencies } from '../../core/continuityAuditor';
-import { isFloorDeltaValid, projectGraph, stampRestatementDependencies } from '../../core/ledger';
+import { isFloorDeltaValid, projectGraph } from '../../core/ledger';
 import { projectGraphAsOfFloor } from '../../core/temporal';
 import { redactText } from '../../core/devLogger';
 import { type ChatMessage } from '../../st/hostBridge';
@@ -433,7 +432,7 @@ export class ExtractionService {
       || job.isPreviousTargetCurrent?.() === false || this.session.guardsSwipe(chatId, floorId, swipeId)) return;
     const { proseHash } = this.session.cachedProse(message);
     const existing = this.session.deltas.find(delta => delta.key === key);
-    if (!job.force && isFloorDeltaValid(existing) && this.session.matchesSwipeProse(message, existing, proseHash)) return;
+    if (isFloorDeltaValid(existing) && (job.force || this.session.matchesSwipeProse(message, existing, proseHash))) return;
     const errorMessage = redactText(String(error));
     if (initialIdentity !== undefined) {
       await this.session.storage.updateDeltaStatuses([{
@@ -442,7 +441,8 @@ export class ExtractionService {
         expectedStatus: initialIdentity.status,
         expectedProseHash: initialIdentity.proseHash,
         expectedInputHash: initialIdentity.inputHash,
-        skipIfValidProseHash: job.force ? undefined : proseHash,
+        skipIfValid: job.force,
+        skipIfValidProseHash: proseHash,
         skipIfValidPairedUserProseHash: this.session.covenantContext().pairedUserHash(floorId - 1),
         status: 'error',
         errorMessage,
@@ -478,7 +478,8 @@ export class ExtractionService {
     // A replacement can be queued before the deletion event's refresh publishes.
     if (!job.force && isFloorDeltaValid(this.deltaForMessage(job.id, message))) return;
     // Historical retries read the saved MVU snapshot. Only the live floor expects an update.
-    if (!job.isPreviousTargetCurrent && settings.trigger.mode === 'auto_async' && settings.trigger.autoWaitMvu) {
+    if (job.floorId === this.session.host.chat.length - 1 && !job.force && !job.batches.size && !job.isPreviousTargetCurrent
+      && settings.trigger.mode === 'auto_async' && settings.trigger.autoWaitMvu) {
       const initial = await readMvuSnapshot(job.floorId, message, this.session.logger);
       const previousMessage = this.session.host.chat[job.floorId - 1];
       const previousSnapshot = !initial.detected && !this.session.state.mvuDetected && job.floorId > 0 && previousMessage ? await readMvuSnapshot(job.floorId - 1, previousMessage, this.session.logger) : null;
@@ -513,7 +514,7 @@ export class ExtractionService {
       ? { floorId: job.floorId - 1, swipeId: previousMessage.swipe_id ?? 0, speaker: previousMessage.name ?? '',
         cleanedProse: this.session.cachedProse(previousMessage).cleanedProse } : undefined;
     const { chatId, floorId, swipeId } = job;
-    const { branchPath: fullBranchPath, liveProseHashes, branchProseHashes, checkedDeltas, activeDeltas } = this.actions.branchSnapshot({ extractingFloor: floorId });
+    const { branchPath: fullBranchPath, currentProse, currentRawProse, liveProseHashes, branchProseHashes, checkedDeltas, activeDeltas } = this.actions.branchSnapshot({ extractingFloor: floorId });
     const sourcePath = fullBranchPath.slice(0, floorId + 1);
     const checkCurrent = () => {
       signal.throwIfAborted();
@@ -527,7 +528,7 @@ export class ExtractionService {
       priorExtractionGap = !isFloorDeltaValid(activeDeltas.get(prior));
       break;
     }
-    const projection = { currentProseHashes: liveProseHashes, branchProseHashes, branchFloorSwipes: fullBranchPath,
+    const projection = { currentProse, currentRawProse, currentProseHashes: liveProseHashes, branchProseHashes, branchFloorSwipes: fullBranchPath,
       currentPairedUserProseHashes: this.session.pairedUserHashes(this.session.host.chat, context), hiddenFloorIds: context.hiddenFloorIds, historical, preserveDeletions: true };
     const visiblePath = sourcePath.filter(source => !context.hiddenFloorIds.has(source.floorId));
     const priorDeltas = checkedDeltas.filter(item => item.floorId < floorId);
@@ -538,6 +539,7 @@ export class ExtractionService {
       activeFloorSwipes: sourcePath.slice(0, -1), alertResolutionPath: fullBranchPath, ...context });
     const enabled = isCovenantStageEnabledForChat(settings.covenant, chatId);
     const delta = await this.session.extractor.extract({
+      debugLogging: this.session.logger.debugLogging,
       ...(priorExtractionGap ? { priorExtractionGap: true } : {}),
       pairedUserMessage, chatId, floorId, swipeId, cleanedProse, graph, role: message.is_user ? 'user' : 'assistant', speaker: message.name ?? '',
       previousProse: this.session.host.chat.slice(Math.max(0, floorId - 2), floorId).filter(item => !item.is_system)
@@ -563,10 +565,6 @@ export class ExtractionService {
         manualFloorTimeMark: postFloorGraph.world?.manualTimeMarks.get(floorId) });
       degraded = result.vectorParaphraseDegraded;
       if (result.alerts.length) delta.continuityAlerts = result.alerts;
-      const deps = getAuditRestatementDependencies(result);
-      if (deps?.size && delta.revision) {
-        delta.revision = stampRestatementDependencies(delta.revision, deps, delta.evidenceSpans);
-      }
     }
     this.stage(job, 'saving');
     checkCurrent();

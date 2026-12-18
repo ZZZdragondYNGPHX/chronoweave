@@ -72,19 +72,19 @@ const ROLL_RECALL_MODE_CARDS: ReadonlyArray<{
     mode: 'rerun',
     title: '每次重新调用',
     tag: '默认',
-    desc: '每次 Roll 正文都重新检索记忆，适合希望探索不同回忆视角时使用。',
+    desc: '每次重新召回',
   },
   {
     mode: 'reuse',
     title: '保持上次记忆',
     tag: '零额外请求',
-    desc: '上下文未变时直接沿用上次记忆，跳过重写/向量/重排/裁判调用，快速对比正文走向。',
+    desc: '上下文未变时复用上次结果',
   },
   {
     mode: 'ask',
     title: '每次 Roll 询问',
     tag: '按需选择',
-    desc: '存在可复用记忆时弹出轻量确认框，由你当场决定沿用或重召。',
+    desc: '复用前弹窗确认',
   },
 ];
 
@@ -775,14 +775,9 @@ export function RetrievalRulesSection({
           class="mg-row-between"
           style={{ marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}
         >
-          <div>
-            <h3 class="mg-section-heading" style={{ marginBottom: '2px' }}>
-              记忆抽取模型
-            </h3>
-            <p class="mg-hint" style={{ margin: 0 }}>
-              用于楼层抽取，检索增强默认跟随此处。
-            </p>
-          </div>
+          <h3 class="mg-section-heading" style={{ margin: 0 }}>
+            记忆抽取模型
+          </h3>
           <div class="mg-row" style={{ gap: '8px' }}>
             <span
               class={`mg-badge ${
@@ -849,14 +844,9 @@ export function RetrievalRulesSection({
       {/* Memory Mode Quick Switcher */}
       <div class="mg-card mg-mode-panel">
         <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-          <div>
-            <h3 class="mg-section-heading" style={{ marginBottom: '2px' }}>
-              记忆模式
-            </h3>
-            <p class="mg-hint" style={{ margin: 0 }}>
-              透明选择网络开销档位：「纯本地」严格零远程请求，「混合召回」仅用 Embedding，「语义精选」叠加单次精排/裁判。
-            </p>
-          </div>
+          <h3 class="mg-section-heading" style={{ margin: 0 }}>
+            记忆模式
+          </h3>
           <span
             class={`mg-badge ${
               currentMemoryMode === 'custom' ? 'mg-badge--loop' : 'mg-badge--entity'
@@ -939,22 +929,14 @@ export function RetrievalRulesSection({
           </div>
         )}
 
-        <p class="mg-hint mg-mode-footnote">
-          已激活的 Embedding 渠道在所有模式下都会自动参与检索；切换模式不会删除已保存预设。
-        </p>
       </div>
 
       {/* Roll Recall Policy */}
       <div class="mg-card mg-mode-panel">
         <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-          <div>
-            <h3 class="mg-section-heading" style={{ marginBottom: '2px' }}>
-              Roll 正文记忆策略
-            </h3>
-            <p class="mg-hint" style={{ margin: 0 }}>
-              右滑（Swipe）或重新生成（Regenerate）正文时，控制记忆召回方式；普通发送消息始终重新调用。
-            </p>
-          </div>
+          <h3 class="mg-section-heading" style={{ margin: 0 }}>
+            Roll 正文记忆策略
+          </h3>
           <span class={`mg-badge ${rollRecallBadge.cls}`}>{rollRecallBadge.label}</span>
         </div>
 
@@ -996,14 +978,9 @@ export function RetrievalRulesSection({
       {/* 4 Lightweight Retrieval Enhancement Module Cards */}
       <div class="mg-col" style={{ gap: '10px' }}>
         <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-          <div>
-            <h3 class="mg-section-heading" style={{ marginBottom: '2px' }}>
-              检索增强模块
-            </h3>
-            <p class="mg-hint" style={{ margin: 0 }}>
-              点击「管理 / 配置」在抽屉中编辑渠道预设、模型列表与参数。
-            </p>
-          </div>
+          <h3 class="mg-section-heading" style={{ margin: 0 }}>
+            检索增强模块
+          </h3>
         </div>
 
         <div class="mg-module-grid">
@@ -1028,10 +1005,6 @@ export function RetrievalRulesSection({
                   ? `已保存 ${settings.embeddingPresets.length} 个渠道（未激活）`
                   : '未配置渠道 · 当前使用纯本地检索'}
             </div>
-
-            <p class="mg-hint mg-module-desc">
-              为实体、事件与原句生成语义向量，配合图谱扩散提升远期同义召回。
-            </p>
 
             <div class="mg-module-footer">
               <button
@@ -1068,10 +1041,6 @@ export function RetrievalRulesSection({
                   ? `已保存 ${settings.rerankPresets.length} 个渠道（未激活）`
                   : '未配置渠道（可选）'}
             </div>
-
-            <p class="mg-hint mg-module-desc">
-              兼容标准 /rerank 接口，对远期候选精排滤噪，不影响连续桥与关键认知关系。
-            </p>
 
             <div class="mg-module-footer">
               <button
@@ -1131,10 +1100,6 @@ export function RetrievalRulesSection({
                 : '未指定可用副模型渠道'}
             </div>
 
-            <p class="mg-hint mg-module-desc">
-              召回前扩展检索词与目标实体，遇「继续」等短指令时参考上轮悬念。
-            </p>
-
             <div class="mg-module-footer">
               <button
                 type="button"
@@ -1193,10 +1158,6 @@ export function RetrievalRulesSection({
                 : `未指定可用副模型渠道 · 上限 ${settings.retrieval.decisionMaxCandidates}`}
             </div>
 
-            <p class="mg-hint mg-module-desc">
-              由快模型从粗召回候选中筛选贴合当下剧情的远期记忆与伏笔，失败自动降级。
-            </p>
-
             <div class="mg-module-footer">
               <button
                 type="button"
@@ -1215,7 +1176,6 @@ export function RetrievalRulesSection({
       <FocusDrawer
         open={activeDrawer === 'embedding'}
         title="Embedding 向量渠道"
-        subtitle="为实体、事件与原句生成语义向量；未配置时自动使用纯本地检索。"
         headerBadge={
           hasActiveEmbedding ? (
             <span class="mg-badge mg-badge--success">已激活</span>
@@ -1508,12 +1468,9 @@ export function RetrievalRulesSection({
             </div>
           ) : (
             <div class="mg-card" style={{ padding: '24px 18px', textAlign: 'center' }}>
-              <div class="mg-serif" style={{ fontWeight: 700, marginBottom: '6px' }}>
+              <div class="mg-serif" style={{ fontWeight: 700, marginBottom: '12px' }}>
                 尚未配置向量渠道
               </div>
-              <p class="mg-hint" style={{ margin: '0 0 12px' }}>
-                可选配置，适合提升长对话中跨表述的语义回忆。
-              </p>
               <button
                 type="button"
                 class="mg-btn mg-btn--sm mg-btn--accent"
@@ -1531,7 +1488,6 @@ export function RetrievalRulesSection({
       <FocusDrawer
         open={activeDrawer === 'rerank'}
         title="Rerank 重排渠道"
-        subtitle="兼容标准 /rerank 接口，对远期候选精排滤噪。"
         headerBadge={
           hasActiveRerankPreset ? (
             <span class="mg-badge mg-badge--success">已激活</span>
@@ -1890,12 +1846,9 @@ export function RetrievalRulesSection({
             </div>
           ) : (
             <div class="mg-card" style={{ padding: '24px 18px', textAlign: 'center' }}>
-              <div class="mg-serif" style={{ fontWeight: 700, marginBottom: '6px' }}>
+              <div class="mg-serif" style={{ fontWeight: 700, marginBottom: '12px' }}>
                 尚未配置 Rerank 渠道
               </div>
-              <p class="mg-hint" style={{ margin: '0 0 12px' }}>
-                配置后可对远期候选记忆做交叉精排与阈值滤噪。
-              </p>
               <button
                 type="button"
                 class="mg-btn mg-btn--sm mg-btn--accent"
@@ -1913,7 +1866,6 @@ export function RetrievalRulesSection({
       <FocusDrawer
         open={activeDrawer === 'rewrite'}
         title="Query 重写"
-        subtitle="召回前由副模型扩展检索词与目标实体，无远期截断或超时时自动跳过。"
         headerBadge={
           settings.retrieval.queryRewriteEnabled && effectiveRewritePreset ? (
             <span class="mg-badge mg-badge--success">生效中</span>
@@ -1930,9 +1882,7 @@ export function RetrievalRulesSection({
           <div class="mg-row-between">
             <div>
               <div class="mg-label">启用图谱感知 Query 重写</div>
-              <div class="mg-hint">
-                遇「继续」等短指令时自动参考上轮悬念，扩展召回查询词。
-              </div>
+              <div class="mg-hint">每次召回增加 1 次请求</div>
             </div>
             <button
               type="button"
@@ -1985,7 +1935,7 @@ export function RetrievalRulesSection({
             <div class="mg-alert mg-alert--warning">
               <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
               <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '10px' }}>
-                <span>尚未配置任何副模型渠道，Query 重写需要复用「模型与渠道」中的预设。</span>
+                <span>未配置副模型渠道。</span>
                 <button
                   type="button"
                   class="mg-btn mg-btn--sm mg-btn--accent"
@@ -2007,7 +1957,7 @@ export function RetrievalRulesSection({
               <div class="mg-alert mg-alert--info">
                 <Info size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
                 <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '10px' }}>
-                  <span>尚未指定记忆抽取模型，请直接在上方选择，或关闭抽屉后在顶部配置。</span>
+                  <span>未指定抽取模型，请先选择预设。</span>
                   <button
                     type="button"
                     class="mg-btn mg-btn--sm"
@@ -2029,7 +1979,6 @@ export function RetrievalRulesSection({
       <FocusDrawer
         open={activeDrawer === 'decision'}
         title="Decision 记忆决策裁判"
-        subtitle="由快速模型从粗召回候选中挑出最贴合当下剧情的远期记忆与伏笔。"
         headerBadge={
           settings.retrieval.decisionEnabled && effectiveDecisionPreset ? (
             <span class="mg-badge mg-badge--success">生效中</span>
@@ -2046,7 +1995,7 @@ export function RetrievalRulesSection({
           <div class="mg-row-between">
             <div>
               <div class="mg-label">启用 Decision 记忆决策裁判</div>
-              <div class="mg-hint">不改写原文，超时或异常时自动降级回本地排序。</div>
+              <div class="mg-hint">每次召回增加 1 次请求</div>
             </div>
             <button
               type="button"
@@ -2067,7 +2016,7 @@ export function RetrievalRulesSection({
           <div class="mg-field">
             <label class="mg-label">
               <span>裁判所用副模型渠道</span>
-              <span class="mg-hint">建议选用低思考强度的快模型</span>
+              <span class="mg-hint">推荐低思考快模型</span>
             </label>
             <select
               class="mg-select"
@@ -2100,7 +2049,7 @@ export function RetrievalRulesSection({
             <div class="mg-alert mg-alert--warning">
               <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
               <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '10px' }}>
-                <span>尚未配置副模型渠道，Decision 裁判需要复用「模型与渠道」中的预设。</span>
+                <span>未配置副模型渠道。</span>
                 <button
                   type="button"
                   class="mg-btn mg-btn--sm mg-btn--accent"
@@ -2122,8 +2071,8 @@ export function RetrievalRulesSection({
               <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '10px' }}>
                 <span>
                   {settings.retrieval.decisionPresetId
-                    ? '原绑定模型已失效，请重新选择或改回跟随抽取。'
-                    : '尚未指定记忆抽取模型，请直接在上方选择，或关闭抽屉后在顶部配置。'}
+                    ? '原绑定模型已失效，请重新选择。'
+                    : '未指定抽取模型，请先选择预设。'}
                 </span>
                 <button
                   type="button"
@@ -2218,12 +2167,7 @@ export function RetrievalRulesSection({
           </div>
 
           <div class="mg-row-between">
-            <div>
-              <div class="mg-label">允许跳过远期记忆</div>
-              <div class="mg-hint">
-                裁判判定当前只需近期上下文时，可跳过远期记忆，仍保留连续桥。
-              </div>
-            </div>
+            <div class="mg-label">允许跳过远期记忆</div>
             <button
               type="button"
               role="switch"
@@ -2256,11 +2200,11 @@ export function RetrievalRulesSection({
                 <div style={{ fontWeight: 600, marginBottom: '2px' }}>延迟提醒</div>
                 <div>
                   {hasActiveRerankPreset && hasHeavyDecisionThinking && effectiveDecisionPreset
-                    ? `当前同时开启了独立 Rerank，且所选渠道「${effectiveDecisionPreset.name}」的思考强度为「${THINKING_EFFORT_LABELS[effectiveDecisionPreset.thinkingEffort]}」，会拉长发消息前的等待；日常建议关闭独立 Rerank，改用低思考强度的快模型。`
+                    ? `同时开启独立 Rerank 且「${effectiveDecisionPreset.name}」思考强度为「${THINKING_EFFORT_LABELS[effectiveDecisionPreset.thinkingEffort]}」，将明显增加等待耗时。`
                     : hasActiveRerankPreset
-                      ? '当前同时激活了独立 Rerank 渠道，与 Decision 叠加会增加发消息前耗时；日常通常只需开启 Decision。'
+                      ? '同时开启独立 Rerank 与 Decision 会增加发送前耗时。'
                       : effectiveDecisionPreset
-                        ? `所选渠道「${effectiveDecisionPreset.name}」思考强度较高（${THINKING_EFFORT_LABELS[effectiveDecisionPreset.thinkingEffort]}），建议改用快模型并将思考强度调至 auto / minimal / low。`
+                        ? `「${effectiveDecisionPreset.name}」思考强度较高（${THINKING_EFFORT_LABELS[effectiveDecisionPreset.thinkingEffort]}），建议改用低思考快模型。`
                         : ''}
                 </div>
               </div>

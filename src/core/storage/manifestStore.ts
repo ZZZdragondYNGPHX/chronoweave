@@ -14,6 +14,8 @@ export interface ChatStorageManifest {
   metaFile: string | null;
   /** 随擦除一起发布。删除幂等，下一次写入重试后移除此清单。 */
   pendingErase?: string[];
+  /** 本机缓存独立重试，确认删除后由下一次提交移除。 */
+  pendingCacheErase?: string[];
   revisionChunks?: Record<string, string>;
   deltaChunks: Record<string, string>;
   vectorChunks: Record<string, string>;
@@ -148,14 +150,15 @@ export function parseManifest(bytes: Uint8Array, expectedChatId: string): ChatSt
     ...(obj.simChunks !== undefined ? { simChunks: parseChunkMap(obj.simChunks, 'simChunks') } : {}),
     ...(covenantMetaFile !== undefined ? { covenantMetaFile } : {}),
   };
-  if (obj.pendingErase !== undefined) {
-    if (!Array.isArray(obj.pendingErase)) throw new Error('本地记忆 Manifest pendingErase 无效');
+  for (const key of ['pendingErase', 'pendingCacheErase'] as const) {
+    if (obj[key] === undefined) continue;
+    if (!Array.isArray(obj[key])) throw new Error(`本地记忆 Manifest ${key} 无效`);
     const active = manifestReferences(manifest);
-    manifest.pendingErase = obj.pendingErase.map(value => {
+    manifest[key] = obj[key].map(value => {
       const path = normalizeServerPath(value);
       const match = /_(meta|sim_meta|cov_meta|vch|(?:rev_|sim_|d|v)(?:0|[1-9]\d*))_r(\d+)_/.exec(path);
       if (!match || Number(match[2]) >= manifest.revision || active.has(path)) {
-        throw new Error('本地记忆 Manifest pendingErase 路径无效');
+        throw new Error(`本地记忆 Manifest ${key} 路径无效`);
       }
       const kind = match[1];
       const name = kind === 'meta' ? metaFileName.bind(null, hash)
@@ -164,7 +167,7 @@ export function parseManifest(bytes: Uint8Array, expectedChatId: string): ChatSt
         : kind.startsWith('rev_') ? revisionChunkFileName.bind(null, hash, kind.slice(4))
         : kind.startsWith('sim_') ? simChunkFileName.bind(null, hash, kind.slice(4))
         : (kind.startsWith('v') ? vectorChunkFileName : deltaChunkFileName).bind(null, hash, kind.slice(1));
-      return shardPath(path, 'pendingErase', name);
+      return shardPath(path, key, name);
     });
   }
   return manifest;

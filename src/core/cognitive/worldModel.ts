@@ -4,7 +4,7 @@ import type {
 } from '../../types/cognitive';
 import { isRestrictedSpan } from './spanSplitter';
 import { indexClaimOrigins, matchDeletions } from './deletion';
-import { matchesProseHashes } from '../hash';
+import { matchesProseHashes } from '../proseValidity';
 import { comparePosition } from '../../types/cognitive';
 import { isPendingLoop, type FloorDeltaStatus, type FloorTimeMark, type ProjectedGraph } from '../../types/graph';
 import { statePredicate, getPredicateSpec, normalizePredicateLabel, predicateScope, propValuesEqual } from './predicateRegistry';
@@ -72,6 +72,8 @@ export interface WorldOptions {
   floorStatuses?: ReadonlyMap<number, FloorDeltaStatus>;
   hiddenFloorIds?: ReadonlySet<number>;
   entityOnlyFloors?: ReadonlySet<number>;
+  currentProse?: ReadonlyMap<number, string>;
+  currentRawProse?: ReadonlyMap<number, string>;
   currentProseHashes?: ReadonlyMap<number, string>;
   currentPairedUserProseHashes?: ReadonlyMap<number, string>;
   erasedContentHashes?: ReadonlySet<string>;
@@ -177,14 +179,20 @@ function selectBranch(chatId: string, paths: Path[], revisions: readonly Revisio
     }
   }
   const live = new Set<SourceId>();
+  const acceptedEdits = new Map<number, string>();
+  function matchesSource(s: SourceRevision, revision: Revision, paired: string | undefined) {
+    const hash = options.currentProseHashes?.get(s.floorId);
+    const valid = matchesProseHashes({ proseHash: s.contentHash, pairedUserProseHash: s.pairedUserProseHash,
+      revision, sourceId: s.id }, hash, paired, options.currentProse?.get(s.floorId), active.get(s.floorId - 1), options.currentRawProse?.get(s.floorId));
+    if (valid && hash && hash !== s.contentHash) acceptedEdits.set(s.floorId, s.contentHash);
+    return valid;
+  }
   for (const [floor, { source: s, revision }] of latest) {
-    const hash = options.currentProseHashes?.get(floor);
     const pairedHash = options.currentPairedUserProseHashes && revision.sourceId === s.id
       ? options.currentPairedUserProseHashes.get(floor) : s.pairedUserProseHash;
     const hiddenPair = options.hiddenFloorIds?.has(floor - 1) && (s.pairedUserProseHash || revision.operations.some(op =>
       op.kind === 'register_source' && op.source.role === 'user' && op.source.floorId === floor - 1));
-    const stale = conflicts.has(s.id) || hiddenPair || !matchesProseHashes(
-      { proseHash: s.contentHash, pairedUserProseHash: s.pairedUserProseHash }, hash, pairedHash);
+    const stale = conflicts.has(s.id) || hiddenPair || !matchesSource(s, revision, pairedHash);
     const status = options.floorStatuses?.get(floor);
     if (status === 'pending' || status === 'error') continue;
     if (revision.sourceId === s.id) statuses.set(floor, stale ? 'stale_edit' : status ?? 'ok');
@@ -196,9 +204,9 @@ function selectBranch(chatId: string, paths: Path[], revisions: readonly Revisio
     if (!revision.sourceId || !live.has(revision.sourceId)) continue;
     for (const op of revision.operations) {
       if (op.kind !== 'register_source' || op.source.id === revision.sourceId || op.source.role !== 'user') continue;
-      const { id, floorId, swipeId, contentHash } = op.source;
+      const { id, floorId, swipeId } = op.source;
       if (options.hiddenFloorIds?.has(floorId) || conflicts.has(id) || (active.has(floorId) && active.get(floorId) !== swipeId)) continue;
-      if ((options.currentProseHashes?.get(floorId) ?? contentHash) === contentHash) live.add(id);
+      if (matchesSource(op.source, revision, undefined)) live.add(id);
     }
   }
   const frames: Frame[] = [];
@@ -227,7 +235,7 @@ function selectBranch(chatId: string, paths: Path[], revisions: readonly Revisio
     let end = frontier;
     for (const op of r.operations) {
       if ('sourcePath' in op && op.sourcePath?.some(({ floorId, swipeId, proseHash }) =>
-        active.get(floorId) !== swipeId || proseHash && (options.currentProseHashes?.get(floorId)
+        active.get(floorId) !== swipeId || proseHash && (acceptedEdits.get(floorId) ?? options.currentProseHashes?.get(floorId)
           ?? (op.kind === 'retract' ? latest.get(floorId)?.source.contentHash : proseHash)) !== proseHash)) continue;
       const deletion = op.kind === 'retract' && op.reason === 'user_delete' &&
         (op.contentHash || op.targetKind === 'entity' && primary === undefined && !!r.sourceId);
@@ -727,10 +735,12 @@ export function originalClaimEvidence(world: WorldSnapshot) {
   return evidence;
 }
 
+export const isKnowledgeQualifier = (key: string) => /^requiresKnowledge(?:_\d+)?$/.test(key);
+
 export function requiredKnowledgeClaims(claim?: Proposition): ClaimId[] {
   if (!claim?.qualifiers) return [];
   return Object.entries(claim.qualifiers).flatMap(([key, value]) =>
-    /^requiresKnowledge(?:_\d+)?$/.test(key) && value.kind === 'text' ? [value.value] : []);
+    isKnowledgeQualifier(key) && value.kind === 'text' ? [value.value] : []);
 }
 
 export interface ActorViewOptions {

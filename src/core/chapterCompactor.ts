@@ -7,6 +7,7 @@ import { isFloorDeltaValid, projectGraph, type ProjectionOptions } from './ledge
 import type { EmbeddingApiPreset, LlmApiPreset } from '../types/settings';
 import { hashJson } from './hash';
 import { computeEmbeddingModelFingerprint, EmbeddingClient, LlmClient } from './llmClient';
+import { devLogger, type DevLogger } from './devLogger';
 import { parseModelJson } from './extractor';
 
 type ActivePaths = ProjectedGraph['activeFloorSwipes'];
@@ -17,6 +18,15 @@ export interface ChapterOptions {
   boundaryReason?: ChapterBoundaryReason;
   force?: boolean;
   expectedChapterId?: string;
+}
+
+export function chapterInFarRange(chapter: ChapterSummaryNode, far: ReadonlySet<number>, hidden: ReadonlySet<number>, alwaysKeptFloor0: boolean) {
+  for (let floor = chapter.floorStart; floor <= chapter.floorEnd; floor++) {
+    if (hidden.has(floor)) return false;
+    if (floor === 0 && alwaysKeptFloor0 && chapter.floorEnd > 0) continue;
+    if (!far.has(floor)) return false;
+  }
+  return true;
 }
 
 export function chapterSummaryId(floorStart: number, floorEnd: number, perspectiveScope: ChapterPerspectiveScope = 'omniscient',
@@ -68,7 +78,10 @@ export function detectNaturalChapterBoundary(graph: ProjectedGraph, extractedFlo
   for (let i = 0; i <= max; i++) {
     const f = baseStart + i;
     if (!covered.has(f)) return null;
-    if (!floors.has(f)) continue;
+    if (!floors.has(f)) {
+      if (i === max - 1 && previous !== undefined) return boundary(previous, 'floor_cap');
+      continue;
+    }
     const prior = previous ?? f - 1;
     previous = f;
     if (i < min - 1) continue;
@@ -286,14 +299,21 @@ export function createChapterSummary(chatId: string, floorStart: number, floorEn
 }
 
 export class ChapterCompactor {
-  constructor(private readonly llm: LlmClient, private readonly embeddings: EmbeddingClient) {}
+  constructor(private readonly llm: LlmClient, private readonly embeddings: EmbeddingClient, private readonly logger: DevLogger = devLogger) {}
   async compact(chatId: string, floorStart: number, floorEnd: number, activeFloorSwipes: ActivePaths, deltas: FloorDelta[], graph: ProjectedGraph, preset: LlmApiPreset, embeddingPreset?: EmbeddingApiPreset, signal?: AbortSignal, options: ChapterOptions = {}): Promise<ChapterSummaryNode> {
     if (!chapterContext(graph, floorStart, floorEnd, options).events.length) throw new Error('所选楼层区间没有已同步的有效事件，无法生成章节弧');
     const raw = await this.llm.complete(preset, buildChapterSummaryPrompt(graph, floorStart, floorEnd, options), signal);
     signal?.throwIfAborted();
     const chapter = createChapterSummary(chatId, floorStart, floorEnd, activeFloorSwipes, deltas, graph, raw, options);
     if (embeddingPreset) {
-      const [embedding] = await this.embeddings.embed(embeddingPreset, [`${chapter.title}\n${chapter.summary}\n${chapter.netStateChanges.join('\n')}`], signal);
+      let embedding: number[] | undefined;
+      try {
+        [embedding] = await this.embeddings.embed(embeddingPreset, [`${chapter.title}\n${chapter.summary}\n${chapter.netStateChanges.join('\n')}`], signal);
+      } catch (error) {
+        signal?.throwIfAborted();
+        this.logger.log('warn', 'embed', '章节向量生成失败，保留正文并使用关键词召回', { floorStart, floorEnd, error });
+        return chapter;
+      }
       signal?.throwIfAborted();
       chapter.embedding = embedding;
       if (embedding) chapter.embeddingMetadata = {

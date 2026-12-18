@@ -335,19 +335,13 @@ export function GovernanceSection({
     <div class="mg-col" style={{ gap: '16px' }}>
       {/* Compaction & Vector Pruning */}
       <div class="mg-card" style={{ padding: '18px 20px' }}>
-        <h2 class="mg-section-heading" style={{ marginBottom: '2px' }}>
+        <h2 class="mg-section-heading" style={{ marginBottom: '14px' }}>
           章节压缩与旧向量清理
         </h2>
-        <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-          定期生成章节弧汇总并清理远期原文切片向量，让超长对话兼顾速度与体积。
-        </p>
 
         <div class="mg-form-grid">
           <div class="mg-row-between mg-form-span-2">
-            <div>
-              <div class="mg-label">自动生成章节弧汇总</div>
-              <div class="mg-hint">每满设定楼层数自动在后台生成章节弧，不删除原始事件。</div>
-            </div>
+            <div class="mg-label">自动生成章节弧汇总</div>
             <button
               type="button"
               role="switch"
@@ -451,9 +445,7 @@ export function GovernanceSection({
                 }
               }}
             />
-            <div class="mg-hint">
-              更早楼层仍保留实体/事件向量与完整原文；填 0 表示全部保留。
-            </div>
+            <div class="mg-hint">填 0 表示全部保留</div>
           </div>
         </div>
 
@@ -490,26 +482,21 @@ export function GovernanceSection({
       {/* Entity Deduplication */}
       <div class="mg-card" style={{ padding: '18px 20px' }}>
         <div class="mg-row-between" style={{ flexWrap: 'wrap', gap: '10px', marginBottom: '6px' }}>
-          <div>
-            <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-              <h2 class="mg-section-heading" style={{ margin: 0 }}>
-                实体去重
-              </h2>
-              {dedupeScanned && (
-                <span
-                  class={`mg-badge mg-mono ${
-                    dedupeSuggestions.length > 0 ? 'mg-badge--warning' : 'mg-badge--success'
-                  }`}
-                >
-                  {dedupeSuggestions.length > 0
-                    ? `发现 ${dedupeSuggestions.length} 组`
-                    : '0 组重复'}
-                </span>
-              )}
-            </div>
-            <p class="mg-hint" style={{ margin: '4px 0 0' }}>
-              比对名称、别名与向量找出疑似重复的人物、地点或物品，确认后一键合并。
-            </p>
+          <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <h2 class="mg-section-heading" style={{ margin: 0 }}>
+              实体去重
+            </h2>
+            {dedupeScanned && (
+              <span
+                class={`mg-badge mg-mono ${
+                  dedupeSuggestions.length > 0 ? 'mg-badge--warning' : 'mg-badge--success'
+                }`}
+              >
+                {dedupeSuggestions.length > 0
+                  ? `发现 ${dedupeSuggestions.length} 组`
+                  : '0 组重复'}
+              </span>
+            )}
           </div>
 
           <button
@@ -540,7 +527,7 @@ export function GovernanceSection({
 
         {!projectedGraph ? (
           <div class="mg-hint" style={{ marginTop: '10px' }}>
-            当前对话图谱尚未加载，打开对话并抽取楼层后即可扫描。
+            图谱未加载，请先抽取楼层
           </div>
         ) : dedupeScanned && dedupeSuggestions.length === 0 && !dedupeFeedback ? (
           <div
@@ -637,7 +624,7 @@ export function GovernanceSection({
 
       {/* Dangling Pins Cleanup */}
       <div class="mg-card" style={{ padding: '18px 20px' }}>
-        <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+        <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
           <h2 class="mg-section-heading" style={{ margin: 0 }}>
             悬空锁定清理
           </h2>
@@ -649,9 +636,6 @@ export function GovernanceSection({
             {danglingPins.length > 0 ? `${danglingPins.length} 条待处理` : '0 条'}
           </span>
         </div>
-        <p class="mg-hint" style={{ margin: '0 0 12px' }}>
-          当原楼层被编辑、删除或切换分支导致已锁定的实体、事件或关系失去来源依据时，旧锁定会转入悬空列表，可在此核查并安全解除。
-        </p>
 
         {danglingFeedback && (
           <div

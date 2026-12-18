@@ -236,7 +236,10 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   syncTruncationRegexNow(...args: Parameters<SettingsService['syncTruncationRegexNow']>) { return this.settings.syncTruncationRegexNow(...args); }
 
   openApiReader(...args: Parameters<SnapshotService['openApiReader']>) { return this.snapshot.openApiReader(...args); }
-  private refresh(...args: Parameters<SnapshotService['refresh']>) { return this.snapshot.refresh(...args); }
+  private async refresh() {
+    if (!this.session.host.accountId) await this.session.host.ensureAccountResolved();
+    return this.snapshot.refresh();
+  }
   getDuplicateEntitySuggestions(...args: Parameters<SnapshotService['getDuplicateEntitySuggestions']>) { return this.snapshot.getDuplicateEntitySuggestions(...args); }
   jumpToFloor(...args: Parameters<SnapshotService['jumpToFloor']>) { return this.snapshot.jumpToFloor(...args); }
 

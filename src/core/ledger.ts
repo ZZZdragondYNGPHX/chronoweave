@@ -1,6 +1,7 @@
-import { compileDeltaToRevision, projectWorld, projectGraphFromWorld, requiredKnowledgeClaims, RevisionWriter, type ClaimId, type Revision, type WorldSnapshot } from './cognitive';
+import { compileDeltaToRevision, projectWorld, projectGraphFromWorld, isKnowledgeQualifier, requiredKnowledgeClaims, RevisionWriter, type ClaimId, type Revision, type WorldSnapshot } from './cognitive';
 import type { ContinuityAlert } from '../types/covenant';
-import { hashJson, matchesProseHashes } from './hash';
+import { hashJson } from './hash';
+import { matchesProseHashes } from './proseValidity';
 import { createEmptyManualOverrides } from '../types/graph';
 import type { AlertGuessBelief, AlertKnowledgeGrant, FloorDelta, FloorDeltaStatus, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
 
@@ -21,6 +22,8 @@ export function getEdgeBeforeAlertGrant(edge: GraphEdge): GraphEdge {
 }
 export interface ProjectionOptions {
   /** 当前活动正文的哈希用于判定同一 Swipe 的来源是否仍然有效。 */
+  currentProse?: ReadonlyMap<number, string>;
+  currentRawProse?: ReadonlyMap<number, string>;
   currentProseHashes?: ReadonlyMap<number, string>;
   /** Extracted branch identity remains stable until re-extraction. */
   branchProseHashes?: ReadonlyMap<number, string>;
@@ -39,6 +42,7 @@ const projectionSources = new WeakMap<ProjectedGraph, {
   chatId: string; activeFloorSwipes: ProjectedGraph['activeFloorSwipes']; deltas: FloorDelta[];
   manualOverrides: ManualGraphOverrides; options: ProjectionOptions;
   activeAlertGrants?: Map<string, AlertKnowledgeGrant>;
+  confirmedRestatements?: Map<ClaimId, GraphEdge[]>;
   projectedFloorEventIds?: Map<number, Set<string>>;
   skippedEventFloors?: Set<number>;
 }>();
@@ -74,7 +78,11 @@ export function stampRestatementDependencies(
     if (tSet) for (const spanId of op.value.evidence) tSet.add(spanId);
   }
   for (const span of evidenceSpans ?? []) {
-    for (const eventId of span.eventIds) triggerSpans.get(eventId)?.add(span.id);
+    for (const eventId of span.eventIds) {
+      const spans = triggerSpans.get(eventId);
+      if (span.eventIds.length === 1) spans?.add(span.id);
+      else spans?.delete(span.id);
+    }
   }
   const expanded = new Map<ClaimId, Set<ClaimId>>();
   const add = (claimId: ClaimId, prereqs: Iterable<ClaimId>) => {
@@ -104,7 +112,7 @@ export function stampRestatementDependencies(
       for (const id of requiredKnowledgeClaims(op.claim)) if (id !== op.claim.id) merged.add(id);
       const qualifiers = { ...op.claim.qualifiers };
       for (const key of Object.keys(qualifiers)) {
-        if (key === 'requiresKnowledge' || key.startsWith('requiresKnowledge_')) delete qualifiers[key];
+        if (isKnowledgeQualifier(key)) delete qualifiers[key];
       }
       [...merged].sort().forEach((value, index) => {
         qualifiers[index ? 'requiresKnowledge_' + index : 'requiresKnowledge'] = { kind: 'text', value };
@@ -155,17 +163,24 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   }
   const activePaths = new Map(activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
   const branchPaths = options.branchFloorSwipes ? new Map(options.branchFloorSwipes.map(path => [path.floorId, path.swipeId])) : activePaths;
-  const branchProseHashes = options.branchProseHashes ?? options.currentProseHashes;
+  const inferredHashes = !options.branchProseHashes && options.currentProse && options.currentProseHashes
+    ? new Map(options.currentProseHashes) : undefined;
+  const branchProseHashes = options.branchProseHashes ?? inferredHashes ?? options.currentProseHashes;
   const floorProseHashes = new Map<number, string>(), blockedFloors = new Set<number>();
   for (const path of activeFloorSwipes) {
     const delta = newest.get(`${path.floorId}:${path.swipeId}`);
     if (delta && !matchesProseHashes(delta, options.currentProseHashes?.get(path.floorId),
-      options.currentPairedUserProseHashes ? options.currentPairedUserProseHashes.get(path.floorId) : delta.pairedUserProseHash)) {
+      options.currentPairedUserProseHashes ? options.currentPairedUserProseHashes.get(path.floorId) : delta.pairedUserProseHash,
+      options.currentProse?.get(path.floorId), branchPaths.get(path.floorId - 1), options.currentRawProse?.get(path.floorId))) {
       blockedFloors.add(path.floorId);
+    } else if (delta && inferredHashes?.has(path.floorId)) {
+      inferredHashes.set(path.floorId, delta.proseHash);
     }
     const proseHash = branchProseHashes?.get(path.floorId) ?? (delta?.proseHash || undefined);
     if (proseHash) floorProseHashes.set(path.floorId, proseHash);
   }
+
+  if (inferredHashes) options = { ...options, branchProseHashes: inferredHashes };
 
   // A decision can be made after the historical cut. Only its branch identity crosses the cut.
   const matchesBranch = (path: AlertKnowledgeGrant['sourcePath']) => path.every(({ floorId, swipeId, proseHash }) => {
@@ -180,10 +195,13 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   const activeAlertGrants = new Map<string, AlertKnowledgeGrant>();
   const decisions = (manualOverrides.alertKnowledgeGrants ?? []).filter(grant => matchesBranch(grant.sourcePath))
     .sort((a, b) => a.createdAt - b.createdAt);
+  const confirmed = new Map<string, GraphEdge>();
+  const confirmedRestatements = new Map<ClaimId, GraphEdge[]>();
   for (const grant of decisions) {
     if (!hasValidAlertKnowledgeId(grant)) continue;
     // The path selects the latest decision. Floor invalidations always target the same edge ID.
     if (grant.active && grant.edge) {
+      confirmed.set(grant.alertId, grant.edge);
       activeAlertGrants.set(grant.id, grant);
     } else {
       activeAlertGrants.delete(grant.id);
@@ -218,6 +236,9 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     group.push({ ...edge, id });
     additionsByFloor.set(edge.sourceFloor, group);
   }
+  // 旧版抽取会把告警前提写入本楼及后续去重楼的 revision。投影时清除这些旧标记，
+  // 再按当前分支的有效裁决重建，不改原始账本和人工修订。
+  const auditPrerequisites = new Set<ClaimId>();
   const revisions: Revision[] = [];
   const priorClaim = (id: string) => {
     for (let i = revisions.length - 1; i >= 0; i--) for (const op of revisions[i].operations) {
@@ -251,29 +272,52 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
     const reservedAssertions = revision.operations.flatMap(op => op.kind === 'assert' && reservedId(op.value.id) ? [op.value] : []);
     const reserved = new Set(reservedAssertions.flatMap(a => a.observations));
     const dependencies = new Map<ClaimId, Set<ClaimId>>();
-    for (const alert of delta.continuityAlerts ?? []) {
-      if (alert.kind !== 'epistemic_leak' || alert.sourcePath && !matchesBranch(alert.sourcePath)) continue;
+    const floorGuesses = (delta.continuityAlerts ?? []).flatMap(alert => {
+      if (alert.kind !== 'epistemic_leak' || alert.floorId !== floorId || alert.swipeId !== path.swipeId
+        || (alert.sourcePath && !matchesBranch(alert.sourcePath))) return [];
       const prerequisite = alertClaimId(alert, priorClaim);
-      const required = alert.prerequisiteClaimIds ?? (prerequisite ? [prerequisite] : []);
-      for (const trigger of alert.triggerEventIds ?? alert.relatedEventIds.slice(1, 2)) {
+      if (!prerequisite) return [];
+      const required = alert.prerequisiteClaimIds ?? [prerequisite];
+      for (const id of required) auditPrerequisites.add(id);
+      if (alert.resolution === 'dismissed' || skippedEventFloors.has(floorId)
+        || delta.pairedUserProseHash && !activePaths.has(floorId - 1)) return [];
+      const triggers = alert.triggerEventIds ?? alert.relatedEventIds.slice(1, 2);
+      // 人工确认后若授权被收回，只检查原复述事件是否直接引用已撤权事实。
+      const grant = confirmed.get(alert.id);
+      if (grant?.toId === prerequisite && grant.fromId === alert.involvedEntityIds[0]) {
+        for (const id of triggers) {
+          const edges = confirmedRestatements.get(id) ?? [];
+          edges.push(grant);
+          confirmedRestatements.set(id, edges);
+        }
+      }
+      const guess = guesses.get(alert.id);
+      if (!guess || guess.claimId !== prerequisite || guess.floorId !== floorId || guess.swipeId !== path.swipeId
+        || guess.actorId !== alert.involvedEntityIds[0] || !guess.sourcePath.some(s => s.floorId === floorId && s.swipeId === path.swipeId)) return [];
+      // 只有人工标记为猜测的复述才隔离同源命题，疑似告警不改变观察权限。
+      for (const trigger of triggers) {
         const claims = dependencies.get(trigger) ?? new Set<ClaimId>();
         for (const id of required) if (id !== trigger) claims.add(id);
         if (claims.size) dependencies.set(trigger, claims);
       }
-    }
-    const floorGuesses = (delta.continuityAlerts ?? []).flatMap(alert => {
-      const guess = guesses.get(alert.id);
-      if (!guess || alert.kind !== 'epistemic_leak' || alert.floorId !== floorId || alert.swipeId !== path.swipeId
-        || guess.floorId !== floorId || guess.swipeId !== path.swipeId || guess.actorId !== alert.involvedEntityIds[0]
-        || skippedEventFloors.has(floorId) || !guess.sourcePath.some(s => s.floorId === floorId && s.swipeId === path.swipeId)
-        || (alert.sourcePath && !matchesBranch(alert.sourcePath)) || (delta.pairedUserProseHash && !activePaths.has(floorId - 1))) return [];
-      return alertClaimId(alert, priorClaim) === guess.claimId ? [guess] : [];
+      return [guess];
     });
-    const row = reservedAssertions.length || additions?.length || dependencies.size || floorGuesses.length
+    let row = reservedAssertions.length || additions?.length || dependencies.size || floorGuesses.length
       ? { ...revision, operations: revision.operations.filter(op =>
       (op.kind !== 'assert' || !reservedId(op.value.id))
       && (op.kind !== 'record_observation' || !reserved.has(op.observation.id))) } : revision;
-    // 泄密报告显式引用原命题；撤权时不能借复述事件或同源状态命题绕过原命题的授权。
+    if (delta.revision && auditPrerequisites.size) {
+      row = { ...row, operations: row.operations.map(op => {
+        if (op.kind !== 'upsert_claim' || !op.claim.qualifiers) return op;
+        let qualifiers;
+        for (const [key, value] of Object.entries(op.claim.qualifiers)) {
+          if (!isKnowledgeQualifier(key) || value.kind !== 'text' || !auditPrerequisites.has(value.value)) continue;
+          qualifiers ??= { ...op.claim.qualifiers };
+          delete qualifiers[key];
+        }
+        return qualifiers ? { ...op, claim: { ...op.claim, qualifiers } } : op;
+      }) };
+    }
     if (dependencies.size) row.operations = stampRestatementDependencies(row, dependencies, delta.evidenceSpans).operations;
     revisions.push(row);
     if (!options.hiddenFloorIds?.has(floorId)) {
@@ -302,7 +346,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
   const world = projectWorld(chatId, activeFloorSwipes, revisions, { ...options, floorStatuses, erasedContentHashes });
   for (const [floor, status] of world.floorDeltaStatus) if (status === 'stale_edit') skippedEventFloors.add(floor);
   return deriveGraph(world, { chatId, activeFloorSwipes, deltas, manualOverrides, options, activeAlertGrants,
-    projectedFloorEventIds, skippedEventFloors });
+    confirmedRestatements, projectedFloorEventIds, skippedEventFloors });
 }
 
 export function deriveGraph(world: WorldSnapshot, source: NonNullable<ReturnType<typeof getProjectionSource>>) {

@@ -12,18 +12,14 @@ import type { AccessPolicy } from './epistemicPolicy';
 export const MASKED_FLOOR = '[此段内容对当前视角不可见]';
 
 export type MappingFailure = 'mapping_invalid' | 'source_conflict' | 'content_hash_mismatch' | 'span_mismatch'
-  | 'prompt_mismatch' | 'prompt_transform_failed' | 'continue_reasoning_prefix';
+  | 'prompt_mismatch' | 'continue_reasoning_prefix';
 
 // Only internal input copies carry this capability, including the per-actor pass.
 // Strip it before constructing any output message.
 const promptSource = Symbol('promptSource');
-type PromptInput = PromptSource & { expectedRegexed: () => string };
-type MaskMessage = ChatMessage & { [promptSource]?: PromptInput };
+type MaskMessage = ChatMessage & { [promptSource]?: PromptSource };
 export function withPromptSource(message: ChatMessage, source: PromptSource): MaskMessage {
-  // Compute once after source verification, even when several actors share the input.
-  let expected: string | undefined;
-  const expectedRegexed = () => expected ??= source.transformPromptMessage(source.raw);
-  return { ...message, [promptSource]: { ...source, expectedRegexed } };
+  return { ...message, [promptSource]: source };
 }
 
 export interface TurnMaskReport {
@@ -50,7 +46,8 @@ export interface MaskChatCopyInput {
   authorityGraph?: ProjectedGraph;
   cleanProse?: (raw: string) => ProseMapping;
   erasedFloors?: ReadonlySet<number>;
-  policy: AccessPolicy;
+  /** No resolved audience: apply explicit tags and erasures only. */
+  policy: AccessPolicy | null;
   /** Local validation of isolated proposals, including live messages not indexed yet. */
   onWithheldText?: (text: string) => void;
 }
@@ -62,7 +59,8 @@ function indexedSources(world: WorldSnapshot | undefined) {
   const spans = new Map<string, CognitiveSpan[]>();
   if (world) {
     for (const source of world.sources.values()) {
-      if (world.floorDeltaStatus.get(source.floorId) === 'stale_edit') continue;
+      if (world.floorDeltaStatus.get(source.floorId) === 'stale_edit' && !world.erasedSourceIds.has(source.id)
+        && !world.erasedContentHashes.has(source.contentHash)) continue;
       if (!sources.has(source.floorId)) sources.set(source.floorId, []);
       sources.get(source.floorId)!.push(source);
     }
@@ -105,7 +103,6 @@ function isUnrestrictedPublicUserSpan(world: WorldSnapshot, authority: Projected
 
 function authorizedSpanIds(world: WorldSnapshot, graph: ProjectedGraph | undefined, policy: AccessPolicy) {
   const visible = new Set<SpanId>();
-  if (policy.failClosedReason) return visible;
   const authority = graph ?? projectGraphFromWorld(world);
   if (!policy.audienceEntityIds.length) {
     for (const span of world.spans.values()) {
@@ -125,75 +122,61 @@ function authorizedSpanIds(world: WorldSnapshot, graph: ProjectedGraph | undefin
 
 export function maskChatCopy({ chatCopy, floorIds, queryFloorId, world, authorityGraph, cleanProse, erasedFloors, policy, onWithheldText }: MaskChatCopyInput) {
   const report: TurnMaskReport = { maskedFloors: [], deliveredSpanIds: [], strippedBlocks: 0, strippedBlockFloors: [], strippedByFloor: new Map(), diagnostics: [], ambiguousFloorMapping: false };
-  const restricted = policy.mode === 'scene_partitioned' || policy.mode === 'strict_speaker';
-  const enabled = restricted && (policy.maskNearFloorExplicitTags || policy.mode === 'scene_partitioned' && policy.dualPassEnabled);
+  if (policy?.failClosedReason) policy = null;
+  const restricted = policy?.mode === 'scene_partitioned' || policy?.mode === 'strict_speaker';
+  const enabled = !policy || restricted && (policy.maskNearFloorExplicitTags || policy.mode === 'scene_partitioned' && policy.dualPassEnabled);
   const hasErasures = !!(world?.erasedSourceIds.size || world?.erasedContentHashes.size || erasedFloors?.size);
   const indexedWorld = enabled || hasErasures ? world : undefined;
   const { sources, spans } = indexedSources(indexedWorld);
-  const visibleSpanIds = restricted && indexedWorld ? authorizedSpanIds(indexedWorld, authorityGraph, policy) : undefined;
+  const visibleSpanIds = policy && restricted && enabled && indexedWorld ? authorizedSpanIds(indexedWorld, authorityGraph, policy) : undefined;
   // ST's message.index is a visible index, not a physical floor when system messages are hidden.
   const floors = chatCopy.map((_, i) => floorIds ? floorIds[i] : i);
   const uniqueFloors = new Set(floors);
   const mappingInvalid = floors.length !== uniqueFloors.size || (floorIds && floorIds.length !== chatCopy.length)
     || (queryFloorId !== undefined && !uniqueFloors.has(queryFloorId));
-  function ambiguous(floorId: number, reason: MappingFailure) {
-    report.ambiguousFloorMapping = true;
+  function fallback(floorId: number, reason: MappingFailure) {
     report.diagnostics.push({ code: 'ambiguous_floor_mapping', floorId, reason });
-    return MASKED_FLOOR;
   }
 
-  const replayedWholeFloors = new Set<number>();
-  function mask(message: ChatMessage, floorId: number, prompt?: PromptInput) {
-    const prose = prompt?.raw ?? message.mes;
-    if (!prompt && (!prose.trim() || prose === MASKED_FLOOR)) return prose;
+  function mask(message: ChatMessage, floorId: number, prompt?: PromptSource) {
+    let prose = message.mes;
+    if (enabled && prompt?.reasoning) {
+      const prefix = prompt.reasoning.format(prose);
+      if (prefix && prose.startsWith(prefix)) prose = prose.slice(prefix.length);
+      onWithheldText?.(prompt.reasoning.text);
+      onWithheldText?.(prefix);
+    }
+    if (enabled) prose = prose.replace(/^\s*<(think|r|reasoning)>[\s\S]*?<\/\1>\s*/i, '');
     const mapping = cleanProse?.(prose);
     const cleaned = mapping?.cleanedProse ?? prose;
     const cleanedHash = hashText(cleaned);
-    const floorErased = !!erasedFloors?.has(floorId)
-      || !!world?.erasedContentHashes.has(cleanedHash)
-      || !!sources.get(floorId)?.some(s => world?.erasedSourceIds.has(s.id));
+    const matches = sources.get(floorId) ?? [];
+    const floorErased = erasedFloors?.has(floorId) || world?.erasedContentHashes.has(cleanedHash)
+      || matches.some(s => world?.erasedSourceIds.has(s.id) || world?.erasedContentHashes.has(s.contentHash));
     if (!enabled && !floorErased) return message.mes;
-    if (policy.failClosedReason) return MASKED_FLOOR;
-    if (mappingInvalid || !Number.isInteger(floorId) || floorId < 0) return ambiguous(floorId, 'mapping_invalid');
-    // ST's PromptReasoning.removePrefix() slices the last continue message on save.
-    // Under restricted/erasure masking we can neither safely strip nor leak that reasoning prefix.
-    if (prompt?.continueReasoningPrefix) return ambiguous(floorId, 'continue_reasoning_prefix');
     const role = message.is_system ? 'system' : message.is_user ? 'user' : 'assistant';
     const swipeId = message.swipe_id ?? 0;
-    const matches = sources.get(floorId) ?? [];
-    const source = matches.find(s => s.swipeId === swipeId && s.role === role);
-    if (matches.length && (!source || matches.length !== 1)) return ambiguous(floorId, 'source_conflict');
-    const indexed = source && spans.get(source.id);
-    if (source && cleanedHash !== source.contentHash) {
-      return ambiguous(floorId, 'content_hash_mismatch');
-    }
-    for (const { start, end, text } of indexed ?? []) {
-      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start
-        || end > cleaned.length || cleaned.slice(start, end) !== text) return ambiguous(floorId, 'span_mismatch');
-    }
-    // Proof uses the authoritative body, never a normalized or prefix-matched copy.
-    // Only the separately masked body below can be replayed for delivery.
-    let expected = prose;
-    if (prompt) {
-      try {
-        expected = prompt.expectedRegexed();
-      } catch {
-        return ambiguous(floorId, 'prompt_transform_failed');
-      }
-      const prefix = prompt.reasoning?.format(expected) ?? '';
-      if (message.mes !== expected && (!prefix || message.mes !== prefix + expected)) {
-        return ambiguous(floorId, 'prompt_mismatch');
-      }
-      if (prompt.reasoning) {
-        onWithheldText?.(prompt.reasoning.text);
-        onWithheldText?.(prefix);
-      }
-    }
+    const source = matches.find(s => s.swipeId === swipeId && s.role === role && s.contentHash === cleanedHash)
+      ?? matches.find(s => s.swipeId === swipeId && s.role === role);
+    const indexed = policy && source && spans.get(source.id);
+    const aligned = indexed?.length && source?.contentHash === cleanedHash && indexed.every(({ start, end, text }) =>
+      Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end > start && end <= cleaned.length && cleaned.slice(start, end) === text);
+    // Only surviving indexed excerpts of an unchanged, partially erased source may be sent.
+    if (floorErased && !(aligned && source?.privacyErased && (!prompt || message.mes === prompt.raw))) return MASKED_FLOOR;
+    if (mappingInvalid || !Number.isInteger(floorId) || floorId < 0) {
+      report.ambiguousFloorMapping = true;
+      fallback(floorId, 'mapping_invalid');
+    } else if (prompt?.continueReasoningPrefix) fallback(floorId, 'continue_reasoning_prefix');
+    else if (matches.length && !source) fallback(floorId, 'source_conflict');
+    else if (source && source.contentHash !== cleanedHash) fallback(floorId, 'content_hash_mismatch');
+    else if (indexed?.length && !aligned) fallback(floorId, 'span_mismatch');
+    else if (prompt && prompt.raw !== prose) fallback(floorId, 'prompt_mismatch');
+    if (!prose.trim()) return prompt?.raw ? MASKED_FLOOR : prose;
     const split = splitProseIntoSpans({ prose, floorId, swipeId, role, sourceId: source?.id ?? 'live_' + floorId,
-      speakerName: message.name, unclosedStrategy: 'to_eof' });
+      speakerName: message.name, unclosedStrategy: 'paragraph' });
     report.diagnostics.push(...split.diagnostics);
     const ownThought = (span: CognitiveSpan) => {
-      if (span.role === 'user' || policy.audienceEntityIds.length !== 1 || split.diagnostics.length || !span.speakerName
+      if (!policy || span.role === 'user' || policy.audienceEntityIds.length !== 1 || split.diagnostics.length || !span.speakerName
         || span.perception.audience !== 'self' || !world) return false;
       const owners = [...world.entities.values()].filter(e => e.kind === 'character' &&
         [e.id, e.canonicalName, ...e.aliases].includes(span.speakerName!));
@@ -203,30 +186,33 @@ export function maskChatCopy({ chatCopy, floorIds, queryFloorId, world, authorit
     if (onWithheldText) for (const span of blocked) onWithheldText(span.text);
     report.strippedBlocks += blocked.size;
     if (!indexed?.length) {
-      if (floorErased) return MASKED_FLOOR;
       // Older scrubbed revisions may only retain suppression IDs, without a source marker.
       if (source && world?.erasedSpanIds.size) {
-        const original = cleaned === prose ? split : splitProseIntoSpans({ prose: cleaned, floorId, swipeId, role, sourceId: source.id });
+        const original = cleaned === prose ? split : splitProseIntoSpans({ unclosedStrategy: 'paragraph', prose: cleaned, floorId, swipeId, role, sourceId: source.id });
         if (original.spans.some(span => world.erasedSpanIds.has(span.id))) return MASKED_FLOOR;
       }
     }
     let result: string;
     const delivered: CognitiveSpan[] = [];
-    if (indexed?.length) {
+    const denied = (span: CognitiveSpan) => {
+      const p = span.perception;
+      const limitedUser = span.role === 'user' && (p.audience !== 'scene' || p.recipients || p.excluded?.length);
+      return visibleSpanIds
+        ? limitedUser || !visibleSpanIds.has(span.id) || isRestrictedSpan(span) && !ownThought(span)
+        : world?.suppressedSpanIds.has(span.id) || world?.erasedSpanIds.has(span.id);
+    };
+    if (indexed && aligned && (floorErased || !split.diagnostics.length)) {
       // Only mapped, authorized code units and intact non-cognitive wrappers may survive.
       // A deleted gap is never filled from the host message, even between two public spans.
       const keep = new Uint8Array(prose.length), hidden = new Uint8Array(prose.length);
       for (const span of blocked) hidden.fill(1, span.start, span.end);
       const offset = (i: number) => mapping ? mapping.rawOffsets[i] : i;
       for (const span of indexed) {
-        const { start, end, perception } = span;
-        const limitedUser = span.role === 'user' && (perception.audience !== 'scene' || perception.recipients || perception.excluded?.length);
-        const denied = visibleSpanIds
-          ? limitedUser || !visibleSpanIds.has(span.id) || isRestrictedSpan(span) && !ownThought(span)
-          : world?.suppressedSpanIds.has(span.id) || world?.erasedSpanIds.has(span.id);
-        if (denied) onWithheldText?.(span.text);
+        const { start, end } = span;
+        const blockedSpan = denied(span);
+        if (blockedSpan) onWithheldText?.(span.text);
         else delivered.push(span);
-        const marks = denied ? hidden : keep;
+        const marks = blockedSpan ? hidden : keep;
         for (let i = start; i < end; i++) {
           const raw = offset(i);
           if (raw >= 0) marks[raw] = 1;
@@ -247,33 +233,22 @@ export function maskChatCopy({ chatCopy, floorIds, queryFloorId, world, authorit
       result = joinFragments(prose, fragments);
     } else {
       result = joinFragments(prose, split.spans.filter(s => !blocked.has(s)));
+      // Offsets no longer describe this copy. Never reconstruct it from the host body.
+      if (policy && enabled) for (const candidate of matches) {
+        for (const span of spans.get(candidate.id) ?? []) {
+          if (!denied(span)) { delivered.push(span); continue; }
+          onWithheldText?.(span.text);
+          if (span.text.trim()) result = result.replaceAll(span.text, '');
+        }
+      }
     }
-    if (policy.maskNearFloorParentheticalThoughts) result = result.replace(thoughts, text => {
+    if (enabled && policy?.maskNearFloorParentheticalThoughts) result = result.replace(thoughts, text => {
       onWithheldText?.(text.slice(1, -1));
       report.strippedBlocks++;
       return '';
     });
-    // A partial privacy deletion can retain indexed excerpts on the original
-    // path. Never reconstruct an erased floor from a transformed copy, or
-    // resurrect a body ST already removed in full.
-    const partialErasure = source?.privacyErased && indexed?.length && message.mes === prose;
-    if (!result.trim() || !expected.trim() || floorErased && !partialErasure) {
-      for (const span of delivered) onWithheldText?.(span.text);
-      return MASKED_FLOOR;
-    }
-    if (prompt && result === prose) {
-      result = expected;
-      if (result !== prose) replayedWholeFloors.add(floorId);
-    } else if (prompt) {
-      try {
-        result = prompt.transformPromptMessage(result);
-      } catch {
-        return ambiguous(floorId, 'prompt_transform_failed');
-      }
-    }
     for (const span of delivered) {
       if (result.includes(span.text)) report.deliveredSpanIds.push(span.id);
-      else onWithheldText?.(span.text);
     }
     if (!result.trim()) return MASKED_FLOOR;
     return result;
@@ -315,5 +290,5 @@ export function maskChatCopy({ chatCopy, floorIds, queryFloorId, world, authorit
   const lastUser = maskedMessages.map(m => !!m.is_user).lastIndexOf(true);
   const queryIndex = queryFloorId === undefined ? lastUser < 0 ? texts.length - 1 : lastUser : floors.indexOf(queryFloorId);
   const turnInput: TurnInput = { sanitizedQueryText: texts[queryIndex] ?? '', sanitizedRecentTexts: texts.filter(t => t.trim()) };
-  return { maskedMessages, report, replayedWholeFloors, ...turnInput };
+  return { maskedMessages, report, ...turnInput };
 }

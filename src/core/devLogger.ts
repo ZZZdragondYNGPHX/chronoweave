@@ -102,17 +102,6 @@ function freeze<T>(value: T): T {
   return value;
 }
 
-// A provider error can travel through multiple services. Preserve its message for
-// retries and callers while keeping echoed request bodies out of every log sink.
-const requestErrors = new WeakMap<object, { category: string; stack: string }>();
-export function requestErrorForLog(error: unknown, debug: boolean) {
-  const category = error instanceof SyntaxError ? 'SyntaxError' : error instanceof TypeError ? 'TypeError'
-    : error instanceof DOMException && ['AbortError', 'TimeoutError'].includes(error.name) ? error.name : 'Error';
-  const safe = { category, stack: new Error(category).stack ?? category };
-  if (error && typeof error === 'object') requestErrors.set(error, safe);
-  return debug ? { ...safe, summary: redactText(String(error)).slice(0, 500) } : safe;
-}
-
 /** Redact before buffering, notifying subscribers, exporting or touching the console. */
 export function redact(value: unknown, ancestors = new Set<object>()): unknown {
   if (typeof value === 'string') {
@@ -127,7 +116,9 @@ export function redact(value: unknown, ancestors = new Set<object>()): unknown {
   if (!value || typeof value !== 'object') return value;
   if (ancestors.has(value)) return '[Circular]';
   ancestors.add(value);
-  const source = requestErrors.get(value) ?? (value instanceof Error ? { ...value, name: value.name, message: value.message, stack: value.stack } : value);
+  const source = value instanceof Error || value instanceof DOMException
+    ? { ...value, name: value.name, message: value.message, stack: value.stack, ...('cause' in value && { cause: value.cause }) }
+    : value;
   const result = Array.isArray(source)
     ? source.map(item => redact(item, ancestors))
     : Object.fromEntries(Object.entries(source).map(([key, item]) => [redactText(key), sensitiveKey.test(key.trim()) ? '[REDACTED]' : redact(item, ancestors)]));

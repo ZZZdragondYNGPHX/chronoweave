@@ -9,7 +9,7 @@ import type { SimulationSource } from '../types/simulation';
 import { tokenize } from './bm25';
 import { isRestrictedSpan, projectActorView, type ActorWorldView } from './cognitive';
 import { filterByPerspective } from './epistemic';
-import { matchesProseHashes } from './hash';
+import { matchesProseHashes } from './proseValidity';
 import { hasHiddenPair, isFloorDeltaValid } from './ledger';
 import { normalizeForIndex } from './tokenizer';
 
@@ -114,6 +114,17 @@ export function canRelearnCovenant(participant: CovenantParticipantKnowledge | u
   if (participant?.status !== 'revoked') return true;
   const revokedAt = Math.max(participant.acquiredAtFloor, participant.sourcePath?.at(-1)?.floorId ?? -1);
   return !!evidence && evidence.floorId > revokedAt;
+}
+
+export function witnessedOffer(record: CovenantRecord, canSeeEvent: (id: string) => boolean) {
+  const offer = record.pendingOffer;
+  return !!offer && record.history.some(entry => entry.outcome === 'initiated' && entry.floorId === offer.offeredAtFloor
+    && entry.actorId === offer.offeredByEntityId && entry.evidenceEventId && canSeeEvent(entry.evidenceEventId));
+}
+
+export function independentlyLearned(record: CovenantRecord, person: CovenantParticipantKnowledge, canSeeEvent: (id: string) => boolean) {
+  return person.status === 'learned' && (!person.sourceEventId
+    || !record.sourceEventIds.includes(person.sourceEventId) && canSeeEvent(person.sourceEventId));
 }
 
 export function knowsCovenantMeaning(status?: CovenantParticipantKnowledge['status']) {
@@ -636,9 +647,13 @@ export interface ForegroundCovenantInput {
 
 export function isPlayerEntity(entity: EntityNode, userName?: string): boolean {
   const user = normalizeForIndex(userName?.trim() ?? '');
-  return [entity.id, entity.name, ...entity.aliases].some(value => {
+  const name = normalizeForIndex(entity.name.trim());
+  if (user && name === user) return true;
+  // 第一人称仅在缺少宿主姓名时可作规范名兜底，不能凭 NPC 的自称识别玩家。
+  if (!user && name === '我') return true;
+  return [entity.id, name, ...entity.aliases].some(value => {
     const key = normalizeForIndex(value.trim());
-    return (user !== '' && key === user) || /^(?:(?:e|ent)[_:.-])?(?:user|player|玩家|我|\{\{user\}\})$/.test(key);
+    return (!!user && key === user && key !== '我') || /^(?:(?:e|ent)[_:.-])?(?:user|player|玩家|\{\{user\}\})$/.test(key);
   });
 }
 
@@ -736,7 +751,9 @@ export function matchForegroundCovenant(input: ForegroundCovenantInput): ActiveC
     if (delivered.has(id) || record.vetoed || lifecycle === 'broken' || lifecycle === 'retired') continue;
     const knowledge = (entityId: string) => participants.find(person => person.entityId === entityId && person.acquiredAtFloor <= currentFloor)?.status;
     if (viewers && !viewers.every(viewer => knowsCovenantMeaning(knowledge(viewer)))) continue;
-    if (viewers && record.sourceEventIds.some(id => !canSeeEvent(id))) continue;
+    const privateOrigin = viewers && record.sourceEventIds.some(id => !canSeeEvent(id));
+    if (privateOrigin && !viewers.every(id => participants.some(p => p.entityId === id && p.acquiredAtFloor <= currentFloor
+        && independentlyLearned(record, p, canSeeEvent)))) continue;
     const signal = viewers ? visibleCovenantSignal(record, viewers, canSeeEvent, offer) : offer?.signalText || record.signal;
     if (!signal) continue;
     // A restricted audience can act on its own learning, never another character's hidden acquisition.
@@ -744,7 +761,7 @@ export function matchForegroundCovenant(input: ForegroundCovenantInput): ActiveC
     if (offer) {
       const age = currentFloor - offer.offeredAtFloor;
       if (age < 0 || offerExpired(offer, currentFloor) || playerHandledOffer(queryText, expectedResponse)
-        || !visibleActor(offer.offeredByEntityId)) continue;
+        || (privateOrigin || !visibleActor(offer.offeredByEntityId)) && !witnessedOffer(record, canSeeEvent)) continue;
       const offeredByName = name(offer.offeredByEntityId);
       for (const { entityId } of participants) {
         if (entityId === offer.offeredByEntityId || !canAct(entityId) || !visibleActor(entityId)) continue;

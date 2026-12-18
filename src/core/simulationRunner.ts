@@ -6,8 +6,8 @@ import { parseModelJson, splitLeadingThinking } from './extractor';
 import type { LlmClient, LlmMessage } from './llmClient';
 import { parseFloorTimeMark } from './timeline';
 import { resolveSimulationStage } from './tensionEngine';
-import { commitValidatedSimulationItem, observableSimulationSummary } from './simulationLedger';
-import { buildNpcPlannerBatches, plannerSeeds, validateProposedNpcAgendas } from './simulationPlanner';
+import { commitValidatedSimulationItem, observableSimulationSummary, SIMULATION_GROUPS } from './simulationLedger';
+import { buildNpcPlannerBatches, planWorldSimulation, plannerSeeds, validateProposedNpcAgendas } from './simulationPlanner';
 export { buildIsolatedNpcPlannerPrompt, groupOffstageActorsByView, validateProposedNpcAgendas } from './simulationPlanner';
 
 export interface SimulationPromptInput {
@@ -107,7 +107,7 @@ export function buildSimulationPrompt(input: SimulationPromptInput, validatedAge
     if (simulation.effectiveClock) payload.effectiveClock = simulation.effectiveClock;
     if (input.timeAdvance) payload.timeAdvance = input.timeAdvance;
     schema.timeAdvance = { days: 1, slot: '晨|午|暮|夜', jump: 'optional time span' };
-    if (panoramic && (!validatedAgendas || !stage.offstageCharacterIds.length)) schema.chronicle = '跨过这段时间后的局势简报，把选择留给玩家';
+    if (panoramic) schema.chronicle = '跨过这段时间后的局势简报，把选择留给玩家';
   }
   const requiredEdges = new Set(Object.keys(schema).flatMap(group => {
     const rows = payload[group];
@@ -169,13 +169,11 @@ function resolvePartialUpdateBase<Group extends SimulationItemGroup>(context: Si
   }
   return projected.status === 'active' && !projected.locked ? projected : undefined;
 }
-function parseItem(raw: unknown, context: SimulationPromptInput, existing: SimulationItem | undefined, knownId: boolean): { item: SimulationItem; value: Record<string, unknown> } {
-  const value = record(raw, 'item');
-  if ((existing || knownId) && value.visibility != null && !['latent', 'rumor', 'surfaced'].includes(value.visibility as string)) throw new Error('推演 visibility 无效');
-  const visibility: SimulationVisibility = value.visibility == null ? (existing?.visibility ?? 'latent')
-    : ['latent', 'rumor', 'surfaced'].includes(value.visibility as string) ? value.visibility as SimulationVisibility : 'latent';
+function parseItem(value: Record<string, unknown>, id: string, context: SimulationPromptInput, existing: SimulationItem | undefined): SimulationItem {
+  if (value.visibility != null && !['latent', 'rumor', 'surfaced'].includes(value.visibility as string)) throw new Error('推演 visibility 无效');
+  const visibility = (value.visibility ?? existing?.visibility ?? 'latent') as SimulationVisibility;
   if (value.status != null && !['active', 'resolved', 'diverged', 'vetoed'].includes(value.status as string)) throw new Error('推演 status 无效');
-  const item: SimulationItem = { id: string(value.id, 'id'), summary: value.summary === undefined && existing ? existing.summary : string(value.summary, 'summary'), visibility,
+  const item: SimulationItem = { id, summary: value.summary === undefined && existing ? existing.summary : string(value.summary, 'summary'), visibility,
     status: (value.status ?? existing?.status ?? 'active') as SimulationItem['status'],
     involvedEntityIds: value.involvedEntityIds === undefined && existing ? [...existing.involvedEntityIds] : strings(value.involvedEntityIds, 'involvedEntityIds'),
     source: { floorId: context.floorId, swipeId: context.swipeId }, sourcePath: context.simulation.activeFloorSwipes.filter(path => path.floorId <= context.floorId).map(path => ({ ...path })) };
@@ -195,7 +193,7 @@ function parseItem(raw: unknown, context: SimulationPromptInput, existing: Simul
     item[key] = value[key];
   }
   if (value.observableSummary === undefined && existing?.observableSummary !== undefined) item.observableSummary = existing.observableSummary;
-  return { item, value };
+  return item;
 }
 export function parseSimulationResponse(raw: string, context: SimulationPromptInput): SimulationTickRecord {
   return parseSimulationOutcome(raw, context).tick;
@@ -208,7 +206,7 @@ function createSimulationTick(context: SimulationPromptInput): SimulationTickRec
     tension: { value: 0, lastLlmFloorId: context.floorId, reasons: context.tensionReasons ?? context.simulation.tension.reasons }, npcAgendas: [], factionStates: [], eventClocks: [], causalBeats: [], triggeredSeedIds: [] };
 }
 
-function parseSimulationOutcome(raw: string, context: SimulationPromptInput, baseTick = createSimulationTick(context)): { tick: SimulationTickRecord; thought: string; executionOutput: Record<string, unknown> } {
+function parseSimulationOutcome(raw: string, context: SimulationPromptInput, baseTick = createSimulationTick(context), logger = devLogger): { tick: SimulationTickRecord; thought: string; executionOutput: Record<string, unknown> } {
   const stage = resolveSimulationStage(context.graph, context.floorId, context.activeEntityIds, context.delta);
   const offstageCharacterSet = new Set(stage.offstageCharacterIds);
   const knownCharacterSet = new Set([...context.graph.entities.values()]
@@ -224,64 +222,88 @@ function parseSimulationOutcome(raw: string, context: SimulationPromptInput, bas
   const actors = context.groupActorIds && new Set(context.groupActorIds);
   const groups = { npcAgendas: 'npcAutonomy', factionStates: 'factionDynamics', eventClocks: 'dynamicEvents', causalBeats: 'causalRipple' } as const;
   const seen = new Set<string>();
-  for (const group of Object.keys(groups) as Array<keyof typeof groups>) {
-    if (actors && group !== 'npcAgendas') continue;
-    if (!context.settings.modules[groups[group]] || output[group] == null) continue;
-    if (!Array.isArray(output[group])) throw new Error(`推演 ${group} 必须是数组`);
-    for (const raw of output[group]) {
-      const value = record(raw, 'item');
-      const id = string(value.id, 'id');
-      if (actors) {
-        const previous = context.simulation.npcAgendas.get(id);
-        const owner = value.entityId ?? previous?.entityId;
-        if (typeof owner !== 'string' || !actors.has(owner) || !offstageCharacterSet.has(owner)
-          || previous && (previous.locked || previous.status === 'vetoed' || previous.entityId !== owner)) continue;
-      }
-      const base = resolvePartialUpdateBase(context, group, id);
-      const { item } = parseItem(value, context, base, context.simulation[group].has(id));
-      if (seen.has(item.id)) throw new Error('推演条目 ID 重复');
-      seen.add(item.id);
-      if (group === 'npcAgendas') {
-        const existing = base as NpcAgendaRecord | undefined;
-        const offstage = value.offstage === undefined && existing ? existing.offstage : value.offstage;
-        if (typeof offstage !== 'boolean') throw new Error('推演 offstage 必须是布尔值');
-        const entityId = value.entityId === undefined && existing ? existing.entityId : string(value.entityId, 'entityId');
-        const goal = value.goal === undefined && existing ? existing.goal : string(value.goal, 'goal');
-        if (actors) {
-          if (offstage) tick.npcAgendas.push({ ...item, entityId, goal, offstage, propagationStage: 'proposed' });
-        } else if (item.status === 'active') {
-          if (!offstage || !offstageCharacterSet.has(entityId)) continue;
-          tick.npcAgendas.push({ ...item, entityId, goal, offstage });
-        } else if (knownCharacterSet.has(entityId)) {
-          tick.npcAgendas.push({ ...item, entityId, goal, offstage });
-        } else if (existing) {
-          tick.npcAgendas.push({ ...item, entityId: existing.entityId, goal, offstage });
-        }
-      } else if (group === 'factionStates') {
-        const existing = base as FactionStateRecord | undefined;
-        const entityId = value.entityId === undefined && existing ? existing.entityId : string(value.entityId, 'entityId');
-        const stance = value.stance === undefined && existing ? existing.stance : string(value.stance, 'stance');
-        tick.factionStates.push({ ...item, entityId, stance });
-      }
-      else if (group === 'eventClocks') {
-        const existing = base as WorldEventClock | undefined;
-        const title = value.title === undefined && existing ? existing.title : string(value.title, 'title');
-        const progress = value.progress === undefined && existing ? existing.progress : parseProgress(value.progress);
-        const triggerCondition = value.triggerCondition === undefined ? existing?.triggerCondition : optionalText(value.triggerCondition, 'triggerCondition');
-        tick.eventClocks.push({ ...item, title, progress, ...(triggerCondition !== undefined ? { triggerCondition } : {}) });
-      } else tick.causalBeats.push({ ...item, ...(value.causeEventIds != null ? { causeEventIds: strings(value.causeEventIds, 'causeEventIds') } : {}) });
+  let firstError: unknown;
+  function attempt(group: string, parse: () => void, index?: number) {
+    try { parse(); }
+    catch (error) {
+      firstError ??= error;
+      logger.log('warn', 'simulation', '跳过无效推演条目', { floorId: context.floorId, group, index, actorIds: context.groupActorIds, error });
     }
   }
+  function append(group: SimulationItemGroup, raw: unknown) {
+    const value = record(raw, 'item');
+    const id = string(value.id, 'id');
+    if (actors) {
+      const previous = context.simulation.npcAgendas.get(id);
+      const owner = string(value.entityId ?? previous?.entityId, 'entityId');
+      if (!actors.has(owner) || !offstageCharacterSet.has(owner)
+        || previous && (previous.locked || previous.status === 'vetoed' || previous.entityId !== owner)) return;
+    }
+    if (seen.has(id)) {
+      logger.log('warn', 'simulation', '跳过同一响应中的重复推演条目', { floorId: context.floorId, group, id });
+      return;
+    }
+    const base = resolvePartialUpdateBase(context, group, id);
+    const item = parseItem(value, id, context, base);
+    if (group === 'npcAgendas') {
+      const existing = base as NpcAgendaRecord | undefined;
+      const offstage = value.offstage === undefined && existing ? existing.offstage : value.offstage;
+      if (typeof offstage !== 'boolean') throw new Error('推演 offstage 必须是布尔值');
+      const entityId = value.entityId === undefined && existing ? existing.entityId : string(value.entityId, 'entityId');
+      const goal = value.goal === undefined && existing ? existing.goal : string(value.goal, 'goal');
+      if (actors) {
+        if (!offstage) return;
+        tick.npcAgendas.push({ ...item, entityId, goal, offstage, propagationStage: 'proposed' });
+      } else if (item.status === 'active') {
+        if (!offstage || !offstageCharacterSet.has(entityId)) return;
+        tick.npcAgendas.push({ ...item, entityId, goal, offstage });
+      } else if (knownCharacterSet.has(entityId)) {
+        tick.npcAgendas.push({ ...item, entityId, goal, offstage });
+      } else if (existing) {
+        tick.npcAgendas.push({ ...item, entityId: existing.entityId, goal, offstage });
+      } else return;
+    } else if (group === 'factionStates') {
+      const existing = base as FactionStateRecord | undefined;
+      const entityId = value.entityId === undefined && existing ? existing.entityId : string(value.entityId, 'entityId');
+      const stance = value.stance === undefined && existing ? existing.stance : string(value.stance, 'stance');
+      tick.factionStates.push({ ...item, entityId, stance });
+    } else if (group === 'eventClocks') {
+      const existing = base as WorldEventClock | undefined;
+      const title = value.title === undefined && existing ? existing.title : string(value.title, 'title');
+      const progress = value.progress === undefined && existing ? existing.progress : parseProgress(value.progress);
+      const triggerCondition = value.triggerCondition === undefined ? existing?.triggerCondition : optionalText(value.triggerCondition, 'triggerCondition');
+      tick.eventClocks.push({ ...item, title, progress, ...(triggerCondition !== undefined ? { triggerCondition } : {}) });
+    } else tick.causalBeats.push({ ...item, ...(value.causeEventIds != null ? { causeEventIds: strings(value.causeEventIds, 'causeEventIds') } : {}) });
+    seen.add(item.id);
+  }
+  for (const group of SIMULATION_GROUPS) {
+    if (actors && group !== 'npcAgendas') continue;
+    if (!context.settings.modules[groups[group]] || output[group] == null) continue;
+    const rows = output[group];
+    attempt(group, () => {
+      if (!Array.isArray(rows)) throw new Error(`推演 ${group} 必须是数组`);
+      rows.forEach((row, index) => attempt(group, () => append(group, row), index));
+    });
+  }
   if (Object.values(context.settings.modules).some(Boolean) && output.triggeredSeedIds != null) {
-    const eligible = new Set(selectEligibleDirectorSeeds(context.simulation, context.mode, context.triggeredSeedIds).map(seed => seed.id));
-    tick.triggeredSeedIds = strings(output.triggeredSeedIds, 'triggeredSeedIds').filter(id => eligible.has(id));
+    attempt('triggeredSeedIds', () => {
+      const eligible = new Set(selectEligibleDirectorSeeds(context.simulation, context.mode, context.triggeredSeedIds).map(seed => seed.id));
+      tick.triggeredSeedIds = strings(output.triggeredSeedIds, 'triggeredSeedIds').filter(id => eligible.has(id));
+    });
   }
   if (!actors && context.settings.modules.timeProgression) {
-    const advance = parseFloorTimeMark(context.timeAdvance ?? output.timeAdvance, context.graph.timeline);
-    if (advance) tick.timeAdvance = advance;
-    const chronicle = optionalText(output.chronicle, 'chronicle');
-    if (chronicle !== undefined) tick.chronicle = chronicle;
+    attempt('timeAdvance', () => {
+      const advance = parseFloorTimeMark(context.timeAdvance ?? output.timeAdvance, context.graph.timeline);
+      if (advance) tick.timeAdvance = advance;
+    });
+    attempt('chronicle', () => {
+      const chronicle = optionalText(output.chronicle, 'chronicle');
+      if (chronicle !== undefined) tick.chronicle = chronicle;
+    });
   }
+  // Empty arrays are a valid no-op. An entirely malformed response must remain retryable.
+  if (firstError && !SIMULATION_GROUPS.some(group => tick[group].length)
+    && !tick.triggeredSeedIds.length && !tick.timeAdvance && !tick.chronicle) throw firstError;
   return { tick, thought, executionOutput };
 }
 export class SimulationRunner {
@@ -297,68 +319,76 @@ export class SimulationRunner {
     const stage = resolveSimulationStage(graph, floorId, input.activeEntityIds, input.delta);
     const eligible = plannerSeeds(input);
     const batches = modules.npcAutonomy ? buildNpcPlannerBatches(input, stage, eligible) : [];
-    const assigned = new Set(batches.flatMap(batch => batch.seeds.map(seed => seed.id)));
-    const worldSeeds = eligible.filter(seed => !assigned.has(seed.id));
-    const active = (item: SimulationItem) => item.status === 'active';
-    const recentFacts = !batches.length && (modules.causalRipple || modules.dynamicEvents)
-      ? [...graph.events.values()].filter(event => event.modality === 'FACT' && event.floorId <= floorId
-        && event.floorId > (simulation.tension.lastLlmFloorId ?? -1) && !graph.world?.retractions.has(event.id))
-        .sort((a, b) => b.floorId - a.floorId || a.id.localeCompare(b.id)).slice(0, 16) : [];
-    const needsWorld = mode === 'epoch' || !!input.timeAdvance || worldSeeds.length > 0
-      || modules.factionDynamics && ([...simulation.factionStates.values()].some(active)
-        || [...graph.entities.values()].some(entity => entity.kind === 'faction' && entity.firstFloor <= floorId))
-      || modules.dynamicEvents && [...simulation.eventClocks.values()].some(active)
-      || modules.causalRipple && [...simulation.causalBeats.values()].some(active)
-      || (modules.causalRipple || modules.dynamicEvents) && (!stage.offstageCharacterIds.length || !!recentFacts.length);
+    const world = planWorldSimulation(input, stage, eligible, batches);
 
     const tick = createSimulationTick(input);
-    let llmCalls = 0;
+    let llmCalls = 0, successes = 0;
+    let lastError: unknown;
     const debug: Array<{ thought?: string; output: Record<string, unknown> }> = [];
     const execute = async (messages: LlmMessage[], context: SimulationPromptInput) => {
       signal?.throwIfAborted();
       llmCalls++;
-      const raw = await this.llm.complete(preset, messages, signal);
-      signal?.throwIfAborted();
+      let raw: string | undefined;
       try {
-        const { tick: result, thought, executionOutput } = parseSimulationOutcome(raw, context, tick);
+        raw = await this.llm.complete(preset, messages, signal);
+        signal?.throwIfAborted();
+        const { tick: result, thought, executionOutput } = parseSimulationOutcome(raw, context, tick, this.logger);
         if (this.logger.debugLogging) debug.push({ ...(thought && { thought }), output: executionOutput });
         tick.triggeredSeedIds.push(...result.triggeredSeedIds);
+        successes++;
         return result;
       } catch (error) {
-        this.logger.log('error', 'simulation', '推演 JSON 校验失败', { mode, floorId, responseLength: raw.length, error,
-          ...(this.logger.debugLogging && { rawOutput: Array.from(redactText(raw)).slice(0, 6000).join('') }) });
-        throw error;
+        signal?.throwIfAborted();
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+        lastError = error;
+        this.logger.log('error', 'simulation', raw === undefined ? '推演批次调用失败' : '推演 JSON 校验失败', {
+          mode, floorId, actorIds: context.groupActorIds, responseLength: raw?.length ?? 0, error,
+          rawOutput: Array.from(redactText(raw ?? '')).slice(0, 6000).join('') });
       }
     };
     const ids = new Set<string>();
+    const projectedId = (id: string) => SIMULATION_GROUPS.some(group => simulation[group].has(id));
+    const append = (group: SimulationItemGroup, item: SimulationItem) => {
+      const original = item.id;
+      let id = original;
+      if (ids.has(id) || !simulation[group].has(id) && projectedId(id)) {
+        let suffix = llmCalls;
+        do { id = `${original}_${suffix++}`; }
+        while (ids.has(id) || projectedId(id));
+        this.logger.log('warn', 'simulation', '推演条目 ID 冲突，已重新分配', { mode, floorId, group, original, id });
+      }
+      ids.add(id);
+      (tick[group] as SimulationItem[]).push({ ...item, id });
+    };
     for (const batch of batches) {
       const context = { ...input, groupActorIds: batch.actorIds, triggeredSeedIds: batch.seeds.map(s => s.id),
         simulation: { ...simulation, directorSeeds: batch.seeds } };
       const result = await execute(batch.messages, context);
-      for (const agenda of validateProposedNpcAgendas(result.npcAgendas, context)) {
-        if (ids.has(agenda.id)) throw new Error('推演条目 ID 重复');
-        ids.add(agenda.id);
-        tick.npcAgendas.push(agenda);
-      }
+      if (!result) continue;
+      for (const agenda of validateProposedNpcAgendas(result.npcAgendas, context)) append('npcAgendas', agenda);
     }
-    if (needsWorld) {
-      const world = { ...input, groupActorIds: undefined, triggeredSeedIds: worldSeeds.map(s => s.id),
-        shockEntityIds: input.shockEntityIds.length ? input.shockEntityIds : recentFacts.map(event => event.id),
-        simulation: { ...simulation, directorSeeds: worldSeeds } };
+    if (world) {
       const messages = buildSimulationPrompt(world, modules.npcAutonomy ? tick.npcAgendas : undefined);
       const result = await execute(messages, { ...world, settings: { ...settings, modules: { ...modules, npcAutonomy: false } } });
-      for (const group of ['factionStates', 'eventClocks', 'causalBeats'] as const) {
-        for (const item of result[group]) {
-          if (ids.has(item.id)) throw new Error('推演条目 ID 重复');
-          const validated = { ...item, propagationStage: 'validated' as const };
-          (tick[group] as SimulationItem[]).push(commitValidatedSimulationItem(validated, simulation[group].get(item.id)));
+      if (result) {
+        for (const group of ['factionStates', 'eventClocks', 'causalBeats'] as const) {
+          for (const item of result[group]) {
+            const validated = { ...item, propagationStage: 'validated' as const };
+            append(group, commitValidatedSimulationItem(validated, simulation[group].get(item.id)));
+          }
         }
+        if (result.timeAdvance) tick.timeAdvance = result.timeAdvance;
+        if (result.chronicle) tick.chronicle = result.chronicle;
       }
-      if (result.timeAdvance) tick.timeAdvance = result.timeAdvance;
-      if (!batches.length && result.chronicle) tick.chronicle = result.chronicle;
     }
     signal?.throwIfAborted();
     if (!llmCalls) return { ...tick, status: 'skipped', tension: structuredClone(simulation.tension) };
+    if (!successes) throw lastError;
+    // 世界批次失败时，成功的 NPC 批次仍应随用户指定的时间一起提交。
+    if (modules.timeProgression && input.timeAdvance && !tick.timeAdvance) {
+      const advance = parseFloorTimeMark(input.timeAdvance, graph.timeline);
+      if (advance) tick.timeAdvance = advance;
+    }
     this.logger.log('info', 'simulation', 'World Pulse 推演完成', { mode, floorId, llmCalls, swipeId: input.swipeId,
       npcAgendas: tick.npcAgendas.length, factionStates: tick.factionStates.length, eventClocks: tick.eventClocks.length,
       causalBeats: tick.causalBeats.length, triggeredSeeds: tick.triggeredSeedIds.length,

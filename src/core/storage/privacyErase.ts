@@ -1,4 +1,4 @@
-import type { CovenantRecord, ManualCovenantOverrides } from '../../types/covenant';
+import type { CovenantHistoryEntry, CovenantRecord, ManualCovenantOverrides } from '../../types/covenant';
 import type { ClaimId, Revision, RevisionOp, SpanId } from '../../types/cognitive';
 import type { ChapterSummaryNode, FloorDelta, ManualGraphOverrides } from '../../types/graph';
 import { matchDeletions, type Deletion } from '../cognitive/deletion';
@@ -30,42 +30,87 @@ interface MemoryRows {
   covenants?: { overrides: ManualCovenantOverrides };
 }
 
-function quotesErasedText(value: string | undefined, texts: ReadonlySet<string>) {
-  if (!value) return false;
-  for (const text of texts) if (text && (text.includes(value) || value.includes(text))) return true;
-  return false;
+const normalizeQuote = (text: string) => text.normalize('NFKC').replace(/\s+/gu, '');
+
+function quotesErasedText(texts: ReadonlySet<string>) {
+  const originals = [...texts].map(normalizeQuote).filter(text => /^.{12}/u.test(text));
+  return (value?: string) => {
+    if (!value || !originals.length) return false;
+    const quote = normalizeQuote(value);
+    return originals.some(text => quote.includes(text));
+  };
 }
 
+type FloorSource = { floorId: number; swipeId: number };
+const pathKey = (source: FloorSource) => source.floorId + ':' + source.swipeId;
+
 export function scrubCovenantOverridesForErase(overrides: ManualCovenantOverrides, erasedEventIds: ReadonlySet<string>,
-  erasedSourceIds: ReadonlySet<string>, erasedSpanTexts: ReadonlySet<string> = new Set(), removed = new Set<string>()) {
+  erasedSourceIds: ReadonlySet<string>, erasedSpanTexts: ReadonlySet<string> = new Set(), removed = new Set<string>(),
+  erasedPaths: ReadonlySet<string> = new Set()) {
   const erased = (id?: string) => !!id && (erasedEventIds.has(id) || erasedSourceIds.has(id));
-  const copied = (value?: string) => !!value && [...erasedSpanTexts].some(text => value.includes(text));
-  const quoted = (value?: string) => quotesErasedText(value, erasedSpanTexts);
-  const contaminated = (record: Partial<CovenantRecord>) => record.sourceEventIds?.some(erased)
-    || record.participants?.some(p => erased(p.sourceEventId) || copied(p.detail))
-    || record.history?.some(h => erased(h.evidenceEventId) || copied(h.note) || quoted(h.signalBefore) || quoted(h.signalText))
-    || record.originatorAwareness?.some(a => erased(a.evidenceEventId))
-    || quoted(record.originQuote) || quoted(record.signal) || quoted(record.pendingOffer?.signalText)
-    || [record.title, record.meaning, record.expectedResponse, record.triggerContext, ...record.sceneCues ?? []].some(copied);
-  const removedOutcomes = new Set<string>();
-  for (const { entry } of overrides.outcomeOverrides) {
-    if (erased(entry.evidenceEventId) || copied(entry.note) || quoted(entry.signalBefore) || quoted(entry.signalText)) removedOutcomes.add(entry.id);
+  const fromErasedFloor = (source?: FloorSource) => !!source && erasedPaths.has(pathKey(source));
+  const quoted = quotesErasedText(erasedSpanTexts);
+  // sourcePath 是分支前缀，只有末项代表本次操作。短引文必须另有同楼同 Swipe 的来源证据。
+  const localQuote = (value?: string) => !!value && [...erasedSpanTexts].some(text => text.includes(value));
+  const lostOrigin = (record: Partial<CovenantRecord>) => record.sourceEventIds?.length
+    ? record.sourceEventIds.some(erased) : fromErasedFloor(record.source ?? record.sourcePath?.at(-1));
+  function retainOutcome(entry: CovenantHistoryEntry) {
+    if (erased(entry.evidenceEventId) || !entry.evidenceEventId && fromErasedFloor(entry)) return false;
+    if (quoted(entry.note)) entry.note = '';
+    if (quoted(entry.signalBefore)) delete entry.signalBefore;
+    if (quoted(entry.signalText)) delete entry.signalText;
+    return true;
   }
-  for (const record of overrides.creations) if (contaminated(record)) removed.add(record.id);
-  for (const op of overrides.locks) if (op.snapshot && contaminated(op.snapshot)) removed.add(op.id);
+
+  function scrubRecord(record: Partial<CovenantRecord>) {
+    if (quoted(record.originQuote)) delete record.originQuote;
+    for (const key of ['signal', 'title', 'meaning', 'expectedResponse', 'triggerContext'] as const) {
+      if (quoted(record[key])) record[key] = '';
+    }
+    if (record.sceneCues) record.sceneCues = record.sceneCues.filter(value => !quoted(value));
+    if (record.participants) record.participants = record.participants.filter(p => !erased(p.sourceEventId));
+    for (const p of record.participants ?? []) if (quoted(p.detail)) delete p.detail;
+    if (record.history) record.history = record.history.filter(retainOutcome);
+    if (record.originatorAwareness) record.originatorAwareness = record.originatorAwareness.filter(a => !erased(a.evidenceEventId));
+    const offer = record.pendingOffer;
+    if (offer && (quoted(offer.signalText) || fromErasedFloor({ floorId: offer.offeredAtFloor, swipeId: offer.offeredAtSwipeId }))) {
+      delete record.pendingOffer;
+    }
+  }
+  const removedOutcomes = new Set<string>();
+  for (const { entry } of overrides.outcomeOverrides) if (!retainOutcome(entry)) removedOutcomes.add(entry.id);
+  for (const record of overrides.creations) {
+    if (lostOrigin(record)) removed.add(record.id);
+    else scrubRecord(record);
+  }
+  overrides.locks = overrides.locks.filter(op => {
+    if (!op.snapshot) return true;
+    if (lostOrigin(op.snapshot)) removed.add(op.id);
+    else {
+      if (op.snapshot.history.some(entry => entry.outcome === 'modified' && fromErasedFloor(entry))
+        && localQuote(op.snapshot.signal)) return false;
+      scrubRecord(op.snapshot);
+    }
+    return true;
+  });
   const keep = (id: string) => !removed.has(id) && !erased(id);
   for (const key of ['creations', 'locks', 'deletions', 'vetoes'] as const) {
     Object.assign(overrides, { [key]: overrides[key].filter(op => keep(op.id)) });
   }
-  overrides.patches = overrides.patches.filter(op => keep(op.id)
-    && !erased(op.evidenceEventId)
-    && (!op.relatedOutcomeId || !removedOutcomes.has(op.relatedOutcomeId))
-    && !contaminated(op.patch));
-  overrides.participantUpdates = overrides.participantUpdates.filter(({ covenantId, participant }) =>
-    keep(covenantId) && !erased(participant.sourceEventId) && !copied(participant.detail));
+  overrides.patches = overrides.patches.filter(op => {
+    if (!keep(op.id) || erased(op.evidenceEventId) || op.relatedOutcomeId && removedOutcomes.has(op.relatedOutcomeId)
+      || lostOrigin(op.patch) || fromErasedFloor(op.sourcePath.at(-1)) && localQuote(op.patch.signal)) return false;
+    scrubRecord(op.patch);
+    return Object.keys(op.patch).length > 0;
+  });
+  overrides.participantUpdates = overrides.participantUpdates.filter(({ covenantId, participant }) => {
+    if (quoted(participant.detail)) delete participant.detail;
+    return keep(covenantId) && !erased(participant.sourceEventId);
+  });
   overrides.outcomeOverrides = overrides.outcomeOverrides.filter(({ covenantId, entry }) =>
     keep(covenantId) && !removedOutcomes.has(entry.id));
-  overrides.alertResolutions = overrides.alertResolutions.filter(op => keep(op.alertId) && !copied(op.note));
+  overrides.alertResolutions = overrides.alertResolutions.filter(op => keep(op.alertId));
+  for (const op of overrides.alertResolutions) if (quoted(op.note)) delete op.note;
   overrides.deliveries = overrides.deliveries.filter(d => !d.injectedCovenantId || keep(d.injectedCovenantId));
 }
 
@@ -87,7 +132,8 @@ export function scrubMemory(targets: EraseTargets, { deltas, revisions = [], ove
   const removedObservations = new Set<string>(), removedAssertions = new Set<string>(), affectedAssertions = new Set<string>();
   const affected = new Set<string>(), supported = new Set<string>();
   const lostWorld = new Set<string>(), keptWorld = new Set<string>();
-  const floors = new Set<number>(), sources = new Set<string>(), sourceFloors = new Map<string, number>();
+  const floors = new Set<number>(), sources = new Set<string>(), sourceFloors = new Map<string, FloorSource>();
+  const erasedPaths = new Set<string>();
   // 实体 ID 可跨楼、跨 Swipe 复用。污染只沿相关来源及其复制的摘要、别名传播。
   const entities = new Map<string, Set<string | undefined>>();
   function affectEntity(id: string, source?: string) {
@@ -103,9 +149,10 @@ export function scrubMemory(targets: EraseTargets, { deltas, revisions = [], ove
   const lostAll = (evidence: string[]) => evidence.length > 0 && evidence.every(id => exclusive.has(id));
   const removedTexts = new Set<string>();
   for (const row of rows) for (const op of row.operations) {
-    if (op.kind === 'register_source') sourceFloors.set(op.source.id, op.source.floorId);
+    if (op.kind === 'register_source') sourceFloors.set(op.source.id, op.source);
     if (op.kind === 'upsert_span' && spans.has(op.span.id)) {
       floors.add(op.span.floorId);
+      erasedPaths.add(pathKey(op.span));
       sources.add(op.span.sourceId);
       if (op.span.text) removedTexts.add(op.span.text);
     }
@@ -127,6 +174,7 @@ export function scrubMemory(targets: EraseTargets, { deltas, revisions = [], ove
     if (!spans.has(span.id)) continue;
     if (span.text) removedTexts.add(span.text);
     floors.add(span.floorId);
+    erasedPaths.add(pathKey(span));
     span.entityIds.forEach(id => affectEntity(id, row.sourceId));
     span.eventIds.forEach(id => affected.add(id));
   }
@@ -161,12 +209,16 @@ export function scrubMemory(targets: EraseTargets, { deltas, revisions = [], ove
     for (const event of removed) for (const id of [...event.actorIds, ...event.targetIds]) affectEntity(id, row.sourceId);
     if (removed.length || delta.evidenceSpans.some(s => spans.has(s.id) || s.eventIds.some(id => claims.has(id)))) {
       floors.add(delta.floorId);
+      erasedPaths.add(pathKey(delta));
       if (row.sourceId) sources.add(row.sourceId);
     }
   }
   for (const id of sources) {
-    const floor = sourceFloors.get(id);
-    if (floor !== undefined) floors.add(floor);
+    const source = sourceFloors.get(id);
+    if (source) {
+      floors.add(source.floorId);
+      erasedPaths.add(pathKey(source));
+    }
   }
 
   type Entity = { id: string; summary: string; aliases: string[]; embedding?: number[] };
@@ -249,7 +301,14 @@ export function scrubMemory(targets: EraseTargets, { deltas, revisions = [], ove
     }
     for (const c of delta.upsertCovenants ?? []) if (c.sourceEventId && claims.has(c.sourceEventId)) erasedCovenants.add(c.id);
   }
-  if (covenants) scrubCovenantOverridesForErase(covenants.overrides, erasedEvents, sources, erasedTexts, erasedCovenants);
+  for (const row of rows) for (const op of row.operations) {
+    if (op.kind !== 'upsert_claim' || op.claim.predicate !== 'event' || !claims.has(op.claim.id)) continue;
+    const { value, summary, causalNotes, verbatimQuotes } = op.claim;
+    if (value.kind === 'text' && value.value) erasedTexts.add(value.value);
+    for (const text of [summary, causalNotes, ...verbatimQuotes ?? []]) if (text) erasedTexts.add(text);
+  }
+  const quoted = quotesErasedText(erasedTexts);
+  if (covenants) scrubCovenantOverridesForErase(covenants.overrides, erasedEvents, sources, erasedTexts, erasedCovenants, erasedPaths);
   for (const delta of deltas) for (const a of delta.continuityAlerts ?? []) {
     if (a.relatedCovenantId && erasedCovenants.has(a.relatedCovenantId)
       || [...a.relatedEventIds, ...a.triggerEventIds ?? [], ...a.prerequisiteClaimIds ?? []].some(id => erasedEvents.has(id))) {
@@ -303,7 +362,8 @@ export function scrubMemory(targets: EraseTargets, { deltas, revisions = [], ove
       if (!sourceAffected) return true;
       if (!delta.evidenceSpans.length) return false;
       const signal = u.signalText;
-      return !signal || !quotesErasedText(signal, erasedTexts) || delta.evidenceSpans.some(s => s.text.includes(signal));
+      return !signal || delta.evidenceSpans.some(s => s.text.includes(signal))
+        || !erasedSpans.some(s => s.text.includes(signal)) && !quoted(signal);
     });
     if (changed.has(row) || JSON.stringify(delta) !== before) {
       delta.revision = row;
@@ -314,12 +374,13 @@ export function scrubMemory(targets: EraseTargets, { deltas, revisions = [], ove
     if (op.kind === 'assert' && (claims.has(op.value.claim) || removedAssertions.has(op.value.id))) affectedAssertions.add(op.value.id);
   }
   const stale = new Set<string>();
+  // 无来源关联的章节与默契共用完整长引文判定，句末标点不能证明引用关系。
   for (const chapter of chapters) {
     const scoped = !!chapter.sourceAssertionIds?.length && (chapter.perspectiveScope === 'shared' || chapter.perspectiveScope === 'actor');
     if (!chapter.milestoneEventIds.some(id => erasedEvents.has(id))
       && !chapter.sourceAssertionIds?.some(id => affectedAssertions.has(id))
-      && (scoped || (!chapter.keyEntityIds.some(id => entities.has(id))
-        && ![...floors].some(f => f >= chapter.floorStart && f <= chapter.floorEnd)))) continue;
+      && (scoped || ![...floors].some(f => f >= chapter.floorStart && f <= chapter.floorEnd))
+      && ![chapter.title, chapter.summary, chapter.storyTimeSpan, ...chapter.netStateChanges].some(quoted)) continue;
     stale.add(chapter.id);
     Object.assign(chapter, { status: 'stale', sourceDeltaHash: '', title: '', summary: '', milestoneEventIds: [], netStateChanges: [], keyEntityIds: [] });
     delete chapter.sourceAssertionIds;

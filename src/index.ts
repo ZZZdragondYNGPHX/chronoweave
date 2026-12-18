@@ -1,4 +1,3 @@
-import { isRestrictedCovenantChat } from './types/settings';
 import { createChronoWeaveController } from './runtime/controller';
 import { createChronoWeaveAPI } from './runtime/openApi';
 import { mountMemoGraphUI } from './ui/mount';
@@ -21,17 +20,11 @@ if (typeof controller.openApiReader === 'function') {
   });
 }
 const generateInterceptor = async (chat: ChatMessage[], _contextSize?: number, abort?: (stopInterceptors: boolean) => void, type?: string) => {
-  let stopped = false;
-  const stop = (all: boolean) => { stopped ||= all; abort?.(all); };
-  const state = controller.getState();
-  const restricted = state.settings.enabled && isRestrictedCovenantChat(state.settings.covenant, state.chatId);
-  try { await controller.generateInterceptor(chat, type, restricted ? stop : abort); }
+  try { await controller.generateInterceptor(chat, type, abort); }
   catch (error) {
-    const current = controller.getState();
-    try { controller.reportError(error); controller.clearMemoryPrompt(); }
-    finally {
-      if (!stopped && current.settings.enabled && isRestrictedCovenantChat(current.settings.covenant, current.chatId)) stop(true);
-    }
+    controller.reportError(error);
+    try { controller.clearMemoryPrompt(); }
+    catch (clearError) { controller.reportError(clearError); }
   }
 };
 Object.assign(globalThis, { chronoweaveGenerateInterceptor: generateInterceptor });

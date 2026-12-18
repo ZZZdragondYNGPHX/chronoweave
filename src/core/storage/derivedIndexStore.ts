@@ -1,4 +1,5 @@
 import type { ChapterSummaryNode, FloorDelta, VectorMetadata } from '../../types/graph';
+import { devLogger } from '../devLogger';
 import type { CommitCoordinator } from './commitCoordinator';
 import { CHAPTER_VECTOR_BUCKET, VECTOR_BUCKET_SIZE, type ChatStorageManifest } from './manifestStore';
 
@@ -267,11 +268,23 @@ export class DerivedIndexStore {
     return this.coordinator.readChunkParsedUnlocked(path, decodeVectorChunk, signal);
   }
 
-  private async readVectorsUnlocked(manifest: ChatStorageManifest, buckets: Iterable<string>) {
+  private async readVectorsUnlocked(manifest: ChatStorageManifest, buckets: Iterable<string>, optionalChapters = false) {
     const result = new Map<string, StoredEmbedding>();
-    const chunks = await Promise.all([...buckets].map(bucket => this.readVectorBucketUnlocked(manifest, bucket)));
+    const chunks = await Promise.all([...buckets].map(async bucket => {
+      try {
+        return await this.readVectorBucketUnlocked(manifest, bucket);
+      } catch (error) {
+        if (!optionalChapters || bucket !== CHAPTER_VECTOR_BUCKET) throw error;
+        devLogger.log('warn', 'storage', '章节向量分片读取失败，改用关键词召回', error);
+        return [];
+      }
+    }));
     for (const records of chunks) {
       for (const record of records) {
+        if (optionalChapters && record.kind === 'chapter' && (!record.vector.length || !record.vector.every(Number.isFinite))) {
+          devLogger.log('warn', 'storage', '章节向量无效，改用关键词召回', { id: record.nodeId });
+          continue;
+        }
         const key = record.kind === 'chapter'
           ? record.nodeId
           : vectorKey(record.floorId, record.swipeId, record.kind, record.nodeId);
@@ -282,22 +295,25 @@ export class DerivedIndexStore {
     return result;
   }
 
-  async attachVectorsUnlocked(manifest: ChatStorageManifest, deltas: FloorDelta[], chapters: ChapterSummaryNode[]) {
+  async attachVectorsUnlocked(manifest: ChatStorageManifest, deltas: FloorDelta[], chapters: ChapterSummaryNode[], optionalChapters = false) {
     const buckets = new Set(deltas.map(delta => vectorBucket(delta.floorId)));
     if (chapters.length) buckets.add(CHAPTER_VECTOR_BUCKET);
     if (!buckets.size) return;
-    const vectors = await this.readVectorsUnlocked(manifest, buckets);
+    const vectors = await this.readVectorsUnlocked(manifest, buckets, optionalChapters);
     mergeEmbeddings(deltas, vectors);
     for (const chapter of chapters) {
       const record = vectors.get(chapter.id);
       if (record?.extractedAt === chapter.createdAt) attachVector(chapter, record);
+      else if (optionalChapters && chapter.embeddingMetadata && !manifest.vectorChunks[CHAPTER_VECTOR_BUCKET]) {
+        devLogger.log('warn', 'storage', '章节向量索引缺失，改用关键词召回', { id: chapter.id });
+      }
     }
   }
 
   async getEmbeddingsForChat(chatId: string): Promise<Map<string, StoredEmbedding>> {
     return this.coordinator.withChatLock(chatId, async () => {
       const manifest = await this.coordinator.readManifestUnlocked(chatId);
-      return manifest ? this.readVectorsUnlocked(manifest, Object.keys(manifest.vectorChunks)) : new Map();
+      return manifest ? this.readVectorsUnlocked(manifest, Object.keys(manifest.vectorChunks), true) : new Map();
     });
   }
 

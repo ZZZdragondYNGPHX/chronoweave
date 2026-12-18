@@ -4238,22 +4238,22 @@ export function GraphCanvas({
     {
       id: 'focused',
       label: '聚焦近40楼',
-      title: '保留全部未闭合伏笔、最近 40 楼事件及核心实体',
+      title: '未闭合伏笔与近 40 楼',
     },
     {
       id: 'entities',
       label: '仅实体骨架',
-      title: '仅显示实体节点及实体间关系，隐藏事件节点',
+      title: '仅实体及实体间关系',
     },
     {
       id: 'ego',
       label: '局部邻域',
-      title: '围绕当前选中节点或边展开 1~2 跳局部邻域',
+      title: '选中节点的 1~2 跳邻域',
     },
     {
       id: 'all',
       label: '全部视图',
-      title: '显示当前筛选条件下的全部实体与事件节点',
+      title: '显示全部节点',
     },
   ];
 
@@ -4299,7 +4299,7 @@ export function GraphCanvas({
             {covenantOverlay && (
               <span
                 class="mg-legend-item"
-                title="实线=原缔结者 · 长虚线=后续习得 · 点线=疑虑/误解（随时间轴动态演进）"
+                title="实线缔结 · 虚线习得 · 点线存疑"
               >
                 <span class="mg-legend-covenant-line" />
                 默契认知层 <strong class="mg-mono">{covenantLayerData.arcs.length}</strong>
@@ -4311,7 +4311,6 @@ export function GraphCanvas({
             type="button"
             class={`mg-atlas-filter-trigger ${showFilters || hasActiveFilters ? 'mg-atlas-filter-trigger--active' : ''}`}
             aria-expanded={showFilters}
-            title="展开或收起星图搜索与筛选面板"
             onClick={() => setShowFilters((v) => !v)}
           >
             <Filter size={13} />
@@ -4413,7 +4412,7 @@ export function GraphCanvas({
                 type="button"
                 class={`mg-chip ${showInvalidEdges ? 'mg-chip--active' : ''}`}
                 onClick={() => setShowInvalidEdges((v) => !v)}
-                title="显示已失效的历史状态边（虚线）"
+                title="显示历史失效边"
               >
                 {showInvalidEdges ? <Eye size={11} /> : <EyeOff size={11} />}
                 历史失效边 ({stats.invalidEdges})
@@ -4685,7 +4684,6 @@ export function GraphCanvas({
               type="button"
               class={`mg-dim-btn ${dimensionMode === '2d' ? 'mg-dim-btn--active' : ''}`}
               aria-pressed={dimensionMode === '2d'}
-              title="2D 平面图谱"
               onClick={() => handleChangeDimensionMode('2d')}
             >
               2D
@@ -4694,7 +4692,6 @@ export function GraphCanvas({
               type="button"
               class={`mg-dim-btn ${dimensionMode === '3d' ? 'mg-dim-btn--active' : ''}`}
               aria-pressed={dimensionMode === '3d'}
-              title="3D 透视图谱（时间地层 / 自由星云）"
               onClick={() => handleChangeDimensionMode('3d')}
             >
               3D
@@ -4707,9 +4704,7 @@ export function GraphCanvas({
             disabled={activeCovenantCount === 0 && !covenantOverlay}
             aria-pressed={covenantOverlay}
             title={
-              activeCovenantCount > 0
-                ? '在画布上叠加私人默契弧线（实线=原缔结 · 长虚线=习得 · 点线=疑虑/误解，联动底部时间轴）'
-                : '当前对话尚无有效私人默契，请先在事件检查器或「默契与舞台」缔结'
+              activeCovenantCount > 0 ? '叠加私人默契弧线' : '暂无私人默契'
             }
             onClick={() => setCovenantOverlay((v) => !v)}
           >
@@ -4721,11 +4716,7 @@ export function GraphCanvas({
             type="button"
             class={`mg-btn mg-btn--sm ${xrayOverlay ? 'mg-btn--xray' : ''}`}
             disabled={!lastRecall}
-            title={
-              lastRecall
-                ? '高亮上次召回命中的节点与关联路径'
-                : '请先在「召回透视」或对话发送后生成一次召回快照'
-            }
+            title={lastRecall ? '高亮上次召回路径' : '暂无召回快照'}
             onClick={onToggleXray}
           >
             <Zap size={14} />
@@ -4746,7 +4737,7 @@ export function GraphCanvas({
                   type="button"
                   class={`mg-3d-submode-btn ${layout3dMode === 'strata' ? 'mg-3d-submode-btn--active' : ''}`}
                   aria-pressed={layout3dMode === 'strata'}
-                  title="2.5D 时间地层：沿楼层与章节纵向展开时间深度"
+                  title="按楼层纵向展开"
                   onClick={() => handleChangeLayout3dMode('strata')}
                 >
                   <Layers size={12} />
@@ -4756,7 +4747,7 @@ export function GraphCanvas({
                   type="button"
                   class={`mg-3d-submode-btn ${layout3dMode === 'cloud' ? 'mg-3d-submode-btn--active' : ''}`}
                   aria-pressed={layout3dMode === 'cloud'}
-                  title="自由星云：按连接引力与排斥力展开 3D 空间分布"
+                  title="3D 力导向分布"
                   onClick={() => handleChangeLayout3dMode('cloud')}
                 >
                   <Orbit size={12} />
@@ -4766,7 +4757,7 @@ export function GraphCanvas({
               <button
                 type="button"
                 class="mg-3d-reset-btn"
-                title="重置 3D 视角并居中适配全部节点"
+                title="居中适配"
                 aria-label="重置 3D 视角并居中适配"
                 onClick={() => fitToView()}
               >
@@ -4811,9 +4802,7 @@ export function GraphCanvas({
           class={`mg-mobile-rail-btn ${covenantOverlay ? 'mg-mobile-rail-btn--covenant' : ''}`}
           disabled={activeCovenantCount === 0 && !covenantOverlay}
           title={
-            activeCovenantCount > 0
-              ? '切换默契与认知层弧线叠加'
-              : '当前尚无有效私人默契'
+            activeCovenantCount > 0 ? '切换默契认知层' : '暂无私人默契'
           }
           aria-label="切换默契与认知层"
           onClick={() => setCovenantOverlay((v) => !v)}
@@ -4853,7 +4842,7 @@ export function GraphCanvas({
         <button
           type="button"
           class="mg-mobile-rail-btn"
-          title={dimensionMode === '3d' ? '重置 3D 视角并居中适配' : '居中适配全部节点'}
+          title={dimensionMode === '3d' ? '重置 3D 视角' : '居中适配'}
           aria-label={dimensionMode === '3d' ? '重置 3D 视角并居中适配' : '居中适配全部节点'}
           onClick={() => fitToView()}
         >
@@ -4868,7 +4857,7 @@ export function GraphCanvas({
             <button
               type="button"
               class="mg-icon-btn"
-              title={dimensionMode === '3d' ? '重置 3D 视角并居中适配全部节点' : '居中适配全部节点'}
+              title={dimensionMode === '3d' ? '重置 3D 视角' : '居中适配'}
               onClick={() => fitToView()}
             >
               <Crosshair size={14} />
@@ -4876,7 +4865,7 @@ export function GraphCanvas({
             <button
               type="button"
               class="mg-icon-btn"
-              title="释放固定节点并重新排版"
+              title="重排布局"
               onClick={handleResetLayout}
             >
               <RotateCcw size={14} />
@@ -4907,13 +4896,13 @@ export function GraphCanvas({
             <div class="mg-empty-emblem">
               <Compass size={26} />
             </div>
-            <h3 class="mg-empty-title">尚无记忆数据</h3>
+            <h3 class="mg-empty-title">暂无记忆数据</h3>
             <p class="mg-empty-desc">
               {!hasExtractPreset
-                ? '请先在「通用 → 模型与渠道」配置一个副模型渠道，再开始抽取对话记忆。'
+                ? '请先配置模型渠道'
                 : hasChronicleFloors
-                  ? '副模型渠道已就绪，点击下方按钮即可开始抽取。'
-                  : '请先在 SillyTavern 中打开一段对话，再回来开始抽取。'}
+                  ? '点击下方开始抽取'
+                  : '请先打开对话'}
             </p>
             <div class="mg-empty-actions">
               {!hasExtractPreset ? (
@@ -4952,12 +4941,9 @@ export function GraphCanvas({
       {!isEmptyGraph && visibleNodes.length === 0 && (
         <div class="mg-empty-folio">
           <div class="mg-empty-card" style={{ maxWidth: '360px', padding: '20px 22px' }}>
-            <h4 class="mg-empty-title" style={{ fontSize: '15.5px' }}>
-              当前时间切面或筛选条件下无匹配节点
+            <h4 class="mg-empty-title" style={{ fontSize: '15.5px', marginBottom: '12px' }}>
+              无匹配节点
             </h4>
-            <p class="mg-empty-desc" style={{ marginBottom: '14px', fontSize: '12.5px' }}>
-              尝试拖动底部时间轴，或清空左下角的筛选条件。
-            </p>
             <button
               type="button"
               class="mg-btn mg-btn--sm"

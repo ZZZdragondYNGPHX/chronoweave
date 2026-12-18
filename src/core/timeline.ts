@@ -3,6 +3,10 @@ import { isFloorDeltaValid } from './ledger';
 
 export const TIME_SLOTS: readonly TimeSlot[] = ['晨', '午', '暮', '夜'];
 
+function dayIncrement(days: unknown) {
+  return typeof days === 'string' && /^\d+$/.test(days.trim()) ? Number(days) : days;
+}
+
 export function normalizeFloorTimeMark(raw: unknown, context?: { targetDayKey?: string; currentAnchor?: string; currentAnchorLabel?: string; dropRedundantLabel?: boolean }): FloorTimeMark | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const value = raw as Record<string, unknown>;
@@ -18,7 +22,8 @@ export function normalizeFloorTimeMark(raw: unknown, context?: { targetDayKey?: 
     }).trim();
     if (anchor && !(context?.currentAnchor && rawAnchor === context.currentAnchor) && !mismatchedPrefix && !(context?.dropRedundantLabel && context.currentAnchorLabel && anchor === context.currentAnchorLabel)) mark.anchor = anchor;
   }
-  if (!mark.jump && typeof value.days === 'number' && Number.isInteger(value.days) && value.days >= 1) mark.days = value.days;
+  const days = dayIncrement(value.days);
+  if (!mark.jump && typeof days === 'number' && Number.isSafeInteger(days) && days >= 1) mark.days = days;
   return Object.keys(mark).length ? mark : undefined;
 }
 
@@ -26,14 +31,15 @@ export function parseFloorTimeMark(raw: unknown, timeline?: ProjectedTimeline): 
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== 'object' || Array.isArray(raw) || ![Object.prototype, null].includes(Object.getPrototypeOf(raw))) throw new Error('抽取 timeMark 必须是普通对象');
   const value = raw as Record<string, unknown>;
-  if (value.days != null && !(typeof value.days === 'number' && Number.isInteger(value.days) && value.days >= 0)) throw new Error('抽取 timeMark.days 必须为非负整数');
+  const days = dayIncrement(value.days);
+  if (days != null && !(typeof days === 'number' && Number.isSafeInteger(days) && days >= 0)) throw new Error('抽取 timeMark.days 必须为非负整数');
   if (value.slot != null && !(typeof value.slot === 'string' && !value.slot.trim()) && !TIME_SLOTS.includes(value.slot as TimeSlot)) throw new Error('抽取 timeMark.slot 必须为晨、午、暮或夜');
   for (const key of ['jump', 'anchor']) if (value[key] != null && typeof value[key] !== 'string') throw new Error(`抽取 timeMark.${key} 必须为字符串`);
   if (!timeline) return normalizeFloorTimeMark(value);
   const clock = timeline.active ? timeline.currentClock?.match(/^(?:P(\d+)·)?D(\d+)/) : undefined;
   const phase = Number(clock?.[1] ?? 1), day = Number(clock?.[2] ?? 1);
   const jump = typeof value.jump === 'string' && value.jump.trim();
-  const targetDayKey = jump ? formatClock(phase + 1, 1) : formatClock(phase, day + (typeof value.days === 'number' && value.days >= 1 ? value.days : 0));
+  const targetDayKey = jump ? formatClock(phase + 1, 1) : formatClock(phase, day + (typeof days === 'number' ? days : 0));
   return normalizeFloorTimeMark(value, { targetDayKey, currentAnchor: timeline.currentAnchor, currentAnchorLabel: timeline.currentAnchorLabel, dropRedundantLabel: true });
 }
 

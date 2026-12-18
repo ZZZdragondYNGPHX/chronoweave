@@ -23,12 +23,19 @@ function isEmptyMvuContainer(value: unknown): boolean {
 export async function readMvuSnapshot(floorId: number, message: ChatMessage, logger: DevLogger = devLogger): Promise<MvuSnapshot> {
   const mvu = (globalThis as typeof globalThis & { Mvu?: MvuApi }).Mvu;
   try {
-    const hasApi = typeof mvu?.getMvuData === 'function';
-    const apiValue = hasApi ? await mvu.getMvuData!({ type: 'message', message_id: floorId }) : undefined;
-    let value = apiValue;
-    if (isEmptyMvuContainer(apiValue)) {
+    let value: unknown;
+    let warning: string | undefined;
+    try {
+      value = await mvu?.getMvuData?.({ type: 'message', message_id: floorId });
+    } catch (error) {
+      warning = `MVU 读取失败: ${String(error)}`;
+      logger.log('warn', 'mvu', 'MVU 快照读取失败', { floorId, error });
+    }
+    if (isEmptyMvuContainer(value)) {
       const msgValue = Array.isArray(message.variables) ? message.variables[message.swipe_id ?? 0] : message.variables;
-      if (isEmptyMvuContainer(msgValue) || !record(msgValue) || !('stat_data' in msgValue)) return { detected: false, valid: false, value: null, hash: hashJson(null) };
+      if (isEmptyMvuContainer(msgValue) || !record(msgValue) || !('stat_data' in msgValue)) {
+        return { detected: !!warning, valid: false, value: null, hash: hashJson(null), ...(warning && { warning, warningLogged: true }) };
+      }
       value = msgValue;
     }
     if (record(value) && 'stat_data' in value) value = value.stat_data;

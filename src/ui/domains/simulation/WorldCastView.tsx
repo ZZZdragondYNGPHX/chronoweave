@@ -462,10 +462,10 @@ export function WorldCastView({
               <User size={20} style={{ color: 'var(--mg-ink-faint)' }} />
               <div>
                 {allNpcs.length === 0
-                  ? '暂未推演出人物幕后动向。完成一次世界推演后，人物的暗中盘算与迹象会显示在这里。'
+                  ? '暂无人物动向'
                   : filteredNpcs.hiddenLatent > 0
-                    ? '当前筛选下没有已公开的人物动向，其余条目正藏在迷雾中。'
-                    : '当前状态筛选下没有匹配的人物动向。'}
+                    ? '当前筛选均已隐藏'
+                    : '无匹配人物动向'}
               </div>
             </div>
           ) : (
@@ -477,7 +477,7 @@ export function WorldCastView({
                 const teaser =
                   perspective === 'god'
                     ? item.goal || item.summary
-                    : item.observableSummary?.trim() || '暂时只有模糊传闻，未露明确端倪。';
+                    : item.observableSummary?.trim() || '暂无明确迹象';
 
                 return (
                   <article
@@ -515,7 +515,7 @@ export function WorldCastView({
                           type="button"
                           class={`mg-btn mg-btn--xs ${item.locked ? 'mg-btn--xray' : ''}`}
                           disabled={isBusy}
-                          title={item.locked ? '点击解除锁定' : '锁定后推演不会覆写'}
+                          title={item.locked ? undefined : '推演不覆写'}
                           onClick={() => handleToggleLock('npcAgendas', item.id, !item.locked)}
                         >
                           {item.locked ? <Lock size={11} /> : <Unlock size={11} />}
@@ -565,10 +565,10 @@ export function WorldCastView({
               <Building2 size={20} style={{ color: 'var(--mg-ink-faint)' }} />
               <div>
                 {allFactions.length === 0
-                  ? '暂未推演出势力格局变化。当剧情牵动组织或阵营时，势力动向会汇聚于此。'
+                  ? '暂无势力变化'
                   : filteredFactions.hiddenLatent > 0
-                    ? '当前筛选下没有已公开的势力动向，其余暗涌藏在迷雾中。'
-                    : '当前状态筛选下没有匹配的势力条目。'}
+                    ? '当前筛选均已隐藏'
+                    : '无匹配势力条目'}
               </div>
             </div>
           ) : (
@@ -580,7 +580,7 @@ export function WorldCastView({
                 const teaser =
                   perspective === 'god'
                     ? item.summary
-                    : item.observableSummary?.trim() || '该势力表面平静，尚未露出明显异动。';
+                    : item.observableSummary?.trim() || '暂无明显异动';
 
                 return (
                   <article
@@ -698,7 +698,7 @@ export function WorldCastView({
           activeItem && activeGroup ? (
             isEditingDrawer && perspective === 'god' ? (
               <>
-                <span class="mg-hint">保存后将写入手动覆盖并保留在当前分支</span>
+                <span />
                 <div class="mg-row" style={{ gap: '8px' }}>
                   <button
                     type="button"
@@ -829,7 +829,7 @@ export function WorldCastView({
                   style={{ border: 0, margin: 0, padding: 0, gap: '12px', minWidth: 0 }}
                 >
                   <div class="mg-field">
-                    <label class="mg-label">核心目标（上帝视角）</label>
+                    <label class="mg-label">核心目标</label>
                     <input
                       type="text"
                       class="mg-input"
@@ -838,7 +838,7 @@ export function WorldCastView({
                     />
                   </div>
                   <div class="mg-field">
-                    <label class="mg-label">内部综述（上帝视角）</label>
+                    <label class="mg-label">内部综述</label>
                     <textarea
                       class="mg-textarea"
                       rows={3}
@@ -847,7 +847,7 @@ export function WorldCastView({
                     />
                   </div>
                   <div class="mg-field">
-                    <label class="mg-label">外部可感知迹象（可注入正文）</label>
+                    <label class="mg-label">外部迹象</label>
                     <textarea
                       class="mg-textarea"
                       rows={3}
@@ -885,7 +885,7 @@ export function WorldCastView({
                     />
                   </div>
                   <div class="mg-field">
-                    <label class="mg-label">内部综述（上帝视角）</label>
+                    <label class="mg-label">内部综述</label>
                     <textarea
                       class="mg-textarea"
                       rows={3}
@@ -894,7 +894,7 @@ export function WorldCastView({
                     />
                   </div>
                   <div class="mg-field">
-                    <label class="mg-label">外部表征（可注入正文）</label>
+                    <label class="mg-label">外部表征</label>
                     <textarea
                       class="mg-textarea"
                       rows={3}
@@ -932,7 +932,7 @@ export function WorldCastView({
                   </div>
                 ) : (
                   <div class="mg-alert mg-alert--info">
-                    <span>当前处于玩家迷雾视角，幕后目标与内部动机已隐藏。切换至上帝视角可查看完整推演细节并编辑。</span>
+                    <span>玩家视角已隐藏幕后细节</span>
                   </div>
                 )}
 
@@ -948,8 +948,8 @@ export function WorldCastView({
                       {activeItem.observableSummary?.trim() ||
                         (perspective === 'player'
                           ? selectedNpc
-                            ? '暂时只有模糊传闻，未露明确端倪。'
-                            : '该势力表面平静，尚未露出明显异动。'
+                            ? '暂无明确迹象'
+                            : '暂无明显异动'
                           : '暂无外部描述')}
                     </span>
                   </div>

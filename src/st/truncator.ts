@@ -98,16 +98,11 @@ export function removeManagedTruncationRegex(host: { extensionSettings: Record<s
   const scripts = host.extensionSettings.regex;
   if (Array.isArray(scripts) && scripts.some(script => script?.id === MANAGED_TRUNCATION_REGEX_ID)) { host.extensionSettings.regex = scripts.filter(script => script?.id !== MANAGED_TRUNCATION_REGEX_ID); host.saveSettings?.(); }
 }
-export function applyInterceptorTruncation<T extends CoreMessage>(chatCopy: T[], settings: MemoGraphSettings, fullChat: ReadonlyArray<CoreMessage> = chatCopy, plan: TruncationPlan | undefined = undefined, toolsSupported = true): T[] {
+export function applyInterceptorTruncation<T extends CoreMessage>(chatCopy: T[], settings: MemoGraphSettings, fullChat: ReadonlyArray<CoreMessage> = chatCopy, plan: TruncationPlan | undefined = undefined, toolsSupported = true, mappedFloors?: readonly number[]): T[] {
   if (!settings.enabled || settings.truncation.mode !== 'interceptor') return [...chatCopy];
   plan ??= computeTruncationPlan(fullChat, settings, { toolsSupported });
-  const floorIds = mapInterceptorFloors(chatCopy, fullChat, toolsSupported);
-  const sent = new Set(plan.sentFloorIds), used = new Set<number>();
-  const result = chatCopy.filter((message, index) => {
-    const floorId = floorIds[index];
-    if (!participates(message, toolsSupported) || floorId < 0 || used.has(floorId) || !sent.has(floorId)) return false;
-    used.add(floorId); return true;
-  });
-  if (plan.sentFloorIds.some(id => !used.has(id))) throw new Error('宿主消息副本与发送楼层计划不一致，已取消记忆注入');
-  return result;
+  const floorIds = mappedFloors ?? mapInterceptorFloors(chatCopy, fullChat, toolsSupported);
+  const truncated = new Set(plan.truncatedFloorIds);
+  // An earlier interceptor may have already cropped the copy or inserted a new message.
+  return chatCopy.filter((message, i) => participates(message, toolsSupported) && !truncated.has(floorIds[i]));
 }

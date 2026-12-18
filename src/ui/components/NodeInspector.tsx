@@ -588,7 +588,7 @@ export function NodeInspector({
                 <button
                   type="button"
                   class="mg-badge mg-mono"
-                  title="点击跳回 SillyTavern 原对话楼层"
+                  title="跳转宿主楼层"
                   onClick={() => controller.jumpToFloor(event.floorId)}
                 >
                   #{event.floorId} · Swipe #{event.swipeId}
@@ -625,7 +625,7 @@ export function NodeInspector({
             {entity ? entity.name : event ? event.atom : edge ? edge.label : ''}
           </h3>
         </div>
-        <button type="button" class="mg-icon-btn" title="关闭详情" onClick={onClose}>
+        <button type="button" class="mg-icon-btn" title="关闭" onClick={onClose}>
           <X size={15} />
         </button>
       </div>
@@ -652,7 +652,6 @@ export function NodeInspector({
                   value={`${ENTITY_KIND_LABELS[entity.kind]} (${entity.kind})`}
                   disabled
                 />
-                <span class="mg-hint">创建后不可修改</span>
               </div>
             </div>
 
@@ -687,7 +686,7 @@ export function NodeInspector({
                 <input
                   type="text"
                   class="mg-input"
-                  placeholder="输入别名后回车或点击添加…"
+                  placeholder="添加别名…"
                   value={newAlias}
                   onInput={(e) => setNewAlias((e.target as HTMLInputElement).value)}
                   onKeyDown={(e) => {
@@ -719,10 +718,7 @@ export function NodeInspector({
 
             {/* Merge Entity */}
             <div class="mg-field">
-              <label class="mg-label">
-                <span>合并到其他实体</span>
-                <span class="mg-hint">合并重复的人物或物品</span>
-              </label>
+              <label class="mg-label">合并到其他实体</label>
               <div class="mg-row">
                 <select
                   class="mg-select"
@@ -1028,9 +1024,7 @@ export function NodeInspector({
                   )}
                 </div>
                 {isLocked && (
-                  <div class="mg-hint mg-loop-lock-hint">
-                    已锁定防覆写，请先解锁再变更伏笔状态
-                  </div>
+                  <div class="mg-hint mg-loop-lock-hint">已锁定，请先解锁</div>
                 )}
                 {loopError && (
                   <div class="mg-hint" style={{ color: 'var(--mg-danger)' }} role="alert">
@@ -1085,7 +1079,7 @@ export function NodeInspector({
               </div>
               {covenantCreated && (
                 <div class="mg-hint" style={{ color: 'var(--mg-success)' }}>
-                  已从本事件缔结为私人默契，可点击「前往默契与舞台」细化暗号、参与人与触发语境。
+                  已缔结默契
                 </div>
               )}
               {covenantError && (
@@ -1336,7 +1330,7 @@ export function NodeInspector({
                   return edge.invalidAtFloor !== undefined &&
                     edge.invalidAtFloor !== baseEdge.invalidAtFloor ? (
                     <span class="mg-hint">
-                      当前受「确认已知情」派生效力于 #{edge.invalidAtFloor} 楼失效（撤销裁决后自动恢复）
+                      因裁决于 #{edge.invalidAtFloor} 楼失效
                     </span>
                   ) : null;
                 })()}
@@ -1379,7 +1373,7 @@ export function NodeInspector({
             type="button"
             class={`mg-btn mg-btn--sm ${isLocked ? 'mg-btn--xray' : ''}`}
             disabled={isBusy}
-            title="锁定后，后续重抽楼层不会覆写此条目"
+            title="锁定防重抽覆写"
             onClick={handleToggleLock}
           >
             {isLocked ? <Lock size={13} /> : <Unlock size={13} />}

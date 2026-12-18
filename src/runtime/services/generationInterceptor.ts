@@ -2,6 +2,7 @@ import { isCovenantStageEnabledForChat, isRestrictedCovenantChat, type MemoGraph
 import { nextCovenantCreatedAt, type CognitiveStageSnapshot, type StageDeliveryRecord } from '../../types/covenant';
 import type { RollRecallChoice } from '../../types/runtime';
 import { type SimulationInjectionSnapshot } from '../../types/simulation';
+import { maskChatCopy } from '../../core/chatCopyMasker';
 import { requiresIsolatedGeneration } from '../../core/epistemicPolicy';
 import { compileCognitiveStage, insertRoleAnchors } from '../../core/cognitiveStage';
 import type { RecallSnapshot, TruncationPlan } from '../../types/recall';
@@ -15,10 +16,10 @@ import { type RuntimeSession, type RuntimeActions } from './runtimeSession';
 import { type PreparedTurn } from './turnAssembler';
 
 const warnings = {
-  unresolved_group_speaker: '群聊发言角色尚未唯一确定，已启用安全中断以防视角越权泄露。',
-  ambiguous_floor_mapping: '近楼层物理映射存在歧义，已启用安全中断以防私密内容泄露。',
-  restricted_generation: '视角防护未能完成，已安全中止本次生成。',
-  isolated_generation: '分角色独立生成未通过隔离校验或预设不可用，已安全中止本次生成。',
+  unresolved_group_speaker: '群聊发言角色尚未唯一确定，本次已降级为仅脱敏显式私密块，不中断生成。',
+  ambiguous_floor_mapping: '近楼层映射或正文有差异，已按当前文本尽力脱敏并继续生成。',
+  restricted_generation: '视角防护未能完成，已跳过本次记忆和舞台注入，继续生成。',
+  isolated_generation: '分角色独立生成未完成，已自动降级为单通道分仓简报继续生成。',
 };
 
 export class GenerationInterceptor {
@@ -119,29 +120,40 @@ export class GenerationInterceptor {
       this.session.setState({ projectedCovenants: { ...live, deliveries: [...live.deliveries, delivery] } });
     }).catch(error => { if (current()) this.session.logger.log('warn', 'stage', '舞台投递记录保存失败', error); });
   }
+  private warn(reason: keyof typeof warnings, detail: unknown) {
+    const message = warnings[reason];
+    this.session.logger.log('warn', 'runtime', message, detail);
+    this.session.toast('warning', message);
+  }
+
+  private maskExplicit(chatCopy: ChatMessage[]) {
+    const { host, state: { projectedGraph: graph } } = this.session;
+    if (chatCopy === host.chat) throw new Error('宿主传入原始 chat；ChronoWeave 拒绝修改原始记录');
+    const { maskedMessages } = maskChatCopy({ chatCopy, policy: null, world: graph?.world,
+      floorIds: mapInterceptorFloors(chatCopy, host.chat, host.toolCallingSupported),
+      erasedFloors: graph ? this.session.resolveErasedFloors(graph) : undefined });
+    maskedMessages.forEach((message, i) => { chatCopy[i] = message; });
+  }
+
   private deliveryCopy(chatCopy: ChatMessage[], turn: PreparedTurn, plan: TruncationPlan, settings: MemoGraphSettings) {
     const { host } = this.session;
     const mode = settings.truncation.mode;
     if (mode === 'disabled' && !turn.masking) return;
     const floors = mapInterceptorFloors(chatCopy, host.chat, host.toolCallingSupported);
-    if (turn.masking && (floors.length !== turn.floorIds?.length || floors.some((id, i) => id !== turn.floorIds![i]))) {
-      return null;
-    }
-    if (mode === 'interceptor') {
-      // Retain the physical mapping even when ST has already cropped or reordered the copy.
-      const messages = chatCopy.map(message => ({ ...message }));
-      const positions = new Map(messages.map((message, i) => [message, floors[i]]));
-      try {
-        const kept = applyInterceptorTruncation(messages, settings, host.chat, plan, host.toolCallingSupported);
-        return kept.map(message => turn.maskedMessages.get(positions.get(message)!) ?? message);
-      } catch {
-        return null;
-      }
+    const differences = turn.mappingWarnings;
+    const restricted = turn.turnContext.perspective.mode === 'character';
+    if (turn.floorIds && (turn.floorIds.length !== floors.length || floors.some((id, i) => turn.floorIds![i] !== id))) {
+      differences.push({ reason: 'mapping_changed' });
     }
     const truncated = new Set(plan.truncatedFloorIds);
     const result: ChatMessage[] = [];
+    const unmatched: number[] = [], unmatchedFloors: number[] = [];
     for (let index = 0; index < chatCopy.length; index++) {
       const message = chatCopy[index], floorId = floors[index];
+      if (mode === 'interceptor' && (truncated.has(floorId) || floorId < 0 && message.is_system)) {
+        result.push(message);
+        continue;
+      }
       if (mode === 'regex' && truncated.has(floorId)) {
         const extra = { ...message.extra };
         const hasAttachments = !!(extra.file || extra.files || extra.media || extra.tool_invocations || extra.display_text);
@@ -154,22 +166,38 @@ export class GenerationInterceptor {
         result.push(scrubbed);
         continue;
       }
-      const masked = turn.maskedMessages.get(floorId);
-      if (masked) { result.push(masked); continue; }
-      if (turn.masking && !message.is_system) return null;
-      result.push(message);
+      const original = turn.byFloor.get(floorId);
+      if (original && original.mes === message.mes && original.name === message.name
+        && original.swipe_id === message.swipe_id && original.is_user === message.is_user && original.is_system === message.is_system) {
+        result.push(turn.maskedMessages.get(floorId) ?? message);
+      } else {
+        if (turn.masking || restricted) { unmatched.push(result.length); unmatchedFloors.push(floorId); }
+        result.push(message);
+      }
     }
-    return result;
+    if (unmatched.length) {
+      const fallback = maskChatCopy({ chatCopy: unmatched.map(i => result[i]), floorIds: unmatchedFloors,
+        policy: restricted ? { ...turn.turnContext.policy, maskNearFloorExplicitTags: true } : null,
+        authorityGraph: turn.authorityGraph,
+        cleanProse: turn.cleanProse, erasedFloors: turn.erasedFloors, world: turn.authorityGraph.world });
+      unmatched.forEach((i, j) => { result[i] = fallback.maskedMessages[j]; });
+      differences.push({ reason: 'delivery_mismatch' });
+    }
+    if (differences.length && (restricted || turn.masking)) this.warn('ambiguous_floor_mapping', { warnings: differences, copyCount: chatCopy.length });
+    return mode === 'interceptor'
+      ? applyInterceptorTruncation(result, settings, host.chat, plan, host.toolCallingSupported, floors) : result;
   }
 
   private async isolatedBriefing(turn: PreparedTurn, recall: RecallSnapshot, stale: () => boolean, signal: AbortSignal) {
     const { settings } = this.session.state;
     const { policy } = turn.turnContext;
     const world = turn.authorityForCheck.world;
-    if (!world || settings.retrieval.mode === 'local_only') throw new Error('无法启用分角色独立生成');
+    if (!settings.covenant.stageBriefingEnabled) throw new Error('舞台简报未启用');
+    if (!world) throw new Error('分角色独立生成缺少世界快照');
+    if (settings.retrieval.mode === 'local_only') throw new Error('纯本地检索模式不调用副模型');
     const { promptText } = await runDualPassIsolatedGeneration({
       world, authorityGraph: turn.authorityForCheck, policy, reroll: turn.reroll, llm: this.session.llm, signal,
-      preset: resolveDualPassPreset(settings), containsWithheldText: turn.containsWithheldText,
+      preset: resolveDualPassPreset(settings), withheld: turn.withheld, logger: this.session.logger,
       sanitizedQueryText: turn.queryText, sanitizedRecentTexts: turn.recentTexts,
       sentMessages: turn.sentMessages, sentFloorIds: turn.sentFloorIds, queryFloorId: turn.queryFloorId, cleanProse: turn.cleanProse,
     });
@@ -179,7 +207,7 @@ export class GenerationInterceptor {
     return stage;
   }
 
-  async generateInterceptor(chatCopy: ChatMessage[], generationType: string | undefined = this.session.generationType, abort?: (stopInterceptors: boolean) => void): Promise<void> {
+  async generateInterceptor(chatCopy: ChatMessage[], generationType: string | undefined = this.session.generationType, _abort?: (stopInterceptors: boolean) => void): Promise<void> {
     this.session.sentinel.startGeneration(generationType);
     const pending = this.session.state.pendingRerollIntent;
     this.actions.cancelRecallLane('generation');
@@ -197,7 +225,7 @@ export class GenerationInterceptor {
     const masking = restricted && (covenant.maskNearFloorExplicitTags || covenant.epistemicGuardMode === 'scene_partitioned' && covenant.dualPassIsolatedGeneration)
       || !!this.session.state.projectedGraph?.world?.erasedSourceIds.size
       || !!this.session.state.projectedGraph?.world?.erasedContentHashes.size;
-    if (chatCopy === this.session.host.chat && (settings.truncation.mode !== 'disabled' || masking)) {
+    if (chatCopy === this.session.host.chat && (settings.truncation.mode !== 'disabled' || masking || restricted)) {
       this.session.sentinel.cancelDirectedReroll();
       throw new Error('宿主传入原始 chat；ChronoWeave 拒绝修改原始记录');
     }
@@ -223,20 +251,16 @@ export class GenerationInterceptor {
     const previousGenerationRecall = this.session.lastGenerationRecall;
     let rollbackSavedRecall: (() => Promise<void>) | undefined;
     let snapshot: RecallSnapshot | null = null;
-    let injected = false, abortedFailClosed = false;
-    const failClosed = (reason: keyof typeof warnings, detail?: object) => {
-      abortedFailClosed = true;
-      const message = warnings[reason];
-      try {
-        this.session.host.publishGenerationPrompts('', '', '', settings);
-        this.session.setState({ lastStageBriefing: null, lastSimulationInjection: null, lastRecall: null });
-      } finally {
-        try { abort?.(true); }
-        finally {
-          this.session.logger.log('warn', 'runtime', message, detail);
-          this.session.toast('warning', message);
-        }
+    let injected = false, degraded = false;
+    const skipInjection = (error?: unknown) => {
+      degraded = true;
+      if (error) {
+        this.session.logger.log('error', 'runtime', warnings.restricted_generation, error);
+        this.session.toast('warning', warnings.restricted_generation);
       }
+      this.session.host.publishGenerationPrompts('', '', '', settings);
+      this.session.setState({ lastStageBriefing: null, lastSimulationInjection: null, lastRecall: null });
+      this.maskExplicit(chatCopy);
     };
     let generationPlan: TruncationPlan | undefined;
     try {
@@ -266,11 +290,13 @@ export class GenerationInterceptor {
         const staleProjection = () => cancelled() || projectionVersion !== this.session.projectionVersion;
         const staleWorld = () => staleProjection() || simResetEpoch !== this.session.simResetEpoch || injectionRevision !== this.session.simulationInjectionRevision;
         const prepared = this.actions.prepareTurn(this.session.state.projectedGraph, plan, undefined, undefined, chatCopy, generationType);
-        if (prepared.failClosedReason) return failClosed(prepared.failClosedReason, prepared.failClosedDetail);
+        if (prepared.failClosedReason) {
+          this.warn(prepared.failClosedReason, prepared.failClosedDetail);
+          return skipInjection();
+        }
         const turn: PreparedTurn = prepared;
         if (pending && pending === this.session.state.pendingRerollIntent) turn.reroll = this.session.sentinel.match(turn, generationType);
         const isolated = requiresIsolatedGeneration(turn.turnContext.policy);
-        if (isolated && !covenant.stageBriefingEnabled) return failClosed('isolated_generation');
         const rollContextKey = this.actions.computeRollContextKey(turn, plan, settings);
         const mode = this.session.state.settings.retrieval.rollRecallMode;
         const totalBudget = Math.max(0, Math.floor(settings.budget.totalTokens));
@@ -313,7 +339,12 @@ export class GenerationInterceptor {
           try { briefing = await this.isolatedBriefing(turn, snapshot, staleProjection, generationAbort.signal); }
           catch (error) {
             if (cancelled()) return;
-            return failClosed('isolated_generation');
+            if (!staleProjection()) {
+              this.warn('isolated_generation', { error });
+              // The isolated renderer omits role compartments. Re-enable them for a single pass.
+              turn.turnContext.policy = { ...turn.turnContext.policy, dualPassEnabled: false };
+              briefing = await this.actions.stageSnapshot(turn, snapshot, staleProjection);
+            } else this.session.logger.log('warn', 'stage', '分角色独立生成失败，视角已变化，等待重新召回', { error });
           }
         } else if (snapshot && !staleProjection()) {
           briefing = await this.actions.stageSnapshot(turn, snapshot, staleProjection);
@@ -334,15 +365,11 @@ export class GenerationInterceptor {
           continue;
         }
         const copy = this.deliveryCopy(chatCopy, turn, plan, settings);
-        if (copy === null) return failClosed('ambiguous_floor_mapping', {
-          stage: 'delivery', reason: 'mapping_invalid', copyCount: chatCopy.length,
-          mappedCount: turn.floorIds?.length, sentCount: plan.sentFloorIds.length,
-        });
         if (staleProjection() || graphRevision !== this.session.graphRevision || contentVersion !== this.session.graphContentVersion) return;
         const currentIntent = turn.reroll && this.session.sentinel.match(turn, generationType);
         if (turn.reroll && (!briefing || turn.reroll.nonce !== currentIntent?.nonce
           || JSON.stringify(turn.reroll.positiveAnchors) !== JSON.stringify(currentIntent.positiveAnchors))) {
-          return failClosed('restricted_generation');
+          return skipInjection(new Error('重生成锚点已变化或未能写入舞台简报'));
         }
         const armed = this.session.sentinel.prepareArm(turn, generationType);
         const simulation = staleWorld() ? null : world;
@@ -365,15 +392,13 @@ export class GenerationInterceptor {
         }
         return;
       }
-      if (restricted && !cancelled()) failClosed('restricted_generation');
+      if (restricted && !cancelled()) skipInjection(new Error('未能获取有效的召回快照'));
     } catch (error) {
       if (this.session.activeGeneration !== generation || generationAbort.signal.aborted || revision !== lane.revision
         || !this.session.isChatIdentityCurrent(identity) || this.session.disposed || !this.session.state.settings.enabled
         || this.session.hasChatMessagesChanged(initialChat)) return;
-      if (restricted && !injected && !abortedFailClosed) {
-        this.session.logger.log('error', 'runtime', warnings.restricted_generation, error);
-        failClosed('restricted_generation');
-      } else this.actions.clearMemoryPrompt();
+      if (restricted && !injected && !degraded && chatCopy !== this.session.host.chat) return skipInjection(error);
+      this.actions.clearMemoryPrompt();
       throw error;
     } finally {
       if (!injected && this.session.activeGeneration === generation) {
@@ -387,7 +412,7 @@ export class GenerationInterceptor {
         }
       }
       const restorePlan = generationPlan ?? this.session.state.truncationPlan;
-      if (!injected && !abortedFailClosed && settings.truncation.mode === 'regex' && this.session.activeGeneration === generation && !this.session.disposed
+      if (!injected && !degraded && settings.truncation.mode === 'regex' && this.session.activeGeneration === generation && !this.session.disposed
         && chatId === this.session.host.chatId && !this.session.hasChatMessagesChanged(initialChat) && restorePlan) {
         const floorIds = mapInterceptorFloors(chatCopy, this.session.host.chat, this.session.host.toolCallingSupported);
         for (let index = 0; index < chatCopy.length; index++) {

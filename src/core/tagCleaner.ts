@@ -1,6 +1,33 @@
 import type { CleanResult, TagCleanRule } from '../types/settings';
 import { DEFAULT_TAG_RULES } from '../types/settings';
 
+export function validateTagCleanPattern(pattern: string, flags = 'gis'): { ok: true } | { ok: false; reason: string } {
+  if (!pattern.trim()) return { ok: false, reason: '正则表达式不能为空' };
+  try { new RegExp(pattern, flags); }
+  catch (error) { return { ok: false, reason: '正则语法或标志无效：' + String(error) }; }
+
+  // 只检查重复组内的无界量词。转义字符、字符类和标签配对引用不计为量词。
+  const groups: boolean[] = [];
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const token = pattern[i];
+    if (token === '\\') { i++; continue; }
+    if (inClass) { if (token === ']') inClass = false; continue; }
+    if (token === '[') { inClass = true; continue; }
+    if (token === '(') groups.push(false);
+    else if (token === ')') {
+      if (!groups.pop()) continue;
+      if (/^(?:[+*]|\{\d+,\})/.test(pattern.slice(i + 1))) {
+        return { ok: false, reason: '嵌套无界量词可能导致灾难性回溯' };
+      }
+      if (groups.length) groups[groups.length - 1] = true;
+    } else if (groups.length && (token === '+' || token === '*' || token === '{' && /^\{\d+,\}/.test(pattern.slice(i)))) {
+      groups[groups.length - 1] = true;
+    }
+  }
+  return { ok: true };
+}
+
 type Options = { stripInvisibleChars?: boolean };
 export interface ProseMapping {
   cleanedProse: string;
@@ -34,15 +61,13 @@ function clean(raw: string, rules: TagCleanRule[], options: Options, track: bool
     };
     if (rule.mode === 'custom_regex') {
       const pattern = rule.pattern ?? '';
-      if (text.length > 262144 || /\([^)]*[+*][^)]*\)[+*{]|\\[1-9]/.test(pattern)) {
-        result.warnings.push(`${rule.name}: 正则超出安全执行范围`);
+      const flags = rule.flags ?? 'gis';
+      const validation = validateTagCleanPattern(pattern, flags);
+      if (!validation.ok || text.length > 262144) {
+        result.warnings.push(rule.name + '：' + (!validation.ok ? validation.reason : '正文超过 262144 字符，已跳过正则'));
         continue;
       }
-      let regex: RegExp;
-      try {
-        const flags = rule.flags ?? 'gis';
-        regex = new RegExp(pattern, flags.includes('d') ? flags : flags + 'd');
-      } catch (error) { result.warnings.push(`${rule.name}: ${String(error)}`); continue; }
+      const regex = new RegExp(pattern, flags.includes('d') ? flags : flags + 'd');
       const single = regex.global ? undefined : regex.exec(text);
       const output: string[] = [];
       let cursor = 0, matches = 0;

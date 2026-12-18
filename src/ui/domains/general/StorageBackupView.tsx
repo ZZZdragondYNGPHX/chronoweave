@@ -193,7 +193,7 @@ export function StorageBackupView({
       await controller.clearLocalChunkCache();
       setCacheFeedback({
         level: 'success',
-        text: '已清理当前浏览器的本地分片缓存（不影响服务器文件存档）。',
+        text: '已清理本地分片缓存',
       });
     } catch (err) {
       setCacheFeedback({
@@ -217,9 +217,7 @@ export function StorageBackupView({
           <span class="mg-badge mg-badge--success">跨浏览器同步已就绪</span>
         </div>
         <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-          记忆图谱与世界推演账本以独立命名空间保存在 SillyTavern 本地目录{' '}
-          <code class="mg-mono">data/&lt;账号&gt;/user/files/</code>
-          ，切换设备或浏览器不会丢失；浏览器本地仅保留可随时重建的只读分片缓存。
+          存档目录：<code class="mg-mono">data/&lt;账号&gt;/user/files/</code>
         </p>
 
         <div class="mg-row" style={{ gap: '10px', flexWrap: 'wrap' }}>
@@ -248,19 +246,13 @@ export function StorageBackupView({
 
       {/* Card 2: Current Chat JSON Export / Import */}
       <div class="mg-card" style={{ padding: '18px 20px' }}>
-        <h2 class="mg-section-heading" style={{ marginBottom: '2px' }}>
+        <h2 class="mg-section-heading" style={{ marginBottom: '12px' }}>
           当前对话完整备份（JSON）
         </h2>
-        <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-          导出与导入均同时包含当前对话的记忆图谱、章节弧、人工修订以及世界推演状态（仅支持 ChronoWeave Next v2 备份格式）。
-        </p>
 
         <div class="mg-col" style={{ gap: '12px' }}>
           <div class="mg-row-between">
-            <div>
-              <div class="mg-label">导出时包含向量数据</div>
-              <div class="mg-hint">默认导出轻量备份（体积小）；开启后连同向量一并打包。</div>
-            </div>
+            <div class="mg-label">导出时包含向量数据</div>
             <button
               type="button"
               role="switch"
@@ -319,12 +311,9 @@ export function StorageBackupView({
 
       {/* Card 3: Season Handover Package */}
       <div class="mg-card" style={{ padding: '18px 20px' }}>
-        <h2 class="mg-section-heading" style={{ marginBottom: '2px' }}>
+        <h2 class="mg-section-heading" style={{ marginBottom: '12px' }}>
           新季继承包
         </h2>
-        <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-          准备开新聊天续写下一季时使用：按所选认知范围导出章节弧、角色现状与伏笔，防止未授权秘密借世界书侧门回灌主模型。
-        </p>
 
         <div class="mg-col" style={{ gap: '12px' }}>
           <div class="mg-field">
@@ -334,21 +323,21 @@ export function StorageBackupView({
                 [
                   {
                     scope: 'public',
-                    title: '公开世界资料（默认 · 安全）',
+                    title: '公开世界资料',
                     tag: '推荐',
-                    desc: '仅导出公共世界事实与共享章节，自动剥离秘密、认知差与私人默契，可直接作为公共世界书使用。',
+                    desc: '仅导出公共事实与共享章节，剥离秘密与默契。',
                   },
                   {
                     scope: 'actor',
-                    title: '指定角色视角资料',
+                    title: '指定角色视角',
                     tag: '单角色',
-                    desc: '仅导出所选角色自身获知的内容，不含其他角色的场外秘密与全知章节。',
+                    desc: '仅导出该角色已知内容。',
                   },
                   {
                     scope: 'director',
-                    title: '作者全知归档（默认停用）',
+                    title: '作者全知归档',
                     tag: '全知',
-                    desc: '完整保留全知视角下的角色秘密与认知差，仅供作者留档参考。',
+                    desc: '含全部秘密与认知差，仅供作者留档。',
                   },
                 ] as const
               ).map((item) => {
@@ -427,10 +416,7 @@ export function StorageBackupView({
                 size={15}
                 style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-warning)' }}
               />
-              <div>
-                包含全知视角下的角色秘密与认知差，仅供作者留档参考。导出为 World Info JSON
-                时所有条目均会默认停用（disable: true），切勿在防全知对话中直接批量启用。
-              </div>
+              <div>包含角色秘密与认知差，导出世界书条目默认停用。</div>
             </div>
           )}
 

@@ -7,7 +7,7 @@ import { evaluateNarrativePacing } from '../core/narrativePacing';
 import { buildAuthorizedNarrativeView, compileCognitiveStage, projectVisibleCovenant, resolvePerspectiveView } from '../core/cognitiveStage';
 import { isPlayerEntity } from '../core/covenantEngine';
 import { DevLogger, redactText } from '../core/devLogger';
-import { buildAdjudicatedActorView, assessActorKnowledge, containsSecretText, filterByPerspective, normalizeSecretText } from '../core/epistemic';
+import { buildAdjudicatedActorView, assessActorKnowledge, filterByPerspective, normalizeSecretText } from '../core/epistemic';
 import { activeEmbeddingFingerprint, compatibleEmbedding } from '../core/llmClient';
 import { recall } from '../core/recall';
 import { encodeSimulationInjection } from '../core/simulationInjector';
@@ -229,7 +229,13 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
       for (const text of texts) if (text?.trim()) alertTerms.add(normalizeSecretText(text));
     }
     function visibleAlert(value: unknown): boolean {
-      if (typeof value === 'string') return !view.containsSecretText(value) && !containsSecretText(alertTerms, value);
+      if (typeof value === 'string') {
+        if (view.containsSecretText(value)) return false;
+        // 未授权的默契字段（含短暗号）只在告警原文中单独遮蔽。
+        const text = normalizeSecretText(value);
+        for (const term of alertTerms) if (text.includes(term)) return false;
+        return true;
+      }
       return !value || typeof value !== 'object' || Object.values(value).every(visibleAlert);
     }
     const audience = { effectiveMaxFloor: through, perspective: { ...perspective, entityIds: viewers },
@@ -244,6 +250,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
         for (const entry of record.history) hide(entry.note, entry.signalBefore, entry.signalText);
         return [];
       }
+      if (!safe.originQuote) hide(record.originQuote);
       // Alert redaction also covers intermediate revisions that never reached this audience.
       const signals = new Set([safe.signal, safe.pendingOffer?.signalText, ...safe.history.flatMap(h => [h.signalBefore, h.signalText])]);
       for (const signal of [record.signal, record.pendingOffer?.signalText, ...record.history.flatMap(h => [h.signalBefore, h.signalText])]) {

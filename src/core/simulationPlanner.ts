@@ -1,5 +1,5 @@
 import type { GraphEdge, ProjectedGraph } from '../types/graph';
-import { selectEligibleDirectorSeeds, type DirectorSeed, type NpcAgendaRecord } from '../types/simulation';
+import { selectEligibleDirectorSeeds, type DirectorSeed, type NpcAgendaRecord, type SimulationItem } from '../types/simulation';
 import { getPredicateSpec, projectActorView } from './cognitive';
 import { filterByPerspective } from './epistemic';
 import { canonicalJson } from './hash';
@@ -188,6 +188,31 @@ export function buildIsolatedNpcPlannerPrompt(input: SimulationPromptInput, grou
 
 export function buildNpcPlannerBatches(input: SimulationPromptInput, stage: SimulationStageSnapshot, eligible: DirectorSeed[]) {
   return collectGroups(input, stage, eligible, stage.offstageCharacterIds);
+}
+
+export function planWorldSimulation(input: SimulationPromptInput, stage: SimulationStageSnapshot, eligible: DirectorSeed[],
+  batches: ReturnType<typeof buildNpcPlannerBatches>): SimulationPromptInput | undefined {
+  const { graph, simulation, floorId, mode, settings: { modules } } = input;
+  const assigned = new Set(batches.flatMap(batch => batch.seeds.map(seed => seed.id)));
+  const worldSeeds = eligible.filter(seed => !assigned.has(seed.id));
+  const active = (item: SimulationItem) => item.status === 'active';
+  const worldItems = modules.causalRipple || modules.dynamicEvents || modules.factionDynamics;
+  const recentFacts = worldItems
+    ? [...graph.events.values()].filter(event => event.modality === 'FACT' && event.floorId <= floorId
+      && event.floorId > (simulation.tension.lastLlmFloorId ?? -1) && !graph.world?.retractions.has(event.id))
+      .sort((a, b) => b.floorId - a.floorId || a.id.localeCompare(b.id)).slice(0, 16) : [];
+  const needsWorld = mode === 'epoch' || !!input.timeAdvance || worldSeeds.length > 0
+    || modules.factionDynamics && ([...simulation.factionStates.values()].some(active)
+      || [...graph.entities.values()].some(entity => entity.kind === 'faction' && entity.firstFloor <= floorId))
+    || modules.dynamicEvents && [...simulation.eventClocks.values()].some(active)
+    || modules.causalRipple && [...simulation.causalBeats.values()].some(active)
+    || (modules.causalRipple || modules.dynamicEvents) && !stage.offstageCharacterIds.length
+    || worldItems && (recentFacts.length > 0 || input.shockEntityIds.length > 0);
+
+  if (!needsWorld) return;
+  return { ...input, groupActorIds: undefined, triggeredSeedIds: worldSeeds.map(seed => seed.id),
+    shockEntityIds: [...new Set([...input.shockEntityIds, ...recentFacts.map(event => event.id)])],
+    simulation: { ...simulation, directorSeeds: worldSeeds } };
 }
 
 export function validateProposedNpcAgendas(proposed: NpcAgendaRecord[], context: SimulationPromptInput): NpcAgendaRecord[] {

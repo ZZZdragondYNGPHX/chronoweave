@@ -529,7 +529,6 @@ export function WorldEventsView({
             </h2>
             <span class="mg-badge mg-mono">{filteredEvents.visible.length}</span>
           </div>
-          <span class="mg-hint">进度接近 100% 时酝酿爆发 · 点击卡片查看完整依赖与编辑</span>
         </div>
 
         {filteredEvents.visible.length === 0 ? (
@@ -537,10 +536,10 @@ export function WorldEventsView({
             <Clock size={18} style={{ color: 'var(--mg-ink-faint)' }} />
             <div>
               {allEvents.length === 0
-                ? '目前没有正在推进的动态事件钟。'
+                ? '暂无事件钟'
                 : filteredEvents.hiddenLatent > 0
-                  ? '该筛选下的事件钟目前都藏在幕后暗流中。'
-                  : '当前筛选下没有匹配的事件钟。'}
+                  ? '当前筛选均已隐藏'
+                  : '无匹配事件钟'}
             </div>
           </div>
         ) : (
@@ -551,8 +550,7 @@ export function WorldEventsView({
               const teaser =
                 perspective === 'god'
                   ? item.summary
-                  : item.observableSummary?.trim() ||
-                    '空气中隐约透着山雨欲来的气息，细节尚不清晰。';
+                  : item.observableSummary?.trim() || '暂无明确迹象';
 
               return (
                 <article
@@ -635,7 +633,6 @@ export function WorldEventsView({
             </h2>
             <span class="mg-badge mg-mono">{filteredBeats.visible.length}</span>
           </div>
-          <span class="mg-hint">由既定事实荡开的后续连锁影响</span>
         </div>
 
         {filteredBeats.visible.length === 0 ? (
@@ -643,10 +640,10 @@ export function WorldEventsView({
             <Sparkles size={18} style={{ color: 'var(--mg-ink-faint)' }} />
             <div>
               {allBeats.length === 0
-                ? '目前还没有记录到因果涟漪。'
+                ? '暂无因果涟漪'
                 : filteredBeats.hiddenLatent > 0
-                  ? '该筛选下的因果涟漪暂未公开。'
-                  : '当前筛选下没有匹配的因果涟漪。'}
+                  ? '当前筛选均已隐藏'
+                  : '无匹配因果涟漪'}
             </div>
           </div>
         ) : (
@@ -657,7 +654,7 @@ export function WorldEventsView({
               const teaser =
                 perspective === 'god'
                   ? item.summary
-                  : item.observableSummary?.trim() || '细微余波正在蔓延，暂未完全显现。';
+                  : item.observableSummary?.trim() || '暂无明确迹象';
 
               return (
                 <article
@@ -737,12 +734,11 @@ export function WorldEventsView({
               </h2>
               <span class="mg-badge mg-mono">{filteredSeeds.visible.length}</span>
             </div>
-            <span class="mg-hint">点击查看种子详情、触发推演推进或取消待触发种子</span>
           </div>
 
           {filteredSeeds.visible.length === 0 ? (
             <div class="mg-card mg-sim-empty-inline" style={{ padding: '20px 16px' }}>
-              <span>当前筛选下的因果种子藏在迷雾中。</span>
+              <span>当前筛选均已隐藏</span>
             </div>
           ) : (
             <div class="mg-sim-card-grid">
@@ -870,7 +866,7 @@ export function WorldEventsView({
           activeSimItem && activeSimGroup ? (
             isEditingDrawer && perspective === 'god' ? (
               <>
-                <span class="mg-hint">保存后会写入当前分支手动覆盖</span>
+                <span />
                 <div class="mg-row" style={{ gap: '8px' }}>
                   <button
                     type="button"
@@ -1010,7 +1006,7 @@ export function WorldEventsView({
                 type="button"
                 class="mg-btn mg-btn--xs mg-btn--accent"
                 disabled={!simAvail.canRunSim}
-                title={simAvail.disabledReason ?? '立即推演一拍以推进该种子'}
+                title={simAvail.disabledReason ?? undefined}
                 onClick={handleAdvanceSeedViaRipple}
               >
                 <Orbit size={11} />
@@ -1050,9 +1046,7 @@ export function WorldEventsView({
             {perspective === 'god' && activeSimItem.status === 'diverged' && (
               <div class="mg-alert mg-alert--warning">
                 <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
-                <span>
-                  该条目的前置事实或状态边已在正文剧情中失效或改变，当前处于「已偏离」状态。可查看下方依赖事实并决定编辑修正、否决或删除。
-                </span>
+                <span>前置事实已变更，条目已偏离</span>
               </div>
             )}
 
@@ -1149,7 +1143,7 @@ export function WorldEventsView({
                     </div>
                   </div>
                   <div class="mg-field">
-                    <label class="mg-label">触发条件（上帝视角）</label>
+                    <label class="mg-label">触发条件</label>
                     <input
                       type="text"
                       class="mg-input"
@@ -1159,7 +1153,7 @@ export function WorldEventsView({
                     />
                   </div>
                   <div class="mg-field">
-                    <label class="mg-label">内部综述（上帝视角）</label>
+                    <label class="mg-label">内部综述</label>
                     <textarea
                       class="mg-textarea"
                       rows={3}
@@ -1168,7 +1162,7 @@ export function WorldEventsView({
                     />
                   </div>
                   <div class="mg-field">
-                    <label class="mg-label">外部风声与迹象（可注入正文）</label>
+                    <label class="mg-label">外部风声与迹象</label>
                     <textarea
                       class="mg-textarea"
                       rows={3}
@@ -1184,7 +1178,7 @@ export function WorldEventsView({
                   style={{ border: 0, margin: 0, padding: 0, gap: '12px', minWidth: 0 }}
                 >
                   <div class="mg-field">
-                    <label class="mg-label">因果综述（上帝视角）</label>
+                    <label class="mg-label">因果综述</label>
                     <textarea
                       class="mg-textarea"
                       rows={3}
@@ -1193,7 +1187,7 @@ export function WorldEventsView({
                     />
                   </div>
                   <div class="mg-field">
-                    <label class="mg-label">外部可感知迹象（可注入正文）</label>
+                    <label class="mg-label">外部迹象</label>
                     <textarea
                       class="mg-textarea"
                       rows={3}
@@ -1222,9 +1216,7 @@ export function WorldEventsView({
                   </div>
                 ) : (
                   <div class="mg-alert mg-alert--info">
-                    <span>
-                      当前为玩家迷雾视角，幕后成因与触发条件已隐藏，因果来源与依赖前提仅在上帝视角可见。切至上帝视角可查看全部推演细节并编辑。
-                    </span>
+                    <span>玩家视角已隐藏幕后细节</span>
                   </div>
                 )}
 
@@ -1239,9 +1231,7 @@ export function WorldEventsView({
                     <span>
                       {activeSimItem.observableSummary?.trim() ||
                         (perspective === 'player'
-                          ? selectedEvent
-                            ? '空气中隐约透着山雨欲来的气息，细节尚不清晰。'
-                            : '细微余波正在蔓延，暂未完全显现。'
+                          ? '暂无明确迹象'
                           : '暂无外部描述')}
                     </span>
                   </div>
@@ -1323,14 +1313,6 @@ export function WorldEventsView({
                 </div>
               </div>
             )}
-
-            <div class="mg-hint">
-              {selectedSeed.status === 'pending'
-                ? '待触发种子将在下次世界推演（或点击下方「推演一拍推进」）时被自然编织进局势演进。'
-                : selectedSeed.status === 'triggered'
-                  ? '该种子已被世界推演吸收并融入编年演进。'
-                  : '该种子已被手动取消，不再参与后续推演。'}
-            </div>
           </div>
         )}
       </FocusDrawer>

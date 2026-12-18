@@ -50,7 +50,7 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
       triggerCondition: openLoop!.triggerCondition,
     }));
   const segmentsFor = (message: NonNullable<ExtractionInput['pairedUserMessage']>, prefix: 's' | 'u') =>
-    splitProseIntoSpans({ sourceId: prefix, floorId: message.floorId, swipeId: message.swipeId ?? 0,
+    splitProseIntoSpans({ unclosedStrategy: 'paragraph', sourceId: prefix, floorId: message.floorId, swipeId: message.swipeId ?? 0,
       role: prefix === 's' ? input.role : 'user', speakerName: message.speaker, prose: message.cleanedProse })
       .spans.map(({ sequence: seq, kind, blockTag, speakerName: speaker, text }) =>
         ({ id: prefix + (seq + 1), seq, kind, blockTag, speaker, text }));
@@ -201,7 +201,7 @@ export function parseModelJson(raw: string): Record<string, any> {
       let value: unknown;
       try { value = JSON.parse(escapeJsonStringControlChars(json)); }
       catch (error) {
-        if (error instanceof SyntaxError) throw new Error('抽取结果 JSON 语法无效');
+        if (error instanceof SyntaxError) throw new Error('抽取结果 JSON 语法无效: ' + error.message);
         throw error;
       }
       if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('抽取结果必须是 JSON 对象');
@@ -366,7 +366,7 @@ export function createFloorDelta(input: ExtractionInput, raw: string, previousDe
     matchedEvents, newEvents: events.size - matchedEvents, quotes: delta.upsertEvents.reduce((n,e) => n + e.verbatimQuotes.length, 0),
     matchedEdges: delta.upsertEdges.filter(e => previousDelta?.upsertEdges.some(old => old.id === e.id)).length,
     entities: entities.size, events: events.size, edges: delta.upsertEdges.length, spans: spans.length,
-    ...(input.debugLogging && { thought: [splitLeadingThinking(raw).outerThought, thought].filter(Boolean).join('\n\n'),
+    ...((input.debugLogging ?? logger.debugLogging) && { thought: [splitLeadingThinking(raw).outerThought, thought].filter(Boolean).join('\n\n'),
       output: execution, appliedResolveLoops: delta.resolveLoopIds, appliedInvalidatedEdges: delta.invalidateEdgeIds,
       inputOpenLoops: sentOpenLoops ?? [...input.graph.events.values()].filter(e => isPendingLoop(e.openLoop))
         .map(e => ({ eventId: e.id, floorId: e.floorId, description: e.openLoop!.description, triggerCondition: e.openLoop!.triggerCondition })) }) });
@@ -383,7 +383,11 @@ export class Extractor {
     const raw = await this.llm.complete(preset, prompt, signal);
     let delta: FloorDelta;
     try { delta = createFloorDelta(input, raw, input.previousDelta, this.logger, sentOpenLoops); }
-    catch (error) { this.logger.log('error', 'extract', '抽取 JSON 校验失败', { floorId: input.floorId, responseLength: raw.length, error: error instanceof SyntaxError ? 'JSON 语法错误' : String(error), ...(input.debugLogging && { rawOutput: redactText(raw).slice(0, 6000) }) }); throw error; }
+    catch (error) {
+      this.logger.log('error', 'extract', '抽取 JSON 校验失败', { floorId: input.floorId, responseLength: raw.length,
+        error: String(error), rawOutput: Array.from(redactText(raw)).slice(0, 6000).join('') });
+      throw error;
+    }
     if (embeddingPreset) {
       stage?.('embedding');
       const entries = [...delta.upsertEntities, ...delta.upsertEvents, ...delta.evidenceSpans]

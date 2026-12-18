@@ -2,6 +2,7 @@ import {
   createDefaultLlmGuardConfig, DEFAULT_LLM_GUARD_TOP_PROMPT, DEFAULT_LLM_GUARD_BOTTOM_PROMPT,
   type LlmApiPreset, type LlmGuardConfig, type LlmGuardPresetMode,
 } from '../types/settings';
+import { parseModelJson } from './extractor';
 import { buildLlmPayload, type LlmMessage } from './llmClient';
 
 type Payload = Record<string, unknown>;
@@ -252,10 +253,13 @@ export function unwrapGuardedLlmResponse(response: LlmResponseContent, metadata:
 export function detectRefusal(text: string, finishReason?: string | null): { refused: boolean; reason?: string } {
   if (finishReason && /content_filter|safety|prohibited_content|blocklist|recitation|refusal/i.test(finishReason)) return { refused: true, reason: finishReason };
   if (!text.trim()) return { refused: true, reason: '空响应' };
-  const jsonText = text.trim().replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i, '$1');
   try {
-    const parsed: unknown = JSON.parse(jsonText);
-    if (parsed !== null && typeof parsed === 'object') return { refused: false };
+    if (text.includes('{')) {
+      parseModelJson(text);
+      return { refused: false };
+    }
+    const jsonText = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+    if (jsonText.startsWith('[') && Array.isArray(JSON.parse(jsonText))) return { refused: false };
   } catch { /* Non-JSON responses still need refusal text detection. */ }
   if (/(?:i\s+(?:am\s+sorry|cannot|can['’]t|won['’]t|must\s+decline)|i['’]m\s+sorry|unable\s+to\s+(?:assist|help|comply)|as\s+an\s+ai|对不起|抱歉|无法(?:协助|帮助|提供|处理|满足|完成|生成)|不能(?:协助|帮助|提供|处理|生成)|不予(?:回应|回答)|拒绝(?:回答|提供)|违反.{0,12}(?:政策|准则|规定))/i.test(text)) return { refused: true, reason: '拒答文本' };
   return { refused: false };

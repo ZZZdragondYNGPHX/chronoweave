@@ -1,5 +1,6 @@
 import { actorMemoryFuzzinessIndex, computeRecencySalienceFactor } from './forgetting';
 import { isPendingLoop, pendingLoopSnapshot } from '../types/graph';
+import { chapterInFarRange } from './chapterCompactor';
 import { compatibleEmbedding } from './llmClient';
 import type { GraphEdge, ProjectedGraph, VectorMetadata } from '../types/graph';
 import type { RecallDiagnostics, RecallExcludedItem, RecallRequest, RecallSeedScore, RecallSnapshot } from '../types/recall';
@@ -104,12 +105,12 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     });
   }
   for (const edge of validEdges) for (const id of [edge.fromId, edge.toId]) if (graph.entities.has(id) && graph.entities.get(id)!.firstFloor <= edge.sourceFloor) entityIds.add(id);
+  const hiddenFloors = new Set(request.truncationPlan.hiddenFloorIds);
   let chapters = (request.chapters ?? []).filter(chapter => {
     if (chapter.chatId !== graph.chatId || chapter.status !== 'ok') return false;
     if (asOfFloor !== undefined && chapter.floorEnd > asOfFloor) return false;
     if (fromFloor !== undefined && chapter.floorStart < fromFloor) return false;
-    for (let f = chapter.floorStart; f <= chapter.floorEnd; f++) if (!request.truncationPlan.farTruncatedFloorIds.includes(f)) return false;
-    return true;
+    return chapterInFarRange(chapter, farFloors, hiddenFloors, request.truncationPlan.alwaysKeptFloor0);
   });
   if (effectivePerspective?.mode !== 'character') {
     for (const chapter of chapters) for (const id of chapter.keyEntityIds) entityIds.add(id);
@@ -897,7 +898,10 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     ? request.truncationPlan.sentFloorIds
     : request.truncationPlan.sentFloorIds.filter(floorId => floorId <= asOfFloor);
   const encodeStart = performance.now();
-  const wire = encodeWire({ timeline: view.timeline, chapters: view.chapters, sentFloorIds: wireSentFloors, truncatedFloorIds: [...allowed], entities: view.entities!, bridgeEvents: view.bridgeEvents!, recalledEvents: view.recalledEvents!, edges: view.edges!, verbatimQuotes: view.verbatimQuotes!, budget: request.budget,
+  // Wire 只标记实际补回的楼层，保留原章节 ID 和固定发送的开场楼。
+  const wireChapters = view.chapters?.map(chapter => request.truncationPlan.alwaysKeptFloor0 && chapter.floorStart === 0
+    ? { ...chapter, floorStart: 1 } : chapter);
+  const wire = encodeWire({ timeline: view.timeline, chapters: wireChapters, sentFloorIds: wireSentFloors, truncatedFloorIds: [...allowed], entities: view.entities!, bridgeEvents: view.bridgeEvents!, recalledEvents: view.recalledEvents!, edges: view.edges!, verbatimQuotes: view.verbatimQuotes!, budget: request.budget,
     epistemicGapTargetIds: gapTargetIds,
     candidateScores, protectedEventIds: wireProtectedEvents, protectedEdgeIds: wireProtectedEdges,
     intent, hierarchyPlan,

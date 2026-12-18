@@ -9,6 +9,7 @@ import {
 } from '../types/simulation';
 import { matchesBranchSourcePath, projectCovenants, type CovenantProjectionInput } from './covenantEngine';
 import { canonicalJson, hashText } from './hash';
+import { matchesProseHashes } from './proseValidity';
 import { effectiveFloorDeltaStatus, isFloorDeltaValid } from './ledger';
 import { projectSimulation, SIMULATION_GROUPS } from './simulationLedger';
 import { projectGraphAsOfFloor } from './temporal';
@@ -144,9 +145,10 @@ export function computeSwipeBranchDiff(input: SwipeBranchDiffInput): SwipeBranch
   const baseline = projectBranch(input, prefix, newest, Math.max(0, floorId - 1));
   const signatures = new Map(dimensions.map(key => [key, new Set<string>()]));
   const branches: SwipeBranchSummary[] = input.swipes.map((text, swipeId) => {
-    const proseHash = hashText(text);
-    const branchPath = [...prefix, { floorId, swipeId, proseHash }];
     const delta = newest.get(`${floorId}:${swipeId}`);
+    const hash = hashText(text);
+    const proseHash = delta && matchesProseHashes(delta, hash, delta.pairedUserProseHash, text) ? delta.proseHash : hash;
+    const branchPath = [...prefix, { floorId, swipeId, proseHash }];
     const status = delta && (delta.status === 'stale_edit' || delta.proseHash !== proseHash) ? 'stale_edit' : effectiveFloorDeltaStatus(delta);
     const branch = projectBranch(input, branchPath, newest, floorId);
     const summary: SwipeBranchSummary = {

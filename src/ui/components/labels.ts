@@ -162,21 +162,21 @@ export const SIM_SENSITIVITY_OPTIONS: ReadonlyArray<{
     label: '沉静',
     tag: '节点触发',
     threshold: 100,
-    summary: '日常不蓄能，只在跨日、离场、反转或导演指令时推进。',
+    summary: '仅跨日、离场或反转时推进',
   },
   {
     id: 'balanced',
     label: '均衡',
     tag: '幕后蓄能',
     threshold: 100,
-    summary: '前台慢蓄能，全员在场时静默，有离场、跨日或暗线再推。',
+    summary: '缓慢蓄能，节点变化时推进',
   },
   {
     id: 'keen',
     label: '敏锐',
     tag: '涟漪联动',
     threshold: 100,
-    summary: '势力与暗线均会联动，短冷却，后台变化更活跃。',
+    summary: '短冷却，势力与暗线联动',
   },
 ];
 
@@ -190,19 +190,19 @@ export const SIM_INJECT_STYLE_OPTIONS: ReadonlyArray<{
     id: 'silent',
     label: '静默记录',
     tag: '零注入',
-    summary: '只做后台演进与沙盘查看，不向正文模型注入任何推演文本。',
+    summary: '仅后台演进，不注入正文',
   },
   {
     id: 'subtle',
     label: '克制暗线',
     tag: '推荐',
-    summary: '仅在场景自然相关时轻描淡写给出风声与迹象，不抢主线戏份。',
+    summary: '相关时轻度提示风声迹象',
   },
   {
     id: 'proactive',
     label: '主动推动',
     tag: '强临场',
-    summary: '更积极把已浮现的世界动向编织进眼前环境，仍保留玩家决定权。',
+    summary: '主动融入已浮现动向',
   },
 ];
 
@@ -214,27 +214,27 @@ export const SIM_MODULE_ITEMS: ReadonlyArray<{
   {
     key: 'causalRipple',
     label: '因果涟漪',
-    desc: '承接剧情关键转折，推演事件向周围扩散的连锁后果。',
+    desc: '推演关键转折的连锁后果',
   },
   {
     key: 'npcAutonomy',
     label: '人物自主行为',
-    desc: '追踪离场或配角人物的暗中打算与外部可察觉动向。',
+    desc: '追踪离场与配角幕后动向',
   },
   {
     key: 'factionDynamics',
     label: '势力演化',
-    desc: '刻画组织、阵营之间的态度推移与格局变动。',
+    desc: '推演组织阵营关系变动',
   },
   {
     key: 'dynamicEvents',
     label: '动态事件',
-    desc: '维护幕后事件倒计时与推进刻度，酝酿自然发生的变局。',
+    desc: '维护幕后事件倒计时进度',
   },
   {
     key: 'timeProgression',
     label: '时间推进',
-    desc: '联动世界时钟与时光跃迁，在跨日或跳过长时段后更新世事。',
+    desc: '跨日或跃迁时更新世事',
   },
 ];
 
@@ -355,22 +355,22 @@ export const EPISTEMIC_GUARD_MODE_OPTIONS: Record<
   off: {
     label: '关闭',
     tag: '无约束',
-    desc: '纯上帝视角基线，不注入认知边界隔离提示，也不执行近楼层脱敏。',
+    desc: '不限制视角',
   },
   advisory_affirmative: {
     label: '温和正向防护',
     tag: '正向提示',
-    desc: '保留全知视野，仅用正向心智摘要锚定各角色已知经历，不复述未知秘密。',
+    desc: '仅注入正向已知摘要',
   },
   scene_partitioned: {
     label: '单卡多角色分仓',
     tag: '推荐默认',
-    desc: '场外秘密物理不注入；在场多角色按 <shared_scene>/<role> 结构化软隔离，并默认脱敏近楼层显式私密块。',
+    desc: '场外隔离，场内按角色分仓',
   },
   strict_speaker: {
     label: '严格发言者隔离',
     tag: '单角色硬隔离',
-    desc: '专攻群聊与 1v1 沉浸；仅按当前发言者硬隔离三通道记忆、世界脉搏与近楼层上下文，群聊发言者不明时自动安全中断。',
+    desc: '仅按当前发言者隔离',
   },
 };
 

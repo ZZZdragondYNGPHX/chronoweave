@@ -241,9 +241,7 @@ export function WorldSandboxView({
   const releasedFloor = releasedByLatestTick ? lastLlmFloorId : undefined;
   const releasedHint =
     releasedByLatestTick && latestLlmMode
-      ? `已${releasedFloor !== undefined ? `在 #${releasedFloor} ` : ''}触发「${SIM_MODE_LABELS[latestLlmMode]}」，势能已清零${
-          tensionReasons.length > 0 ? '（下方为触发前记录）' : ''
-        }`
+      ? `已${releasedFloor !== undefined ? `于 #${releasedFloor} ` : ''}触发「${SIM_MODE_LABELS[latestLlmMode]}」，势能已清零`
       : null;
 
   const sortedSeeds = useMemo(() => {
@@ -451,7 +449,7 @@ export function WorldSandboxView({
   const handleConfirmLeap = (e?: Event) => {
     e?.preventDefault();
     if (!timeProgressionEnabled) {
-      setLeapError('请先在「推演策略」启用时间推进模块后再进行时光跃迁。');
+      setLeapError('请先开启时间推进模块');
       return;
     }
     if (!simAvail.canRunTimeLeap) {
@@ -467,7 +465,7 @@ export function WorldSandboxView({
       timeAdvance.jump = jump;
     } else if (daysRaw !== '') {
       if (!/^[1-9]\d*$/.test(daysRaw)) {
-        setLeapError('跨越天数请填写正整数，或改填时段 / 自定义跨度。');
+        setLeapError('跨越天数需为正整数');
         return;
       }
       timeAdvance.days = Number.parseInt(daysRaw, 10);
@@ -479,7 +477,7 @@ export function WorldSandboxView({
       timeAdvance.anchor = anchor;
     }
     if (!timeAdvance.days && !timeAdvance.slot && !timeAdvance.jump) {
-      setLeapError('请至少选择一个跨越天数、目标时段或自定义跨度。');
+      setLeapError('请填写天数、时段或跨度');
       return;
     }
 
@@ -597,7 +595,7 @@ export function WorldSandboxView({
       {!state.settings.enabled && (
         <div class="mg-alert mg-alert--warning">
           <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
-          <span>ChronoWeave 插件总开关已停用，推演与时光跃迁已禁用。</span>
+          <span>插件总开关已停用</span>
         </div>
       )}
 
@@ -605,7 +603,7 @@ export function WorldSandboxView({
         <div class="mg-alert mg-alert--warning">
           <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
           <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '8px' }}>
-            <span>所有推演子模块均已关闭，无法运行推演。请先开启至少一个模块。</span>
+            <span>请先开启至少一个推演模块</span>
             <button
               type="button"
               class="mg-btn mg-btn--sm"
@@ -621,7 +619,7 @@ export function WorldSandboxView({
         <div class="mg-alert mg-alert--warning">
           <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
           <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '8px' }}>
-            <span>尚未配置可用的副模型渠道，无法运行推演。请先添加一个渠道预设。</span>
+            <span>需先配置副模型预设</span>
             <button type="button" class="mg-btn mg-btn--sm mg-btn--accent" onClick={onGoModels}>
               <Cpu size={13} />
               去配置模型
@@ -640,11 +638,11 @@ export function WorldSandboxView({
           <div class="mg-sim-clock-main mg-serif">
             {sim?.effectiveClock?.label ?? '第 1 日'}
           </div>
-          <div class="mg-sim-clock-sub">
-            {sim?.effectiveClock?.anchor ||
-              sim?.effectiveClock?.spanLabel ||
-              '随剧情时间标桩与时光跃迁自动演进'}
-          </div>
+          {(sim?.effectiveClock?.anchor || sim?.effectiveClock?.spanLabel) && (
+            <div class="mg-sim-clock-sub">
+              {sim?.effectiveClock?.anchor || sim?.effectiveClock?.spanLabel}
+            </div>
+          )}
           <div class="mg-sim-mini-stats mg-mono">
             <span>人物 {activeCounts.npcs}</span>
             <span>·</span>
@@ -693,7 +691,7 @@ export function WorldSandboxView({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={tensionValue}
-            title={`${sensitivityOption.label}（${sensitivityOption.tag}），蓄满 100 自动触发`}
+            title="满 100 自动触发"
           >
             <div
               class={`mg-pulse-fill ${tensionValue >= threshold ? 'mg-pulse-fill--hot' : ''}`}
@@ -706,7 +704,7 @@ export function WorldSandboxView({
           {(tensionReasons.length > 0 || !releasedByLatestTick) && (
             <div class="mg-tension-reasons">
               {tensionReasons.length === 0 ? (
-                <span class="mg-hint">抽取新楼层后，这里会展示驱动世界变化的势能归因。</span>
+                <span class="mg-hint">暂无势能归因</span>
               ) : (
                 tensionReasons.map((reason, idx) => (
                   <span
@@ -758,7 +756,7 @@ export function WorldSandboxView({
                 type="button"
                 class="mg-btn mg-btn--sm mg-btn--accent"
                 disabled={!simAvail.canRunSim}
-                title={simAvail.disabledReason ?? '基于当前局势推演一拍'}
+                title={simAvail.disabledReason ?? undefined}
                 onClick={handleRunRipple}
               >
                 <Orbit size={13} />
@@ -771,8 +769,8 @@ export function WorldSandboxView({
                 disabled={!simAvail.canRunTimeLeap}
                 title={
                   !timeProgressionEnabled
-                    ? '请先在「推演策略」启用时间推进模块'
-                    : (simAvail.disabledReason ?? '跳过一段时间进行大跨度推演')
+                    ? '需先开启时间推进模块'
+                    : (simAvail.disabledReason ?? undefined)
                 }
                 onClick={() => {
                   if (!simAvail.canRunTimeLeap) return;
@@ -812,7 +810,6 @@ export function WorldSandboxView({
             type="button"
             class="mg-btn mg-btn--sm mg-btn--ghost"
             disabled={!state.chatId || resettingSim}
-            title="清空当前聊天的所有推演记录（保留记忆图谱）"
             onClick={() => setConfirmResetSim((prev) => !prev)}
           >
             <Trash2 size={13} />
@@ -826,9 +823,7 @@ export function WorldSandboxView({
       {/* Lightweight Reset Confirmation */}
       {confirmResetSim && (
         <div class="mg-card mg-sim-confirm-strip">
-          <span style={{ fontSize: '12.5px' }}>
-            清空当前聊天的推演条目、势能与冷却（保留记忆图谱）？
-          </span>
+          <span style={{ fontSize: '12.5px' }}>清空当前对话所有推演记录？</span>
           <div class="mg-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
             <button
               type="button"
@@ -858,11 +853,6 @@ export function WorldSandboxView({
             <h3 class="mg-section-heading" style={{ marginBottom: '2px', fontSize: '15px' }}>
               最近动态与幕后涟漪
             </h3>
-            <p class="mg-hint" style={{ margin: 0 }}>
-              {perspective === 'player'
-                ? '当前为玩家迷雾视角，仅呈现已透出的风声、表象与时间推移。'
-                : '当前为上帝视角，完整呈现每拍推演的编年简报与幕后变动。'}
-            </p>
           </div>
           <span class="mg-badge mg-mono">{renderedTicks.length} 拍记录</span>
         </div>
@@ -870,7 +860,7 @@ export function WorldSandboxView({
         {renderedTicks.length === 0 ? (
           <div class="mg-sim-empty-inline">
             <Sparkles size={18} style={{ color: 'var(--mg-ink-faint)' }} />
-            <div>还没有推演记录。点击上方「推演一拍」或继续对话让世界自然转动。</div>
+            <div>暂无推演记录</div>
           </div>
         ) : (
           <div class="mg-chronicle-feed">
@@ -915,8 +905,7 @@ export function WorldSandboxView({
                           <span class="mg-tick-item-text">
                             {perspective === 'god'
                               ? item.summary
-                              : projectedItem.observableSummary?.trim() ||
-                                '察觉到一丝微妙异动，尚不明朗。'}
+                              : projectedItem.observableSummary?.trim() || '暂无明确迹象'}
                           </span>
                         </div>
                       ))}
@@ -929,8 +918,8 @@ export function WorldSandboxView({
                         <CloudFog size={13} />
                         <span>
                           {hiddenLatentCount > 0
-                            ? `另有 ${hiddenLatentCount} 条幕后暗流隐于迷雾中`
-                            : '本拍编年详情仅在上帝视角可见'}
+                            ? `已隐藏 ${hiddenLatentCount} 条暗流`
+                            : '编年仅上帝视角可见'}
                         </span>
                       </div>
                     )}
@@ -944,12 +933,11 @@ export function WorldSandboxView({
       <FocusDrawer
         open={leapOpen && simAvail.canRunTimeLeap}
         title="时光跃迁推演"
-        subtitle="跳过一段时间，让离场人物、势力格局与事件钟按跨越时长同步演进。"
         width="md"
         onClose={() => setLeapOpen(false)}
         footer={
           <>
-            <span class="mg-hint">跃迁将触发一次大跨度世界推演（Epoch）</span>
+            <span class="mg-hint">触发大跨度推演</span>
             <div class="mg-row" style={{ gap: '8px' }}>
               <button
                 type="button"
@@ -1047,7 +1035,7 @@ export function WorldSandboxView({
               />
             </div>
             <div class="mg-field">
-              <label class="mg-label">自定义大跨度（如“半月后”）</label>
+              <label class="mg-label">自定义跨度</label>
               <input
                 type="text"
                 class="mg-input"
@@ -1060,7 +1048,7 @@ export function WorldSandboxView({
               />
             </div>
             <div class="mg-field mg-form-span-2">
-              <label class="mg-label">历法注脚（可选）</label>
+              <label class="mg-label">历法注脚</label>
               <input
                 type="text"
                 class="mg-input"
@@ -1083,7 +1071,6 @@ export function WorldSandboxView({
       <FocusDrawer
         open={previewOpen}
         title="世界推演注入预览"
-        subtitle="查看下一次发送消息时将注入给正文主模型的 ChronoWeave World Live 文本与暗流拦截情况。"
         width="lg"
         headerBadge={
           injectionSnapshot ? (
@@ -1095,7 +1082,7 @@ export function WorldSandboxView({
         onClose={() => setPreviewOpen(false)}
         footer={
           <>
-            <span class="mg-hint">暗流条目永远留在幕后，不会剧透给正文模型</span>
+            <span />
             <div class="mg-row" style={{ gap: '8px' }}>
               {injectionSnapshot?.promptText && (
                 <button
@@ -1126,12 +1113,12 @@ export function WorldSandboxView({
               {previewing ? (
                 <>
                   <Loader2 size={16} class="mg-spin" />
-                  <span>正在生成世界脉搏注入预览…</span>
+                  <span>正在生成预览…</span>
                 </>
               ) : (
                 <>
                   <Eye size={16} style={{ color: 'var(--mg-ink-faint)' }} />
-                  <span>点击下方「刷新预览」检验本次实际送入主模型的世界脉搏文本。</span>
+                  <span>点击刷新预览</span>
                 </>
               )}
             </div>
@@ -1155,8 +1142,8 @@ export function WorldSandboxView({
                 <div class="mg-alert mg-alert--info">
                   <span>
                     {simSettings.injectStyle === 'silent'
-                      ? '当前注入风格为「静默记录」，仅保留后台记录，不向主模型注入文本。'
-                      : '当前没有符合条件的「风声 / 浮现」外部迹象，本次不产生注入。'}
+                      ? '静默记录模式，不注入正文'
+                      : '暂无可注入的外部迹象'}
                   </span>
                 </div>
               )}
@@ -1169,7 +1156,6 @@ export function WorldSandboxView({
       <FocusDrawer
         open={seedDrawerOpen}
         title="天命指令"
-        subtitle="埋下一条幕后方向指引，下次推演时世界会自然将其纳入局势演进。"
         width="md"
         headerBadge={
           pendingSeedCount > 0 ? (
@@ -1210,7 +1196,7 @@ export function WorldSandboxView({
 
               {entitiesList.length > 0 && (
                 <div class="mg-field">
-                  <label class="mg-label">关联人物/势力（可选）</label>
+                  <label class="mg-label">关联人物/势力</label>
                   <select
                     class="mg-select"
                     aria-label="关联实体"
@@ -1278,15 +1264,13 @@ export function WorldSandboxView({
               <span class="mg-drawer-section-title" style={{ margin: 0 }}>
                 已投放指令（{sortedSeeds.length}）
               </span>
-              {perspective === 'player' && (
-                <span class="mg-hint">玩家视角下隐藏暗流指令原文</span>
-              )}
+              {perspective === 'player' && <span class="mg-hint">已隐藏暗流指令</span>}
             </div>
 
             {sortedSeeds.length === 0 ? (
               <div class="mg-sim-empty-inline">
                 <Sparkles size={15} style={{ color: 'var(--mg-ink-faint)' }} />
-                <span>暂无已投放的天命指令。</span>
+                <span>暂无天命指令</span>
               </div>
             ) : (
               <div class="mg-seed-list" style={{ marginTop: 0, paddingTop: 0, borderTop: 'none' }}>
@@ -1315,7 +1299,7 @@ export function WorldSandboxView({
                             </span>
                             <span class="mg-badge mg-badge--tom">
                               <CloudFog size={11} />
-                              存在隐秘导演指令
+                              隐秘指令
                             </span>
                           </div>
                           <button

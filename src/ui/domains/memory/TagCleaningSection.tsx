@@ -15,6 +15,7 @@ import {
   Upload,
 } from 'lucide-preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { validateTagCleanPattern } from '../../../core/tagCleaner';
 import {
   BUILTIN_TAG_CLEAN_PRESETS,
   type FloorChronicleItem,
@@ -202,15 +203,10 @@ export function TagCleaningSection({
       return;
     }
 
-    if (!regexPattern.trim()) {
-      setRuleFormError('请输入正则表达式源码');
-      return;
-    }
-    try {
-      // Validate regex syntax before saving
-      new RegExp(regexPattern, regexFlags.trim() || 'gis');
-    } catch (err) {
-      setRuleFormError(`正则语法无效：${err instanceof Error ? err.message : String(err)}`);
+    const normalizedFlags = regexFlags.trim() || 'gis';
+    const validation = validateTagCleanPattern(regexPattern, normalizedFlags);
+    if (!validation.ok) {
+      setRuleFormError(validation.reason);
       return;
     }
 
@@ -221,7 +217,7 @@ export function TagCleaningSection({
       builtIn: existing ? existing.builtIn : false,
       mode: 'custom_regex',
       pattern: regexPattern,
-      flags: regexFlags.trim() || 'gis',
+      flags: normalizedFlags,
       action: ruleAction,
       channelName:
         ruleAction === 'extract_channel' ? channelName.trim() || 'custom' : undefined,
@@ -509,9 +505,7 @@ export function TagCleaningSection({
       {ruleScope === 'character' && characterKey && !hasCharOverride && (
         <div class="mg-alert mg-alert--info">
           <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '8px' }}>
-            <span>
-              角色「{characterName}」目前继承全局规则。可以为该角色卡派生一份专属清洗表。
-            </span>
+            <span>继承全局规则，可派生专属覆盖。</span>
             <button
               type="button"
               class="mg-btn mg-btn--sm mg-btn--primary"
@@ -554,7 +548,12 @@ export function TagCleaningSection({
 
       {/* Streamlined Rules List */}
       <div class="mg-col" style={{ gap: '8px' }}>
-        {scopedRules.map((rule, idx) => (
+        {scopedRules.map((rule, idx) => {
+          const regexValidation =
+            rule.mode === 'custom_regex'
+              ? validateTagCleanPattern(rule.pattern ?? '', rule.flags ?? 'gis')
+              : null;
+          return (
           <div key={rule.id} class="mg-rule-row">
             <div class="mg-row" style={{ gap: '10px', flex: 1, minWidth: 0 }}>
               <button
@@ -601,6 +600,22 @@ export function TagCleaningSection({
                     ? `<${rule.tagName}>…</${rule.tagName}>`
                     : `/${rule.pattern}/${rule.flags ?? 'gis'}${rule.replaceWith ? ` → "${rule.replaceWith}"` : ''}`}
                 </div>
+                {regexValidation && !regexValidation.ok && (
+                  <div
+                    class="mg-row"
+                    role="alert"
+                    style={{
+                      gap: '5px',
+                      marginTop: '4px',
+                      fontSize: '11.5px',
+                      color: 'var(--mg-danger)',
+                      alignItems: 'flex-start',
+                    }}
+                  >
+                    <AlertTriangle size={12} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    <span>{regexValidation.reason}</span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -647,7 +662,8 @@ export function TagCleaningSection({
               )}
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Drawer 1: Create / Edit Rule */}
@@ -741,7 +757,6 @@ export function TagCleaningSection({
                     if (ruleFormError) setRuleFormError(null);
                   }}
                 />
-                <span class="mg-hint">自动容错大小写、属性与未闭合标签。</span>
               </div>
             ) : (
               <>
@@ -765,7 +780,10 @@ export function TagCleaningSection({
                     class="mg-input mg-mono"
                     placeholder="gis"
                     value={regexFlags}
-                    onInput={(e) => setRegexFlags((e.target as HTMLInputElement).value)}
+                    onInput={(e) => {
+                      setRegexFlags((e.target as HTMLInputElement).value);
+                      if (ruleFormError) setRuleFormError(null);
+                    }}
                   />
                 </div>
                 <div class="mg-field">
@@ -808,7 +826,7 @@ export function TagCleaningSection({
       <FocusDrawer
         open={drawerMode === 'sandbox'}
         title="实时清洗测试台"
-        subtitle={`基于当前「${scopeLabel}」实时预览，不影响原对话。`}
+        subtitle={`规则集：${scopeLabel}`}
         headerBadge={
           <span class="mg-badge mg-mono">命中 {sandboxResult.removedSegments.length} 处</span>
         }
@@ -961,7 +979,7 @@ export function TagCleaningSection({
       <FocusDrawer
         open={drawerMode === 'sync'}
         title="与 SceneWeave 同步"
-        subtitle={`当前操作作用域：${scopeLabel}`}
+        subtitle={`作用域：${scopeLabel}`}
         headerBadge={
           syncStatus.mode === 'bridge' ? (
             <span class="mg-badge mg-badge--success">实时连接</span>
@@ -999,7 +1017,7 @@ export function TagCleaningSection({
           </div>
 
           <p class="mg-hint" style={{ margin: 0 }}>
-            同步当前规则集；全局同步同时更新不可见字符设置，角色覆盖不改全局开关。同步回 ChronoWeave 时保留分流通道。
+            全局同步含不可见字符开关
           </p>
 
           <div class="mg-col" style={{ gap: '8px' }}>

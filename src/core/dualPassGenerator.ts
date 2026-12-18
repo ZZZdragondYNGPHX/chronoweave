@@ -1,5 +1,7 @@
 import type { ProjectedGraph } from '../types/graph';
 import type { LlmApiPreset, MemoGraphSettings } from '../types/settings';
+import { devLogger, redactText, type DevLogger } from './devLogger';
+import { parseModelJson } from './extractor';
 import type { LlmClient } from './llmClient';
 import { type AccessPolicy, requiresIsolatedGeneration } from './epistemicPolicy';
 import { containsSecretText, normalizeSecretText } from './epistemic';
@@ -41,18 +43,21 @@ export interface DualPassInput extends TurnInput {
   preset?: LlmApiPreset | null;
   signal?: AbortSignal;
   reroll?: { actorId: string; positiveAnchors: string[] };
-  containsWithheldText?: (text: string) => boolean;
+  withheld?: ReadonlySet<string>;
+  logger?: DevLogger;
 }
 
-function parseProposal(raw: string, actorId: string): IsolatedActorProposal {
-  let value;
-  try { value = JSON.parse(raw); }
-  catch { throw new Error('角色 ' + actorId + ' 返回了无效 JSON'); }
+function parseProposal(raw: string, actorId: string, logger: DevLogger): IsolatedActorProposal {
+  const value = parseModelJson(raw);
   if (value?.actorId !== actorId || typeof value.publicDialogue !== 'string'
     || typeof value.publicAction !== 'string' || typeof value.stance !== 'string') {
     throw new Error('角色 ' + actorId + ' 的公开提议身份或字段无效');
   }
-  const { publicDialogue, publicAction, stance } = value;
+  const strip = (text: string) => text.replace(/<\/?role\b[^>]*>/gi, '');
+  const publicDialogue = strip(value.publicDialogue), publicAction = strip(value.publicAction), stance = strip(value.stance);
+  if (publicDialogue !== value.publicDialogue || publicAction !== value.publicAction || stance !== value.stance) {
+    logger.log('warn', 'stage', '已移除公开提议中的角色标签', { actorId });
+  }
   return { actorId, publicDialogue, publicAction, stance };
 }
 
@@ -64,14 +69,13 @@ function actorDialogue(input: DualPassInput, actorId: string) {
   ];
   const floorIds = sentFloorIds ?? chatCopy.map((_, index) => index);
   const queryFloorId = input.queryFloorId ?? floorIds.at(-1);
-  const { report, maskedMessages } = maskChatCopy({
+  const { maskedMessages } = maskChatCopy({
     chatCopy, floorIds, queryFloorId, cleanProse: input.cleanProse,
     world: sentMessages ? input.world : undefined, authorityGraph: sentMessages ? input.authorityGraph : undefined,
     policy: { ...input.policy, mode: 'strict_speaker', audienceEntityIds: [actorId], speakerEntityId: actorId,
       perspective: { mode: 'character', entityIds: [actorId] }, onstageNpcIds: [actorId],
       maskNearFloorExplicitTags: true, dualPassEnabled: false },
   });
-  if (report.ambiguousFloorMapping) throw new Error('角色对话楼层映射存在歧义');
   const recentTexts: string[] = [];
   let queryText = '';
   for (const [i, { mes }] of maskedMessages.entries()) {
@@ -104,16 +108,23 @@ export async function runDualPassIsolatedGeneration(input: DualPassInput) {
     for (const anchor of input.reroll.positiveAnchors) privateTexts.add(anchor);
     privateTexts.add('@REROLL_ANCHORS');
   }
-  const withheld = new Set([...privateTexts].map(normalizeSecretText).filter(Boolean));
+  const logger = input.logger ?? devLogger;
+  const withheld = new Set([...privateTexts, ...(input.withheld ?? [])]
+    .map(normalizeSecretText).filter(text => Array.from(text).length >= 12));
   for (const [actorId, role] of roles) {
     signal?.throwIfAborted();
     const content = [renderCompartment(shared), renderCompartment(role), JSON.stringify(actorDialogue(input, actorId))].join('\n');
     const raw = await llm.complete(preset, [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content }], signal);
     signal?.throwIfAborted();
-    const proposal = parseProposal(raw, actorId);
+    let proposal;
+    try { proposal = parseProposal(raw, actorId, logger); }
+    catch (error) {
+      logger.log('error', 'stage', '角色公开提议 JSON 校验失败', { actorId, error,
+        rawOutput: Array.from(redactText(raw)).slice(0, 6000).join('') });
+      throw error;
+    }
     const publicText = [proposal.publicAction, proposal.publicDialogue, proposal.stance].join('\n');
-    if (input.containsWithheldText?.(publicText) || containsSecretText(withheld, publicText)
-      || /<\s*\/?\s*role\b/i.test(publicText)) {
+    if (containsSecretText(withheld, publicText)) {
       throw new Error('角色 ' + actorId + ' 的公开提议包含私人认知内容');
     }
     proposals.push(proposal);

@@ -33,7 +33,6 @@ interface ReasoningSettings {
 }
 export interface PromptSource {
   raw: string;
-  transformPromptMessage: (text: string) => string;
   continueReasoningPrefix?: boolean;
   reasoning?: { text: string; format: (body: string) => string };
 }
@@ -99,14 +98,14 @@ export class HostBridge {
   private regexEngine?: { getRegexedString: PromptRegex; regex_placement: RegexPlacements };
   ensurePromptHelpersLoaded(): Promise<void> {
     const ctx = this.getContext();
-    if (!ctx || ctx.getRegexedString || typeof window === 'undefined') return Promise.resolve();
+    if (!ctx?.powerUserSettings?.reasoning || ctx.getRegexedString || typeof window === 'undefined') return Promise.resolve();
     return this.promptHelpersLoad ??= (async () => {
       try {
         const path = '/scripts/extensions/regex/engine.js';
         this.regexEngine = await import(/* @vite-ignore */ path);
-      } catch {
+      } catch (error) {
         this.promptHelpersLoad = undefined;
-        devLogger.log('warn', 'host', '无法加载酒馆正则引擎，仅接受与宿主原文一致的消息');
+        devLogger.log('warn', 'host', '无法加载酒馆正则引擎，将直接脱敏当前消息', error);
       }
     })();
   }
@@ -130,8 +129,7 @@ export class HostBridge {
       if (!sent.has(id) && !canAdd) continue;
       const depth = coreFloorIds.length - i - (continuing ? 2 : 1);
       const apply = (text: string, type: number) => regex ? regex(text, type, { isPrompt: true, depth }) : text;
-      const type = message.is_user ? placement.USER_INPUT : placement.AI_OUTPUT;
-      const source: PromptSource = { raw: message.mes, transformPromptMessage: text => apply(text, type) };
+      const source: PromptSource = { raw: message.mes };
       if (sent.has(id)) sources.set(id, source);
       if (!canAdd || groupSpeaker !== undefined && message.name !== groupSpeaker) continue;
       const raw = String(message.extra?.reasoning ?? '');
@@ -141,29 +139,32 @@ export class HostBridge {
       additions++;
       if (isPrefix) {
         source.continueReasoningPrefix = true;
-        continue;
       }
-      source.reasoning = {
-        text,
-        format: () => substitute(settings.prefix) + text + substitute(settings.suffix) + substitute(settings.separator),
-      };
+      const prefix = substitute(settings.prefix) + text + substitute(settings.suffix) + substitute(settings.separator);
+      source.reasoning = { text, format: () => prefix };
     }
     return sources;
   }
   ensureAccountResolved(): Promise<void> {
-    return this.accountResolution ??= this.initializeAccount();
+    return this.accountResolution ??= this.initializeAccount().catch(error => {
+      this.accountResolution = undefined;
+      throw error;
+    });
   }
   async initializeAccount(): Promise<void> {
     // ST 1.19.1 exposes currentUser through user.js, rather than every getContext build.
-    if (this.getContext() && !this.getContext()?.currentUser?.handle?.trim() && typeof window !== 'undefined') {
+    const context = this.getContext();
+    if (context && context.accountsEnabled !== false && !context.currentUser?.handle?.trim() && typeof window !== 'undefined') {
       const path = '/scripts/user.js';
       this.accountModule = await import(/* @vite-ignore */ path) as { currentUser?: { handle?: string } | null; accountsEnabled?: boolean };
     }
     this.accountResolved = true;
   }
   get accountsEnabled(): boolean {
+    const enabled = this.getContext()?.accountsEnabled ?? this.accountModule?.accountsEnabled;
+    if (typeof enabled === 'boolean') return enabled;
     const logout = typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('#logout_button');
-    return this.getContext()?.accountsEnabled === true || this.accountModule?.accountsEnabled === true || !!(logout && !logout.hidden && logout.style.display !== 'none' && logout.getClientRects().length);
+    return !!(logout && !logout.hidden && logout.style.display !== 'none' && logout.getClientRects().length);
   }
   get accountId(): string | null {
     const context = this.getContext();

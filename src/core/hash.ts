@@ -40,9 +40,30 @@ export const hashPairedUser = (speaker: string, prose: string, swipeId = 0): str
   hashJson(swipeId === 0 ? [speaker, prose] : [speaker, prose, swipeId]);
 export const hashInput = (prose: string, mvu: unknown, pairedUserHash?: string): string => hashJson(pairedUserHash === undefined ? [prose, mvu ?? null] : [prose, mvu ?? null, pairedUserHash]);
 
-/** 缺少配对与显式空串等价。未提供现场快照时，调用方保留已记录的哈希。 */
-export function matchesProseHashes(stored: { proseHash: string; pairedUserProseHash?: string },
-  proseHash: string | undefined, pairedUserProseHash: string | undefined): boolean {
-  return !!stored.proseHash && (proseHash === undefined || stored.proseHash === proseHash)
-    && (stored.pairedUserProseHash ?? '') === (pairedUserProseHash ?? '');
+// 按 Unicode 字符计算带状编辑距离，最多检查主对角线两侧各 15 格。
+export function isMinorProseEdit(original: string, current: string): boolean {
+  const normalize = (text: string) => Array.from(text.replace(/[\s\p{P}]/gu, ''));
+  const a = normalize(original), b = normalize(current);
+  const limit = Math.min(15, Math.floor(a.length / 10));
+  if (Math.abs(a.length - b.length) > limit) return false;
+  let start = 0, n = a.length, m = b.length;
+  while (start < Math.min(n, m) && a[start] === b[start]) start++;
+  while (n > start && m > start && a[n - 1] === b[m - 1]) { n--; m--; }
+  if (start === n || start === m) return Math.max(n, m) - start <= limit;
+  if (!limit) return false;
+  let prev = new Int32Array(m + 1), next = new Int32Array(m + 1);
+  for (let j = start; j <= m; j++) prev[j] = j - start;
+  for (let i = start + 1; i <= n; i++) {
+    const left = Math.max(start + 1, i - limit), right = Math.min(m, i + limit);
+    next[left - 1] = i - start;
+    let best = limit + 1;
+    for (let j = left; j <= right; j++) {
+      next[j] = Math.min(prev[j] + 1, next[j - 1] + 1, prev[j - 1] + Number(a[i - 1] !== b[j - 1]));
+      best = Math.min(best, next[j]);
+    }
+    if (best > limit) return false;
+    if (right < m) next[right + 1] = limit + 1;
+    [prev, next] = [next, prev];
+  }
+  return prev[m] <= limit;
 }

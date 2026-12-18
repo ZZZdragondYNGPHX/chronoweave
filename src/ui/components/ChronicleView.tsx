@@ -242,6 +242,8 @@ export function ChronicleView({
     [sortedChapters],
   );
 
+  const alwaysKeepFloor0 = controller.getState().settings.truncation.alwaysKeepFloor0;
+
   const suggestedChapterRange = useMemo(() => {
     if (chronicle.length === 0) return { start: 0, end: 0 };
     let minFloor = chronicle[0].floorId;
@@ -250,14 +252,18 @@ export function ChronicleView({
       if (item.floorId < minFloor) minFloor = item.floorId;
       if (item.floorId > maxFloor) maxFloor = item.floorId;
     }
+    const defaultMinStart =
+      (alwaysKeepFloor0 || !includeFloor0InGraph) && maxFloor > 0
+        ? Math.max(minFloor, 1)
+        : minFloor;
     const maxCoveredEnd = chapters.reduce(
       (acc, ch) => Math.max(acc, ch.floorEnd),
-      minFloor - 1,
+      defaultMinStart - 1,
     );
-    const start = Math.min(maxFloor, Math.max(minFloor, maxCoveredEnd + 1));
+    const start = Math.min(maxFloor, Math.max(defaultMinStart, maxCoveredEnd + 1));
     const end = Math.min(maxFloor, start + 39);
     return { start, end };
-  }, [chronicle, chapters]);
+  }, [chronicle, chapters, alwaysKeepFloor0, includeFloor0InGraph]);
 
   const [chapterStartInput, setChapterStartInput] = useState(() =>
     String(suggestedChapterRange.start),
@@ -519,7 +525,7 @@ export function ChronicleView({
       if (cancelled) {
         setBatchFeedback({
           level: 'warning',
-          text: `区间补抽已中止${rangeTag}：成功 ${res.processed} · 跳过 ${skipped} · 失败 ${res.failed}（可保持同区间再次点击继续断点续抽）`,
+          text: `区间补抽已中止${rangeTag}：成功 ${res.processed} · 跳过 ${skipped} · 失败 ${res.failed}`,
         });
       } else if (res.failed > 0) {
         setBatchFeedback({
@@ -871,7 +877,7 @@ export function ChronicleView({
       return (
         <span
           class="mg-badge mg-badge--muted mg-floor-clock mg-floor-clock--overridden"
-          title="已人工清空本楼时间标桩，可在详情抽屉重新设置或恢复默认"
+          title="已清空时间标桩"
         >
           <Clock size={11} />
           <span>标桩已清 · 已修正</span>
@@ -919,7 +925,7 @@ export function ChronicleView({
       return (
         <span
           class="mg-badge mg-badge--muted"
-          title="默认不单抽用户楼层，随下一楼 AI 回复合抽；也可点击右侧手动单抽"
+          title="随下楼 AI 回复合抽"
         >
           随下轮合抽
         </span>
@@ -927,7 +933,7 @@ export function ChronicleView({
     }
     if (isFloor0Excluded(item)) {
       return (
-        <span class="mg-badge mg-badge--muted" title="已在设置中关闭第 0 楼入图">
+        <span class="mg-badge mg-badge--muted" title="第 0 楼未入图">
           未纳入图谱
         </span>
       );
@@ -1087,12 +1093,10 @@ export function ChronicleView({
       {filteredFloors.length === 0 ? (
         <div class="mg-card" style={{ padding: '40px 24px', textAlign: 'center' }}>
           <div class="mg-serif" style={{ fontSize: '16px', fontWeight: 700, marginBottom: '6px' }}>
-            {chronicle.length === 0 ? '当前对话暂无楼层记录' : '当前筛选条件下无匹配楼层'}
+            {chronicle.length === 0 ? '暂无楼层记录' : '无匹配楼层'}
           </div>
           <div class="mg-hint">
-            {chronicle.length === 0
-              ? '在 SillyTavern 打开对话后，楼层列表与截断分区会显示在这里。'
-              : '可切换上方分区筛选或取消「仅看待处理」。'}
+            {chronicle.length === 0 ? '请先打开对话' : '请调整筛选条件'}
           </div>
         </div>
       ) : (
@@ -1185,7 +1189,7 @@ export function ChronicleView({
                       {renderStatusBadge(item)}
                       {renderClockBadge(item)}
                       {item.hasMvuData && (
-                        <span class="mg-badge mg-mono" title="该楼层检测到 MVU 变量快照">
+                        <span class="mg-badge mg-mono" title="含 MVU 快照">
                           MVU
                         </span>
                       )}
@@ -1211,7 +1215,6 @@ export function ChronicleView({
                     <button
                       type="button"
                       class="mg-btn mg-btn--sm"
-                      title="查看完整正文、清洗预览与时间标桩"
                       onClick={() => openFloorDetailDrawer(item)}
                     >
                       <FileText size={13} />
@@ -1223,12 +1226,10 @@ export function ChronicleView({
                       disabled={isBusy || floor0Excluded}
                       title={
                         floor0Excluded
-                          ? '已在设置中关闭第 0 楼入图'
+                          ? '第 0 楼未入图'
                           : userAutoMerged
-                            ? '默认不单抽用户楼层，随下一楼 AI 回复合抽；点击可手动单抽'
-                            : item.status === 'ok'
-                              ? '重新抽取此楼层'
-                              : '抽取此楼层进入记忆图谱'
+                            ? '随下楼合抽，可手动单抽'
+                            : undefined
                       }
                       onClick={() =>
                         item.status === 'ok'
@@ -1242,7 +1243,7 @@ export function ChronicleView({
                     <button
                       type="button"
                       class="mg-icon-btn"
-                      title="跳转到 SillyTavern 对应楼层"
+                      title="跳转宿主楼层"
                       onClick={() => controller.jumpToFloor(item.floorId)}
                     >
                       <ExternalLink size={14} />
@@ -1288,7 +1289,7 @@ export function ChronicleView({
       <FocusDrawer
         open={activeDrawer === 'batch'}
         title="区间批量补抽"
-        subtitle="留空补抽全部未同步楼层，遇错自动暂停且不触发世界推演。"
+        subtitle="留空补抽全部，遇错自动暂停"
         headerBadge={
           <span class="mg-badge mg-mono">待补抽 {metrics.pendingNeedsWork} 楼</span>
         }
@@ -1373,10 +1374,6 @@ export function ChronicleView({
             </div>
           </div>
 
-          <p class="mg-hint" style={{ margin: 0 }}>
-            暂停或中止后同区间再点可断点续抽。
-          </p>
-
           {batchFeedback && (
             <div
               class={`mg-alert ${
@@ -1399,7 +1396,6 @@ export function ChronicleView({
       <FocusDrawer
         open={activeDrawer === 'chapters'}
         title="章节弧汇总"
-        subtitle="生成远期宏观章节索引参与召回，绝不删除原始楼层或事件。"
         headerBadge={
           <span class="mg-badge mg-mono">{sortedChapters.length} 章</span>
         }
@@ -1483,9 +1479,7 @@ export function ChronicleView({
 
           {sortedChapters.length === 0 ? (
             <div class="mg-card" style={{ padding: '24px 18px', textAlign: 'center' }}>
-              <div class="mg-hint">
-                暂未生成章节弧；可在上方指定楼层区间生成，或在「记忆规则 → 压缩与治理」开启自动生成。
-              </div>
+              <div class="mg-hint">暂无章节弧</div>
             </div>
           ) : (
             <div class="mg-chapter-list">
@@ -1794,9 +1788,7 @@ export function ChronicleView({
                   </div>
                 </form>
               ) : (
-                <div class="mg-hint">
-                  该楼层尚未入图，完成抽取后可在此微调或覆盖故事时间标桩。
-                </div>
+                <div class="mg-hint">抽取入图后可编辑时间标桩</div>
               )}
             </div>
 
@@ -1846,7 +1838,6 @@ export function ChronicleView({
       <FocusDrawer
         open={activeDrawer === 'mask_preview'}
         title="近楼层脱敏对比预览"
-        subtitle="纯本地预览发往主模型前的近楼层副本脱敏效果，绝不修改 SillyTavern 原始聊天记录。"
         headerBadge={
           maskPreview ? (
             <span
@@ -1867,9 +1858,7 @@ export function ChronicleView({
               size={15}
               style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-entity)' }}
             />
-            <div>
-              纯本地预览发往主模型前的近楼层副本脱敏效果，绝不修改 SillyTavern 原始聊天记录。
-            </div>
+            <div>仅本地预览，不修改原始聊天记录。</div>
           </div>
 
           {/* Filter Controls */}
@@ -1925,7 +1914,7 @@ export function ChronicleView({
 
           {!maskPreview ? (
             <div class="mg-card" style={{ padding: '24px 18px', textAlign: 'center' }}>
-              <div class="mg-hint">当前聊天尚未加载完整截断计划，请打开对话后重试。</div>
+              <div class="mg-hint">请先打开对话</div>
             </div>
           ) : (
             <>
@@ -1953,7 +1942,7 @@ export function ChronicleView({
 
               {maskPreview.changedFloors === 0 && (
                 <div class="mg-alert mg-alert--info">
-                  <span>当前模式与视角下，近楼层未触发任何遮蔽或剥离。</span>
+                  <span>未触发遮蔽或剥离</span>
                 </div>
               )}
 

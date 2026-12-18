@@ -5,9 +5,9 @@ import type {
 import { isPendingLoop, type EntityNode, type OpenLoopInfo, type ProjectedGraph } from '../types/graph';
 import type { RecallIntent, RecallPerspective, RecallSnapshot } from '../types/recall';
 import { isCovenantStageEnabledForChat, type CovenantStageSettings } from '../types/settings';
-import { contradictedEvent, covenantBreakEvidence, isParticipantVisibleToAudience, isPlayerEntity, knowsCovenantMeaning,
-  matchForegroundCovenant, offerExpired, replayCovenantHistory } from './covenantEngine';
-import { containsSecretText, filterByPerspective } from './epistemic';
+import { contradictedEvent, covenantBreakEvidence, independentlyLearned, isParticipantVisibleToAudience, isPlayerEntity, knowsCovenantMeaning,
+  matchForegroundCovenant, offerExpired, replayCovenantHistory, witnessedOffer } from './covenantEngine';
+import { containsSecretText, filterByPerspective, normalizeSecretText } from './epistemic';
 import { requiresIsolatedGeneration, resolveAccessPolicy, type AccessPolicy, type AccessPolicyInput } from './epistemicPolicy';
 import { projectActorView, requiredKnowledgeClaims, type ActorWorldView, type WorldSnapshot } from './cognitive';
 import { sliceProjectedGraphAsOfFloor } from './temporal';
@@ -69,6 +69,7 @@ class StagePerspectiveView {
   readonly actorView?: ActorWorldView;
   readonly stateChangeFloors = new Set<number>();
   readonly excludedIds = new Set<string>();
+  private readonly restrictedFacts: ReadonlySet<string>;
   readonly secretTerms: ReadonlySet<string>;
   readonly secretFloors: ReadonlySet<number>;
   readonly breakEvidence: ReadonlySet<string>;
@@ -84,6 +85,7 @@ class StagePerspectiveView {
       this.events = graph.events;
       this.edges = graph.edges;
       this.timeline = graph.timeline;
+      this.restrictedFacts = new Set();
       this.secretTerms = new Set();
       this.secretFloors = new Set();
       return;
@@ -96,6 +98,7 @@ class StagePerspectiveView {
     this.events = new Map(view.events!.map(event => [event.id, event]));
     this.edges = new Map(view.edges!.map(edge => [edge.id, edge]));
     this.timeline = view.timeline;
+    this.restrictedFacts = view.restrictedFacts;
     this.secretTerms = view.secretTerms;
     this.secretFloors = view.secretFloors;
     for (const item of view.excludedItems) this.excludedIds.add(item.id);
@@ -108,7 +111,13 @@ class StagePerspectiveView {
   }
 
   get containsSecretText() {
-    return (text: string) => containsSecretText(this.secretTerms, text);
+    return (text: string) => {
+      if (containsSecretText(this.secretTerms, text)) return true;
+      if (!this.restrictedFacts.size) return false;
+      const normalized = normalizeSecretText(text);
+      for (const fact of this.restrictedFacts) if (normalized.includes(fact)) return true;
+      return false;
+    };
   }
 }
 
@@ -183,9 +192,10 @@ export function projectVisibleCovenant(record: CovenantRecord,
     const event = view.events.get(id);
     return !!event && visibleFloor(event.floorId);
   };
-  if (record.vetoed
-    || !visibleFloor(record.source?.floorId ?? record.sourcePath?.at(-1)?.floorId ?? -1)
-    || record.sourceEventIds.some(id => !eventVisible(id))
+  const origin = record.source?.floorId ?? record.sourcePath?.at(-1)?.floorId ?? -1;
+  const originVisible = visibleFloor(origin) && record.sourceEventIds.every(eventVisible);
+  if (record.vetoed || origin > floor || turn.erasedFloors?.has(origin)
+    || !originVisible && !viewers
     || record.requiredStateEdgeIds?.some(id => {
       const edge = view.edges.get(id);
       return !edge || !visibleFloor(edge.sourceFloor) || edge.invalidAtFloor !== undefined && visibleFloor(edge.invalidAtFloor);
@@ -213,15 +223,21 @@ export function projectVisibleCovenant(record: CovenantRecord,
     if (id && record.sourceEventIds.includes(id) && eventVisible(edge.fromId) && eventVisible(edge.toId)) return;
   }
   const participants = record.participants.filter(person => view.sanitizedEntities.has(person.entityId)
-    && (person.status !== 'originator' || visibleFloor(person.acquiredAtFloor)
+    && (person.status !== 'originator' || originVisible && visibleFloor(person.acquiredAtFloor)
       && (!record.sourceEventIds.length || viewers.includes(person.entityId) || !!person.sourceEventId && eventVisible(person.sourceEventId)))
     && isParticipantVisibleToAudience(record, person, viewers, eventVisible, floor));
   if (!viewers.length || !viewers.every(id => participants.some(person => person.entityId === id
     && visibleFloor(person.acquiredAtFloor) && knowsCovenantMeaning(person.status)
+    && (originVisible || independentlyLearned(record, person, eventVisible))
     && (!person.sourceEventId || eventVisible(person.sourceEventId))))) return;
   const known = new Set(participants.map(person => person.entityId));
   const included = (id: string) => known.has(id);
   const offer = record.pendingOffer;
+  // 亲眼看见后来的发起不代表知道谁曾参与缔约。
+  if (!originVisible && offer && view.sanitizedEntities.has(offer.offeredByEntityId)
+    && witnessedOffer(record, eventVisible)) {
+    known.add(offer.offeredByEntityId);
+  }
   const hiddenOffer = !!offer && (!visibleFloor(offer.offeredAtFloor) || !included(offer.offeredByEntityId));
   const projected = replayCovenantHistory(record, floor, entry => {
     const actor = entry.actorId ?? (entry.outcome === 'initiated' ? record.initiatorIds[0] : undefined);
@@ -230,7 +246,13 @@ export function projectVisibleCovenant(record: CovenantRecord,
         : viewers.every(id => id === actor || id === entry.responderId));
   }, closed || hiddenOffer, visibleFloor);
   if (!projected) return;
-  projected.initiatorIds = record.initiatorIds.filter(included);
+  if (!originVisible) {
+    projected.sourceEventIds = [];
+    delete projected.originQuote;
+    projected.sceneCues = [];
+    projected.triggerContext = '';
+  }
+  projected.initiatorIds = originVisible ? record.initiatorIds.filter(included) : [];
   projected.participants = participants.map(({ sourcePath, ...person }) => {
     if (!person.sourceEventId || !eventVisible(person.sourceEventId)) {
       delete person.sourceEventId;

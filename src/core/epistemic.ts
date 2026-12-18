@@ -45,9 +45,12 @@ const cognitiveKinds = new Set(['KNOWS', 'UNAWARE_OF', 'MISBELIEVES']);
 export const normalizeSecretText = (text: string) => text.normalize('NFKC').trim().replace(/\s+/gu, ' ')
   .toLowerCase().toUpperCase().toLowerCase().replace(/ς/g, 'σ');
 
+// 短引文只服从事件、证据本身的权限，不作为跨文本的子串禁词。
+const isSecretTerm = (term: string) => /^.{8}/su.test(term);
+
 export function containsSecretText(terms: ReadonlySet<string>, text: string): boolean {
   const normalized = normalizeSecretText(text);
-  for (const term of terms) if (normalized.includes(term)) return true;
+  for (const term of terms) if (isSecretTerm(term) && normalized.includes(term)) return true;
   return false;
 }
 const currentFloor = (graph: ProjectedGraph) => Math.max(0, ...graph.activeFloorSwipes.map(path => path.floorId),
@@ -284,18 +287,31 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   }
   const excludedItems: RecallExcludedItem[] = [];
   if (perspective.mode === 'omniscient') return { ...input, excludedItems, epistemicHighlights, actorView: undefined, visibleSpanIds: undefined, authorizedLoops: undefined,
-    secretTerms: new Set<string>(), secretFloors: new Set<number>() };
+    restrictedFacts: new Set<string>(), secretTerms: new Set<string>(), secretFloors: new Set<number>() };
   const secretTerms = new Set<string>(), secretFloors = new Set<number>(), visibleFloors = new Set<number>();
+  const restrictedFacts = new Set<string>(), shortFacts = new Set<string>();
+  const confirmed = getProjectionSource(graph)?.confirmedRestatements;
+  const repeatsWithdrawnFact = (event: EventNode) => confirmed?.get(event.id)?.some(edge => {
+    const actor = graph.world?.mergedEntities.get(edge.fromId) ?? edge.fromId;
+    const source = graph.events.get(edge.toId);
+    if (!source || !actors.includes(actor) || knowledgeOf(actor, edge.toId).status === 'KNOWN') return false;
+    const fact = normalizeSecretText(source.atom);
+    return isSecretTerm(fact) && normalizeSecretText(event.atom).includes(fact);
+  });
   const unwitnessedUpdates = new Set<number>();
   const visibleEvents = new Set<string>(), visibleEntities = new Set<string>(actors);
   const quotes = new Map<number, Set<string>>();
   const terms = (...texts: (string | undefined)[]) => {
-    for (const text of texts) if (text?.trim()) secretTerms.add(normalizeSecretText(text));
+    for (const text of texts) {
+      if (!text) continue;
+      const term = normalizeSecretText(text);
+      if (isSecretTerm(term)) secretTerms.add(term);
+    }
   };
   for (const event of graph.events.values()) {
     if (event.floorId > floor) continue;
     const dependencies = requiredKnowledgeClaims(graph.world?.claims.get(event.id));
-    if (!options.excludedClaims?.has(event.id) && actors.length && actors.every(actor => {
+    if (!options.excludedClaims?.has(event.id) && !repeatsWithdrawnFact(event) && actors.length && actors.every(actor => {
       if (dependencies.length && (!shared?.claims.has(event.id) || dependencies.some(id => knowledgeOf(actor, id).status !== 'KNOWN'))) return false;
       const status = knowledgeOf(actor, event.id).status;
       return status === 'KNOWN' || (status === 'BELIEVED' || status === 'MISBELIEVED' && event.actorIds.includes(actor)) && event.modality === 'BELIEF';
@@ -307,6 +323,12 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     } else {
       unwitnessedUpdates.add(event.floorId);
       secretFloors.add(event.floorId);
+      // 明确认知边指向的完整事实可能短于普通引文，仍须防止舞台原样转述。
+      if (event.modality === 'FACT') {
+        const fact = normalizeSecretText(event.atom);
+        if (/^.{4,7}$/su.test(fact)) shortFacts.add(fact);
+        if (targets.has(event.id) && /^.{6,7}$/su.test(fact)) restrictedFacts.add(fact);
+      }
       terms(event.atom, event.causalNotes, ...event.verbatimQuotes, event.openLoop?.description, event.openLoop?.triggerCondition);
     }
   }
@@ -400,7 +422,9 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       && chapter.milestoneEventIds.every(id => visibleEvents.has(id))
       && chapter.keyEntityIds.every(id => visibleEntities.has(id))
       && (!graph.world || !!shared && chapterAssertionsValid(graph.world, chapter, shared, visibleEvents))
-      && ![chapter.title, chapter.summary, chapter.storyTimeSpan ?? '', ...chapter.netStateChanges].some(t => containsSecretText(secretTerms, t));
+      // 短命题只检查整栏照抄，日常用词重合不影响章节。
+      && ![chapter.title, chapter.summary, chapter.storyTimeSpan ?? '', ...chapter.netStateChanges]
+        .some(t => shortFacts.has(normalizeSecretText(t)) || containsSecretText(secretTerms, t));
     return allowed || exclude(chapter.id, 'chapter', !chapter.perspectiveScope || chapter.perspectiveScope === 'omniscient'
       ? 'omniscient chapter excluded in restricted view' : 'chapter outside authorized perspective');
   };
@@ -472,6 +496,11 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     const clocks = new Map<string, Pick<FloorDelta, 'status' | 'proseHash' | 'timeMark'>>();
     const overrides: Record<string, FloorTimeMark | null> = {};
     const blocked = new Set(secretFloors);
+    const hiddenAnchors = new Set<string>();
+    for (const id of secretFloors) {
+      const anchor = timeline.floorClocks.get(id)?.mark?.anchor;
+      if (anchor) hiddenAnchors.add(normalizeSecretText(anchor));
+    }
     for (const id of input.erasedFloors ?? []) blocked.add(id);
     for (const id of graph.world?.erasedSourceIds ?? []) {
       const source = graph.world?.sources.get(id);
@@ -491,7 +520,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
         const label = normalizeFloorTimeMark(raw, { targetDayKey: formatClock(original.phase, original.day) })?.anchor;
         if (label && witnessed(label)) mark.anchor = label;
       }
-      if (mark.anchor && (floorsWithHiddenEvidence.has(floorId) || secretTerms.has(normalizeSecretText(mark.anchor)))
+      if (mark.anchor && (floorsWithHiddenEvidence.has(floorId) || hiddenAnchors.has(normalizeSecretText(mark.anchor)) || secretTerms.has(normalizeSecretText(mark.anchor)))
         && !witnessed(mark.anchor)) delete mark.anchor;
       if (mark.jump && !witnessed(mark.jump)) delete mark.jump;
       const key = floorId + ':' + swipeId;
@@ -500,7 +529,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     }
     timeline = replayTimeline(graph.activeFloorSwipes, clocks, blocked, undefined, overrides);
   }
-  return { ...input, timeline, secretTerms, secretFloors, entities, actorView: shared, visibleSpanIds: visibleSpans, authorizedLoops,
+  return { ...input, timeline, restrictedFacts, secretTerms, secretFloors, entities, actorView: shared, visibleSpanIds: visibleSpans, authorizedLoops,
     events: input.events?.filter(eventAllowed).map(sanitizeVisibleEvent),
     bridgeEvents: input.bridgeEvents?.filter(eventAllowed).map(sanitizeVisibleEvent),
     recalledEvents: input.recalledEvents?.filter(eventAllowed).map(sanitizeVisibleEvent),

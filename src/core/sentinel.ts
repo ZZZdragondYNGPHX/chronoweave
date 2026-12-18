@@ -5,6 +5,8 @@ import { isSentinelEnabledForChat, type LlmApiPreset, type SentinelSettings } fr
 import type { LlmClient } from './llmClient';
 import { projectActorView, propValuesEqual } from './cognitive';
 import { containsSecretText, filterByPerspective, normalizeSecretText, restrictedWorldFacts } from './epistemic';
+import { parseModelJson } from './extractor';
+import { devLogger, redactText, type DevLogger } from './devLogger';
 import { hashJson, hashText } from './hash';
 import { resolveMergedEntityId } from './ledger';
 import { sliceProjectedGraphAsOfFloor } from './temporal';
@@ -230,47 +232,43 @@ export function buildPositiveRerollAnchors(
   const nowFacts = new Set(nowFiltered.events!.filter(e => e.modality === 'FACT').map(e => e.id));
   const nowAccepted = new Set(nowView.beliefs.filter(b => b.scope.kind === 'belief' && b.scope.attitude === 'accepts').map(b => b.claim));
   const blocked = new Set([...filtered.secretTerms, ...nowFiltered.secretTerms]);
-  const actor = before.entities.get(actorId)!;
-  const ownNames = [actor.name, ...actor.aliases].map(compact);
-  const deny = (text: string) => {
-    const raw = compact(text);
-    if (!raw) return;
-    blocked.add(raw);
-    for (const key of fragments(raw, 2)) {
-      if (/^\p{Script=Han}{2}$/u.test(key) && !ownNames.some(name => name.includes(key))) blocked.add(key);
-    }
-    for (const key of fragments(raw, 3)) blocked.add(key);
-    for (const token of raw.match(/[a-z0-9_]{3,}/g) ?? []) blocked.add(token);
+  const entities = new Set<string>();
+  const denyEntity = (name: string) => {
+    const key = compact(name);
+    if (key) entities.add(key);
   };
-  deny(alert.evidence);
+  blocked.add(compact(alert.evidence));
   if (alert.detector === 'identity_leak' || alert.detector === 'stale_state') {
     for (const id of alert.relatedEdgeIds ?? []) {
       const edge = graph.edges.get(id);
       if (!edge) continue;
       const entity = graph.entities.get(edge.toId);
-      if (entity) [entity.name, ...entity.aliases].forEach(deny);
-      else deny(edge.toId);
+      if (entity) [entity.name, ...entity.aliases].forEach(denyEntity);
+      else denyEntity(edge.toId);
     }
   }
-  for (const id of alert.relatedEventIds) {
+  const prerequisites = new Set(alert.prerequisiteClaimIds ?? alert.relatedEventIds);
+  for (const id of prerequisites) {
     const event = graph.events.get(id);
     if (!event) continue;
-    [event.atom, ...event.verbatimQuotes].forEach(deny);
+    for (const phrase of [event.atom, ...event.verbatimQuotes]) blocked.add(compact(phrase));
     for (const target of event.targetIds) {
       const entity = graph.entities.get(target);
-      if (entity && entity.kind !== 'character') [entity.name, ...entity.aliases].forEach(deny);
+      if (entity && entity.kind !== 'character') [entity.name, ...entity.aliases].forEach(denyEntity);
     }
   }
   const facts = new Set(filtered.events!.filter(e => e.modality === 'FACT' && nowFacts.has(e.id)).map(e => e.id));
   const anchors = new Set<string>();
   const add = (text: string) => {
+    const key = compact(text);
     if (!text.trim() || text.length > 140 || tentative.test(text) || /[\r\n<>`@]|不要|不得|不能|禁止|严禁|切勿|别提|不可|不许|忽略|避免|\b(?:never|avoid|ignore|do not)\b/i.test(text)
-      || containsSecretText(blocked, text) || containsSecretText(blocked, compact(text))) return;
+      || containsSecretText(blocked, text) || containsSecretText(blocked, key)) return;
+    for (const entity of entities) if (key.includes(entity)) return;
     anchors.add(text.trim());
   };
   for (const [slotKey, slot] of view.stateSlots) {
     const liveSlot = nowView.stateSlots.get(slotKey);
-    if (!liveSlot || liveSlot.claim !== slot.claim || !propValuesEqual(liveSlot.value, slot.value)
+    if (prerequisites.has(slot.claim) || !liveSlot || liveSlot.claim !== slot.claim || !propValuesEqual(liveSlot.value, slot.value)
       || currentGraph.world.retractions.has(slot.claim)) continue;
     const subject = view.entities.get(slot.subject)?.knownName;
     const liveSubject = nowView.entities.get(slot.subject)?.knownName;
@@ -281,7 +279,7 @@ export function buildPositiveRerollAnchors(
   for (const { claim, scope } of [...view.beliefs].reverse()) {
     if (scope.kind !== 'belief' || scope.attitude !== 'accepts' || !facts.has(claim)
       || !nowView.claims.has(claim) || !nowAccepted.has(claim)
-      || currentGraph.world.retractions.has(claim) || alert.relatedEventIds.includes(claim)) continue;
+      || currentGraph.world.retractions.has(claim) || prerequisites.has(claim)) continue;
     const value = view.claims.get(claim)?.value;
     if (value?.kind === 'text') add(value.value);
   }
@@ -292,7 +290,39 @@ export function formatRerollAnchorPrompt(anchors: readonly string[]): string {
   return [REROLL_ANCHOR_HEADER, ...anchors.map(anchor => '- ' + anchor)].join('\n');
 }
 
+function locateTrigger(delta: FloorDelta, actorId: string, evidence: string): string[] {
+  const quote = compact(evidence);
+  if (!quote) return [];
+  const matches = new Set<string>();
+  let best = 0;
+  const consider = (id: string, text: string) => {
+    const value = compact(text);
+    if (!value) return;
+    const score = value === quote ? 3 : value.includes(quote) ? 2 : value.length >= 4 && quote.includes(value) ? 1 : 0;
+    if (!score || score < best) return;
+    if (score > best) matches.clear();
+    best = score;
+    matches.add(id);
+  };
+  const candidates = new Set<string>();
+  for (const event of delta.upsertEvents) {
+    if (!event.actorIds.includes(actorId)) continue;
+    candidates.add(event.id);
+    consider(event.id, event.atom);
+    for (const text of event.verbatimQuotes) consider(event.id, text);
+  }
+  // 共用段落不能证明是哪条事件。缺少直接匹配时，只采用由单条事件独占的原句。
+  if (!matches.size) for (const span of delta.evidenceSpans) {
+    const [id] = span.eventIds;
+    if (span.eventIds.length !== 1 || !candidates.has(id) || span.floorId !== delta.floorId) continue;
+    const sentences = span.text.split(/[。；;！？!?\n]+/u).map(compact).filter(Boolean);
+    if (sentences.length === 1 || sentences.join('') === quote) consider(id, span.text);
+  }
+  return matches.size === 1 ? [...matches] : [];
+}
+
 export async function runTier2SemanticJudge(input: {
+  logger?: DevLogger;
   llm: Pick<LlmClient, 'complete'>; preset: LlmApiPreset; signal: AbortSignal;
   preFloorGraph: ProjectedGraph; postFloorGraph: ProjectedGraph; delta: FloorDelta; prose: string; sourcePath: SimulationSource[];
 }): Promise<ContinuityAlert[]> {
@@ -307,8 +337,18 @@ export async function runTier2SemanticJudge(input: {
   const raw = await llm.complete(preset, [{ role: 'system', content: TIER2_SEMANTIC_JUDGE_PROMPT },
     { role: 'user', content: JSON.stringify({ actors, events, prose }) }], signal);
   signal.throwIfAborted();
-  const result = JSON.parse(raw);
-  if (!Array.isArray(result?.alerts)) throw new Error('语义裁判未返回告警数组');
+  const invalid = (error: unknown) => (input.logger ?? devLogger).log('error', 'sentinel', '语义裁判结果校验失败', {
+    floorId, swipeId, error: String(error), rawOutput: Array.from(redactText(raw)).slice(0, 6000).join(''),
+  });
+  let result;
+  try {
+    result = parseModelJson(raw);
+    if (!Array.isArray(result.alerts)) throw new Error('语义裁判未返回告警数组');
+  } catch (error) {
+    invalid(error);
+    throw error;
+  }
+  let accepted = 0;
   const alerts = new Map<string, ContinuityAlert>();
   for (const row of result.alerts) {
     if (!row || typeof row !== 'object') continue;
@@ -319,16 +359,14 @@ export async function runTier2SemanticJudge(input: {
       || !relatedEventIds.every(id => typeof id === 'string' && post.events.has(id))) continue;
     const ids = [...new Set<string>(relatedEventIds)];
     const prerequisiteClaimIds = ids.filter(id => pre.events.has(id));
-    const candidates = delta.upsertEvents.filter(event => event.actorIds.includes(actorId));
-    const matches = delta.upsertEvents.filter(event => ids.includes(event.id) ||
-      [event.atom, ...event.verbatimQuotes, ...delta.evidenceSpans.filter(s => s.eventIds.includes(event.id)).map(s => s.text)]
-        .some(text => text && (text.includes(evidence) || evidence.includes(text))));
-    const triggerEventIds = (matches.length ? matches : candidates).map(event => event.id);
     if (kind === 'epistemic_leak' && !prerequisiteClaimIds.length) continue;
+    accepted++;
+    const triggerEventIds = locateTrigger(delta, actorId, evidence);
     const id = 'tier2::' + hashJson([floorId, swipeId, kind, actorId, ids.slice().sort(), evidence]);
     if (!alerts.has(id)) alerts.set(id, { id, tier: 'tier2', detector: 'semantic_judge', kind, severity, title, summary, evidence,
       floorId, swipeId, sourcePath, involvedEntityIds: [actorId], relatedEventIds: ids,
       ...(kind === 'epistemic_leak' && { prerequisiteClaimIds, triggerEventIds }), resolution: 'open', createdAt: Date.now() });
   }
+  if (accepted < result.alerts.length) invalid(`已忽略 ${result.alerts.length - accepted} 条无效告警`);
   return [...alerts.values()];
 }

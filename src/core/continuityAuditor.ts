@@ -232,11 +232,6 @@ function sameDescription(a: string, b: string): boolean {
 type Finding = Pick<ContinuityAlert, 'detector' | 'kind' | 'severity' | 'title' | 'summary' | 'evidence' | 'epistemicMatch' |
   'involvedEntityIds' | 'relatedEventIds' | 'triggerEventIds' | 'prerequisiteClaimIds' | 'relatedEdgeIds' | 'relatedCovenantId'>;
 
-const auditRestatementDeps = new WeakMap<object, Map<string, Set<string>>>();
-export function getAuditRestatementDependencies(result: object): ReadonlyMap<string, ReadonlySet<string>> | undefined {
-  return auditRestatementDeps.get(result);
-}
-
 export function auditFloorContinuity(input: ContinuityAuditInput): ContinuityAlert[] {
   return auditFloorContinuityWithStatus(input).alerts;
 }
@@ -251,20 +246,7 @@ export function auditFloorContinuityWithStatus(input: ContinuityAuditInput) {
     });
   sourcePath.push({ floorId, swipeId, proseHash: delta.proseHash });
   const alerts = new Map<string, ContinuityAlert>();
-  const restatementDependencies = new Map<string, Set<string>>();
-  const recordDependency = (triggers: readonly string[] | undefined, prereqs: readonly string[] | undefined) => {
-    if (!triggers?.length || !prereqs?.length) return;
-    for (const trigger of triggers) {
-      const set = restatementDependencies.get(trigger) ?? new Set<string>();
-      for (const prereq of prereqs) if (prereq && prereq !== trigger) set.add(prereq);
-      if (set.size) restatementDependencies.set(trigger, set);
-    }
-  };
   const emit = (key: string[], finding: Finding) => {
-    if (finding.kind === 'epistemic_leak') {
-      recordDependency(finding.triggerEventIds ?? finding.relatedEventIds.slice(1, 2),
-        finding.prerequisiteClaimIds ?? finding.relatedEventIds.slice(0, 1));
-    }
     const id = `${finding.kind}::${floorId}::${swipeId}::${hashJson(key)}`;
     if (!alerts.has(id)) alerts.set(id, {
       tier: 'tier1b', detector: finding.kind === 'epistemic_leak' ? 'sequential_audit' : finding.kind,
@@ -393,7 +375,6 @@ export function auditFloorContinuityWithStatus(input: ContinuityAuditInput) {
               backgroundScores.set(pair, familiar);
             }
             if (score - familiar >= 0.08) {
-              recordDependency([event.id], [secretId]);
               if (!open.has(actor)) emit([actor, secretId, event.id], {
                 detector: 'vector_paraphrase', kind: 'epistemic_leak', severity: 'medium', title: '角色可能改述了未获知的内容',
                 summary: `${name(actor)}的表述与秘密事件高度相似，超过其熟悉的背景事件。`,
@@ -403,11 +384,7 @@ export function auditFloorContinuityWithStatus(input: ContinuityAuditInput) {
           }
         }
         if (!match) continue;
-        if (match === 'overlap' && dismissed.has(actor)) continue;
-        if (match === 'overlap' && open.has(actor)) {
-          recordDependency([event.id], [secretId]);
-          continue;
-        }
+        if (match === 'overlap' && (dismissed.has(actor) || open.has(actor))) continue;
         if (match === 'direct' && open.get(actor)?.some(alert => {
           const previous = pre.events.get(alert.relatedEventIds[1]);
           // A solo assertion adds attribution even if the same words appeared in a group scene.
@@ -417,10 +394,7 @@ export function auditFloorContinuityWithStatus(input: ContinuityAuditInput) {
           const prior = previous ? actorEvent(previous, actor, pre, background.strip)
             : { ...scoped, atom: alert.evidence.split(' → ').at(-1)!, verbatimQuotes: [], targetIds: [] };
           return referencesSecret(secret, prior, pre, background) === 'direct';
-        })) {
-          recordDependency([event.id], [secretId]);
-          continue;
-        }
+        })) continue;
         emit([actor, secretId, event.id], {
           kind: 'epistemic_leak', severity: 'high', title: '角色可能越权知情',
           summary: `${name(actor)}直接引用了尚未获知或曾误信的内容，本楼未见知情过渡。`,
@@ -567,9 +541,7 @@ export function auditFloorContinuityWithStatus(input: ContinuityAuditInput) {
     });
   }
   for (const alert of alerts.values()) alert.vectorParaphraseDegraded = vectorParaphraseDegraded;
-  const output = { alerts: [...alerts.values()], vectorParaphraseDegraded };
-  if (restatementDependencies.size) auditRestatementDeps.set(output, restatementDependencies);
-  return output;
+  return { alerts: [...alerts.values()], vectorParaphraseDegraded };
 }
 
 const publicReveal = /公开|当众|告诉大家|向众人|广播|揭面|揭开面具|摘下面具|卸下伪装/;

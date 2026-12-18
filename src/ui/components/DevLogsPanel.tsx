@@ -210,7 +210,7 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
         <div>
           <h2 class="mg-section-heading">开发者日志</h2>
           <p class="mg-hint" style={{ margin: 0 }}>
-            记录副模型调用、世界推演、检索、MVU 监听与截断日志，便于排查问题。
+            失败时保留错误与模型原文，凭证已脱敏。
           </p>
         </div>
 
@@ -403,13 +403,8 @@ export function DevLogsPanel({ logs, developer, controller }: DevLogsPanelProps)
               <Terminal size={20} />
             </div>
             <div class="mg-serif" style={{ fontWeight: 700, fontSize: '14.5px' }}>
-              {logs.length === 0 ? '暂无开发者日志记录' : '没有符合当前筛选条件的日志'}
+              {logs.length === 0 ? '暂无日志' : '无匹配日志'}
             </div>
-            <p class="mg-hint" style={{ margin: 0, maxWidth: '380px' }}>
-              {logs.length === 0
-                ? '触发抽取、世界推演、连接测试或召回预览后，运行日志会显示在这里。'
-                : '可放宽级别、模块或关键词条件查看完整记录。'}
-            </p>
             {hasActiveFilter && (
               <button
                 type="button"

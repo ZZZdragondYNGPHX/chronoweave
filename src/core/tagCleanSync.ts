@@ -1,3 +1,5 @@
+import { devLogger } from './devLogger';
+import { validateTagCleanPattern } from './tagCleaner';
 import { DEFAULT_TAG_RULES, type TagCleanRule } from '../types/settings';
 
 export const TAG_CLEAN_BRIDGE_KEY = '__ST_TAG_CLEAN_BRIDGE__';
@@ -88,8 +90,11 @@ function normalizeSharedRules(shared: SharedTagCleanRule[]): TagCleanRule[] {
     const builtIn = value.builtin ?? value.builtIn;
     if (builtIn !== undefined && typeof builtIn !== 'boolean') continue;
     if (value.mode === 'custom_regex') {
-      if (typeof value.pattern !== 'string' || !value.pattern.trim()) continue;
-      try { new RegExp(value.pattern, value.flags as string | undefined); } catch { continue; }
+      const validation = validateTagCleanPattern(value.pattern ?? '', value.flags);
+      if (!validation.ok) {
+        devLogger.log('warn', 'runtime', '跳过标签清理规则 ' + value.name + '：' + validation.reason);
+        continue;
+      }
     }
     const rule: TagCleanRule = {
       id: value.id, name: value.name, enabled: value.enabled,

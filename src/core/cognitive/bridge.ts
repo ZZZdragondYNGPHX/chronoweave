@@ -50,7 +50,7 @@ export function compileDeltaToRevision(delta: FloorDelta, options: DeltaOptions 
     const origin = floor === floorId ? source : makeSource({ chatId, floorId: floor, swipeId: inputs[0].swipeId,
       contentHash: hashText(prose), role: inputs[0].role, rawSpeaker: inputs[0].speaker, createdAt });
     if (origin !== source) ops.push({ kind: 'register_source', source: origin });
-    const parts = splitProseIntoSpans({ ...origin, sourceId: origin.id, speakerName: origin.rawSpeaker, prose }).spans;
+    const parts = splitProseIntoSpans({ unclosedStrategy: 'paragraph', ...origin, sourceId: origin.id, speakerName: origin.rawSpeaker, prose }).spans;
     let offset = 0, nextSequence = 0;
     for (const input of inputs) {
       const end = offset + input.text.length;

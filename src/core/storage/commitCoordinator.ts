@@ -101,6 +101,7 @@ export class CommitCoordinator {
   readonly transport: LocalFileTransport;
   readonly chunkCache: ChunkCache | null;
   readonly withChatLock = withChatLock;
+  private readonly pendingCacheErase = new Map<string, 'running' | 'retry' | 'done'>();
 
   constructor(options: GraphStorageOptions = {}) {
     this.transport = options.transport ?? new MemoryFileTransport();
@@ -112,7 +113,9 @@ export class CommitCoordinator {
     // Manifest is mutable and MUST NEVER be read from or stored in IndexedDbChunkCache.
     const bytes = await this.transport.readBytes(path, { noCache: true, signal });
     if (!bytes) return null;
-    return parseManifest(bytes, chatId);
+    const manifest = parseManifest(bytes, chatId);
+    this.retryCacheErase(manifest);
+    return manifest;
   }
 
   async readChunkParsedUnlocked<T>(
@@ -122,13 +125,13 @@ export class CommitCoordinator {
   ): Promise<T> {
     const normalized = normalizeServerPath(path);
     signal?.throwIfAborted();
-    if (this.chunkCache) {
+    if (this.chunkCache && !this.pendingCacheErase.has(normalized)) {
       const cached = await this.chunkCache.get(normalized);
       if (cached) {
         try {
           return parse(cached);
         } catch {
-          await this.chunkCache.delete(normalized);
+          await this.evictCachedChunk(normalized);
         }
       }
     }
@@ -150,9 +153,7 @@ export class CommitCoordinator {
   }
 
   private async bestEffortDeleteFile(path: string, evictCache: boolean): Promise<void> {
-    if (evictCache && this.chunkCache) {
-      await this.chunkCache.delete(path);
-    }
+    if (evictCache) await this.evictCachedChunk(path);
     try {
       await this.transport.deleteFile(path);
     } catch (error) {
@@ -160,11 +161,34 @@ export class CommitCoordinator {
     }
   }
 
+  private async evictCachedChunk(path: string, privacyErase = false) {
+    if (!this.chunkCache) return;
+    try {
+      await this.chunkCache.delete(path, privacyErase);
+      if (privacyErase) this.pendingCacheErase.set(path, 'done');
+    } catch (error) {
+      if (privacyErase) this.pendingCacheErase.set(path, 'retry');
+      devLogger.log('warn', 'storage', privacyErase ? '本机缓存擦除失败，下次提交时重试' : '本机旧缓存删除失败', { path, error });
+    }
+  }
+
+  private retryCacheErase(manifest: ChatStorageManifest, retryFailed = false) {
+    if (!this.chunkCache) return;
+    // 旧版清单只有 pendingErase。缓存事务不占用聊天写锁，也不影响主分片删除。
+    for (const path of manifest.pendingCacheErase ?? manifest.pendingErase ?? []) {
+      const status = this.pendingCacheErase.get(path);
+      if (status && !(retryFailed && status === 'retry')) continue;
+      this.pendingCacheErase.set(path, 'running');
+      void this.evictCachedChunk(path, true);
+    }
+  }
+
   async finishErasureUnlocked(manifest: ChatStorageManifest | null): Promise<void> {
-    if (!manifest?.pendingErase?.length) return;
-    const results = await Promise.allSettled(manifest.pendingErase.flatMap(path => [
-      this.transport.deleteFile(path), this.chunkCache?.delete(path, true),
-    ]));
+    if (!manifest) return;
+    this.retryCacheErase(manifest, true);
+    const paths = manifest.pendingErase ?? [];
+    if (!paths.length) return;
+    const results = await Promise.allSettled(paths.map(path => this.transport.deleteFile(path)));
     const failures = results.filter(result => result.status === 'rejected');
     if (failures.length) throw new AggregateError(failures.map(result => result.reason), '隐私擦除已提交，旧分片清理失败');
   }
@@ -309,6 +333,15 @@ export class CommitCoordinator {
         const active = manifestReferences(nextManifest);
         nextManifest.pendingErase = [...manifestReferences(plan.baseManifest)].filter(path => !active.has(path));
       }
+      // 只继承当前聊天尚未完成的任务，普通写入和整库替换也不能丢失重试记录。
+      const previous = latest?.pendingCacheErase ?? (this.chunkCache ? latest?.pendingErase : undefined) ?? [];
+      const completed: string[] = [], pending: string[] = [];
+      for (const path of previous) {
+        if (this.pendingCacheErase.get(path) === 'done') completed.push(path);
+        else pending.push(path);
+      }
+      if (this.chunkCache && nextManifest.pendingErase) pending.push(...nextManifest.pendingErase);
+      if (pending.length) nextManifest.pendingCacheErase = pending;
 
       // Single atomic commit point: overwrite manifest without abort signal so a server-committed
       // manifest can never have its newly referenced chunks deleted by a client-side race.
@@ -317,6 +350,7 @@ export class CommitCoordinator {
       manifestWriteAttempted = true;
       const manifestPath = normalizeServerPath(await this.transport.writeBytes(manifestName, encodeJsonBytes(nextManifest)));
       if (manifestPath !== expectedManifestPath) throw new Error('本地 Manifest 上传返回的路径与预期不符');
+      for (const path of completed) this.pendingCacheErase.delete(path);
     } catch (error) {
       if (manifestWriteAttempted) {
         // A lost response can follow a successful write. Only collect proven-unreferenced files;

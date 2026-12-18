@@ -572,11 +572,15 @@ export async function planRecallQueries(llm: LlmClient, preset: LlmApiPreset, in
   ], signal);
   signal?.throwIfAborted();
   const output = parseModelJson(raw);
-  for (const field of ['queries', 'entityIds', 'loopIds']) if (!Array.isArray(output[field]) || output[field].some((value: unknown) => typeof value !== 'string')) throw new Error(`Query Planner ${field} 必须是字符串数组`);
+  if (!Array.isArray(output.queries) || output.queries.some((value: unknown) => typeof value !== 'string')) {
+    throw new Error('Query Planner queries 必须是字符串数组');
+  }
   const queries = compactRecallQueries(uniqueTexts(output.queries).slice(0, 4));
   if (!queries.length) throw new Error('Query Planner 未返回有效查询');
   const entities = new Set(entityRegistry.map(entity => entity.id)), loops = new Set(openLoops.map(loop => loop.eventId));
-  const result = { queries, entityIds: [...new Set<string>(output.entityIds)].filter(id => entities.has(id)), loopIds: [...new Set<string>(output.loopIds)].filter(id => loops.has(id)) };
+  const validIds = (values: unknown, registry: Set<string>) => Array.isArray(values)
+    ? [...new Set(values.filter((id): id is string => typeof id === 'string' && registry.has(id)))] : [];
+  const result = { queries, entityIds: validIds(output.entityIds, entities), loopIds: validIds(output.loopIds, loops) };
   logger.log('info', 'recall', 'Query Planner 完成', { queries: result.queries.length, entityIds: result.entityIds, loopIds: result.loopIds });
   return result;
 }

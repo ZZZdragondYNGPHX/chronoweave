@@ -427,9 +427,7 @@ export function RecallXRayView({
               class="mg-btn mg-btn--sm mg-xray-mode-pill"
               disabled={!onOpenRetrievalSettings}
               title={
-                onOpenRetrievalSettings
-                  ? '点击前往「记忆 → 记忆规则」切换记忆模式'
-                  : `当前记忆模式：${memoryModeLabel}`
+                onOpenRetrievalSettings ? '前往记忆规则切换模式' : undefined
               }
               onClick={onOpenRetrievalSettings}
             >
@@ -441,7 +439,6 @@ export function RecallXRayView({
             type="button"
             class="mg-btn mg-btn--sm"
             disabled={!lastRecall}
-            title="在抽屉中查看注入给模型的 Wire Format v1 原始编码"
             onClick={() => setActiveDrawer('wire')}
           >
             <FileCode2 size={13} />
@@ -450,7 +447,6 @@ export function RecallXRayView({
           <button
             type="button"
             class="mg-btn mg-btn--sm"
-            title="在抽屉中预览本轮认知舞台与默契简报"
             onClick={() => setActiveDrawer('stage')}
           >
             <KeyRound size={13} />
@@ -464,7 +460,6 @@ export function RecallXRayView({
           <button
             type="button"
             class="mg-btn mg-btn--sm"
-            title="在抽屉中以指定角色的主观视野透视其已知事实、过时信念与二阶心智"
             onClick={() => setActiveDrawer('perspective')}
           >
             <Eye size={13} />
@@ -487,12 +482,9 @@ export function RecallXRayView({
           <div class="mg-empty-emblem" style={{ marginBottom: '12px' }}>
             <Sparkles size={24} />
           </div>
-          <h3 class="mg-empty-title" style={{ fontSize: '17px' }}>
-            尚无召回透视快照
+          <h3 class="mg-empty-title" style={{ fontSize: '17px', marginBottom: '16px' }}>
+            暂无召回快照
           </h3>
-          <p class="mg-empty-desc" style={{ maxWidth: '440px', margin: '0 auto 18px' }}>
-            点击上方「执行召回」，可在不发送正文的情况下预览连续桥、本地多通道检索与图谱关联扩散结果，并在抽屉中查看 Wire 源码与认知舞台简报。
-          </p>
           <button
             type="button"
             class="mg-btn mg-btn--accent"
@@ -520,7 +512,7 @@ export function RecallXRayView({
                   {lastRecall.reusedOnRoll && (
                     <span
                       class="mg-badge mg-badge--entity"
-                      title="本次 Roll 正文直接沿用了上次召回记忆，未重复调用检索模型"
+                      title="Roll 沿用上次召回"
                     >
                       Roll 沿用上次记忆
                     </span>
@@ -631,7 +623,6 @@ export function RecallXRayView({
                       <span
                         class="mg-badge mg-mono"
                         style={{ whiteSpace: 'normal', maxWidth: '100%' }}
-                        title="已直接包含在当前发送上下文中的活跃楼层"
                       >
                         活跃窗 {sentRange}（{sentFloorIds.length}楼）
                       </span>
@@ -640,7 +631,6 @@ export function RecallXRayView({
                       <span
                         class="mg-badge mg-badge--loop mg-mono"
                         style={{ whiteSpace: 'normal', maxWidth: '100%' }}
-                        title="截断后紧邻活跃窗的连续桥楼层，通过 @BRIDGE 直接注入"
                       >
                         连续桥 {bridgeRange}（{bridgeFloorIds.length}楼）
                       </span>
@@ -649,7 +639,6 @@ export function RecallXRayView({
                       <span
                         class="mg-badge mg-badge--entity mg-mono"
                         style={{ whiteSpace: 'normal', maxWidth: '100%' }}
-                        title="进入多通道召回与候选评分的远期截断楼层"
                       >
                         远期检索 {farRange}（{farTruncatedFloorIds.length}楼）
                       </span>
@@ -688,7 +677,7 @@ export function RecallXRayView({
                   <div>
                     当前共{' '}
                     <strong class="mg-mono">{lastRecall.truncationPlan.totalFloors}</strong>{' '}
-                    楼均在活跃发送窗内，未触发截断，无需注入历史记忆（可在「记忆规则」调整保留楼层数）。
+                    楼均在活跃窗内，未触发截断。
                   </div>
                 </div>
               )}
@@ -699,7 +688,7 @@ export function RecallXRayView({
                     size={15}
                     style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-entity)' }}
                   />
-                  <div>已截断楼层均在连续桥范围内，仅注入连续桥并自动跳过远期增强。</div>
+                  <div>已截断楼层均在连续桥范围内，跳过远期增强。</div>
                 </div>
               )}
 
@@ -1192,7 +1181,6 @@ export function RecallXRayView({
       <FocusDrawer
         open={activeDrawer === 'wire'}
         title="Wire Format v1 原始编码"
-        subtitle="将实际注入正文 AI 上下文的精简结构化记忆文本。"
         headerBadge={
           usage ? (
             <span class="mg-badge mg-badge--entity mg-mono">
@@ -1229,7 +1217,7 @@ export function RecallXRayView({
         }
       >
         {!lastRecall ? (
-          <div class="mg-hint">请先执行一次召回透视。</div>
+          <div class="mg-hint">暂无召回快照</div>
         ) : isNoTruncated && !lastRecall.wireText ? (
           <div class="mg-alert mg-alert--warning">
             <Info
@@ -1238,7 +1226,7 @@ export function RecallXRayView({
             />
             <div>
               当前共 <strong class="mg-mono">{lastRecall.truncationPlan.totalFloors}</strong>{' '}
-              楼均在活跃发送窗内，未触发截断，无需注入历史记忆（可在「记忆规则」调整保留楼层数）。
+              楼均在活跃窗内，未触发截断。
             </div>
           </div>
         ) : (
@@ -1254,7 +1242,6 @@ export function RecallXRayView({
       <FocusDrawer
         open={activeDrawer === 'stage'}
         title="本轮认知舞台与默契简报"
-        subtitle="与召回并行的 chronoweave_stage 认知边界与默契契机简报。"
         headerBadge={
           lastStageBriefing ? (
             <span class="mg-badge mg-badge--entity mg-mono">
@@ -1302,8 +1289,7 @@ export function RecallXRayView({
         {!lastStageBriefing ? (
           <div class="mg-card" style={{ padding: '24px 18px', textAlign: 'center' }}>
             <div class="mg-hint" style={{ marginBottom: '12px' }}>
-              尚未生成本轮认知舞台快照。点击下方按钮即可预览与召回并行的{' '}
-              <code>chronoweave_stage</code> 认知边界与默契契机简报。
+              暂无认知舞台快照
             </div>
             <button
               type="button"
@@ -1359,7 +1345,7 @@ export function RecallXRayView({
               {lastStageBriefing.promptText ? (
                 <pre class="mg-wire-pre">{renderWireLines(lastStageBriefing.promptText)}</pre>
               ) : (
-                <div class="mg-hint">本轮认知舞台未产生需注入的文本。</div>
+                <div class="mg-hint">无可注入文本</div>
               )}
             </div>
           </div>
@@ -1370,7 +1356,6 @@ export function RecallXRayView({
       <FocusDrawer
         open={activeDrawer === 'perspective'}
         title="角色主观视野透视"
-        subtitle="以单个角色的主观认知边界查看其已知事实、记忆清晰度、二阶心智与待履行承诺。"
         headerBadge={
           perspectiveInspection ? (
             <span class="mg-badge mg-badge--tom mg-mono">
@@ -1383,9 +1368,7 @@ export function RecallXRayView({
       >
         {!graph || characterEntities.length === 0 ? (
           <div class="mg-card" style={{ padding: '28px 18px', textAlign: 'center' }}>
-            <div class="mg-hint">
-              当前图谱暂无角色实体可供透视，请先打开对话并抽取包含人物的楼层。
-            </div>
+            <div class="mg-hint">暂无角色实体</div>
           </div>
         ) : (
           <div class="mg-col" style={{ gap: '14px' }}>
@@ -1433,7 +1416,7 @@ export function RecallXRayView({
               </div>
             ) : !perspectiveInspection ? (
               <div class="mg-card" style={{ padding: '24px 18px', textAlign: 'center' }}>
-                <div class="mg-hint">该角色在所选切面楼层下尚无主观视野数据。</div>
+                <div class="mg-hint">暂无视野数据</div>
               </div>
             ) : (
               <div class="mg-col" style={{ gap: '14px' }}>
@@ -1455,9 +1438,7 @@ export function RecallXRayView({
 
                 {/* Hidden Gap Summary (counts only — never reads omniscient secret text) */}
                 <div class="mg-alert mg-alert--info mg-col" style={{ gap: '8px' }}>
-                  <div>
-                    以下为该角色相对于客观世界线的认知盲区计数（仅统计数量，不展示未授权秘密原文）：
-                  </div>
+                  <div>认知盲区计数（不展示秘密原文）：</div>
                   <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                     <span class="mg-badge mg-badge--muted mg-mono">
                       尚不知晓 {perspectiveInspection.hiddenGapSummary.unawareCount}

@@ -390,7 +390,7 @@ export class ConsolidationService {
     this.session.setState({ compactingChapter: true });
     const embedding = settings.embeddingPresets.find(item => item.id === settings.activeEmbeddingPresetId);
     try {
-      const chapter = await new ChapterCompactor(this.session.llm, this.session.embeddings).compact(chatId, floorStart, floorEnd, paths, deltas, graph, preset, embedding, abort.signal, options);
+      const chapter = await new ChapterCompactor(this.session.llm, this.session.embeddings, this.session.logger).compact(chatId, floorStart, floorEnd, paths, deltas, graph, preset, embedding, abort.signal, options);
       if (abort.signal.aborted || this.session.disposed || chatId !== this.session.host.chatId || this.session.chapterAbort !== abort) return null;
       await this.actions.refresh();
       if (abort.signal.aborted || this.session.disposed || chatId !== this.session.host.chatId || this.session.chapterAbort !== abort) return null;
@@ -534,7 +534,7 @@ export class ConsolidationService {
     if (this.session.disposed || !chatId || chatId !== this.session.state.chatId || !compaction.autoChapterEnabled) return;
     if (this.session.autoChapterPending || this.session.state.compactingChapter) { this.session.pendingAutoChapterCheck = true; return; }
     this.session.pendingAutoChapterCheck = false;
-    const minStart = truncation.alwaysKeepFloor0 ? 1 : 0;
+    const minStart = truncation.alwaysKeepFloor0 || !truncation.includeFloor0InGraph ? 1 : 0;
     const scope = isRestrictedCovenantChat(this.session.state.settings.covenant, chatId) ? 'shared' : 'omniscient';
     const baseStart = Math.max(minStart - 1, ...this.session.state.chapters.filter(chapter => chapter.status === 'ok'
       && (chapter.perspectiveScope ?? 'omniscient') === scope).map(chapter => chapter.floorEnd)) + 1;
@@ -542,17 +542,15 @@ export class ConsolidationService {
     if (!graph) return;
     const extracted: number[] = [], coveredFloors = new Set<number>();
     for (const item of chronicle.slice(baseStart)) {
-      if (item.status === 'ok') extracted.push(item.floorId);
-      else {
-        const next = chronicle[item.floorId + 1];
-        if (settings.trigger.extractUserFloors || item.role !== 'user' || item.status !== 'unextracted'
-          || next?.role !== 'assistant' || next.status !== 'ok') break;
+      if (!item.isHidden && item.zone !== 'hidden') {
+        if (item.status === 'ok') extracted.push(item.floorId);
+        else if (item.role !== 'user' || settings.trigger.extractUserFloors) break;
       }
       coveredFloors.add(item.floorId);
     }
     const interval = compaction.autoChapterInterval;
     if (coveredFloors.size < Math.min(5, interval) || !extracted.length) return;
-    let start = baseStart;
+    let start = Math.max(baseStart, extracted[0] - interval + 1);
     let boundary: ReturnType<typeof detectNaturalChapterBoundary> = null;
     let audienceEntityIds: string[] | undefined;
     while (start <= extracted.at(-1)!) {

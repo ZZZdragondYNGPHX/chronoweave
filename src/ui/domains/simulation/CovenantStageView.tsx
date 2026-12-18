@@ -1223,11 +1223,7 @@ export function CovenantStageView({
           <div class="mg-empty-emblem">
             <KeyRound size={24} />
           </div>
-          <h2 class="mg-empty-title">请先打开一段对话</h2>
-          <p class="mg-empty-desc">
-            在 SillyTavern 进入任意角色或群聊对话后，即可管理角色间的私人默契、预览本轮认知舞台、裁决防吃书告警并对比多
-            Swipe 世界线分叉。
-          </p>
+          <h2 class="mg-empty-title">请先打开对话</h2>
         </div>
       </div>
     );
@@ -1270,8 +1266,8 @@ export function CovenantStageView({
           <div class="mg-row-between" style={{ flex: 1, flexWrap: 'wrap', gap: '8px' }}>
             <span>
               {!state.settings.enabled
-                ? 'ChronoWeave 插件总开关已停用，默契捕获与舞台注入已暂停。'
-                : '当前对话已暂停「默契与认知舞台」注入，仍可自由管理已有默契与查看历史世界线差分。'}
+                ? '插件总开关已停用'
+                : '当前对话已暂停舞台注入'}
             </span>
             <button
               type="button"
@@ -1357,10 +1353,7 @@ export function CovenantStageView({
         </div>
 
         <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-          <span
-            class="mg-badge mg-badge--entity"
-            title={EPISTEMIC_GUARD_MODE_OPTIONS[covSettings.epistemicGuardMode].desc}
-          >
+          <span class="mg-badge mg-badge--entity">
             认知防护：{EPISTEMIC_GUARD_MODE_OPTIONS[covSettings.epistemicGuardMode].label}
           </span>
           <button
@@ -1442,9 +1435,7 @@ export function CovenantStageView({
 
           {confirmResetOpen && (
             <div class="mg-card mg-sim-confirm-strip">
-              <span style={{ fontSize: '12.5px' }}>
-                清空当前对话的全部手动默契创建、修改、锁定、知情状态调整与哨兵裁决覆盖？（不影响原始图谱记忆）
-              </span>
+              <span style={{ fontSize: '12.5px' }}>清空当前对话所有默契覆盖？</span>
               <div class="mg-row" style={{ gap: '8px' }}>
                 <button
                   type="button"
@@ -1476,13 +1467,8 @@ export function CovenantStageView({
                 <KeyRound size={24} />
               </div>
               <h3 class="mg-empty-title" style={{ fontSize: '16px' }}>
-                {allCovenants.length === 0 ? '尚无私人默契记录' : '当前筛选下没有匹配的默契'}
+                {allCovenants.length === 0 ? '暂无私人默契' : '无匹配默契'}
               </h3>
-              <p class="mg-empty-desc" style={{ maxWidth: '480px' }}>
-                {allCovenants.length === 0
-                  ? '可在「记忆星图」选中任意事件节点点击「缔结为私人默契」，点击「新建默契」手动录入，或在对话中自然约定暗号由副模型自动捕获。'
-                  : '切换上方筛选胶囊查看其他状态的默契记录。'}
-              </p>
               {allCovenants.length === 0 && (
                 <div class="mg-empty-actions">
                   <button
@@ -1620,7 +1606,7 @@ export function CovenantStageView({
                 type="text"
                 class="mg-input"
                 style={{ flex: '1 1 260px' }}
-                placeholder="输入可选测试台词或情境（留空则使用当前对话上下文）…"
+                placeholder="测试台词或情境（留空用当前上下文）"
                 value={stageQuery}
                 onInput={(e) => setStageQuery((e.target as HTMLInputElement).value)}
                 onKeyDown={(e) => {
@@ -1650,9 +1636,6 @@ export function CovenantStageView({
                 </button>
               )}
             </div>
-            <div class="mg-hint" style={{ marginTop: '6px' }}>
-              零额外模型调用，即时预览将通过 <code>chronoweave_stage</code> 注入给正文主模型的本轮认知边界、活跃默契契机与伏笔节奏。
-            </div>
           </div>
 
           {!briefing ? (
@@ -1661,11 +1644,8 @@ export function CovenantStageView({
                 <Radio size={24} />
               </div>
               <h3 class="mg-empty-title" style={{ fontSize: '16px' }}>
-                尚无本轮认知舞台快照
+                暂无舞台快照
               </h3>
-              <p class="mg-empty-desc">
-                点击上方「预览本轮舞台」，即可即时查看当前发言者、在场角色认知边界、命中的私人默契契机与编译简报。
-              </p>
               <button
                 type="button"
                 class="mg-btn mg-btn--accent"
@@ -1747,7 +1727,7 @@ export function CovenantStageView({
                       </span>
                       <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
                         {briefing.onstageEntityIds.length === 0 ? (
-                          <span class="mg-hint">暂无识别到的在场角色</span>
+                          <span class="mg-hint">暂无在场角色</span>
                         ) : (
                           briefing.onstageEntityIds.map((id) => (
                             <span key={id} class="mg-badge mg-badge--entity">
@@ -1787,9 +1767,7 @@ export function CovenantStageView({
               ) : (
                 <div class="mg-alert mg-alert--info">
                   <KeyRound size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
-                  <span>
-                    本轮未命中待触发或待回应的活跃默契契机（可能处于冷却中、无匹配情境或尚无在场知情角色）。
-                  </span>
+                  <span>本轮未命中活跃默契</span>
                 </div>
               )}
 
@@ -1806,7 +1784,7 @@ export function CovenantStageView({
                   </div>
 
                   {briefing.lanes.length === 0 ? (
-                    <div class="mg-hint">本轮无须注入额外角色认知边界。</div>
+                    <div class="mg-hint">暂无认知边界</div>
                   ) : (
                     <div class="mg-col" style={{ gap: '7px' }}>
                       {briefing.lanes.map((lane) => (
@@ -1913,9 +1891,7 @@ export function CovenantStageView({
                             {briefing.narrativeBeat.promptText.replace(/^@BEAT\n/, '')}
                           </div>
                         ) : (
-                          <div class="mg-hint">
-                            本轮未触发额外节拍介入（可能因自然推进或预算优先保留认知锚点）。
-                          </div>
+                          <div class="mg-hint">本轮未触发节拍介入</div>
                         )}
                         {briefing.narrativeAssessment && (
                           <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
@@ -1946,7 +1922,7 @@ export function CovenantStageView({
                       <span class="mg-badge mg-mono">{briefing.actionableLoops.length}</span>
                     </div>
                     {briefing.actionableLoops.length === 0 ? (
-                      <div class="mg-hint">当前无临近或到期的未决伏笔。</div>
+                      <div class="mg-hint">暂无到期伏笔</div>
                     ) : (
                       <div class="mg-col" style={{ gap: '6px' }}>
                         {briefing.actionableLoops.map((loop) => (
@@ -1975,7 +1951,7 @@ export function CovenantStageView({
                       <span class="mg-badge mg-mono">{briefing.reconciledFacts.length}</span>
                     </div>
                     {briefing.reconciledFacts.length === 0 ? (
-                      <div class="mg-hint">本轮无截断记忆与新楼层之间的结案/失效校正。</div>
+                      <div class="mg-hint">暂无校正条目</div>
                     ) : (
                       <div class="mg-col" style={{ gap: '6px' }}>
                         {briefing.reconciledFacts.map((fact, idx) => (
@@ -2104,9 +2080,7 @@ export function CovenantStageView({
           {sentinelDisabledNotice && (
             <div class="mg-alert mg-alert--info">
               <ShieldAlert size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
-              <span>
-                防穿帮哨兵当前未在本次对话启用，可在「推演策略」中独立开启 Tier 1A / Tier 1B / Tier 2。
-              </span>
+              <span>当前对话未启用哨兵</span>
             </div>
           )}
 
@@ -2118,10 +2092,9 @@ export function CovenantStageView({
                 style={{ flex: 1, flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}
               >
                 <span>
-                  已为第 #{activeRerollIntent.floorId} 楼（
-                  {resolveEntityName(graph, activeRerollIntent.actorId)}
-                  ）装载一次性正向定向重 Roll 锚点（共 {activeRerollIntent.positiveAnchors.length}{' '}
-                  条正向锚点）。请在 SillyTavern 中点击重新生成或向右滑动生成新分支；翻看旧 Swipe 或发送新消息将自动撤销。
+                  已为 #{activeRerollIntent.floorId}（
+                  {resolveEntityName(graph, activeRerollIntent.actorId)}）装载定向重 Roll（
+                  {activeRerollIntent.positiveAnchors.length} 条锚点），重生成或右滑生效。
                 </span>
                 <button
                   type="button"
@@ -2140,9 +2113,7 @@ export function CovenantStageView({
               lastSentinelAudit.tier2Status === 'skipped_local_only') && (
               <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
                 {lastSentinelAudit.vectorParaphraseDegraded && (
-                  <span class="mg-badge mg-badge--muted">
-                    本地向量改写检测已降级（缺少兼容本地向量，未发起远程请求）
-                  </span>
+                  <span class="mg-badge mg-badge--muted">本地向量检测已降级</span>
                 )}
                 {lastSentinelAudit.tier2Status === 'pending' && (
                   <span class="mg-badge mg-badge--entity">
@@ -2162,13 +2133,8 @@ export function CovenantStageView({
                 <ShieldCheck size={24} />
               </div>
               <h3 class="mg-empty-title" style={{ fontSize: '16px' }}>
-                {alerts.length === 0 ? '当前世界线连续性良好' : '所有哨兵告警均已裁决完毕'}
+                {alerts.length === 0 ? '暂无哨兵告警' : '告警已全部裁决'}
               </h3>
-              <p class="mg-empty-desc">
-                {alerts.length === 0
-                  ? '抽取楼层记忆时，哨兵会在本地毫秒级检测认知越权穿帮、既成事实吃书、默契违约与时间线异常。'
-                  : '点击「全部告警」可回溯或修改此前的裁决结果。'}
-              </p>
               {alerts.length > 0 && sentinelFilter === 'open' && (
                 <button
                   type="button"
@@ -2210,7 +2176,7 @@ export function CovenantStageView({
                         <button
                           type="button"
                           class="mg-badge mg-mono"
-                          title="跳转至 SillyTavern 原对话楼层"
+                          title="跳转原楼层"
                           onClick={(e) => {
                             e.stopPropagation();
                             controller.jumpToFloor(alert.floorId);
@@ -2296,7 +2262,7 @@ export function CovenantStageView({
                         <button
                           type="button"
                           class="mg-badge mg-mono"
-                          title="跳转至 SillyTavern 原对话楼层"
+                          title="跳转原楼层"
                           onClick={(e) => {
                             e.stopPropagation();
                             controller.jumpToFloor(alert.floorId);
@@ -2469,17 +2435,14 @@ export function CovenantStageView({
                 <CloudFog size={24} />
               </div>
               <h3 class="mg-empty-title" style={{ fontSize: '16px' }}>
-                世界线差分已在玩家视角下收起
+                玩家视角已隐藏差分
               </h3>
-              <p class="mg-empty-desc" style={{ maxWidth: '480px' }}>
-                多 Swipe 因果差分涵盖各分支的既成事实、角色认知差（隐瞒/误信/未知）、状态关系、伏笔及幕后推演分叉，为防止剧透仅在上帝视角下展示。
-              </p>
               <button
                 type="button"
                 class="mg-btn mg-btn--sm mg-btn--accent"
                 onClick={() => onPerspectiveChange('god')}
               >
-                切换至上帝视角查看差分
+                切上帝视角查看
               </button>
             </div>
           ) : !diffReport ? (
@@ -2488,11 +2451,8 @@ export function CovenantStageView({
                 <GitCompareArrows size={24} />
               </div>
               <h3 class="mg-empty-title" style={{ fontSize: '16px' }}>
-                多 Swipe 世界线因果差分
+                选择楼层生成差分
               </h3>
-              <p class="mg-empty-desc" style={{ maxWidth: '480px' }}>
-                选择拥有多个重抽分支（Swipe）的楼层并点击「生成世界线差分」，即可在共同前缀下并排对比各分支在既成事实、角色认知差、状态变化、私人默契与世界推演上的分叉。
-              </p>
             </div>
           ) : diffReport.branches.length <= 1 ? (
             <div class="mg-card mg-cov-empty">
@@ -2500,11 +2460,8 @@ export function CovenantStageView({
                 <GitBranch size={24} />
               </div>
               <h3 class="mg-empty-title" style={{ fontSize: '16px' }}>
-                第 #{diffReport.floorId} 楼当前仅有 {diffReport.branches.length} 条分支
+                第 #{diffReport.floorId} 楼仅有 {diffReport.branches.length} 条分支
               </h3>
-              <p class="mg-empty-desc" style={{ maxWidth: '460px' }}>
-                该楼层尚未产生多个 Swipe。你可以在 SillyTavern 中对该楼层重新生成多个回复并完成记忆抽取后，再回来对比各世界线的因果分叉。
-              </p>
             </div>
           ) : (() => {
             return (
@@ -2554,8 +2511,7 @@ export function CovenantStageView({
 
                   {diffReport.divergences.length === 0 && (
                     <div class="mg-hint" style={{ marginTop: '8px' }}>
-                      当前各 Swipe 的已抽取结构化记忆尚无分叉（若部分 Swipe 显示「未抽取」，切换至该
-                      Swipe 并抽取记忆后即可看到完整因果差分）。
+                      已抽取分支暂无分叉
                     </div>
                   )}
                 </div>
@@ -2625,8 +2581,8 @@ export function CovenantStageView({
                         {totalChanges === 0 ? (
                           <div class="mg-hint" style={{ padding: '4px 0' }}>
                             {branch.status === 'unextracted'
-                              ? '此 Swipe 尚未抽取记忆，暂无因果差分数据。'
-                              : '相对共同前缀暂无新增或变更条目。'}
+                              ? '未抽取记忆'
+                              : '相对前缀无变化'}
                           </div>
                         ) : (
                           <div class="mg-col" style={{ gap: '9px' }}>
@@ -2783,7 +2739,6 @@ export function CovenantStageView({
       <FocusDrawer
         open={createOpen}
         title="缔结新私人默契"
-        subtitle="写下角色间的专属暗号、仪式或禁忌；在契合场景下角色可按认知边界自主发起。"
         width="md"
         onClose={() => closeCreateDrawer(false)}
         footer={
@@ -2885,7 +2840,7 @@ export function CovenantStageView({
             </div>
 
             <div class="mg-field">
-              <label class="mg-label">场景线索词（逗号或顿号分隔）</label>
+              <label class="mg-label">场景线索词</label>
               <input
                 type="text"
                 class="mg-input"
@@ -2907,7 +2862,7 @@ export function CovenantStageView({
             </div>
 
             <div class="mg-field mg-form-span-2">
-              <label class="mg-label">缔结原话（可选）</label>
+              <label class="mg-label">缔结原话</label>
               <input
                 type="text"
                 class="mg-input"
@@ -2922,11 +2877,11 @@ export function CovenantStageView({
 
           <div class="mg-field">
             <label class="mg-label">
-              <span>可主动发起的角色（自动加入知情名单）</span>
+              <span>可主动发起的角色</span>
               <span class="mg-hint mg-mono">已选 {draftInitiatorIds.length}</span>
             </label>
             {characterEntities.length === 0 ? (
-              <span class="mg-hint">当前图谱尚无人物实体，创建后可随时在详情抽屉补录角色认知。</span>
+              <span class="mg-hint">暂无人物实体</span>
             ) : (
               <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                 {characterEntities.map((ent) => {
@@ -2949,7 +2904,7 @@ export function CovenantStageView({
           {characterEntities.length > 0 && (
             <div class="mg-field">
               <label class="mg-label">
-                <span>初始知情参与人（原缔结者）</span>
+                <span>初始知情参与人</span>
                 <span class="mg-hint mg-mono">已选 {draftParticipantIds.length}</span>
               </label>
               <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
@@ -2973,7 +2928,6 @@ export function CovenantStageView({
           <div class="mg-row-between" style={{ paddingTop: '4px' }}>
             <div>
               <div class="mg-label">允许角色主动发起此默契</div>
-              <div class="mg-hint">关闭后仅在玩家或剧情主动触发时响应，不会主动发起。</div>
             </div>
             <button
               type="button"
@@ -3028,7 +2982,7 @@ export function CovenantStageView({
           selectedCovenant ? (
             isDrawerCovEditing ? (
               <>
-                <span class="mg-hint">保存修改后会立即刷新本轮认知舞台</span>
+                <span />
                 <div class="mg-row" style={{ gap: '8px' }}>
                   <button
                     type="button"
@@ -3426,7 +3380,7 @@ export function CovenantStageView({
                   />
                 </div>
                 <div class="mg-field">
-                  <label class="mg-label">场景线索词（逗号/顿号分隔）</label>
+                  <label class="mg-label">场景线索词</label>
                   <input
                     type="text"
                     class="mg-input"
@@ -3534,7 +3488,7 @@ export function CovenantStageView({
 
               <div class="mg-cov-participants">
                 {selectedCovenant.participants.length === 0 ? (
-                  <span class="mg-hint">尚未记录知情角色，点击右上角添加。</span>
+                  <span class="mg-hint">暂无知情角色</span>
                 ) : (
                   selectedCovenant.participants.map((p) => {
                     const isInitiator = selectedCovenant.initiatorIds.includes(p.entityId);
@@ -3543,7 +3497,7 @@ export function CovenantStageView({
                         key={`${selectedCovenant.id}:${p.entityId}`}
                         type="button"
                         class={getKnowledgeBadgeClass(p.status)}
-                        title={`${resolveEntityName(graph, p.entityId)} · ${COVENANT_KNOWLEDGE_LABELS[p.status]} @f${p.acquiredAtFloor}${p.detail ? ` — ${p.detail}` : ''}（点击编辑）`}
+                        title={p.detail || '点击编辑'}
                         onClick={() => openParticipantEditor(selectedCovenant, p)}
                       >
                         <span class="mg-cov-person-name">
@@ -3630,7 +3584,7 @@ export function CovenantStageView({
                       />
                     </div>
                     <div class="mg-field">
-                      <label class="mg-label">备注（可选）</label>
+                      <label class="mg-label">备注</label>
                       <input
                         type="text"
                         class="mg-input"
@@ -3690,7 +3644,7 @@ export function CovenantStageView({
               </div>
 
               {selectedCovenant.history.length === 0 ? (
-                <span class="mg-hint">尚无触发或互动记录。</span>
+                <span class="mg-hint">暂无互动记录</span>
               ) : (
                 <div class="mg-cov-history-list" style={{ marginTop: 0 }}>
                   {[...selectedCovenant.history].reverse().map((entry) => (
@@ -3712,7 +3666,7 @@ export function CovenantStageView({
                         <button
                           type="button"
                           class="mg-badge mg-mono"
-                          title="跳转至该楼层"
+                          title="跳转楼层"
                           onClick={() => controller.jumpToFloor(entry.floorId)}
                         >
                           #{entry.floorId} · Swipe #{entry.swipeId}
@@ -3739,7 +3693,6 @@ export function CovenantStageView({
       <FocusDrawer
         open={stagePromptOpen && Boolean(briefing)}
         title="本轮认知舞台编译原文"
-        subtitle="实际通过 chronoweave_stage 注入给正文主模型的完整 Prompt 内容。"
         width="lg"
         headerBadge={
           briefing ? (
@@ -3751,9 +3704,7 @@ export function CovenantStageView({
         onClose={() => setStagePromptOpen(false)}
         footer={
           <>
-            <span class="mg-hint">
-              基准 #{briefing?.floorId ?? 0} · 零额外模型请求
-            </span>
+            <span class="mg-hint mg-mono">基准 #{briefing?.floorId ?? 0}</span>
             <div class="mg-row" style={{ gap: '8px' }}>
               <button
                 type="button"
@@ -3785,10 +3736,10 @@ export function CovenantStageView({
               <div class="mg-alert mg-alert--info">
                 <span>
                   {!covEnabledForChat
-                    ? '当前对话未开启默契与认知舞台，本次不会向主模型注入文本。'
+                    ? '当前对话未开启舞台注入'
                     : !covSettings.stageBriefingEnabled
-                      ? '「本轮认知舞台简报注入」开关已关闭，可在「推演策略」中重新开启。'
-                      : '本轮无需要注入的舞台约束或默契契机，本次零注入。'}
+                      ? '需先开启舞台简报'
+                      : '本轮无注入内容'}
                 </span>
               </div>
             )}
@@ -4010,25 +3961,15 @@ export function CovenantStageView({
               </div>
             )}
 
-            {selectedAlert.resolution === 'open' &&
-              !isSelectedAlertTier1a &&
-              selectedAlert.kind === 'epistemic_leak' && (
-                <div class="mg-alert mg-alert--info">
-                  <span>
-                    「确认已知情」会从 #{selectedAlert.floorId} 楼起补建知情边并结束旧不知情/误信边；「忽略误报」会抑制同一秘密的重复告警。标为角色猜测会写入「怀疑」信念而不解锁原秘密片段。
-                  </span>
-                </div>
-              )}
-
             {!isSelectedAlertTier1a && (
               <div class="mg-drawer-section">
                 <div class="mg-field">
-                  <label class="mg-label">裁决备注（可选）</label>
+                  <label class="mg-label">裁决备注</label>
                   <textarea
                     class="mg-textarea"
                     rows={2}
                     disabled={selectedAlert.resolution !== 'open'}
-                    placeholder="可记录裁决依据，如：角色系合理推断、已手动修订楼层正文…"
+                    placeholder="记录裁决依据…"
                     value={
                       selectedAlert.resolution === 'open'
                         ? alertNoteDraft
@@ -4037,11 +3978,6 @@ export function CovenantStageView({
                     onInput={(e) => setAlertNoteDraft((e.target as HTMLTextAreaElement).value)}
                   />
                 </div>
-                {selectedAlert.resolution !== 'open' && (
-                  <div class="mg-hint">
-                    当前已裁决为「{ALERT_RESOLUTION_LABELS[selectedAlert.resolution]}」。如需修改，可先点击下方「恢复为待裁决」。
-                  </div>
-                )}
               </div>
             )}
           </div>

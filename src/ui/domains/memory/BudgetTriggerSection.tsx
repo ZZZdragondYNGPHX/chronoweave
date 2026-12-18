@@ -20,14 +20,9 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
       {/* Card 1: Truncation */}
       <div class="mg-card" style={{ padding: '18px 20px' }}>
         <div class="mg-row-between" style={{ marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-          <div>
-            <h2 class="mg-section-heading" style={{ marginBottom: '2px' }}>
-              远楼层截断方式
-            </h2>
-            <p class="mg-hint" style={{ margin: 0 }}>
-              只裁剪发给模型的历史窗，不删除原聊天记录；召回只补全已截断的早期记忆。
-            </p>
-          </div>
+          <h2 class="mg-section-heading" style={{ margin: 0 }}>
+            远楼层截断方式
+          </h2>
           <button
             type="button"
             class="mg-btn mg-btn--sm"
@@ -52,17 +47,17 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
               {
                 mode: 'regex' as TruncationMode,
                 title: '受管隐藏正则（推荐）',
-                desc: '借 SillyTavern 正则隐藏早期楼层，仅影响发送上下文，不改动聊天记录。',
+                desc: '通过酒馆正则隐藏早期楼层',
               },
               {
                 mode: 'interceptor' as TruncationMode,
                 title: '请求副本裁剪',
-                desc: '发送前仅在请求副本中保留最近 X 楼，零正则依赖。',
+                desc: '发送前裁剪请求副本',
               },
               {
                 mode: 'disabled' as TruncationMode,
                 title: '不主动截断',
-                desc: '关闭插件截断；如果你手动 /hide 楼层，仍会自动按隐藏范围召回。',
+                desc: '不自动截断',
               },
             ] as const
           ).map((item) => (
@@ -135,10 +130,7 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
           </div>
 
           <div class="mg-row-between">
-            <div>
-              <div class="mg-label">始终保留第 0 楼开场白</div>
-              <div class="mg-hint">动态放过第 0 楼，防止开场设定丢失</div>
-            </div>
+            <div class="mg-label">始终保留第 0 楼开场白</div>
             <button
               type="button"
               role="switch"
@@ -159,10 +151,7 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
           </div>
 
           <div class="mg-row-between">
-            <div>
-              <div class="mg-label">第 0 楼纳入图谱初始化</div>
-              <div class="mg-hint">从开场白抽取初始人物与背景设定</div>
-            </div>
+            <div class="mg-label">第 0 楼纳入图谱初始化</div>
             <button
               type="button"
               role="switch"
@@ -188,12 +177,9 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
 
       {/* Card 2: Token Budget & Prompt Injection */}
       <div class="mg-card" style={{ padding: '18px 20px' }}>
-        <h2 class="mg-section-heading" style={{ marginBottom: '2px' }}>
+        <h2 class="mg-section-heading" style={{ marginBottom: '14px' }}>
           Token 预算与注入位置
         </h2>
-        <p class="mg-hint" style={{ margin: '0 0 14px' }}>
-          某通道未用完的配额会自动流转给其余通道，总长度始终控制在预算内。
-        </p>
 
         <div class="mg-form-grid">
           <div class="mg-field mg-form-span-2">
