@@ -10,9 +10,10 @@
  *     严格基于玩家已知线索的轻量润色请求。
  *
  * 安装方式：
- *   1. 确认已安装并启用 ChronoWeave 扩展（支持 Open API v2 `forPlayer()`）。
- *   2. 在 SillyTavern 的「酒馆助手（JS-Slash-Runner / Tavern Helper）」中新建全局脚本，
- *      粘贴或导入本文件并启用即可（无需打包进 ChronoWeave 主扩展）。
+ *   1. 确认已安装并启用 ChronoWeave 扩展（支持 Open API v2 `forPlayer()`）与酒馆助手（JS-Slash-Runner）。
+ *   2. 推荐直接导入同目录下的 `scripts/chronoweave-action-bar.json`：
+ *      在酒馆助手的「脚本」面板点击「导入」→ 选择全局脚本 → 选中 `chronoweave-action-bar.json` → 勾选启用。
+ *   3. 如需手动新建：在酒馆助手点击「+ 脚本」→ 选择全局脚本 → 将本 `.js` 源码完整粘贴到代码框中保存并启用。
  *
  * 热重载与清理：
  *   - 重复执行本脚本时，会先调用 `hostWin.__CW_ACTION_BAR_CLEANUP__()` 彻底卸载旧实例、
@@ -1114,6 +1115,7 @@
           { role: 'user', content: userPayload },
         ],
         should_stream: false,
+        should_silence: true,
       });
 
       if (disposed || reqEpoch !== state.polishEpoch || state.contextKey !== reqContextKey) {
@@ -1299,10 +1301,12 @@
       }
     }
 
-    // 若脚本运行在酒馆助手同源 iframe 中，iframe 卸载时自动回收宿主 DOM 与监听
+    // 若脚本运行在酒馆助手同源 iframe 中，iframe 关闭/重载（pagehide / unload）时自动回收宿主 DOM 与监听
     const onSelfUnload = () => cleanup();
+    window.addEventListener('pagehide', onSelfUnload);
     window.addEventListener('unload', onSelfUnload);
     hostCleanups.push(() => {
+      window.removeEventListener('pagehide', onSelfUnload);
       window.removeEventListener('unload', onSelfUnload);
     });
   }
