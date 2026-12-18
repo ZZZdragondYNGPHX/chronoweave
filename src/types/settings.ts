@@ -206,6 +206,7 @@ export interface CovenantStageSettings {
   autoExtractCovenants: boolean;
   proactiveInitiation: boolean;
   stageBriefingEnabled: boolean;
+  narrativePacingEnabled: boolean;
   epistemicGuardMode: EpistemicGuardMode;
   maskNearFloorExplicitTags: boolean;
   maskNearFloorParentheticalThoughts: boolean;
@@ -218,7 +219,7 @@ export interface CovenantStageSettings {
 export function createDefaultCovenantStageSettings(): CovenantStageSettings {
   return {
     enabled: true, disabledChatIds: [], autoExtractCovenants: true, proactiveInitiation: true,
-    stageBriefingEnabled: true, epistemicGuardMode: 'scene_partitioned',
+    stageBriefingEnabled: true, narrativePacingEnabled: false, epistemicGuardMode: 'scene_partitioned',
     maskNearFloorExplicitTags: true, maskNearFloorParentheticalThoughts: false,
     dualPassIsolatedGeneration: false, dualPassPresetId: null, continuityAuditEnabled: true, injectTokenBudget: 480,
   };
@@ -228,7 +229,7 @@ export function normalizeCovenantStageSettings(raw: unknown): CovenantStageSetti
   const settings = createDefaultCovenantStageSettings();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return settings;
   const value = raw as Record<string, unknown>;
-  for (const key of ['enabled', 'autoExtractCovenants', 'proactiveInitiation', 'stageBriefingEnabled', 'continuityAuditEnabled',
+  for (const key of ['enabled', 'autoExtractCovenants', 'proactiveInitiation', 'stageBriefingEnabled', 'narrativePacingEnabled', 'continuityAuditEnabled',
     'maskNearFloorExplicitTags', 'maskNearFloorParentheticalThoughts', 'dualPassIsolatedGeneration'] as const) {
     if (typeof value[key] === 'boolean') settings[key] = value[key];
   }

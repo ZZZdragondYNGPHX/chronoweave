@@ -290,7 +290,7 @@ const covenantParticipant = covenantObject('participant', {
 }, { acquiredAtSwipeId: floor, sourceEventId: simId, detail: text, sourcePath: simPaths });
 const covenantHistory = covenantObject('history', {
   id: simId, floorId: floor, swipeId: floor, outcome: covenantOutcome, note: text, createdAt: finite,
-}, { ...outcomeActors, sourcePath: simPaths, signalBefore: text });
+}, { ...outcomeActors, sourcePath: simPaths, signalBefore: text, signalText: text });
 const covenantOffer = covenantObject('pendingOffer', {
   offeredAtFloor: floor, offeredAtSwipeId: floor, offeredByEntityId: simId, signalText: text, expiresAfterFloors: floor,
 }, { sourcePath: simPaths });
@@ -303,7 +303,9 @@ const covenantOptional = {
   originatorAwareness: rows(covenantObject('originatorAwareness', {
     originatorId: simId, thirdPartyId: simId, awareness: oneOf('unaware', 'suspected', 'known'), floorId: floor,
   }, { evidenceEventId: simId })),
-  ...covenantEvidence, pendingOffer: covenantOffer, lastTriggeredFloor: floor, source: simPath, sourcePath: simPaths, locked: bool, vetoed: bool,
+  ...covenantEvidence, pendingOffer: covenantOffer, lastTriggeredFloor: floor, manualClosureFloor: floor,
+  manualLifecycle: covenantObject('manualLifecycle', { lifecycle: covenantRequired.lifecycle, floorId: floor }),
+  source: simPath, sourcePath: simPaths, locked: bool, vetoed: bool,
 };
 const covenantRecord = covenantObject('record', covenantRequired, covenantOptional);
 const covenantPatch = covenantObject('patch', {}, { ...covenantRequired, ...covenantOptional });

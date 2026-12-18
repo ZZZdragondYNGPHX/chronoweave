@@ -95,7 +95,7 @@ export function isShortContinueMessage(text: string): boolean {
   return !compact || CONTINUE_DIRECTIVE_RE.test(compact) || SHORT_REPLY_RE.test(compact);
 }
 
-const CONTINUE_DIRECTIVE_RE = /^(继续|继续吧|接着|接着说|接着写|往下|往下写|往下说|下一步|然后呢|后来呢|接下来|接下来呢|继续推进|continue|next|goon|keepgoing|proceed)$/;
+export const CONTINUE_DIRECTIVE_RE = /^(继续|继续吧|接着|接着说|接着写|往下|往下写|往下说|下一步|然后呢|后来呢|接下来|接下来呢|继续推进|continue|next|goon|keepgoing|proceed)$/;
 const SHORT_REPLY_RE = /^(嗯|嗯嗯|好|好的|好吧|好呀|行|行吧|可以|没问题|知道了|明白|收到|是的|走吧|ok|okay|yes|sure|alright)$/;
 const LOW_INFO_EXACT_RE = /^(你好|您好|你好呀|嗨|哈喽|早安|早上好|午安|晚安|在吗|谢谢|谢谢啦|多谢|感谢|辛苦了|哈哈|哈哈哈|呵呵|嘿嘿|哇|哦|哦哦|随便聊聊|闲聊|hi|hello|hey|thanks|thankyou|haha|lol|hmm|no|goodmorning|goodnight)$/;
 const LOW_INFO_CHITCHAT_RE = /^(?:(?:今天|最近|这)?天气(?:真|很|挺|还)?(?:不错|好|冷|热|糟糕)|(?:你好|您好|嗨|哈喽|早安|早上好|晚安|谢谢|多谢|辛苦了|哈哈|呵呵|随便聊聊)(?:呀|啊|呢|吧|啦|哦|喔)?)[！!~。,.，？?\s]*$/i;

@@ -6,8 +6,8 @@ import { requiresIsolatedGeneration, resolveAccessPolicy } from '../../core/epis
 import type { FloorDelta, ProjectedGraph } from '../../types/graph';
 import type { EpistemicGuardMode, LlmApiPreset, MemoGraphSettings } from '../../types/settings';
 import { isCovenantStageEnabledForChat } from '../../types/settings';
-import { resolveTurnStageContext } from '../../core/cognitiveStage';
-import { projectCovenants } from '../../core/covenantEngine';
+import { projectVisibleCovenant, resolveTurnStageContext, type TurnStageContextInput } from '../../core/cognitiveStage';
+import { covenantBreakEvidence, projectCovenants } from '../../core/covenantEngine';
 import type { RecallPerspective, TruncationPlan } from '../../types/recall';
 import { isFloorDeltaValid } from '../../core/ledger';
 import { containsSecretText, filterByPerspective, normalizeSecretText } from '../../core/epistemic';
@@ -21,19 +21,24 @@ import { type RuntimeSession, branchSignatureFor, truncationSignatureFor, type R
 import { retrievalPresets } from './settingsService';
 
 export function visibleRecallGraph(graph: ProjectedGraph, authority: ProjectedGraph, perspective: RecallPerspective, asOfFloor?: number): ProjectedGraph {
-  if (perspective.mode !== 'character') return graph;
+  return recallProjection(graph, authority, perspective, asOfFloor).graph;
+}
+
+function recallProjection(graph: ProjectedGraph, authority: ProjectedGraph, perspective: RecallPerspective, asOfFloor?: number) {
+  if (perspective.mode !== 'character') return { graph, secretFloors: new Set<number>() };
   const view = filterByPerspective(authority, perspective, {
     entities: [...graph.entities.values()], events: [...graph.events.values()],
     edges: [...graph.edges.values()], spans: [...graph.spans.values()], asOfFloor,
   });
   // Do not retain an omniscient world, manual revisions or embeddings on a local query view.
-  return { chatId: graph.chatId, activeFloorSwipes: graph.activeFloorSwipes, floorDeltaStatus: graph.floorDeltaStatus,
+  const projected: ProjectedGraph = { chatId: graph.chatId, activeFloorSwipes: graph.activeFloorSwipes, floorDeltaStatus: graph.floorDeltaStatus,
     manualOverrides: { revisions: [] }, timeline: view.timeline,
     entities: new Map(view.entities!.map(entity => [entity.id, entity])),
     events: new Map(view.events!.map(event => [event.id, event])),
     edges: new Map(view.edges!.map(edge => [edge.id, edge])),
     spans: new Map(view.spans!.map(span => [span.id, span])),
   };
+  return { graph: projected, secretFloors: view.secretFloors };
 }
 
 // hashJson sorts object keys. Convert keyed collections explicitly so insertion order
@@ -245,7 +250,6 @@ export class TurnAssembler {
     });
     const newest = [...sentFloorIds].reverse();
     const queryFloorId = newest.find(id => chat[id].is_user) ?? newest[0];
-    const latestAssistantId = newest.find(id => !chat[id].is_user);
     // Keep rejected literals local to this turn. Only a predicate reaches the isolated generator.
     const withheld = chatCopy && requiresIsolatedGeneration(policy) ? new Set<string>() : undefined;
     const onWithheldText = withheld && ((text: string) => { if (text.trim()) withheld.add(normalizeSecretText(text)); });
@@ -263,8 +267,8 @@ export class TurnAssembler {
       ? maskChatCopy({ chatCopy: [{ mes: queryOverride, is_user: true }], policy }).sanitizedQueryText
       : queryOverride);
 
-    const visible = visibleRecallGraph(authorityGraph, authorityGraph, perspective);
-    const recentFloors = sentFloorIds.slice(-3).filter(id => id !== queryFloorId);
+    const { graph: visible, secretFloors } = recallProjection(authorityGraph, authorityGraph, perspective);
+
     const live = state.projectedCovenants;
     const covenantsFor = (view: ProjectedGraph) => {
       if (!live || view === state.projectedGraph) return live;
@@ -273,12 +277,31 @@ export class TurnAssembler {
         activeFloorSwipes: projected.activeFloorSwipes.filter(source => source.floorId <= through), activeProseHashes: projected.floorProseHashes });
     };
     let projectedCovenants = covenantsFor(authorityGraph);
-    const awaiting = () => !!projectedCovenants && isCovenantStageEnabledForChat(settings.covenant, chatId)
-      && [...projectedCovenants.covenants.values()].some(record => !record.vetoed && record.lifecycle === 'awaiting_response');
+    const hiddenFloors = new Set(plan.hiddenFloorIds);
+    const kind: TurnStageContextInput['generationType'] = generationType === 'continue' ? 'continue'
+      : generationType === 'swipe' || generationType === 'regenerate' || generationType === 'roll' ? 'roll' : 'normal';
+    const liveAudience = { perspective, effectiveMaxFloor, erasedFloors, perspectiveView: {
+      events: visible.events, edges: visible.edges, sanitizedEntities: visible.entities, secretFloors,
+      breakEvidence: covenantBreakEvidence(authorityGraph),
+    } };
+    const awaiting = (audience: Parameters<typeof projectVisibleCovenant>[1]) => projectedCovenants?.chatId === chatId
+      && isCovenantStageEnabledForChat(settings.covenant, chatId)
+      && [...projectedCovenants.covenants.values()].some(record =>
+        projectVisibleCovenant(record, audience, hiddenFloors)?.lifecycle === 'awaiting_response');
+    // A partially erased source can still have an independently authorized excerpt
+    // delivered to the actor. Only local intent can use it, never a remote query.
+    const fullyErased = new Set(erasedFloors);
+    if (fullyErased.size) for (const spanId of maskResult.report.deliveredSpanIds) {
+      const span = visible.spans.get(spanId);
+      if (span) fullyErased.delete(span.floorId);
+    }
+    const recent = restricted ? sentFloorIds.filter(id => !secretFloors.has(id) && !fullyErased.has(id)) : sentFloorIds;
+    const recentFloors = recent.slice(-3).filter(id => id !== queryFloorId);
+    const latestAssistantId = [...recent].reverse().find(id => !chat[id].is_user);
     const initialQuery = override ?? texts.get(queryFloorId) ?? '';
     const initialIntent = classifyRecallIntent({ latestUserText: initialQuery,
       latestAssistantText: latestAssistantId === undefined ? '' : texts.get(latestAssistantId),
-      recentTexts: recentFloors.map(id => texts.get(id)!).filter(Boolean), hasAwaitingCovenant: awaiting(), graph: visible });
+      recentTexts: recentFloors.map(id => texts.get(id)!).filter(Boolean), hasAwaitingCovenant: awaiting(liveAudience), graph: visible });
     const bound = initialIntent.timeConstraint?.asOfFloor ?? initialIntent.timeConstraint?.toFloor;
     const upperFloor = bound === undefined ? undefined : Math.min(bound, effectiveMaxFloor);
     const fromFloor = initialIntent.timeConstraint?.fromFloor;
@@ -287,6 +310,10 @@ export class TurnAssembler {
     const localGraph = authorityForCheck === authorityGraph ? visible
       : visibleRecallGraph(authorityForCheck, authorityForCheck, perspective, upperFloor);
     if (authorityForCheck !== authorityGraph) projectedCovenants = covenantsFor(authorityForCheck);
+    const turnContext = resolveTurnStageContext({ ...access, policy, erasedFloors, hiddenFloorIds: plan.hiddenFloorIds,
+      generationType: kind, initialIntent, queryText: initialQuery, recentTexts: [] });
+    const visibleFloor = (id: number) => !erasedFloors.has(id) && !hiddenFloors.has(id)
+      && !turnContext.perspectiveView.secretFloors.has(id);
     const currentFloorDeliveries = covenantsFor(projected)?.deliveries.filter(item => item.floorId === effectiveMaxFloor);
     const projectedSimulation = authorityForCheck === state.projectedGraph ? state.projectedSimulation
       : session.simulationLedger && this.actions.projectWorld(authorityForCheck, session.simulationLedger);
@@ -294,7 +321,7 @@ export class TurnAssembler {
     const inRange = (id: number) => (upperFloor === undefined || id <= upperFloor) && (fromFloor === undefined || id >= fromFloor);
     const allowed = (id: number) => {
       // A surviving excerpt may be delivered, but cannot stand in for a deleted turn in a remote query.
-      if (!inRange(id) || erasedFloors.has(id)) return false;
+      if (!inRange(id) || !visibleFloor(id)) return false;
       const text = texts.get(id);
       if (!text) return false;
       const delta = active.get(id);
@@ -315,7 +342,14 @@ export class TurnAssembler {
     const recentTexts = recentFloors.filter(id => allowedFloors.has(id)).map(id => texts.get(id)!);
     if (queryText.trim()) recentTexts.push(queryText);
     const latestAssistantText = latestAssistantId !== undefined && allowedFloors.has(latestAssistantId) ? texts.get(latestAssistantId)! : '';
-    const turnContext = resolveTurnStageContext({ ...access, policy, initialIntent, queryText, recentTexts, covenants: projectedCovenants });
+    // No raw host messages cross the stage boundary. A newly visible, unextracted reply counts as lag.
+    turnContext.recentVisibleTurns = sentFloorIds.filter(id => !chat[id].is_system && visibleFloor(id) && inRange(id)
+      && (allowedFloors.has(id) || !!texts.get(id) && authorityForCheck.floorDeltaStatus.get(id) !== 'ok'))
+      .slice(-8).map(floorId => ({
+        floorId, role: chat[floorId].is_user ? 'user' : 'assistant',
+        text: allowedFloors.has(floorId) ? texts.get(floorId)! : '',
+        extracted: authorityForCheck.floorDeltaStatus.get(floorId) === 'ok',
+      }));
     if (withheld) for (const term of turnContext.perspectiveView.secretTerms) withheld.add(term);
     const containsWithheldText = withheld && ((text: string) => containsSecretText(withheld, text));
     const deltas = [...active.values()].filter(delta => inRange(delta.floorId) && (!restricted || allowedFloors.has(delta.floorId)))
@@ -334,7 +368,7 @@ export class TurnAssembler {
     return { failClosedReason: undefined, chatId, branchSignature, planSignature: truncationSignatureFor(plan),
       graph, authorityGraph, authorityForCheck, localGraph, turnContext, initialIntent, projectedCovenants, projectedSimulation,
       currentFloorDeliveries, covenantResetEpoch: session.covenantResetEpoch, simResetEpoch: session.simResetEpoch,
-      hasAwaitingCovenant: awaiting(), queryText, recentTexts, latestAssistantText, deltas, sanitized: queryText !== initialQuery,
+      hasAwaitingCovenant: awaiting(turnContext), queryText, recentTexts, latestAssistantText, deltas, sanitized: queryText !== initialQuery,
       sentMessages: actorMessages, sentFloorIds, queryFloorId, cleanProse, maskedMessages, masking, floorIds, containsWithheldText, deliveredSpanIds: maskResult.report.deliveredSpanIds };
   }
 

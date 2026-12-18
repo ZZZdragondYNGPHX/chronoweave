@@ -30,18 +30,33 @@ export function computeTruncationPlan(chat: ReadonlyArray<CoreMessage>, settings
   const lastId = visibleIds.at(-1);
   const copyMissingLast = options.chatCopy && options.chatCopy.filter(message => participates(message, toolsSupported)).length === visibleIds.length - 1 && !mapInterceptorFloors(options.chatCopy, chat, toolsSupported).includes(lastId ?? -1);
   const excluded = options.generationType === 'swipe' || (options.generationType === 'regenerate' && lastId !== undefined && !chat[lastId].is_user && copyMissingLast) ? visibleIds.pop() : undefined;
+  return truncationWindow(chat.length, visibleIds, hiddenFloorIds, settings, options, excluded);
+}
+
+export function truncationPlanThrough(plan: TruncationPlan, settings: MemoGraphSettings, end?: number, regexActive?: boolean): TruncationPlan {
+  if (end === undefined) return plan;
+  const total = Math.min(end + 1, plan.totalFloors);
+  const hidden = new Set(plan.hiddenFloorIds.filter(id => id < total));
+  const visibleIds = [];
+  for (let id = 0; id < total; id++) if (!hidden.has(id)) visibleIds.push(id);
+  return truncationWindow(total, visibleIds, [...hidden], settings, { regexActive });
+}
+
+function truncationWindow(totalFloors: number, visibleIds: number[], hiddenFloorIds: number[], settings: MemoGraphSettings,
+  options: TruncationOptions = {}, excluded?: number): TruncationPlan {
   const keep = Math.max(0, Math.floor(settings.truncation.keepRecentFloors));
   const truncate = settings.enabled && settings.truncation.mode !== 'disabled' && (settings.truncation.mode !== 'regex' || options.regexActive !== false);
   const offset = settings.truncation.mode === 'regex' && options.generationType === 'continue' ? 1 : 0;
-  const alwaysKeptFloor0 = truncate && settings.truncation.alwaysKeepFloor0 && !!chat[0] && participates(chat[0], toolsSupported) && visibleIds.includes(0);
+  const alwaysKeptFloor0 = truncate && settings.truncation.alwaysKeepFloor0 && visibleIds[0] === 0;
   const sentFloorIds = truncate ? visibleIds.filter((id, index) => (id === 0 && alwaysKeptFloor0) || visibleIds.length - index - 1 - offset < keep) : [...visibleIds];
   const sent = new Set(sentFloorIds);
-  const truncatedFloorIds = chat.flatMap((_, id) => sent.has(id) || id === excluded ? [] : [id]);
+  const truncatedFloorIds = [];
+  for (let id = 0; id < totalFloors; id++) if (!sent.has(id) && id !== excluded) truncatedFloorIds.push(id);
   const windowIds = sentFloorIds.filter(id => id !== 0 || !alwaysKeptFloor0);
   const boundary = windowIds.length ? Math.min(...windowIds) : Infinity;
   const bridgeMax = Math.max(0, Math.floor(settings.budget.bridgeMaxFloors));
   const bridgeFloorIds = bridgeMax <= 0 ? [] : truncatedFloorIds.filter(id => id < boundary).slice(-bridgeMax);
-  return { totalFloors: chat.length, sentFloorIds, truncatedFloorIds, hiddenFloorIds, alwaysKeptFloor0, bridgeFloorIds, farTruncatedFloorIds: truncatedFloorIds.filter(id => !bridgeFloorIds.includes(id)) };
+  return { totalFloors, sentFloorIds, truncatedFloorIds, hiddenFloorIds, alwaysKeptFloor0, bridgeFloorIds, farTruncatedFloorIds: truncatedFloorIds.filter(id => !bridgeFloorIds.includes(id)) };
 }
 export function hasActiveLegacyTruncationRegex(host: { extensionSettings: Record<string, unknown> }): boolean {
   const disabled = host.extensionSettings.disabledExtensions;

@@ -1,11 +1,12 @@
 import { hashJson } from './hash';
 import type { WorldSnapshot } from './cognitive';
 import { pendingLoopSnapshot } from '../types/graph';
-import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorClockInfo, GraphEdge, ProjectedGraph, ProjectedTimeline } from '../types/graph';
+import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorDelta, FloorTimeMark, GraphEdge, ProjectedGraph, ProjectedTimeline } from '../types/graph';
 import type { RecallExcludedItem, RecallPerspective, WireEncodeInput } from '../types/recall';
 import { getProjectionSource, isAlertKnowledgeId } from './ledger';
 import { isRestrictedSpan, originalClaimEvidence, projectActorView, requiredKnowledgeClaims, type ActorViewOptions, type ActorWorldView } from './cognitive';
 import { sliceProjectedGraphAsOfFloor } from './temporal';
+import { formatClock, normalizeFloorTimeMark, replayTimeline } from './timeline';
 
 export const EPISTEMIC_GAP_KINDS = new Set<GraphEdge['kind']>(['UNAWARE_OF', 'MISBELIEVES', 'CONCEALS']);
 export type KnowsEdgeSignal = 'high_signal' | 'routine_participant' | 'redundant_actor';
@@ -218,13 +219,14 @@ export interface PerspectiveInput {
   protectedEdges?: GraphEdge[];
   asOfFloor?: number;
   timeline?: ProjectedTimeline;
+  erasedFloors?: ReadonlySet<number>;
 }
 
 /**
  * Every listed actor must be authorized: a multi-actor restricted view represents
  * shared knowledge, never the union of individually private facts.
  */
-export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPerspective = { mode: 'omniscient' }, input: PerspectiveInput, options: Pick<ActorViewOptions, 'liveUserMessages' | 'excludedClaims' | 'excludedSpans'> = {}) {
+export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPerspective = { mode: 'omniscient' }, input: PerspectiveInput, options: Pick<ActorViewOptions, 'liveUserMessages' | 'excludedClaims' | 'excludedSpans' | 'stateChangeFloors'> = {}) {
   const floor = input.asOfFloor ?? currentFloor(graph);
   if (input.asOfFloor !== undefined && floor < currentFloor(graph)) {
     graph = sliceProjectedGraphAsOfFloor(graph, floor, { preserveDeletions: true });
@@ -325,10 +327,12 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     if (excludedClaims.size || excludedSpans.size) {
       visibleSpans.clear();
       perceivedSpans.clear();
+      options.stateChangeFloors?.clear();
       shared = projectActorView(graph.world, actors, { ...options, originalEvidence: evidence, excludedClaims, excludedSpans,
         visibleSpanIds: visibleSpans, perceivedSpanIds: perceivedSpans });
     }
   }
+  const floorsWithHiddenEvidence = new Set(secretFloors);
   for (const span of graph.spans.values()) {
     if (span.floorId > floor) continue;
     if ((!shared ? span.eventIds.length > 0 : visibleSpans.has(span.id)) && span.eventIds.every(id => visibleEvents.has(id))) {
@@ -342,7 +346,11 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
         terms(original.text);
         unwitnessedUpdates.add(original.floorId);
       }
-      secretFloors.add(span.floorId);
+      floorsWithHiddenEvidence.add(span.floorId);
+      // A calendar-only narration has no event to grant a verbatim quote. Its
+      // numeric time movement is still public unless the floor has private evidence.
+      if (span.eventIds.length || original?.kind !== 'narration' || unwitnessedUpdates.has(span.floorId)
+        || !graph.timeline?.floorClocks.get(span.floorId)?.mark) secretFloors.add(span.floorId);
     }
   }
   for (const original of graph.world?.spans.values() ?? []) {
@@ -351,6 +359,8 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       || !!original.perception.recipients?.length || !!original.perception.excluded?.length) {
       terms(original.text);
       unwitnessedUpdates.add(original.floorId);
+      floorsWithHiddenEvidence.add(original.floorId);
+      secretFloors.add(original.floorId);
     }
   }
   for (const floorId of visibleFloors) secretFloors.delete(floorId);
@@ -457,20 +467,38 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     if (!visibleText.has(span.floorId)) visibleText.set(span.floorId, []);
     visibleText.get(span.floorId)!.push(span.text);
   }
-  const sourceTimeline = input.timeline ?? graph.timeline;
-  let timeline = actors.length ? sourceTimeline : undefined;
-  if (timeline) {
-    const redactClock = (clock: FloorClockInfo) => secretFloors.has(clock.floorId) || !!clock.mark?.jump
-      || !!clock.anchor && containsSecretText(secretTerms, clock.anchor)
-      ? { ...clock, anchor: undefined, mark: undefined, spanLabel: undefined } : clock;
-    const milestones = timeline.milestones.map(redactClock);
-    const anchor = [...milestones].reverse().find(c => c.anchor);
-    const floorClocks = new Map([...timeline.floorClocks].map(([id, clock]) => [id, redactClock(clock)]));
-    const lastVisibleClock = [...floorClocks.values()].filter(c => !secretFloors.has(c.floorId) && c.floorId <= floor)
-      .sort((a, b) => a.floorId - b.floorId).at(-1);
-    timeline = { ...timeline, milestones, floorClocks,
-      currentClock: lastVisibleClock?.label,
-      currentAnchorLabel: anchor?.anchor, currentAnchor: anchor?.anchor && timeline.currentAnchorLabel === anchor.anchor ? timeline.currentAnchor : undefined };
+  let timeline = actors.length ? input.timeline ?? graph.timeline : undefined;
+  if (timeline?.active) {
+    const clocks = new Map<string, Pick<FloorDelta, 'status' | 'proseHash' | 'timeMark'>>();
+    const overrides: Record<string, FloorTimeMark | null> = {};
+    const blocked = new Set(secretFloors);
+    for (const id of input.erasedFloors ?? []) blocked.add(id);
+    for (const id of graph.world?.erasedSourceIds ?? []) {
+      const source = graph.world?.sources.get(id);
+      if (source) blocked.add(source.floorId);
+    }
+    for (const { floorId, swipeId } of graph.activeFloorSwipes) {
+      if (floorId > floor || blocked.has(floorId)) continue;
+      const clock = timeline.floorClocks.get(floorId);
+      if (!clock) continue;
+      const mark = { ...clock.mark };
+      const witnessed = (value: string) => visibleText.get(floorId)?.some(text => text.includes(value));
+      // Restore only witnessed repeats lost to omniscient deduplication. Explicit
+      // day prefixes must still be valid at the original mark's destination.
+      const raw = !clock.overridden && !mark.anchor && graph.world?.timeMarks.get(floorId);
+      if (raw && raw.anchor) {
+        const original = graph.timeline?.floorClocks.get(floorId) ?? clock;
+        const label = normalizeFloorTimeMark(raw, { targetDayKey: formatClock(original.phase, original.day) })?.anchor;
+        if (label && witnessed(label)) mark.anchor = label;
+      }
+      if (mark.anchor && (floorsWithHiddenEvidence.has(floorId) || secretTerms.has(normalizeSecretText(mark.anchor)))
+        && !witnessed(mark.anchor)) delete mark.anchor;
+      if (mark.jump && !witnessed(mark.jump)) delete mark.jump;
+      const key = floorId + ':' + swipeId;
+      clocks.set(key, { status: 'ok', proseHash: graph.floorProseHashes?.get(floorId) ?? 'visible', timeMark: mark });
+      if (clock.overridden) overrides[key] = mark;
+    }
+    timeline = replayTimeline(graph.activeFloorSwipes, clocks, blocked, undefined, overrides);
   }
   return { ...input, timeline, secretTerms, secretFloors, entities, actorView: shared, visibleSpanIds: visibleSpans, authorizedLoops,
     events: input.events?.filter(eventAllowed).map(sanitizeVisibleEvent),

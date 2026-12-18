@@ -52,6 +52,10 @@ import {
   type CovenantRecord,
   type MemoGraphController,
   type MemoGraphRuntimeState,
+  type NarrativeBeatKind,
+  type NarrativeInputKind,
+  type NarrativeProgressStatus,
+  type NarrativeRepetitionLevel,
   type ProjectedGraph,
   type ReconciledFactUpdate,
   type SimulationItemGroup,
@@ -134,6 +138,32 @@ const RECONCILED_KIND_LABELS: Record<ReconciledFactUpdate['kind'], string> = {
   broken_loop: '伏笔已破局',
   invalidated_state: '状态已失效',
   contradiction: '事实校正',
+};
+
+const NARRATIVE_BEAT_KIND_LABELS: Record<NarrativeBeatKind, string> = {
+  follow_through: '顺势承接',
+  compress: '压缩推进',
+  offer: '主动开口',
+  verify: '核实疑点',
+};
+
+const NARRATIVE_INPUT_KIND_LABELS: Record<NarrativeInputKind, string> = {
+  explicit: '明确输入',
+  continue: '继续推进',
+  ack: '简短应答',
+  uncertain: '意图未明',
+};
+
+const NARRATIVE_PROGRESS_LABELS: Record<NarrativeProgressStatus, string> = {
+  changed: '已有进展',
+  stable: '暂未推进',
+  unknown: '证据不足',
+};
+
+const NARRATIVE_REPETITION_LABELS: Record<NarrativeRepetitionLevel, string> = {
+  low: '低重复',
+  high: '高重复',
+  unknown: '重复未知',
 };
 
 function createManualCovenantId(): string {
@@ -1859,6 +1889,54 @@ export function CovenantStageView({
 
                 {/* Combined Compact Summary: Reconciled Facts, Loops & Trajectories */}
                 <div class="mg-col" style={{ gap: '10px' }}>
+                  {(briefing.narrativeBeat || briefing.narrativeAssessment) && (
+                    <div class="mg-card" style={{ padding: '13px 15px' }}>
+                      <div class="mg-row-between" style={{ marginBottom: '7px', gap: '8px' }}>
+                        <h3 class="mg-section-heading mg-row" style={{ gap: '6px', margin: 0, fontSize: '13.5px' }}>
+                          <Compass size={14} />
+                          叙事节拍编排
+                        </h3>
+                        {briefing.narrativeBeat && (
+                          <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                            <span class="mg-badge mg-badge--entity">
+                              {NARRATIVE_BEAT_KIND_LABELS[briefing.narrativeBeat.kind]}
+                            </span>
+                            <span class="mg-badge mg-mono">
+                              ~{briefing.narrativeBeat.estimatedTokens} tok
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <div class="mg-col" style={{ gap: '7px' }}>
+                        {briefing.narrativeBeat ? (
+                          <div class="mg-stage-directive" style={{ whiteSpace: 'pre-wrap' }}>
+                            {briefing.narrativeBeat.promptText.replace(/^@BEAT\n/, '')}
+                          </div>
+                        ) : (
+                          <div class="mg-hint">
+                            本轮未触发额外节拍介入（可能因自然推进或预算优先保留认知锚点）。
+                          </div>
+                        )}
+                        {briefing.narrativeAssessment && (
+                          <div class="mg-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                            <span class="mg-badge mg-badge--muted">
+                              {NARRATIVE_INPUT_KIND_LABELS[briefing.narrativeAssessment.inputKind]}
+                            </span>
+                            <span class="mg-badge mg-badge--muted">
+                              {NARRATIVE_PROGRESS_LABELS[briefing.narrativeAssessment.progress]}
+                            </span>
+                            <span class="mg-badge mg-badge--muted">
+                              {NARRATIVE_REPETITION_LABELS[briefing.narrativeAssessment.repetition]}
+                            </span>
+                            {briefing.narrativeAssessment.playerDecisionPending === true && (
+                              <span class="mg-badge mg-badge--warning">待玩家抉择</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   <div class="mg-card" style={{ padding: '13px 15px' }}>
                     <div class="mg-row-between" style={{ marginBottom: '7px' }}>
                       <h3 class="mg-section-heading mg-row" style={{ gap: '6px', margin: 0, fontSize: '13.5px' }}>

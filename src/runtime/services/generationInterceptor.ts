@@ -39,7 +39,7 @@ export class GenerationInterceptor {
     const reroll = requiresIsolatedGeneration(policy) ? undefined : turn.reroll;
     const partitioned = policy.mode === 'scene_partitioned' && policy.audienceEntityIds.length > 1;
     const reserved = proposalsPromptText ? estimateTokens(proposalsPromptText + '\n') : 0;
-    const snapshot = await this.session.fitInjectionBudget('chronoweave_stage', settings.covenant.injectTokenBudget, stale, budget => {
+    const compile = (budget: number, suppressNarrativeBeat = false) => {
       const anchors = reroll?.positiveAnchors.slice() ?? [];
       let block = anchors.length ? formatRerollAnchorPrompt(anchors) : '';
       while (anchors.length && estimateTokens(block) > budget) {
@@ -48,7 +48,8 @@ export class GenerationInterceptor {
       }
       const available = Math.max(0, budget - (block ? estimateTokens(block + '\n') : 0));
       const stage: CognitiveStageSnapshot = ordinary ? compileCognitiveStage({ chatId, turnContext, authorityGraph, recallSnapshot, covenants: projectedCovenants,
-        currentFloorDeliveries, covenantSettings: { ...settings.covenant, injectTokenBudget: available }, queryText, recentTexts })
+        currentFloorDeliveries, hasRerollAnchor: !!turn.reroll, suppressNarrativeBeat,
+        covenantSettings: { ...settings.covenant, injectTokenBudget: available }, queryText, recentTexts })
         : { chatId, floorId: turnContext.effectiveMaxFloor, speakerEntityId: turnContext.speakerEntityId,
           onstageEntityIds: turnContext.policy.onstageNpcIds, perspective: turnContext.perspective, lanes: [], trajectories: [],
           actionableLoops: [], reconciledFacts: [], opportunity: null, promptText: '', estimatedTokens: 0 };
@@ -66,7 +67,12 @@ export class GenerationInterceptor {
         }
       } else if (block) stage.promptText = [block, stage.promptText].filter(Boolean).join('\n');
       return stage;
-    }, reserved);
+    };
+    const snapshot = await this.session.fitInjectionBudget('chronoweave_stage', settings.covenant.injectTokenBudget, stale,
+      compile, reserved, ({ narrativeBeat, narrativeAssessment }) => {
+        if (!narrativeBeat) return;
+        return budget => ({ ...compile(budget, true), narrativeAssessment, narrativeBeat: null });
+      });
     if (snapshot) this.session.rememberSnapshot(snapshot, turn);
     return snapshot;
   }

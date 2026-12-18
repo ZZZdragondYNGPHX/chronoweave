@@ -740,6 +740,8 @@ export interface ActorViewOptions {
   perceivedSpanIds?: Set<string>;
   originalEvidence?: ReturnType<typeof originalClaimEvidence>;
   visibleSpanIds?: Set<string>;
+  /** Internal timing evidence. ActorWorldView intentionally omits acquisition positions. */
+  stateChangeFloors?: Set<number>;
   sceneActorIds?: readonly EntityId[];
 }
 
@@ -867,8 +869,9 @@ export function projectActorView(world: WorldSnapshot, actorIds: readonly Entity
     } else if (!known.knownName) known.knownName = m.surface;
     else if (known.knownName !== m.surface && !known.knownAliases.includes(m.surface)) known.knownAliases.push(m.surface);
   }
-  function expose(id: ClaimId) {
+  function expose(id: ClaimId, floor: number) {
     const { subject, predicate, value, actorIds, targetIds } = world.claims.get(id)!;
+    if (predicate !== 'event') options.stateChangeFloors?.add(floor);
     if (predicate === 'event' && value.kind === 'text' && world.erasedSpanIds.size) {
       // 共享原文已移除，只能从仍可见的结构化事实中恢复参与者的称呼。
       for (const participant of [...actorIds ?? [], ...targetIds ?? []]) {
@@ -894,12 +897,12 @@ export function projectActorView(world: WorldSnapshot, actorIds: readonly Entity
   for (const o of observed) {
     if (!sharedObservation(observationKey(o)) || !actors.every(id => authorized(id, o.claim))) continue;
     const { claim, observer, via, informant } = o;
-    expose(claim);
+    expose(claim, o.at.floorOrder);
     view.observations.push({ claim, observer, via, informant });
   }
-  const visible: (VisibleAssertion & { key: string; holder: EntityId })[] = [];
+  const visible: (VisibleAssertion & { key: string; holder: EntityId; floor: number })[] = [];
   const ungrounded = new Set<string>();
-  for (const { claim, scope, evidence } of personal) {
+  for (const { claim, scope, evidence, acquiredAt } of personal) {
     if (scope.kind === 'world') continue;
     // 可观察反应仅证明二阶判断，不可借此暴露原命题或授予反应片段全文。
     if (scope.kind === 'meta' ? !known.get(scope.holder)!.has(claim) : !seenBy(scope.holder, evidence)) continue;
@@ -907,10 +910,10 @@ export function projectActorView(world: WorldSnapshot, actorIds: readonly Entity
     if (scope.kind === 'belief' && scope.attitude !== 'accepts' && !evidence.length && !known.get(scope.holder)!.has(claim)) {
       ungrounded.add(key);
     }
-    visible.push({ claim, scope, key, holder: scope.holder });
+    visible.push({ claim, scope, key, holder: scope.holder, floor: acquiredAt.floorOrder });
   }
   const shared = common(visible);
-  for (const { key, claim, scope } of visible) {
+  for (const { key, claim, scope, floor } of visible) {
     if (!shared(key) || !actors.every(id => authorized(id, claim))) continue;
     if (scope.kind === 'meta') {
       view.meta.push({ claim, scope });
@@ -919,7 +922,7 @@ export function projectActorView(world: WorldSnapshot, actorIds: readonly Entity
     view.beliefs.push({ claim, scope });
     // 无观察的纯猜测只携带命题引用，不能反向授权原文或实体。
     if (ungrounded.has(key) || denied.get(scope.holder)?.has(claim)) continue;
-    const { subject, predicate, value } = expose(claim);
+    const { subject, predicate, value } = expose(claim, floor);
     if (scope.attitude !== 'accepts') continue;
     const subjectView = entity(subject);
     if (predicate === 'trait' && !subjectView.knownTraits.some(v => propValuesEqual(v, value))) subjectView.knownTraits.push(value);

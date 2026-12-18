@@ -32,8 +32,9 @@ ChronoWeave 是面向 SillyTavern 的**认知隔离、活态默契、网状记�
   - **L2 长期关系与真实言行风格实例**：后台非阻塞巩固视角安全的角色言行摘录（Exemplars）、关系轨迹、信任信号与生命周期承诺（`pending | fulfilled | cancelled | superseded | expired`）；
   - **L3 场景驱动章节弧**：依据场景切换、时间跃迁、承诺结案与叙事转折自然切分章节（以配置楼层数为上限兜底），记录 `sourceAssertionIds` 实现按断言依赖精准失效，并支持视角安全（`shared` / `actor`）章节。
 
-### 4. 活态默契、三级防穿帮哨兵与定向重 Roll
-- **五段式活态默契（Living Covenants）**：区分信号观察（`observed_signal`）、含义习得（`learned`）、怀疑/误解/撤销与缔结者二阶察觉（`originatorAwareness`），零 LLM 前台触发主动发起、回应、截胡与错过余波。
+### 4. 活态默契、授权视角单步节拍、三级防穿帮哨兵与定向重 Roll
+- **五段式活态默契（Living Covenants）**：区分信号观察（`observed_signal`）、含义习得（`learned`）、怀疑/误解/撤销与缔结者二阶察觉（`originatorAwareness`），零 LLM 前台触发主动发起、回应、截胡与错过余波；受众投影按可见历史统一重放，不因场外未见证事件抹除或篡改角色已知邀请。
+- **授权视角单步叙事节拍（实验 · 默认关闭 · 零新增请求）**：纯本地、无持久化账本，仅在单角色受限视角下，当使用续写或玩家发送「继续」/短应答且出现停滞、到期伏笔或已知疑点时，向 `chronoweave_stage` 补充至多 1 条 `≤ 64 Token` 双边界正向推进提示（绝不越权泄密、绝不替玩家做决定、预算紧张时优先完整保留纠错与认知锚点）。
 - **三级顺序防穿帮哨兵（独立于默契模块开关）**：
   - **Tier 1A（默认开）**：生成前预建受限索引，生成后本地按楼内顺序毫秒级快检；
   - **Tier 1B（默认开）**：抽取后全量顺序审计（缺席越权、Sally-Anne 过时状态跳跃、未揭露身份泄密、默契越权与基于已有本地向量的语义改写审计；无向量时诚实标注降级且不发远程请求）；人工裁决「标为角色猜测」直接写回分支作用域的 `Assertion(belief, suspects)`；
@@ -47,7 +48,7 @@ ChronoWeave 是面向 SillyTavern 的**认知隔离、活态默契、网状记�
 ### 6. 三域工作台、认知安全导出与 Open API v2
 - **工作台诊断升级**：包含**角色主观视野透视器**（已知实体/事实与记忆清晰度、过时信念、二阶心智、L2 风格实例与关系轨迹、隐藏盲区计数）、**近楼层脱敏对比预览**、**悬空锁定清理**及**旧版正则冲突只读横幅**。
 - **认知安全新季 / 世界书导出**：显式分为**公开世界资料（默认）**、**指定角色视角资料**与**作者全知归档**三档；作者全知归档导出为 World Info JSON 时全部条目强制标记 `disable: true`、`constant: false`，防止全知秘密经世界书侧门回灌主模型。
-- **Open API v2（`2.0.0`）**：废弃默认全知顶层入口，显式提供 `forActor(actorId)`、`forAudience(actorIds)` 与 `forDirector()` 三类深度冻结只读门面，详见 [开放 API v2 文档](docs/open-api.md)。
+- **Open API v2（`2.0.0`）与独立酒馆助手脚本**：废弃默认全知顶层入口，显式提供 `forPlayer()`、`forActor(actorId)`、`forAudience(actorIds)` 与 `forDirector()` 四类深度冻结只读门面，以及纯本地防剧透行动提示 `cognition.getActionHints()`，详见 [开放 API v2 文档](docs/open-api.md)。外围玩家交互（如玩家行动草稿条）与记忆内核物理隔离，作为独立酒馆助手脚本提供于 [scripts/chronoweave-action-bar.js](scripts/chronoweave-action-bar.js)（用法见 [scripts/README.md](scripts/README.md)），不打入 `dist/index.js`。
 
 ## 常用斜杠命令
 

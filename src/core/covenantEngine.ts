@@ -86,6 +86,11 @@ export function isParticipantVisibleToAudience(record: CovenantRecord, person: C
   viewers: readonly string[], canSeeEvent: (id: string) => boolean, throughFloor: number) {
   if (person.acquiredAtFloor > throughFloor) return false;
   if (person.status === 'originator') return true;
+  // An observed revocation is direct evidence of participation even after the
+  // former originator's knowledge status has been replaced.
+  if (person.status === 'revoked' && person.sourceEventId && canSeeEvent(person.sourceEventId)
+    && record.history.some(h => h.outcome === 'revoked' && h.floorId === person.acquiredAtFloor
+      && h.evidenceEventId === person.sourceEventId && (h.responderId ?? h.actorId) === person.entityId)) return true;
   const others = viewers.filter(v => v !== person.entityId);
   if (!others.length) return true;
   for (const viewer of others) {
@@ -125,12 +130,34 @@ export function outcomeKnowledge({ outcome, newKnowledgeStatus }: Pick<CovenantD
   return status === 'learned' && prior?.status === 'originator' ? undefined : status;
 }
 
+const OFFER_LIFETIME = 2;
+export function offerExpired(offer: NonNullable<CovenantRecord['pendingOffer']>, floor: number) {
+  return floor - offer.offeredAtFloor > offer.expiresAfterFloors;
+}
+
 function startOffer(record: CovenantRecord, offeredByEntityId: string, floorId: number, swipeId: number,
-  sourcePath?: SimulationSource[], signalText = record.signal) {
+  sourcePath?: SimulationSource[], signalText = record.signal, expiresAfterFloors = OFFER_LIFETIME) {
   record.lifecycle = 'awaiting_response';
+  delete record.manualClosureFloor;
   record.lastTriggeredFloor = floorId;
   record.pendingOffer = { offeredAtFloor: floorId, offeredAtSwipeId: swipeId, offeredByEntityId,
-    signalText, expiresAfterFloors: 2, sourcePath };
+    signalText, expiresAfterFloors, sourcePath };
+}
+
+function endsOffer(outcome: CovenantHistoryEntry['outcome']) {
+  return outcome === 'answered' || outcome === 'intercepted' || outcome === 'missed' || outcome === 'refused' || outcome === 'revoked';
+}
+
+function applyOfferOutcome(record: CovenantRecord, entry: CovenantHistoryEntry, expiresAfterFloors?: number) {
+  const { outcome, actorId, floorId, swipeId, sourcePath } = entry;
+  if (outcome === 'initiated') {
+    const actor = actorId ?? record.initiatorIds[0];
+    if (actor) startOffer(record, actor, floorId, swipeId, sourcePath, entry.signalText || record.signal, expiresAfterFloors);
+  } else if (endsOffer(outcome)) {
+    record.lifecycle = outcome === 'refused' ? 'missed' : outcome === 'revoked' ? 'armed' : outcome;
+    delete record.manualClosureFloor;
+    delete record.pendingOffer;
+  }
 }
 
 function recordOutcome(record: CovenantRecord, entry: CovenantHistoryEntry, update?: CovenantDeltaUpdate) {
@@ -141,23 +168,100 @@ function recordOutcome(record: CovenantRecord, entry: CovenantHistoryEntry, upda
   const prior = record.participants.find(item => item.entityId === entityId);
   if (outcome === 'initiated' && record.participants.some(p => p.entityId === actorId && p.status === 'observed_signal')) return;
   if (outcome === 'modified') entry.signalBefore = record.signal;
+  if (outcome === 'initiated' && update?.signalText) entry.signalText = update.signalText;
   record.history.push(entry);
+  // A subsequent transition on the same floor supersedes the earlier patch.
+  if (record.manualLifecycle?.floorId === floorId && (outcome === 'initiated' || endsOffer(outcome))) delete record.manualLifecycle;
   record.updatedAt = Math.max(record.updatedAt, entry.createdAt);
   const status = outcomeKnowledge(update ?? entry, prior);
   if (entityId && status) {
     upsertParticipant(record, { entityId, status, acquiredAtFloor: floorId, acquiredAtSwipeId: swipeId,
       sourceEventId: entry.evidenceEventId, detail: entry.note, sourcePath });
   }
-  if (outcome === 'initiated') {
-    const offeredByEntityId = actorId ?? record.initiatorIds[0];
-    if (!offeredByEntityId) return;
-    startOffer(record, offeredByEntityId, floorId, swipeId, sourcePath, update?.signalText || record.signal);
-  } else if (outcome === 'answered' || outcome === 'intercepted' || outcome === 'missed' || outcome === 'refused') {
-    record.lifecycle = outcome === 'refused' ? 'missed' : outcome;
-    delete record.pendingOffer;
-  } else if (outcome === 'modified' && update?.signalText) {
-    record.signal = update.signalText;
+  applyOfferOutcome(record, entry);
+  if (outcome === 'modified' && update?.signalText) record.signal = update.signalText;
+}
+
+export function contradictedEvent(edge: GraphEdge, events: ReadonlyMap<string, EventNode>) {
+  if (edge.kind !== 'CONTRADICTS') return;
+  const from = events.get(edge.fromId), to = events.get(edge.toId);
+  if (from?.modality === 'FACT' && to && from.floorId >= to.floorId) return to.id;
+  if (to?.modality === 'FACT' && from && to.floorId > from.floorId) return from.id;
+}
+
+// Keep only dependency IDs. A filtered graph alone cannot distinguish an unseen
+// contradiction from a legacy manual closure with no manualClosureFloor.
+export function covenantBreakEvidence(graph: ProjectedGraph) {
+  const ids = new Set<string>();
+  const floor = graph.activeFloorSwipes.at(-1)?.floorId ?? -1;
+  for (const edge of graph.edges.values()) {
+    if (edge.kind === 'STATE' && edge.invalidAtFloor !== undefined && edge.invalidAtFloor <= floor) ids.add(edge.id);
+    if (edge.kind !== 'CONTRADICTS' || edge.validFromFloor > floor || edge.invalidAtFloor !== undefined) continue;
+    const id = contradictedEvent(edge, graph.events);
+    if (id) ids.add(id);
   }
+  return ids;
+}
+
+/** Project wording in ledger order. Only reconstruct offer state when the audience missed a transition. */
+export function replayCovenantHistory(record: CovenantRecord, through: number,
+  witnessed: (entry: CovenantHistoryEntry) => boolean, hiddenClosure: boolean, visibleFloor?: (floorId: number) => boolean) {
+  const { history, pendingOffer, lastTriggeredFloor, updatedAt, lifecycle, manualClosureFloor, manualLifecycle, source, sourcePath, ...base } = record;
+  const revisions = history.filter(entry => entry.outcome === 'modified');
+  const initial = revisions.length ? revisions[0].signalBefore : record.signal;
+  const result: CovenantRecord = { ...base, signal: initial ?? '', history: [], updatedAt: record.createdAt, lifecycle };
+  const transitions: Array<{ entry: CovenantHistoryEntry; expiresAfterFloors?: number }> = [];
+  const hiddenManual = manualLifecycle && (manualLifecycle.floorId > through || visibleFloor?.(manualLifecycle.floorId) === false);
+  let revision = 0, hiddenTransition = false;
+  for (const entry of history) {
+    if (entry.outcome === 'modified') revision++;
+    const actualSignal = revision < revisions.length ? revisions[revision].signalBefore : record.signal;
+    if (entry.floorId > through || !witnessed(entry)) {
+      // An older snapshot may contain a changed phrase without an ordered
+      // modification. There is no evidence for publishing that version.
+      if (entry.outcome !== 'modified' && entry.signalBefore && entry.signalBefore !== actualSignal) return;
+      if (entry.outcome === 'initiated' || endsOffer(entry.outcome)) hiddenTransition = true;
+      continue;
+    }
+    const { sourcePath, ...visible } = entry;
+    result.updatedAt = Math.max(result.updatedAt, entry.createdAt);
+    if (entry.outcome === 'modified') {
+      visible.signalBefore = result.signal || undefined;
+      result.signal = actualSignal ?? '';
+    }
+    result.history.push(visible);
+    if (entry.outcome === 'initiated') {
+      // A later witnessed initiation supersedes earlier hidden outcomes, even on the same floor.
+      hiddenTransition = !entry.signalText && actualSignal !== result.signal;
+      if (hiddenTransition) continue;
+      const offer = pendingOffer?.offeredAtFloor === entry.floorId && pendingOffer.offeredAtSwipeId === entry.swipeId
+        && pendingOffer.offeredByEntityId === (entry.actorId ?? record.initiatorIds[0]) ? pendingOffer : undefined;
+      transitions.push({ entry: { ...visible, signalText: entry.signalText || offer?.signalText || result.signal },
+        expiresAfterFloors: offer?.expiresAfterFloors });
+    } else if (endsOffer(entry.outcome)) transitions.push({ entry: visible });
+  }
+  if (!result.signal) return;
+  if (!hiddenClosure && !hiddenTransition && !hiddenManual) {
+    // Manual changes need not append an outcome. Preserve the snapshot, omitting branch metadata.
+    if (lastTriggeredFloor !== undefined) result.lastTriggeredFloor = lastTriggeredFloor;
+    if (pendingOffer) {
+      const { sourcePath, ...offer } = pendingOffer;
+      result.pendingOffer = offer;
+    }
+    return result;
+  }
+  result.lifecycle = (!hiddenManual && lifecycle === 'armed') || lastTriggeredFloor !== undefined ? 'armed' : 'dormant';
+  for (const { entry, expiresAfterFloors } of transitions) applyOfferOutcome(result, entry, expiresAfterFloors);
+  if (manualLifecycle && !hiddenManual && manualLifecycle.lifecycle !== 'awaiting_response'
+    && (result.history.at(-1)?.floorId ?? -1) <= manualLifecycle.floorId) {
+    result.lifecycle = manualLifecycle.lifecycle;
+    delete result.pendingOffer;
+  }
+  if (!record.locked && result.pendingOffer && offerExpired(result.pendingOffer, through)) {
+    result.lifecycle = 'missed';
+    delete result.pendingOffer;
+  }
+  return result;
 }
 
 export interface CovenantProjectionInput {
@@ -232,9 +336,8 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
       edges.push(edge);
       knowledge.set(edge.toId, edges);
     } else if (edge.kind === 'CONTRADICTS') {
-      const from = graph.events.get(edge.fromId), to = graph.events.get(edge.toId);
-      if (from?.modality === 'FACT' && to && from.floorId >= to.floorId) contradicted.add(to.id);
-      if (to?.modality === 'FACT' && from && to.floorId > from.floorId) contradicted.add(from.id);
+      const id = contradictedEvent(edge, graph.events);
+      if (id) contradicted.add(id);
     }
   }
   const syncKnowledge = (record: CovenantRecord, throughFloor: number, sequence = Infinity) => {
@@ -260,7 +363,7 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
 
   const expireOffer = (record: CovenantRecord, throughFloor: number, index: number) => {
     const offer = record.pendingOffer;
-    if (record.locked || record.vetoed || !offer || throughFloor <= offer.offeredAtFloor + offer.expiresAfterFloors) return;
+    if (record.locked || record.vetoed || !offer || !offerExpired(offer, throughFloor)) return;
     const { floorId, swipeId } = paths[index];
     recordOutcome(record, {
       id: `missed::${record.id}::${offer.offeredAtFloor}::${offer.offeredAtSwipeId}::${floorId}::${swipeId}`,
@@ -300,8 +403,17 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
       }
       if ('locked' in op && op.locked && op.snapshot) {
         if (deleted.has(id) || !matches(op.snapshot.sourcePath) || !visibleSource(op.snapshot)) continue;
+        const previous = covenants.get(id);
+        const snap = structuredClone(op.snapshot);
+        if (!snap.manualLifecycle && previous?.manualLifecycle?.lifecycle === snap.lifecycle) {
+          snap.manualLifecycle = structuredClone(previous.manualLifecycle);
+        }
+        if (snap.manualClosureFloor === undefined && previous?.manualClosureFloor !== undefined
+          && (snap.lifecycle === 'retired' || snap.lifecycle === 'broken')) {
+          snap.manualClosureFloor = previous.manualClosureFloor;
+        }
         // A re-extraction may have removed the draft or changed optional fields.
-        covenants.set(id, { ...structuredClone(op.snapshot), id, locked: true, updatedAt: op.createdAt });
+        covenants.set(id, { ...snap, id, locked: true, updatedAt: op.createdAt });
         continue;
       }
       const record = covenants.get(id);
@@ -309,7 +421,16 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
       if ('patch' in op) {
         const { id: _id, source: _source, sourcePath: _path, createdAt: _created, ...fields } = structuredClone(op.patch);
         Object.assign(record, fields);
-        if (fields.lifecycle && fields.lifecycle !== 'awaiting_response') delete record.pendingOffer;
+        if (fields.pendingOffer && op.relatedOutcomeId) {
+          const initiation = record.history.find(entry => entry.id === op.relatedOutcomeId && entry.outcome === 'initiated');
+          if (initiation) initiation.signalText = fields.pendingOffer.signalText;
+        }
+        if (fields.lifecycle) {
+          record.manualLifecycle = { lifecycle: fields.lifecycle, floorId };
+          if (fields.lifecycle !== 'awaiting_response') delete record.pendingOffer;
+          if (fields.lifecycle === 'retired' || fields.lifecycle === 'broken') record.manualClosureFloor = floorId;
+          else delete record.manualClosureFloor;
+        }
         if (record.lifecycle === 'awaiting_response' && !record.pendingOffer) {
           const eligible = record.participants.filter(person => person.entityId.trim() && person.acquiredAtFloor <= floorId
             && knowsCovenantMeaning(person.status));
@@ -363,7 +484,7 @@ export function projectCovenants(input: CovenantProjectionInput): ProjectedCoven
         const offer = record.pendingOffer;
         if (response && (!offer || record.lifecycle !== 'awaiting_response' || floorId < offer.offeredAtFloor)) continue;
         if ((response || outcome === 'refused') && (record.lifecycle === 'missed'
-          || (offer && floorId > offer.offeredAtFloor + offer.expiresAfterFloors))) continue;
+          || (offer && offerExpired(offer, floorId)))) continue;
         syncKnowledge(record, floorId, sequence);
         const responder = responderId?.trim() || actorId?.trim();
         const participant = record.participants.find(person => person.entityId === responder);
@@ -622,7 +743,7 @@ export function matchForegroundCovenant(input: ForegroundCovenantInput): ActiveC
     const visibleActor = (actor: string) => !viewers || knowledge(actor) === 'originator' || viewers.every(viewer => viewer === actor);
     if (offer) {
       const age = currentFloor - offer.offeredAtFloor;
-      if (age < 0 || age > offer.expiresAfterFloors || playerHandledOffer(queryText, expectedResponse)
+      if (age < 0 || offerExpired(offer, currentFloor) || playerHandledOffer(queryText, expectedResponse)
         || !visibleActor(offer.offeredByEntityId)) continue;
       const offeredByName = name(offer.offeredByEntityId);
       for (const { entityId } of participants) {

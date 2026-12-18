@@ -226,8 +226,9 @@ export class RuntimeSession {
     this.host.setSimulationPrompt('', this.state.settings);
     this.setState({ lastSimulationInjection: null });
   }
+  get regexActive() { return this.host.isManagedRegexActive(MANAGED_TRUNCATION_REGEX_ID); }
   truncationPlan(generationType?: string, chatCopy?: ReadonlyArray<ChatMessage>): TruncationPlan {
-    return computeTruncationPlan(this.host.chat, this.state.settings, { generationType, chatCopy, toolsSupported: this.host.toolCallingSupported, regexActive: this.host.isManagedRegexActive(MANAGED_TRUNCATION_REGEX_ID) });
+    return computeTruncationPlan(this.host.chat, this.state.settings, { generationType, chatCopy, toolsSupported: this.host.toolCallingSupported, regexActive: this.regexActive });
   }
   getState(): MemoGraphRuntimeState { return this.state; }
   rememberSnapshot(snapshot: TurnSnapshot, turn: PreparedTurn) {
@@ -658,6 +659,7 @@ export class RuntimeSession {
   async fitInjectionBudget<T extends SimulationInjectionSnapshot | CognitiveStageSnapshot>(
     channel: 'chronoweave_world' | 'chronoweave_stage', limit: number, stale: () => boolean, encode: (budget: number) => T,
     reservedTokens = 0,
+    onFirstOverflow?: (candidate: T) => ((budget: number) => T) | undefined,
   ): Promise<T | null> {
     const fence = this.state.settings.compatibility.fenceWireForGuards;
     const wrap = (text: string) => text && fence
@@ -665,10 +667,12 @@ export class RuntimeSession {
     // Only the shared briefing can shrink. The complete proposal and outer fence
     // are included in every host count, including the zero-briefing attempt.
     let budget = Math.max(0, limit - reservedTokens - (fence ? estimateTokens(wrap('x')) - estimateTokens('x') : 0));
+    let retries = 0, previousOverflow: string | undefined;
     while (!stale()) {
       const snapshot = encode(budget);
+      const rawLocalEstimate = estimateTokens(snapshot.promptText);
       snapshot.promptText = wrap(snapshot.promptText);
-      snapshot.estimatedTokens = estimateTokens(snapshot.promptText);
+      snapshot.estimatedTokens = fence ? estimateTokens(snapshot.promptText) : rawLocalEstimate;
       if (!snapshot.promptText) return snapshot;
       let count: number;
       try {
@@ -683,8 +687,21 @@ export class RuntimeSession {
       catch (error) { if (stale()) return null; throw error; }
       if (stale()) return null;
       if (count <= limit) { snapshot.estimatedTokens = count; return snapshot; }
+      // Retry the full budget once if the caller can omit optional content.
+      const fallback = onFirstOverflow?.(snapshot);
+      onFirstOverflow = undefined;
+      if (fallback) {
+        encode = fallback;
+        continue;
+      }
       if (budget === 0) return null;
-      budget = Math.max(0, Math.min(budget - 1, Math.floor(budget * Math.min(0.75, limit / count))));
+      const usedLocal = Math.min(budget, rawLocalEstimate), excess = count - limit;
+      const proportional = Math.floor(usedLocal * (limit / count));
+      const next = Math.min(budget - 1, Math.max(usedLocal - excess, proportional));
+      // Only accelerate when the encoder stalls or host counts repeatedly disagree.
+      const stalled = ++retries > 8 || previousOverflow === snapshot.promptText;
+      previousOverflow = snapshot.promptText;
+      budget = Math.max(0, stalled ? Math.min(next, Math.floor(budget * 0.75)) : next);
     }
     return null;
   }

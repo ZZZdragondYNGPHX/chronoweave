@@ -2,8 +2,10 @@ import { compareWorldVsActorBeliefs } from '../core/cognitive';
 import { consolidateL2ForAudience, consolidateL2ForDirector } from '../core/l2Consolidator';
 import type { ApiL2Options, ApiScopedOptions, ChronoWeaveDirectorFacade, ChronoWeaveScopedFacade } from '../types/openApi';
 import { version } from '../../manifest.json';
-import { compileCognitiveStage, resolvePerspectiveView } from '../core/cognitiveStage';
-import { isParticipantVisibleToAudience, isPlayerEntity, visibleCovenantSignal } from '../core/covenantEngine';
+import { hashJson } from '../core/hash';
+import { evaluateNarrativePacing } from '../core/narrativePacing';
+import { buildAuthorizedNarrativeView, compileCognitiveStage, projectVisibleCovenant, resolvePerspectiveView } from '../core/cognitiveStage';
+import { isPlayerEntity } from '../core/covenantEngine';
 import { DevLogger, redactText } from '../core/devLogger';
 import { buildAdjudicatedActorView, assessActorKnowledge, containsSecretText, filterByPerspective, normalizeSecretText } from '../core/epistemic';
 import { activeEmbeddingFingerprint, compatibleEmbedding } from '../core/llmClient';
@@ -17,7 +19,8 @@ import { estimateTokens } from '../core/wireEncoder';
 import { ChronoWeaveApiError, type ApiGraph, type ApiPlayerItem, type ApiSnapshot, type ApiTurnOptions,
   type ApiValue, type ApiViewOptions, type ChronoWeaveAPI, type ChronoWeaveEvent, type ChronoWeaveEventName } from '../types/openApi';
 import { isPendingLoop, type ProjectedGraph } from '../types/graph';
-import type { RecallPerspective, TruncationPlan } from '../types/recall';
+import type { RecallPerspective } from '../types/recall';
+import { truncationPlanThrough } from '../st/truncator';
 import type { MemoGraphRuntimeState } from '../types/runtime';
 import { isCovenantStageEnabledForChat } from '../types/settings';
 import { collectSimulationEntityIds, isSimulationEnabledForChat, type CausalBeat } from '../types/simulation';
@@ -75,14 +78,6 @@ function validateL2(options: ApiL2Options) {
 function asOf(graph: ProjectedGraph, id?: number) {
   return id === undefined ? graph : sliceProjectedGraphAsOfFloor(graph, floor(id), { preserveDeletions: true });
 }
-function planThrough(plan: TruncationPlan, end?: number): TruncationPlan {
-  if (end === undefined) return plan;
-  const through = (ids: number[]) => ids.filter(id => id <= end);
-  return { totalFloors: Math.min(end + 1, plan.totalFloors), alwaysKeptFloor0: plan.alwaysKeptFloor0,
-    sentFloorIds: through(plan.sentFloorIds), truncatedFloorIds: through(plan.truncatedFloorIds),
-    hiddenFloorIds: through(plan.hiddenFloorIds), bridgeFloorIds: through(plan.bridgeFloorIds),
-    farTruncatedFloorIds: through(plan.farTruncatedFloorIds) };
-}
 
 function graphView(source: ProjectedGraph, state: MemoGraphRuntimeState, options: ApiViewOptions = {}) {
   validate(options);
@@ -98,19 +93,8 @@ function graphView(source: ProjectedGraph, state: MemoGraphRuntimeState, options
   }) : undefined;
   // Retrieval hints are derived from unfiltered prose and have no independent visibility evidence.
   const events = restricted ? new Map([...view.events].map(([id, { retrievalCues: _, ...event }]) => [id, event])) : view.events;
-  const visibleFloorClocks = restricted && view.timeline
-    ? new Map([...view.timeline.floorClocks].filter(([id]) => !view.secretFloors.has(id))) : undefined;
-  const visibleMilestones = restricted && view.timeline
-    ? view.timeline.milestones.filter(c => !view.secretFloors.has(c.floorId)) : undefined;
-  const lastVisibleClock = visibleFloorClocks
-    ? [...visibleFloorClocks.values()].sort((a, b) => a.floorId - b.floorId).at(-1) : undefined;
-  const timeline = restricted && view.timeline ? { ...view.timeline,
-    active: view.timeline.active && !!visibleFloorClocks?.size,
-    currentClock: lastVisibleClock?.label,
-    floorClocks: visibleFloorClocks!,
-    milestones: visibleMilestones! } : view.timeline;
   const data: ApiGraph = { activeFloorSwipes: graph.activeFloorSwipes.filter(p => !view.secretFloors.has(p.floorId)), entities: view.sanitizedEntities,
-    events, edges: view.edges, timeline, chapters: extra?.chapters ?? chapters,
+    events, edges: view.edges, timeline: view.timeline, chapters: extra?.chapters ?? chapters,
     spans: extra ? new Map(extra.spans!.map(span => [span.id, span])) : graph.spans };
   return { graph, data, view, restricted, perspective };
 }
@@ -138,7 +122,7 @@ function updates(prev: MemoGraphRuntimeState, next: MemoGraphRuntimeState) {
 }
 
 export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): ChronoWeaveAPI {
-  let state = controller.getState(), revision = 0;
+  let state = controller.getState(), revision = 0, chatEpoch = 0;
   const listeners = new Map<ChronoWeaveEventName, Set<(event: ChronoWeaveEvent) => void>>();
   const metadata = () => ({ chatId: state.chatId, branchSignature, revision });
   function emit(type: ChronoWeaveEventName) {
@@ -167,6 +151,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
   const unsubscribe = controller.subscribe(next => {
     if (reader.disposed() || state === next) return;
     const prev = state;
+    if (prev.chatId !== next.chatId) chatEpoch++;
     state = next;
     const names = updates(prev, next);
     if (prev.projectedGraph !== next.projectedGraph) branchSignature = reader.branchSignature();
@@ -204,22 +189,30 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
       throw new ChronoWeaveApiError('NOT_READY', '严格群聊模式下尚未确定发言人');
     }
   }
+  const planThrough = (end?: number) => truncationPlanThrough(required(state.truncationPlan), state.settings, end, reader.regexActive());
   function turn(options: ApiTurnOptions = {}) {
     const graph = active();
     validateTurn(options);
-    const prepared = reader.turn(graph, planThrough(required(state.truncationPlan), options.asOfFloor),
+    const prepared = reader.turn(graph, planThrough(options.asOfFloor),
       options.queryText === undefined ? undefined : string(options.queryText, true), options.perspective);
     if (prepared.failClosedReason) throw new ChronoWeaveApiError('NOT_READY', '当前发言人或发送楼层无法唯一确定');
     const context = prepared.turnContext;
     const { mode, entityIds } = options.perspective ?? context.perspective;
     const perspective = { mode, entityIds };
     const asOfFloor = context.asOfFloor ?? options.asOfFloor;
-    const view = resolvePerspectiveView(graph, perspective, asOfFloor, prepared.authorityForCheck);
+    const view = resolvePerspectiveView(graph, perspective, asOfFloor, prepared.authorityForCheck, context.erasedFloors);
     const speaker = context.speakerEntityId && view.sanitizedEntities.get(context.speakerEntityId);
     prepared.turnContext = { ...context, perspective, asOfFloor, perspectiveView: view, epistemicHiddenIds: view.excludedIds,
       speakerEntityId: speaker ? speaker.id : undefined, speakerName: speaker ? speaker.name : undefined,
       onstageEntityIds: context.onstageEntityIds.filter(id => view.sanitizedEntities.has(id)) };
     return prepared;
+  }
+
+  function stageInput(options?: ApiTurnOptions) {
+    const prepared = turn(options);
+    const { chatId, authorityForCheck, projectedCovenants, currentFloorDeliveries, queryText, recentTexts, turnContext } = prepared;
+    return { chatId, turnContext, authorityGraph: authorityForCheck, covenants: projectedCovenants,
+      recallSnapshot: reader.lastRecall(prepared), currentFloorDeliveries, queryText, recentTexts, covenantSettings: state.settings.covenant };
   }
 
   function records(options?: ApiViewOptions) {
@@ -229,102 +222,51 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
     if (!restricted) return { covenants, alerts };
     const viewers = perspective.entityIds!.map(id => graph.world?.mergedEntities.get(id) ?? id);
     const through = options?.asOfFloor ?? graph.activeFloorSwipes.at(-1)?.floorId ?? -1;
-    const canSeeEvent = (id: string) => view.events.has(id);
     const canSeeEntity = (id: string) => view.sanitizedEntities.has(id);
     // Private revisions can be absent from the graph and quoted even in unrelated alerts.
-    const privateTerms = new Set<string>();
+    const alertTerms = new Set<string>();
     function hide(...texts: (string | undefined)[]) {
-      for (const text of texts) if (text?.trim()) privateTerms.add(normalizeSecretText(text));
+      for (const text of texts) if (text?.trim()) alertTerms.add(normalizeSecretText(text));
     }
-    function visible(value: unknown): boolean {
-      if (typeof value === 'string') return !view.containsSecretText(value) && !containsSecretText(privateTerms, value);
-      return !value || typeof value !== 'object' || Object.values(value).every(visible);
+    function visibleAlert(value: unknown): boolean {
+      if (typeof value === 'string') return !view.containsSecretText(value) && !containsSecretText(alertTerms, value);
+      return !value || typeof value !== 'object' || Object.values(value).every(visibleAlert);
     }
-    const trimmed = covenants.flatMap(record => {
-      const known = viewers.every(id => canSeeEntity(id) && record.participants.some(person =>
-        person.entityId === id && person.acquiredAtFloor <= through && (person.status === 'originator' || person.status === 'learned')))
-        && record.sourceEventIds.every(canSeeEvent) && !record.requiredStateEdgeIds?.some(id => !view.edges.has(id));
-      const signal = known ? visibleCovenantSignal(record, viewers, canSeeEvent) : undefined;
-      const offer = record.pendingOffer;
-      if (!signal) {
+    const audience = { effectiveMaxFloor: through, perspective: { ...perspective, entityIds: viewers },
+      perspectiveView: view, erasedFloors: reader.erasedFloors(graph) };
+    const hidden = new Set(state.truncationPlan?.hiddenFloorIds);
+    const allowed = covenants.flatMap(record => {
+      const safe = projectVisibleCovenant(record, audience, hidden);
+      if (!safe) {
         hide(record.title, record.signal, record.meaning, record.expectedResponse, record.triggerContext,
-          ...record.sceneCues, record.originQuote, offer?.signalText);
+          ...record.sceneCues, record.originQuote, record.pendingOffer?.signalText);
         for (const person of record.participants) hide(person.detail);
-        for (const entry of record.history) hide(entry.note, entry.signalBefore);
+        for (const entry of record.history) hide(entry.note, entry.signalBefore, entry.signalText);
         return [];
       }
-      if (signal !== record.signal) hide(record.signal);
-      if (offer?.signalText !== signal) hide(offer?.signalText);
-      const participants = record.participants.flatMap(({ sourcePath: _, ...person }) => {
-        const self = viewers.includes(person.entityId);
-        const evidence = person.sourceEventId && canSeeEvent(person.sourceEventId);
-        if (!isParticipantVisibleToAudience(record, person, viewers, canSeeEvent, through) || !canSeeEntity(person.entityId)
-          || !self && (person.status === 'originator' && !evidence || view.containsSecretText(person.detail ?? ''))) {
+      // Alert redaction also covers intermediate revisions that never reached this audience.
+      const signals = new Set([safe.signal, safe.pendingOffer?.signalText, ...safe.history.flatMap(h => [h.signalBefore, h.signalText])]);
+      for (const signal of [record.signal, record.pendingOffer?.signalText, ...record.history.flatMap(h => [h.signalBefore, h.signalText])]) {
+        if (!signals.has(signal)) hide(signal);
+      }
+      const disclosed = new Set(safe.history.map(h => h.id));
+      for (const entry of record.history) if (!disclosed.has(entry.id)) hide(entry.note);
+      const participants = new Map(safe.participants.map(p => [p.entityId, p]));
+      for (const person of record.participants) {
+        const projected = participants.get(person.entityId);
+        if (!projected?.detail || view.containsSecretText(projected.detail)) {
           hide(person.detail);
-          return [];
-        }
-        if (!evidence || view.containsSecretText(person.detail ?? '')) {
-          hide(person.detail);
-          return [{ ...person, sourceEventId: evidence ? person.sourceEventId : undefined, detail: undefined }];
-        }
-        return [person];
-      });
-      let previousPrivate = false;
-      const history = record.history.flatMap(({ sourcePath: _, ...entry }) => {
-        const witnessed = entry.evidenceEventId ? canSeeEvent(entry.evidenceEventId)
-          : viewers.every(id => id === entry.actorId || id === entry.responderId);
-        const keep = entry.floorId <= through && witnessed && !view.containsSecretText(entry.note)
-          && (!entry.actorId || canSeeEntity(entry.actorId)) && (!entry.responderId || canSeeEntity(entry.responderId));
-        // A private change can follow a public signal, and a public change can carry a private one.
-        const omitBefore = previousPrivate && entry.signalBefore !== signal;
-        if (omitBefore) hide(entry.signalBefore);
-        if (entry.outcome === 'modified') previousPrivate = !keep;
-        if (!keep) {
-          hide(entry.note);
-          return [];
-        }
-        return [omitBefore ? { ...entry, signalBefore: undefined } : entry];
-      });
-      return [{ record, signal, participants, history }];
-    });
-    const allowed = trimmed.flatMap(({ record, signal, participants: people, history: entries }) => {
-      const participants = people.filter(visible);
-      const included = (id: string) => participants.some(person => person.entityId === id);
-      if (!viewers.every(included)) return [];
-      const history = entries.filter(h => visible(h) && (!h.actorId || included(h.actorId)) && (!h.responderId || included(h.responderId)));
-      const offer = record.pendingOffer;
-      const pendingOffer = offer && offer.offeredAtFloor <= through && included(offer.offeredByEntityId)
-        && offer.signalText === signal && visible(offer) && history.some(entry => entry.outcome === 'initiated'
-          && entry.floorId === offer.offeredAtFloor && entry.swipeId === offer.offeredAtSwipeId
-          && (!entry.actorId || entry.actorId === offer.offeredByEntityId)) ? offer : undefined;
-      const { source, sourcePath, ...fields } = record;
-      // 受限时间戳只随已授权的历史变化，第三方私下习得不能改变记录。
-      const safe = { ...fields, signal, participants, initiatorIds: record.initiatorIds.filter(included), history,
-        updatedAt: history.reduce((at, h) => Math.max(at, h.createdAt), record.createdAt),
-        pendingOffer: pendingOffer && { ...pendingOffer } };
-      if (safe.pendingOffer) delete safe.pendingOffer.sourcePath;
-      const awareness = record.originatorAwareness?.filter(row => row.floorId <= through && row.awareness !== 'unaware'
-        && viewers.every(id => id === row.originatorId) && included(row.thirdPartyId)
-        && (!row.evidenceEventId || canSeeEvent(row.evidenceEventId)));
-      if (awareness?.length) safe.originatorAwareness = awareness;
-      else delete safe.originatorAwareness;
-      if (history.length !== record.history.length || offer !== pendingOffer) {
-        safe.lastTriggeredFloor = undefined;
-        safe.lifecycle = pendingOffer ? 'awaiting_response'
-          : record.lifecycle === 'broken' || record.lifecycle === 'retired' || record.lifecycle === 'dormant' ? record.lifecycle : 'armed';
-        for (const { outcome, floorId } of history) {
-          if (outcome === 'initiated') safe.lastTriggeredFloor = floorId;
-          if (!pendingOffer && (outcome === 'answered' || outcome === 'intercepted' || outcome === 'missed' || outcome === 'refused')) {
-            safe.lifecycle = outcome === 'refused' ? 'missed' : outcome;
-          }
+          if (projected) delete projected.detail;
         }
       }
-      return visible(safe) ? [safe] : [];
+      return [safe];
     });
+    // A private note can repeat an authorized response. Only unscoped alert prose
+    // needs the additional check against hidden covenant text.
     return { covenants: allowed, alerts: alerts.filter(alert => !view.secretFloors.has(alert.floorId)
       && alert.involvedEntityIds.every(canSeeEntity)
       && alert.relatedEventIds.every(id => view.events.has(id)) && !alert.relatedEdgeIds?.some(id => !view.edges.has(id))
-      && (!alert.relatedCovenantId || allowed.some(record => record.id === alert.relatedCovenantId)) && visible(alert))
+      && (!alert.relatedCovenantId || allowed.some(record => record.id === alert.relatedCovenantId)) && visibleAlert(alert))
       .map(({ sourcePath: _sourcePath, ...safeAlert }) => safeAlert) };
   }
 
@@ -371,7 +313,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
         const { scope = 'all', useStoredEmbeddings = false, totalTokens = state.settings.budget.totalTokens, asOfFloor } = options;
         if (!['all', 'truncated'].includes(scope) || typeof useStoredEmbeddings !== 'boolean'
           || !Number.isSafeInteger(totalTokens) || totalTokens <= 0) invalid();
-        const base = planThrough(required(state.truncationPlan), asOfFloor);
+        const base = planThrough(asOfFloor);
         const hidden = new Set(base.hiddenFloorIds);
         const ids = source.activeFloorSwipes.map(path => path.floorId).filter(id => id < base.totalFloors && !hidden.has(id));
         const plan = scope === 'all' ? { ...base, sentFloorIds: [], truncatedFloorIds: ids,
@@ -442,12 +384,22 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
           playerEntityIds: [...playerEntityIds].filter(id => perspectiveView.sanitizedEntities.has(id)) });
       },
       compileStage(options) {
-        const prepared = turn(options);
-        const { chatId, authorityForCheck, projectedCovenants, currentFloorDeliveries, queryText, recentTexts, turnContext } = prepared;
+        const input = stageInput(options);
         const { settings } = state;
-        enabled(settings.enabled && settings.covenant.stageBriefingEnabled && isCovenantStageEnabledForChat(settings.covenant, chatId));
-        return result(compileCognitiveStage({ chatId, turnContext, authorityGraph: authorityForCheck, covenants: projectedCovenants,
-          recallSnapshot: reader.lastRecall(prepared), currentFloorDeliveries, queryText, recentTexts, covenantSettings: settings.covenant }));
+        enabled(settings.enabled && settings.covenant.stageBriefingEnabled && isCovenantStageEnabledForChat(settings.covenant, input.chatId));
+        return result(compileCognitiveStage(input));
+      },
+      getActionHints(options) {
+        const input = stageInput(options);
+        const summary = evaluateNarrativePacing(buildAuthorizedNarrativeView(input));
+        if (input.turnContext.perspective.mode !== 'character') return result(summary);
+        // Global revision and branch hashes also cover private prose and latent simulation ticks.
+        // This endpoint fingerprints only the authorized branch and its returned values.
+        const data = snapshot(summary);
+        const { perspectiveView } = input.turnContext;
+        const visibleBranch = [...perspectiveView.events.values()].map(e => [e.floorId, e.swipeId, e.id]);
+        return Object.freeze({ chatId: redactText(input.chatId), branchSignature: hashJson(visibleBranch),
+          revision: Number.parseInt(hashJson(data).slice(0, 12), 16), data });
       },
       getLastStageBriefing() {
         active();
@@ -540,14 +492,36 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
   for (const group of Object.values(director)) Object.freeze(group);
   Object.freeze(director);
 
-  function scoped(ids: readonly string[]): ChronoWeaveScopedFacade {
+  function playerId(graph: ProjectedGraph) {
+    const userName = reader.userName();
+    const players = new Set<string>();
+    for (const entity of graph.entities.values()) {
+      if (entity.kind === 'character' && isPlayerEntity(entity, userName)) {
+        players.add(graph.world?.mergedEntities.get(entity.id) ?? entity.id);
+      }
+    }
+    if (!players.size) throw new ChronoWeaveApiError('NOT_FOUND', '当前聊天尚未识别到玩家角色实体');
+    if (players.size > 1) throw new ChronoWeaveApiError('NOT_READY', '当前聊天存在多个候选玩家实体，无法唯一确定玩家视角');
+    return [...players][0];
+  }
+
+  function scoped(ids: readonly string[], playerChatId?: string): ChronoWeaveScopedFacade {
     alive();
     if (!Array.isArray(ids) || !ids.length) invalid();
     const audience = [...new Set(Array.from(ids, id => string(id).trim()))];
     Object.freeze(audience);
     const perspective: RecallPerspective = Object.freeze({ mode: 'character', entityIds: audience });
-    function lock<T extends object>(options?: T): T & { perspective: RecallPerspective } {
+    const boundEpoch = chatEpoch;
+    function checkScope() {
       alive();
+      if (playerChatId === undefined) return;
+      if (chatEpoch !== boundEpoch || state.chatId !== playerChatId || !reader.currentChat()) {
+        throw new ChronoWeaveApiError('NOT_FOUND', '当前活动聊天已切换，请重新获取玩家视角门面');
+      }
+      if (playerId(required(state.projectedGraph)) !== audience[0]) throw new ChronoWeaveApiError('NOT_FOUND', '玩家角色已变更，请重新获取玩家视角门面');
+    }
+    function lock<T extends object>(options?: T): T & { perspective: RecallPerspective } {
+      checkScope();
       if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options)
         || 'perspective' in options || 'fogOfWar' in options && options.fogOfWar !== 'player')) invalid();
       const locked = { ...options, perspective } as T & { perspective: RecallPerspective };
@@ -555,10 +529,9 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
       return locked;
     }
     function target(first?: string | ApiL2Options, second?: ApiL2Options) {
-      alive();
+      const options = lock(typeof first === 'string' || first === undefined ? second : first);
       const actorId = typeof first === 'string' ? string(first).trim() : audience[0];
       if (first !== undefined && typeof first !== 'string' && second !== undefined) invalid();
-      const options = lock(typeof first === 'string' || first === undefined ? second : first);
       validateL2(options);
       return { actorId, options };
     }
@@ -606,6 +579,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
         listCovenants: o => cognition.listCovenants(lock(o)),
         listContinuityAlerts: o => cognition.listContinuityAlerts(lock(o)),
         compileStage: o => cognition.compileStage(lock(o)),
+        getActionHints: o => cognition.getActionHints(lock(o)),
       },
       temporal: {
         getTimeline: o => temporal.getTimeline(lock(o)),
@@ -618,7 +592,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
       },
       world: {
         getStatus(...args: unknown[]) {
-          alive();
+          checkScope();
           if (args.length) invalid();
           return world.getStatus();
         },
@@ -636,7 +610,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
 
   const api: ChronoWeaveAPI = {
     apiVersion: '2.0.0', schemaVersion: 2, pluginVersion: version,
-    capabilities: { memory: true, cognition: true, temporal: true, world: true, events: true, utils: true, readOnly: true, localRecall: true, scopedFacades: true, l2Consolidation: true },
+    capabilities: { memory: true, cognition: true, temporal: true, world: true, events: true, utils: true, readOnly: true, localRecall: true, scopedFacades: true, l2Consolidation: true, playerFacade: true, narrativePacing: true },
     isReady() { alive(); return state.initialized; },
     ready() {
       alive();
@@ -649,7 +623,12 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
         ready: state.initialized, enabled: state.settings.enabled, activeJobs: current ? state.activeJobs : [] });
     },
     forActor(actorId) { return scoped([actorId]); },
-    forAudience: scoped,
+    forPlayer(...args: unknown[]) {
+      const graph = active();
+      if (args.length) invalid();
+      return scoped([playerId(graph)], graph.chatId);
+    },
+    forAudience: ids => scoped(ids),
     forDirector() { alive(); return director; },
     events: {
       on(name, listener) {

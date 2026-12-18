@@ -3,7 +3,7 @@ import type { ActorStyleExemplar, RelationshipTrajectory, L2ConsolidationSummary
 import type { CommitmentRecord } from './cognitive';
 import type { ActorKnowledge } from '../core/epistemic';
 import type { StateSlot, describeEventTemporalMeta } from '../core/temporal';
-import type { CognitiveStageSnapshot, ContinuityAlert, CovenantRecord, SwipeBranchDiffReport } from './covenant';
+import type { CognitiveStageSnapshot, ContinuityAlert, CovenantRecord, NarrativePacingSummary, SwipeBranchDiffReport } from './covenant';
 import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorClockInfo, GraphEdge, OpenLoopInfo, ProjectedGraph, ProjectedTimeline } from './graph';
 import type { RecallPerspective, RecallSnapshot, TruncationPlan } from './recall';
 import type { ExtractionJobInfo, FloorChronicleItem } from './runtime';
@@ -81,10 +81,11 @@ export interface ChronoWeaveAPI {
   readonly apiVersion: '2.0.0';
   readonly schemaVersion: 2;
   readonly pluginVersion: string;
-  readonly capabilities: Readonly<Record<'memory' | 'cognition' | 'temporal' | 'world' | 'events' | 'utils' | 'readOnly' | 'localRecall' | 'scopedFacades' | 'l2Consolidation', true>>;
+  readonly capabilities: Readonly<Record<'memory' | 'cognition' | 'temporal' | 'world' | 'events' | 'utils' | 'readOnly' | 'localRecall' | 'scopedFacades' | 'l2Consolidation' | 'playerFacade' | 'narrativePacing', true>>;
   isReady(): boolean;
   ready(): Promise<void>;
   getStatus(): ChronoWeaveApiStatus;
+  forPlayer(): ChronoWeaveScopedFacade;
   forActor(actorId: string): ChronoWeaveScopedFacade;
   forAudience(actorIds: readonly string[]): ChronoWeaveScopedFacade;
   forDirector(): ChronoWeaveDirectorFacade;
@@ -126,6 +127,7 @@ export interface ChronoWeaveScopedFacade {
     getRelationships: ScopedTarget<RelationshipTrajectory[]>;
     getCommitments: ScopedTarget<CommitmentRecord[]>;
     compileStage(options?: Omit<ApiTurnOptions, 'perspective'>): ApiSnapshot<CognitiveStageSnapshot>;
+    getActionHints(options?: Omit<ApiTurnOptions, 'perspective'>): ApiSnapshot<NarrativePacingSummary>;
     listCovenants(options?: ApiScopedOptions): ApiSnapshot<CovenantRecord[]>;
     listContinuityAlerts(options?: ApiScopedOptions): ApiSnapshot<ContinuityAlert[]>;
   };
@@ -172,6 +174,7 @@ export interface ChronoWeaveDirectorFacade {
     getPerspectiveView(perspective: RecallPerspective, options?: Pick<ApiViewOptions, 'asOfFloor'>): ApiSnapshot<ApiGraph>;
     getTurnContext(options?: ApiTurnOptions): ApiSnapshot<ApiTurnContext>;
     compileStage(options?: ApiTurnOptions): ApiSnapshot<CognitiveStageSnapshot>;
+    getActionHints(options?: ApiTurnOptions): ApiSnapshot<NarrativePacingSummary>;
     getLastStageBriefing(): ApiSnapshot<CognitiveStageSnapshot | null>;
     listCovenants(options?: ApiViewOptions): ApiSnapshot<CovenantRecord[]>;
     listContinuityAlerts(options?: ApiViewOptions): ApiSnapshot<ContinuityAlert[]>;

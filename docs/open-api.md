@@ -2,7 +2,8 @@
 
 ChronoWeave Next 在 SillyTavern 页面全局挂载冻结只读门面 `globalThis.ChronoWeaveAPI`（`apiVersion: '2.0.0'`、`schemaVersion: 2`）。
 
-相比 v1，v2 采用**破坏性清爽升级**：废弃了顶层默认全知入口（不再提供 `api.memory` / `api.cognition` / `api.temporal` / `api.world`），要求调用方显式选择三类只读门面之一：
+相比 v1，v2 采用**破坏性清爽升级**：废弃了顶层默认全知入口（不再提供 `api.memory` / `api.cognition` / `api.temporal` / `api.world`），要求调用方显式选择四类只读门面之一：
+- **`api.forPlayer()`**：绑定当前活动聊天唯一玩家角色的受限只读门面（Fail-Closed，专为防剧透玩家行动建议与酒馆助手脚本设计）；
 - **`api.forActor(actorId)`**：单角色受限只读门面；
 - **`api.forAudience(actorIds)`**：多角色共同知识交集只读门面；
 - **`api.forDirector()`**：显式作者/导演全知只读门面。
@@ -13,7 +14,7 @@ ChronoWeave Next 在 SillyTavern 页面全局挂载冻结只读门面 `globalThi
 
 ## 核心安全边界与诚实说明
 
-1. **防误用门面隔离**：`forActor(actorId)` 与 `forAudience(actorIds)` 永久绑定受限视角，接口不接受 `perspective` 覆盖或 `fogOfWar: 'god'`（若运行时强行传入此类非法参数将直接抛出 `ChronoWeaveApiError('INVALID_ARGUMENT')`）。多角色门面 `forAudience` 严格取所有受众共同授权的**知识交集**，绝不取并集。
+1. **防误用门面隔离**：`forPlayer()`、`forActor(actorId)` 与 `forAudience(actorIds)` 永久绑定受限视角，接口不接受 `perspective` 覆盖或 `fogOfWar: 'god'`（若运行时强行传入此类非法参数将直接抛出 `ChronoWeaveApiError('INVALID_ARGUMENT')`）。`forPlayer()` 复用内核玩家实体判定，若当前聊天未识别到玩家角色抛 `NOT_FOUND`、存在多个候选未合并玩家实体抛 `NOT_READY`、切换聊天或玩家角色变更后旧门面立即失效并抛 `NOT_FOUND`。多角色门面 `forAudience` 严格取所有受众共同授权的**知识交集**，绝不取并集。
 2. **浏览器同页内存边界**：ChronoWeave 与其他 SillyTavern 前端扩展运行在同一浏览器页面 JS 环境中。`forDirector()` 与受限门面保障的是 ChronoWeave 对外 API 自身的零误用边界与零秘密默认外泄，而非操作系统级进程沙箱。
 3. **只读、深冻结与零密钥**：顶层 API 与所有派生门面均已 `Object.freeze`；所有返回快照均经过深拷贝、递归冻结与敏感文本脱敏，自动剥离 `apiKey`、`settings`、`devLogs`、`controller`/`storage` 引用与大体积 `embedding` 向量；`Map`/`Set` 统一转为只读数组，可直接序列化为 JSON。
 4. **纯本地无副作用**：所有召回、舞台编译、世界注入预览、L2 巩固读取与 Swipe 差分均为纯本地只读计算，绝不改写运行时快照、不写盘、不触碰宿主 Prompt 槽位、不发起远端模型请求。
@@ -64,7 +65,7 @@ if (globalThis.ChronoWeaveAPI) {
   - `api.apiVersion`：`'2.0.0'`
   - `api.schemaVersion`：`2`
   - `api.pluginVersion`：当前清单版本（如 `'1.0.0-alpha.0'`）
-  - `api.capabilities`：`{ memory: true, cognition: true, temporal: true, world: true, events: true, utils: true, readOnly: true, localRecall: true, scopedFacades: true, l2Consolidation: true }`
+  - `api.capabilities`：`{ memory: true, cognition: true, temporal: true, world: true, events: true, utils: true, readOnly: true, localRecall: true, scopedFacades: true, l2Consolidation: true, playerFacade: true, narrativePacing: true }`
   - `api.isReady()` / `api.ready()` / `api.getStatus()`
   - `api.events.on(eventName, listener)`：支持 `ready`、`disposed`、`chat_changed`、`graph_updated`、`covenants_updated`、`simulation_updated`、`recall_completed`、`stage_compiled`、`extraction_status`（仅携带元数据，不含故事秘密）
   - `api.utils.cleanTags(text)` / `api.utils.estimateTokens(text)`
@@ -97,15 +98,15 @@ interface ApiSnapshot<T> {
 
 ## 三类显式门面接口总览
 
-### 1. 受限门面：`api.forActor(actorId)` 与 `api.forAudience(actorIds)`
+### 1. 受限门面：`api.forPlayer()`、`api.forActor(actorId)` 与 `api.forAudience(actorIds)`
 
-参数校验：`forActor` 要求非空字符串；`forAudience` 要求非空字符串数组（自动去重）。返回 `ChronoWeaveScopedFacade`，选项仅允许 `asOfFloor`（以及 `recall` 的 `scope` / `useStoredEmbeddings` / `totalTokens`、`l2` 的 `maxExemplars`、`state` 的 `slot`、`world.getSnapshot` 的 `fogOfWar?: 'player'`）：
+参数校验：`forPlayer()` 不接受参数，自动绑定当前活动聊天的唯一玩家角色实体（0 个玩家抛 `NOT_FOUND`，多玩家歧义抛 `NOT_READY`，切聊天或玩家实体变更后需重新获取）；`forActor` 要求非空字符串；`forAudience` 要求非空字符串数组（自动去重）。返回 `ChronoWeaveScopedFacade`，选项仅允许 `asOfFloor`（以及 `recall` 的 `scope` / `useStoredEmbeddings` / `totalTokens`、`l2` 的 `maxExemplars`、`state` 的 `slot`、`world.getSnapshot` 的 `fogOfWar?: 'player'`）：
 
 | 命名空间 | 方法 | 说明 |
 | --- | --- | --- |
 | `memory` | `getSnapshot` / `listEntities` / `getEntity` / `resolveEntity` / `listEvents` / `listEdges` / `listOpenLoops` / `listChapters` / `listSpans` / `getChronicle` / `recall` | 全部经过受限视角过滤；`listChapters` 自动排除全知章节、仅返回授权的 `shared`/`actor` 章节；`recall` 输出不含 `excludedItems`；不暴露可能泄露他方状态的 `getLastRecall` |
-| `cognition` | `getActorView` / `getAudienceView` / `getCharacterProfile` / `getStyleExemplars` / `getRelationships` / `getCommitments` / `compileStage` / `listCovenants` / `listContinuityAlerts` | 返回视角安全的 `ActorWorldView`（含二阶心智 `meta`）、L2 真实言行实例、关系轨迹、生命周期承诺、脱敏默契与告警、纯本地认知舞台编译 |
-| `temporal` | `getTimeline` / `getFloorClock` / `getTimeSpan` / `getEntityStateHistory` / `getStatesAtFloor` / `getEventTemporalMeta` / `getSnapshotAsOf` | 所有时间锚点与状态演化均经受限视角脱敏 |
+| `cognition` | `getActorView` / `getAudienceView` / `getCharacterProfile` / `getStyleExemplars` / `getRelationships` / `getCommitments` / `compileStage` / `getActionHints` / `listCovenants` / `listContinuityAlerts` | 返回视角安全的 `ActorWorldView`（含二阶心智 `meta`）、L2 真实言行实例、关系轨迹、生命周期承诺、脱敏默契与告警、纯本地认知舞台编译，以及严格受限的纯本地行动提示 `getActionHints`（独立按授权分支与返回内容计算 `branchSignature`/`revision`，防全局修订号侧信道泄露） |
+| `temporal` | `getTimeline` / `getFloorClock` / `getTimeSpan` / `getEntityStateHistory` / `getStatesAtFloor` / `getEventTemporalMeta` / `getSnapshotAsOf` | 所有时间锚点与状态演化均经受限视角重放与脱敏（场外跨日与未见证锚点不透传） |
 | `world` | `getStatus` / `getSnapshot` / `getInjectionPreview` | 永久锁定玩家/受众信息迷雾（`fogOfWar: 'player'`），仅暴露外部可感知且无秘密词的 `observableSummary` |
 
 ### 2. 导演门面：`api.forDirector()`
@@ -115,7 +116,7 @@ interface ApiSnapshot<T> {
 | 命名空间 | 方法 |
 | --- | --- |
 | `memory` | `getSnapshot` / `listEntities` / `getEntity` / `resolveEntity` / `listEvents` / `listEdges` / `listOpenLoops` / `listChapters` / `listSpans` / `getChronicle` / `getTruncationPlan` / `getLastRecall` / `recall`（支持可选 `perspective` 与 `asOfFloor`） |
-| `cognition` | `assessKnowledge` / `compareWorldVsActorBeliefs` / `getL2Summary` / `getCharacterProfile` / `getPerspectiveView` / `getTurnContext` / `compileStage` / `getLastStageBriefing` / `listCovenants` / `listContinuityAlerts` |
+| `cognition` | `assessKnowledge` / `compareWorldVsActorBeliefs` / `getL2Summary` / `getCharacterProfile` / `getPerspectiveView` / `getTurnContext` / `compileStage` / `getActionHints` / `getLastStageBriefing` / `listCovenants` / `listContinuityAlerts` |
 | `temporal` | `getTimeline` / `getFloorClock` / `getTimeSpan` / `getEntityStateHistory` / `getStatesAtFloor` / `getEventTemporalMeta` / `getSnapshotAsOf` / `diffSwipes` |
 | `world` | `getStatus` / `getSnapshot`（支持 `fogOfWar: 'player' \| 'god'`） / `getInjectionPreview` |
 
@@ -157,3 +158,17 @@ const { data: diffs } = director.cognition.compareWorldVsActorBeliefs('lin');
 const { data: l2 } = director.cognition.getL2Summary();
 console.log('林与世界真相的认知差异:', diffs, 'L2 巩固角色数:', l2.actors.length);
 ```
+
+### 示例 4：防剧透玩家行动草稿条（酒馆助手脚本零 `forDirector()` 接入）
+
+```js
+const hostWin = window.parent && window.parent !== window ? window.parent : window;
+const api = hostWin.ChronoWeaveAPI;
+if (api?.isReady() && typeof api.forPlayer === 'function') {
+  const player = api.forPlayer();
+  const { data } = player.cognition.getActionHints();
+  console.log('玩家视角可见行动建议:', data.hints, '抽取是否最新:', data.extractionCurrent);
+}
+```
+
+完整开箱即用的酒馆助手参考脚本见 [scripts/chronoweave-action-bar.js](../scripts/chronoweave-action-bar.js) 与 [scripts/README.md](../scripts/README.md)。

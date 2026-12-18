@@ -43,7 +43,7 @@ export function formatClock(phase: number, day: number, slot?: TimeSlot): string
 
 export function replayTimeline(
   activeFloorSwipes: ProjectedGraph['activeFloorSwipes'],
-  deltaByPath: ReadonlyMap<string, FloorDelta>,
+  deltaByPath: ReadonlyMap<string, Pick<FloorDelta, 'status' | 'proseHash' | 'timeMark'>>,
   blockedFloors: ReadonlySet<number>,
   entityOnlyFloors: ReadonlySet<number> = new Set(),
   manualMarks: Record<string, FloorTimeMark | null> = {},

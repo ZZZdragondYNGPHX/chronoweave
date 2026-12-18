@@ -28,7 +28,7 @@
 | --- | --- |
 | `epistemicPolicy.ts` / `epistemic.ts` | 权限先行裁决（`resolveAccessPolicy`，仅认宿主发言者与策略，禁文本提权）与角色受限视角过滤（`filterByPerspective`） |
 | `chatCopyMasker.ts` / `dualPassGenerator.ts` | 近楼层 `chatCopy` 脱敏（保留公开对白、剥离显式块/未见证片段/已擦除楼层，按实际送达 `SpanId` 去重）与可选分角色独立生成 |
-| `covenantEngine.ts` / `cognitiveStage.ts` | 五段式活态默契分支投影（含 `observed_signal` 与 `originatorAwareness`）与正向分仓认知舞台编译（零粉红大象） |
+| `covenantEngine.ts` / `cognitiveStage.ts` / `narrativePacing.ts` | 五段式活态默契分支投影与统一受众可见历史重放（含 `observed_signal` 与 `originatorAwareness`）、正向分仓认知舞台编译（零粉红大象），以及严格接口隔离的纯本地单步叙事节拍编排（`narrativePacing.ts`，仅接收白名单 `NarrativeView`，默认关闭，零新增请求/存储） |
 | `sentinel.ts` / `continuityAuditor.ts` | 三级顺序哨兵：Tier 1A 预建受限索引毫秒快检、Tier 1B 抽取后楼内顺序审计（缺席/过时状态/身份/默契/本地向量语义改写）、可选 Tier 2 副模型语义裁判与正向锚点生成 |
 | `retrievalIndex.ts` / `recall.ts` / `memoryMode.ts` / `rankFusion.ts` / `wireEncoder.ts` | 稳定缓存授权索引、范围化向量门禁、三档透明检索策略（`local_only` / `hybrid_recall` / `semantic_curated`）、按需关系感知 PPR 与边际收益预算 Wire 编码 |
 | `l2Consolidator.ts` / `chapterCompactor.ts` / `forgetting.ts` | L2 视角安全言行风格实例与关系轨迹巩固、L3 场景/时间/承诺/转折驱动的自然章节切分与 `sourceAssertionIds` 精准失效、五类显式遗忘语义收口 |
@@ -67,7 +67,7 @@
 
 ## 核心架构不变量
 
-1. **反事实不干扰**：替换任何场外或未见证秘密，未获授权角色的 `TurnInput`、脱敏近楼层、召回排序、L2 风格实例/关系轨迹、L3 视角章节与舞台 Prompt 均保持字节级一致。
+1. **反事实不干扰**：替换任何场外或未见证秘密，未获授权角色的 `TurnInput`、脱敏近楼层、受限时间线、受限默契重放、召回排序、L2 风格实例/关系轨迹、L3 视角章节、舞台 Prompt、可选单步节拍与 `forPlayer().cognition.getActionHints()` 均保持字节级一致。
 2. **楼内因果顺序**：同楼先越权后告知必报；先公开告知后复述放行；同楼状态连续变迁按 `sequence` 仅保留后值，历史切面精确重放。
 3. **单一一致快照**：同一次生成中的世界通道、舞台通道、记忆通道与近楼层脱敏共享同一 `WorldSnapshot`、同一 `AccessPolicy` 与同一 `asOfFloor`，消除跨模块版本错位。
 4. **严格 Fail-Closed**：受限模式下出现未解析发言者或楼层映射歧义时，直接调用宿主 `abort(true)` 终止本次生成，绝不在收尾阶段恢复被遮蔽的正文或旧秘密。

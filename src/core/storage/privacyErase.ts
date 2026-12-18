@@ -30,20 +30,26 @@ interface MemoryRows {
   covenants?: { overrides: ManualCovenantOverrides };
 }
 
+function quotesErasedText(value: string | undefined, texts: ReadonlySet<string>) {
+  if (!value) return false;
+  for (const text of texts) if (text && (text.includes(value) || value.includes(text))) return true;
+  return false;
+}
+
 export function scrubCovenantOverridesForErase(overrides: ManualCovenantOverrides, erasedEventIds: ReadonlySet<string>,
   erasedSourceIds: ReadonlySet<string>, erasedSpanTexts: ReadonlySet<string> = new Set(), removed = new Set<string>()) {
   const erased = (id?: string) => !!id && (erasedEventIds.has(id) || erasedSourceIds.has(id));
   const copied = (value?: string) => !!value && [...erasedSpanTexts].some(text => value.includes(text));
+  const quoted = (value?: string) => quotesErasedText(value, erasedSpanTexts);
   const contaminated = (record: Partial<CovenantRecord>) => record.sourceEventIds?.some(erased)
     || record.participants?.some(p => erased(p.sourceEventId) || copied(p.detail))
-    || record.history?.some(h => erased(h.evidenceEventId) || copied(h.note) || copied(h.signalBefore))
+    || record.history?.some(h => erased(h.evidenceEventId) || copied(h.note) || quoted(h.signalBefore) || quoted(h.signalText))
     || record.originatorAwareness?.some(a => erased(a.evidenceEventId))
-    || record.originQuote && [...erasedSpanTexts].some(text => text.includes(record.originQuote!))
-    || [record.title, record.signal, record.meaning, record.expectedResponse, record.triggerContext, record.originQuote,
-      record.pendingOffer?.signalText, ...record.sceneCues ?? []].some(copied);
+    || quoted(record.originQuote) || quoted(record.signal) || quoted(record.pendingOffer?.signalText)
+    || [record.title, record.meaning, record.expectedResponse, record.triggerContext, ...record.sceneCues ?? []].some(copied);
   const removedOutcomes = new Set<string>();
   for (const { entry } of overrides.outcomeOverrides) {
-    if (erased(entry.evidenceEventId) || copied(entry.note) || copied(entry.signalBefore)) removedOutcomes.add(entry.id);
+    if (erased(entry.evidenceEventId) || copied(entry.note) || quoted(entry.signalBefore) || quoted(entry.signalText)) removedOutcomes.add(entry.id);
   }
   for (const record of overrides.creations) if (contaminated(record)) removed.add(record.id);
   for (const op of overrides.locks) if (op.snapshot && contaminated(op.snapshot)) removed.add(op.id);
@@ -119,6 +125,7 @@ export function scrubMemory(targets: EraseTargets, { deltas, revisions = [], ove
   }
   for (const [delta, row] of compiled) for (const span of delta.evidenceSpans) {
     if (!spans.has(span.id)) continue;
+    if (span.text) removedTexts.add(span.text);
     floors.add(span.floorId);
     span.entityIds.forEach(id => affectEntity(id, row.sourceId));
     span.eventIds.forEach(id => affected.add(id));
@@ -290,7 +297,14 @@ export function scrubMemory(targets: EraseTargets, { deltas, revisions = [], ove
         delete c.originQuote;
       }
     }
-    if (delta.covenantUpdates) delta.covenantUpdates = delta.covenantUpdates.filter(u => !erasedCovenants.has(u.covenantId) && (!u.evidenceEventId || !erasedEvents.has(u.evidenceEventId)));
+    const sourceAffected = erasedSpans.length > 0 || !!row.sourceId && sources.has(row.sourceId);
+    if (delta.covenantUpdates) delta.covenantUpdates = delta.covenantUpdates.filter(u => {
+      if (erasedCovenants.has(u.covenantId) || u.evidenceEventId && erasedEvents.has(u.evidenceEventId)) return false;
+      if (!sourceAffected) return true;
+      if (!delta.evidenceSpans.length) return false;
+      const signal = u.signalText;
+      return !signal || !quotesErasedText(signal, erasedTexts) || delta.evidenceSpans.some(s => s.text.includes(signal));
+    });
     if (changed.has(row) || JSON.stringify(delta) !== before) {
       delta.revision = row;
       dirty.add(delta);

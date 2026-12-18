@@ -127,6 +127,7 @@ export class SnapshotService {
       l2Summary: () => this.session.l2Summary?.snapshotRevision === this.session.projectionVersion ? this.session.l2Summary : undefined,
       disposed: () => this.session.disposed,
       strictDraftUnavailable: () => this.session.strictDraftUnavailable(),
+      regexActive: () => this.session.regexActive,
       branchSignature: () => this.session.branchSignature,
       lastRecall: (turn?: PreparedTurn) => this.session.currentSnapshot(this.session.state.lastRecall, turn),
       lastStage: () => this.session.currentSnapshot(this.session.state.lastStageBriefing),

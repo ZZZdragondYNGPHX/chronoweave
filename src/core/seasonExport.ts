@@ -1,7 +1,8 @@
 import type { CovenantRecord } from '../types/covenant';
 import { isPendingLoop, type ChapterSummaryNode, type EntityNode, type EventNode, type GraphEdge, type ProjectedGraph } from '../types/graph';
 import type { RecallPerspective } from '../types/recall';
-import { visibleCovenantSignal } from './covenantEngine';
+import { covenantBreakEvidence } from './covenantEngine';
+import { projectVisibleCovenant } from './cognitiveStage';
 import { rankEntitiesByFrequency } from './entityDedupe';
 import { isRestrictedSpan } from './cognitive';
 import { chapterAssertionsValid, containsSecretText, EPISTEMIC_GAP_KINDS, filterByPerspective, normalizeSecretText } from './epistemic';
@@ -64,7 +65,8 @@ function seasonView(graph: ProjectedGraph, chapters: readonly ChapterSummaryNode
   const perspective: RecallPerspective = { mode: 'character', entityIds: audience };
   const source = graph;
   if (source.world) chapters = chapters.filter(c => chapterAssertionsValid(source.world!, c));
-  let covenants = options.covenants?.filter(record => !record.vetoed && record.lifecycle !== 'retired' && record.lifecycle !== 'broken') ?? [];
+  let covenants = options.covenants?.filter(record => scope !== 'director'
+    || !record.vetoed && record.lifecycle !== 'retired' && record.lifecycle !== 'broken') ?? [];
   if (scope !== 'director') {
     const terms = new Set<string>(), hidden = new Set<string>(), limited = new Set<string>();
     const hide = (...values: (string | undefined)[]) => {
@@ -105,7 +107,7 @@ function seasonView(graph: ProjectedGraph, chapters: readonly ChapterSummaryNode
       }
       for (const record of covenants) {
         hide(record.title, record.signal, record.meaning, record.expectedResponse, record.originQuote,
-          record.pendingOffer?.signalText, ...record.history.map(h => h.signalBefore));
+          record.pendingOffer?.signalText, ...record.history.flatMap(h => [h.signalBefore, h.signalText]));
       }
       covenants = [];
     }
@@ -125,16 +127,18 @@ function seasonView(graph: ProjectedGraph, chapters: readonly ChapterSummaryNode
       && c.milestoneEventIds.every(id => events.has(id)) && c.keyEntityIds.every(id => entities.has(id))
       && !c.sourceAssertionIds?.some(id => hidden.has(source.world?.assertions.get(id)?.claim ?? ''))
       && safe(c.title, c.summary, c.storyTimeSpan, ...c.netStateChanges));
-    const canSeeEvent = (id: string) => events.has(id);
-    covenants = covenants.flatMap(record => {
-      if (!audience.every(id => record.participants.some(person => person.entityId === id
-        && (person.status === 'originator' || person.status === 'learned') && (!person.sourceEventId || canSeeEvent(person.sourceEventId))))
-        || !record.sourceEventIds.every(canSeeEvent) || record.requiredStateEdgeIds?.some(id => !edges.has(id))
-        || record.history.some(entry => entry.outcome !== 'modified' && entry.evidenceEventId && !canSeeEvent(entry.evidenceEventId))) return [];
-      const signal = visibleCovenantSignal(record, audience, canSeeEvent);
-      if (!signal || !safe(record.title, signal, record.meaning, record.triggerContext, record.expectedResponse)) return [];
-      return [{ ...record, signal, sceneCues: record.sceneCues.filter(cue => safe(cue) && (signal === record.signal || !cue.includes(record.signal))) }];
-    });
+    if (covenants.length) {
+      const turn = { perspective, effectiveMaxFloor: source.activeFloorSwipes.at(-1)?.floorId ?? -1,
+        perspectiveView: { events, edges, sanitizedEntities: entities, secretFloors: view.secretFloors,
+          breakEvidence: covenantBreakEvidence(source) } };
+      const hiddenFloors = new Set<number>();
+      covenants = covenants.flatMap(record => {
+        const projected = projectVisibleCovenant(record, turn, hiddenFloors);
+        if (!projected) return [];
+        projected.sceneCues = projected.sceneCues.filter(cue => safe(cue) && (projected.signal === record.signal || !cue.includes(record.signal)));
+        return [projected];
+      });
+    }
   }
   const actorName = scope === 'actor' ? audience.map(id => graph.entities.get(id)?.name ?? id).join('、') : '';
   const name = scope === 'actor' ? actorName : options.characterName;

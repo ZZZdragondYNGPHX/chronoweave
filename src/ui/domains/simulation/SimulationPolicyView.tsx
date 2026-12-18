@@ -63,6 +63,11 @@ const COVENANT_MODULE_TOGGLES = [
     label: '抽取记忆时顺带捕获私人默契',
     desc: '复用现有楼层抽取结果自动识别暗号、仪式与互动结果，零额外模型请求。',
   },
+  {
+    key: 'narrativePacingEnabled',
+    label: '适时推进剧情 · 授权视角单步节拍（实验 · 零新增请求）',
+    desc: '默认关闭；仅在单角色受限视角下，当使用续写或玩家发送“继续”/短应答且出现停滞、到期伏笔或已知疑点时，纯本地向舞台补充 1 条 ≤64 Token 正向推进提示，绝不越权泄密或替玩家做决定。',
+  },
 ] as const;
 
 const SENTINEL_TIER_TOGGLES = [

@@ -726,7 +726,10 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
     resolveLoop(id, status, at, replacement, evidence);
   }
   if (output.timeMark !== undefined) {
-    const mark = parseFloorTimeMark(output.timeMark, graph?.timeline);
+    // Preserve an independently quoted repeat for audiences that missed the first date.
+    const timeline = graph?.timeline, label = timeline?.currentAnchorLabel;
+    const repeated = label && spans.some(span => span.sourceId === source.id && span.text.includes(label));
+    const mark = parseFloorTimeMark(output.timeMark, timeline && repeated ? { ...timeline, currentAnchorLabel: undefined } : timeline);
     if (mark) ops.push({ kind: 'set_time_mark', floorId, swipeId, mark });
   }
   const resolvedIds = new Map<string, string>(remap);

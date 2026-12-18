@@ -34,6 +34,8 @@ export interface CovenantHistoryEntry {
   responderId?: string;
   evidenceEventId?: string;
   signalBefore?: string;
+  /** Explicit wording of an initiation, retained after the global offer closes. */
+  signalText?: string;
   note: string;
   createdAt: number;
   sourcePath?: SimulationSource[];
@@ -61,6 +63,9 @@ export interface CovenantRecord {
   participants: CovenantParticipantKnowledge[];
   originatorAwareness?: CovenantOriginatorAwareness[];
   lifecycle: CovenantLifecycle;
+  /** Floor of an explicit broken/retired decision. Automatic contradictions use graph evidence. */
+  manualClosureFloor?: number;
+  manualLifecycle?: { lifecycle: CovenantLifecycle; floorId: number };
   pendingOffer?: CovenantPendingOffer;
   history: CovenantHistoryEntry[];
   allowProactiveInitiation: boolean;
@@ -253,7 +258,48 @@ export interface ReconciledFactUpdate {
   edgeId?: string;
 }
 
+export type NarrativeInputKind = 'explicit' | 'continue' | 'ack' | 'uncertain';
+export type NarrativeProgressStatus = 'changed' | 'stable' | 'unknown';
+export type NarrativeRepetitionLevel = 'low' | 'high' | 'unknown';
+export type NarrativeBeatKind = 'follow_through' | 'compress' | 'offer' | 'verify';
+export type NarrativeBeatStopAt = 'observable_change' | 'player_choice';
+
+export interface NarrativeAssessment {
+  inputKind: NarrativeInputKind;
+  progress: NarrativeProgressStatus;
+  repetition: NarrativeRepetitionLevel;
+  playerDecisionPending: boolean;
+}
+
+export interface NarrativeBeatDirective {
+  kind: NarrativeBeatKind;
+  evidenceRefs: string[];
+  stopAt: NarrativeBeatStopAt;
+  promptText: string;
+  estimatedTokens: number;
+}
+
+export interface ActionHintItem {
+  id: string;
+  kind: 'covenant' | 'commitment' | 'verify' | 'follow_through';
+  label: string;
+  draft: string;
+  evidenceRefs: string[];
+}
+
+export interface NarrativePacingSummary {
+  audienceIds: string[];
+  asOfFloor: number;
+  latestExtractedFloor: number;
+  extractionCurrent: boolean;
+  assessment: NarrativeAssessment;
+  beat: NarrativeBeatDirective | null;
+  hints: ActionHintItem[];
+}
+
 export interface CognitiveStageSnapshot {
+  narrativeBeat?: NarrativeBeatDirective | null;
+  narrativeAssessment?: NarrativeAssessment | null;
   chatId: string;
   floorId: number;
   speakerEntityId?: string;
