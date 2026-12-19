@@ -54,6 +54,7 @@ export interface MaskChatCopyInput {
 
 const thoughts = /（[^（）\r\n]*(?:暗自|心里|心想|盘算|心道|暗想)[^（）\r\n]*）/gu;
 const leadingReasoningTag = /^\s*<(think|r|reasoning)>[\s\S]*?<\/\1>\s*/i;
+const cognitiveOrReasoningTag = /<\s*\/?\s*(?:think|thinking|r|reasoning|private|secret|inner_thought|thought|mind|内心|心理|平行世界|parallel_world|offstage|cutaway|暗线|幕后)(?=[\s/>]|$)/i;
 
 function stripSecretText(text: string, secret: string): string {
   text = text.replaceAll(secret, '');
@@ -80,10 +81,12 @@ function stripSecretText(text: string, secret: string): string {
   return out;
 }
 
-// 每个清洗间隙只能整段删除、原样保留或完整保留包装标签和边缘空白。
-function onlyRemovedGaps(raw: string, original: ProseMapping, prose: string, copy: ProseMapping) {
+// 每个清洗间隙只能整段删除、原样保留或完整保留非受限包装标签和边缘空白。
+function onlyRemovedGaps(raw: string, original: ProseMapping, prose: string, copy: ProseMapping,
+  restrictedRanges: readonly { start: number; end: number }[] = []) {
   if (original.cleanedProse !== copy.cleanedProse) return false;
-  const originalKept = new Set([...original.wrapperOffsets, ...(original.trimmedOffsets ?? [])]);
+  const inRestricted = (offset: number) => restrictedRanges.some(r => offset >= r.start && offset < r.end);
+  const originalKept = new Set([...original.wrapperOffsets, ...(original.trimmedOffsets ?? [])].filter(i => !inRestricted(i)));
   const copyKept = new Set([...copy.wrapperOffsets, ...(copy.trimmedOffsets ?? [])]);
   let rawPos = 0, copyPos = 0;
   const length = copy.cleanedProse.length;
@@ -212,9 +215,17 @@ export function maskChatCopy({ chatCopy, floorIds, queryFloorId, world, authorit
       Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end > start && end <= cleaned.length && cleaned.slice(start, end) === text);
     // Only surviving indexed excerpts of an unchanged, partially erased source may be sent.
     if (floorErased && !(aligned && source?.privacyErased && (!prompt || message.mes === prompt.raw))) return MASKED_FLOOR;
+    const splitMessage = (text: string) => splitProseIntoSpans({ prose: text, floorId, swipeId, role, sourceId: source?.id ?? 'live_' + floorId,
+      speakerName: message.name, unclosedStrategy: 'paragraph' });
+    let originalSplit: ReturnType<typeof splitMessage> | undefined;
+    const getOriginalSplit = () => originalSplit ??= splitMessage(prompt!.raw);
     const expectedRaw = enabled ? prompt?.raw.replace(leadingReasoningTag, '') : prompt?.raw;
     const verified = expectedRaw === undefined || expectedRaw === prose || (aligned && mapping && cleanProse
-      && onlyRemovedGaps(expectedRaw, cleanProse(expectedRaw), prose, mapping));
+      && onlyRemovedGaps(expectedRaw, cleanProse(expectedRaw), prose, mapping,
+        splitMessage(expectedRaw).spans.filter(isRestrictedSpan)));
+    const split = prose.trim() ? splitMessage(prose) : undefined;
+    const unindexedPublicTransform = !matches.length && !floorErased && !!split && !split.diagnostics.length
+      && !cognitiveOrReasoningTag.test(prose) && (!prompt?.raw || !cognitiveOrReasoningTag.test(prompt.raw));
     if (mappingInvalid || !Number.isInteger(floorId) || floorId < 0) {
       report.ambiguousFloorMapping = true;
       fallback(floorId, 'mapping_invalid');
@@ -222,11 +233,8 @@ export function maskChatCopy({ chatCopy, floorIds, queryFloorId, world, authorit
     else if (matches.length && !source) fallback(floorId, 'source_conflict');
     else if (source && source.contentHash !== cleanedHash) fallback(floorId, 'content_hash_mismatch');
     else if (indexed?.length && !aligned) fallback(floorId, 'span_mismatch');
-    else if (!verified) fallback(floorId, 'prompt_mismatch');
-    if (!prose.trim()) return prompt?.raw ? MASKED_FLOOR : prose;
-    const splitMessage = (text: string) => splitProseIntoSpans({ prose: text, floorId, swipeId, role, sourceId: source?.id ?? 'live_' + floorId,
-      speakerName: message.name, unclosedStrategy: 'paragraph' });
-    const split = splitMessage(prose);
+    else if (!verified && !unindexedPublicTransform) fallback(floorId, 'prompt_mismatch');
+    if (!split) return prompt?.raw ? MASKED_FLOOR : prose;
     report.diagnostics.push(...split.diagnostics);
     const ownThought = (span: CognitiveSpan) => {
       if (!policy || span.role === 'user' || policy.audienceEntityIds.length !== 1 || split.diagnostics.length || !span.speakerName
@@ -290,7 +298,7 @@ export function maskChatCopy({ chatCopy, floorIds, queryFloorId, world, authorit
       const rawSecrets: string[] = [];
       if (enabled && prompt?.raw && !verified) {
         // 先移除原文受限片段，再剥离包装标签，并在去标签后再清理被标签割开的受限正文。
-        const original = splitMessage(prompt.raw);
+        const original = getOriginalSplit();
         for (const span of original.spans) {
           if (!isRestrictedSpan(span) || !span.text.trim() || (!original.diagnostics.length && ownThought(span))) continue;
           for (const secret of new Set([span.text, cleanProse?.(span.text).cleanedProse, span.text.replace(/<[^>]+>/g, '')])) {
