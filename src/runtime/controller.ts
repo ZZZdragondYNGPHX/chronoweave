@@ -104,6 +104,21 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     getTagCleanBridge(true)!.chronoweave = this.session.tagCleanBridgePlugin;
     registerCommands(this.session.host, this, error => this.reportError(error));
     for (const event of ['CHAT_CHANGED', 'MESSAGE_EDITED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED', 'CHAT_DELETED']) this.session.unsubscribe.push(this.session.host.on(event, (...args) => {
+      if (event === 'CHAT_DELETED') {
+        const deletedName = typeof args[0] === 'string' ? args[0].trim().replace(/\.jsonl$/i, '') : '';
+        const targetChatId = deletedName && this.session.host.accountId
+          ? `${this.session.host.accountId}::${this.session.host.characterKey ?? 'chat'}::${deletedName}`
+          : null;
+        if (targetChatId) {
+          for (const entry of this.session.invalidatedMinorEditDeltas) {
+            // Entry format: `${chatId}::${floorId}::${swipeId}::${proseHash}`
+            const parts = entry.split('::');
+            if (parts.length >= 4 && parts.slice(0, -3).join('::') === targetChatId) {
+              this.session.invalidatedMinorEditDeltas.delete(entry);
+            }
+          }
+        }
+      }
       this.session.sentinel.onBranchEvent(event, args);
       this.extraction.reload(event, args);
     }));
@@ -147,6 +162,26 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       this.snapshot.restoreTruncationPlan();
     }));
     if (typeof window !== 'undefined') {
+      const onFactRevised = (event: Event) => {
+        const detail = (event as CustomEvent<unknown>).detail;
+        if (this.session.disposed || !detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+        const { floorId, swipeId, expectedRawText } = detail as Record<string, unknown>;
+        if (typeof floorId !== 'number' || !Number.isSafeInteger(floorId) || floorId < 0
+          || typeof swipeId !== 'number' || !Number.isSafeInteger(swipeId) || swipeId < 0 || typeof expectedRawText !== 'string') return;
+        const { chatId, chat } = this.session.host;
+        const msg = chat[floorId];
+        if (!chatId || !msg || (msg.swipe_id ?? 0) !== swipeId || msg.mes !== expectedRawText) return;
+        const key = `${chatId}::${floorId}::${swipeId}`;
+        const newProseHash = this.session.cachedProse(msg).proseHash;
+        for (const delta of this.session.deltas) {
+          if (delta.key === key && delta.proseHash && delta.proseHash !== newProseHash) {
+            this.session.invalidatedMinorEditDeltas.add(`${delta.key}::${delta.proseHash}`);
+          }
+        }
+        this.extraction.reload('MESSAGE_EDITED', [floorId]);
+      };
+      window.addEventListener('veriweave:fact-revised', onFactRevised);
+      this.session.unsubscribe.push(() => window.removeEventListener('veriweave:fact-revised', onFactRevised));
       const disable = () => { this.session.unloading = true; this.session.sentinel.reset(); this.cancelSimulationJob(); this.session.host.clearAllPrompts(this.session.state.settings); disableManagedTruncationRegex(this.session.host); };
       window.addEventListener('pagehide', disable); window.addEventListener('beforeunload', disable);
       this.session.unsubscribe.push(() => { window.removeEventListener('pagehide', disable); window.removeEventListener('beforeunload', disable); });
@@ -324,6 +359,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     const bridge = getTagCleanBridge();
     if (bridge && bridge.chronoweave === this.session.tagCleanBridgePlugin) delete bridge.chronoweave;
     this.session.sentinel.reset();
+    this.session.invalidatedMinorEditDeltas.clear();
     this.session.pendingAutoChapterCheck = false;
     this.session.lastGenerationRecall = null;
     this.session.cancelL2?.();

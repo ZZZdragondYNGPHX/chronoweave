@@ -37,7 +37,7 @@ export interface TagCleanBridgeScopes {
 
 export interface TagCleanSyncPayload {
   version: 1;
-  source: typeof sceneWeaveIds[number] | 'chronoweave';
+  source: typeof sceneWeaveIds[number] | 'chronoweave' | 'veriweave';
   scope?: 'global' | 'character';
   characterKey?: string;
   updatedAt: number;
@@ -129,7 +129,7 @@ export function fromSharedTagCleanRules(shared: SharedTagCleanRule[], existingRu
 }
 
 export function isTagCleanSyncSource(source: unknown): source is TagCleanSyncPayload['source'] {
-  return source === 'chronoweave' || sceneWeaveIds.some(id => id === source);
+  return source === 'chronoweave' || source === 'veriweave' || sceneWeaveIds.some(id => id === source);
 }
 
 function getSceneWeaveBridgePeer(): TagCleanBridgePlugin | undefined {

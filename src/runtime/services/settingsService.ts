@@ -213,7 +213,8 @@ export class SettingsService {
     const characterKey = scope === 'character' ? this.session.host.characterKey : null;
     const existingRules = characterKey ? this.session.getEffectiveTagRules() : this.session.state.settings.tagRules;
     const rules = fromSharedTagCleanRules(payload.rules, existingRules);
-    await this.applyTagCleanPreset({ id: 'sync', name: 'SceneWeave 同步', stripInvisibleChars: payload.stripInvisibleChars, rules }, scope);
+    const name = payload.source === 'veriweave' ? 'VeriWeave 同步' : 'SceneWeave 同步';
+    await this.applyTagCleanPreset({ id: 'sync', name, stripInvisibleChars: payload.stripInvisibleChars, rules }, scope);
     return rules.length;
   }
   async pullTagCleanRulesFromInkframe(scope: 'global' | 'character' = 'global'): Promise<{ count: number; mode: 'bridge' | 'settings' }> {

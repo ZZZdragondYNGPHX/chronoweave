@@ -814,7 +814,7 @@ function Ww(t, e = []) {
   });
 }
 function Hw(t) {
-  return t === "chronoweave" || Sl.some((e) => e === t);
+  return t === "chronoweave" || t === "veriweave" || Sl.some((e) => e === t);
 }
 function Uw() {
   const t = qu();
@@ -13107,8 +13107,8 @@ class _1 {
   }
   async importTagCleanRules(e, s) {
     if ((e == null ? void 0 : e.version) !== 1 || !Hw(e.source) || typeof e.updatedAt != "number" || !Number.isFinite(e.updatedAt) || !Array.isArray(e.rules) || typeof e.stripInvisibleChars != "boolean") throw new Error("不支持的标签清洗同步数据");
-    const o = (s === "character" ? this.session.host.characterKey : null) ? this.session.getEffectiveTagRules() : this.session.state.settings.tagRules, r = Ww(e.rules, o);
-    return await this.applyTagCleanPreset({ id: "sync", name: "SceneWeave 同步", stripInvisibleChars: e.stripInvisibleChars, rules: r }, s), r.length;
+    const o = (s === "character" ? this.session.host.characterKey : null) ? this.session.getEffectiveTagRules() : this.session.state.settings.tagRules, r = Ww(e.rules, o), a = e.source === "veriweave" ? "VeriWeave 同步" : "SceneWeave 同步";
+    return await this.applyTagCleanPreset({ id: "sync", name: a, stripInvisibleChars: e.stripInvisibleChars, rules: r }, s), r.length;
   }
   async pullTagCleanRulesFromInkframe(e = "global") {
     const { mode: s, peer: i } = Gu(this.session.host.extensionSettings);
@@ -13198,6 +13198,8 @@ const cd = class cd {
     // Only snapshots produced by a live turn have verifiable provenance. Storage restores have none.
     qe(this, "snapshotOrigins", /* @__PURE__ */ new WeakMap());
     qe(this, "proseCache", /* @__PURE__ */ new WeakMap());
+    // 事实修订只禁用旧 Delta 的轻微编辑容忍，撤回到原文仍可精确匹配。
+    qe(this, "invalidatedMinorEditDeltas", /* @__PURE__ */ new Set());
     qe(this, "historicalGraphCache", /* @__PURE__ */ new Map());
     qe(this, "graphRevision", 0);
     qe(this, "graphContentVersion", 0);
@@ -13570,13 +13572,14 @@ const cd = class cd {
     });
   }
   matchesSwipeProse(e, s, i, o = this.covenantContext()) {
-    return !this.guardsSwipe(s.chatId, s.floorId, s.swipeId) && !vf(s, o.hiddenFloorIds) && ha(
+    const r = i ?? this.cachedProse(e).proseHash;
+    return s.proseHash !== r && this.invalidatedMinorEditDeltas.has(`${s.key}::${s.proseHash}`) ? !1 : !this.guardsSwipe(s.chatId, s.floorId, s.swipeId) && !vf(s, o.hiddenFloorIds) && ha(
       s,
-      i ?? this.cachedProse(e).proseHash,
+      r,
       o.pairedUserHash(s.floorId - 1),
-      i === s.proseHash ? void 0 : this.cachedProse(e).cleanedProse,
+      r === s.proseHash ? void 0 : this.cachedProse(e).cleanedProse,
       o.pairedSwipeId(s.floorId - 1),
-      i === s.proseHash ? void 0 : e.mes
+      r === s.proseHash ? void 0 : e.mes
     );
   }
   captureChatIdentity() {
@@ -21240,6 +21243,14 @@ class LE {
       }
     }, qu(!0).chronoweave = this.session.tagCleanBridgePlugin, s0(this.session.host, this, (e) => this.reportError(e));
     for (const e of ["CHAT_CHANGED", "MESSAGE_EDITED", "MESSAGE_DELETED", "MESSAGE_SWIPED", "MESSAGE_SWIPE_DELETED", "CHAT_DELETED"]) this.session.unsubscribe.push(this.session.host.on(e, (...s) => {
+      if (e === "CHAT_DELETED") {
+        const i = typeof s[0] == "string" ? s[0].trim().replace(/\.jsonl$/i, "") : "", o = i && this.session.host.accountId ? `${this.session.host.accountId}::${this.session.host.characterKey ?? "chat"}::${i}` : null;
+        if (o)
+          for (const r of this.session.invalidatedMinorEditDeltas) {
+            const a = r.split("::");
+            a.length >= 4 && a.slice(0, -3).join("::") === o && this.session.invalidatedMinorEditDeltas.delete(r);
+          }
+      }
       this.session.sentinel.onBranchEvent(e, s), this.extraction.reload(e, s);
     }));
     this.session.unsubscribe.push(this.session.host.on("GROUP_MEMBER_DRAFTED", (...e) => {
@@ -21262,11 +21273,24 @@ class LE {
       this.session.sentinel.disarm(), e === "GENERATION_STOPPED" && this.session.sentinel.cancelDirectedReroll(), this.cancelRecallLane("generation"), this.session.clearGenerationSession(), (this.session.state.draftedSpeakerName !== null || this.session.unresolvedGroupDraft) && (this.cancelRecallLane("preview"), this.session.stagePreviewRevision++, this.session.simulationPreviewRevision++, this.session.unresolvedGroupDraft = !1, this.setState({ draftedSpeakerName: null })), this.settings.syncTruncationRegex(), this.snapshot.restoreTruncationPlan();
     }));
     if (typeof window < "u") {
-      const e = () => {
+      const e = (i) => {
+        const o = i.detail;
+        if (this.session.disposed || !o || typeof o != "object" || Array.isArray(o)) return;
+        const { floorId: r, swipeId: a, expectedRawText: c } = o;
+        if (typeof r != "number" || !Number.isSafeInteger(r) || r < 0 || typeof a != "number" || !Number.isSafeInteger(a) || a < 0 || typeof c != "string") return;
+        const { chatId: d, chat: l } = this.session.host, u = l[r];
+        if (!d || !u || (u.swipe_id ?? 0) !== a || u.mes !== c) return;
+        const f = `${d}::${r}::${a}`, h = this.session.cachedProse(u).proseHash;
+        for (const m of this.session.deltas)
+          m.key === f && m.proseHash && m.proseHash !== h && this.session.invalidatedMinorEditDeltas.add(`${m.key}::${m.proseHash}`);
+        this.extraction.reload("MESSAGE_EDITED", [r]);
+      };
+      window.addEventListener("veriweave:fact-revised", e), this.session.unsubscribe.push(() => window.removeEventListener("veriweave:fact-revised", e));
+      const s = () => {
         this.session.unloading = !0, this.session.sentinel.reset(), this.cancelSimulationJob(), this.session.host.clearAllPrompts(this.session.state.settings), El(this.session.host);
       };
-      window.addEventListener("pagehide", e), window.addEventListener("beforeunload", e), this.session.unsubscribe.push(() => {
-        window.removeEventListener("pagehide", e), window.removeEventListener("beforeunload", e);
+      window.addEventListener("pagehide", s), window.addEventListener("beforeunload", s), this.session.unsubscribe.push(() => {
+        window.removeEventListener("pagehide", s), window.removeEventListener("beforeunload", s);
       });
     }
     for (const e of ["MESSAGE_RECEIVED", "MESSAGE_SENT"]) this.session.unsubscribe.push(this.session.host.on(e, (...s) => {
@@ -21667,7 +21691,7 @@ class LE {
   dispose() {
     var s, i;
     const e = qu();
-    e && e.chronoweave === this.session.tagCleanBridgePlugin && delete e.chronoweave, this.session.sentinel.reset(), this.session.pendingAutoChapterCheck = !1, this.session.lastGenerationRecall = null, (i = (s = this.session).cancelL2) == null || i.call(s), this.session.l2Summary = void 0, this.session.disposed = !0, this.session.refreshRevision++, this.cancelAllRecalls(), this.session.historicalGraphCache.clear(), this.revision.cancelOverrideWrites(), this.clearMemoryPrompt(), El(this.session.host), this.consolidation.cancelChapterCompaction(), this.cancelActiveJobs(), this.cancelSimulationJob(), this.session.llm.dispose(), this.session.embeddings.dispose(), this.session.rerank.dispose(), this.session.storage.close().catch(() => {
+    e && e.chronoweave === this.session.tagCleanBridgePlugin && delete e.chronoweave, this.session.sentinel.reset(), this.session.invalidatedMinorEditDeltas.clear(), this.session.pendingAutoChapterCheck = !1, this.session.lastGenerationRecall = null, (i = (s = this.session).cancelL2) == null || i.call(s), this.session.l2Summary = void 0, this.session.disposed = !0, this.session.refreshRevision++, this.cancelAllRecalls(), this.session.historicalGraphCache.clear(), this.revision.cancelOverrideWrites(), this.clearMemoryPrompt(), El(this.session.host), this.consolidation.cancelChapterCompaction(), this.cancelActiveJobs(), this.cancelSimulationJob(), this.session.llm.dispose(), this.session.embeddings.dispose(), this.session.rerank.dispose(), this.session.storage.close().catch(() => {
     });
     for (const o of this.session.unsubscribe) o();
     this.session.listeners.clear();

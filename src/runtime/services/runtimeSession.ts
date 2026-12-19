@@ -112,6 +112,8 @@ export class RuntimeSession {
     fromFloor?: number; asOfFloor?: number; effectiveMaxFloor: number;
   }>();
   readonly proseCache = new WeakMap<ChatMessage, { rawMes: string; rulesKey: string; cleanedProse: string; proseHash: string }>();
+  // 事实修订只禁用旧 Delta 的轻微编辑容忍，撤回到原文仍可精确匹配。
+  readonly invalidatedMinorEditDeltas = new Set<string>();
   readonly historicalGraphCache = new Map<string, { graph: ProjectedGraph; authorityGraph: ProjectedGraph }>();
   private static readonly MAX_HISTORICAL_GRAPH_CACHE = 4;
   graphRevision = 0;
@@ -500,10 +502,12 @@ export class RuntimeSession {
     });
   }
   matchesSwipeProse(message: ChatMessage, delta: FloorDelta, currentHash?: string, context = this.covenantContext()) {
+    const resolvedHash = currentHash ?? this.cachedProse(message).proseHash;
+    if (delta.proseHash !== resolvedHash && this.invalidatedMinorEditDeltas.has(`${delta.key}::${delta.proseHash}`)) return false;
     return !this.guardsSwipe(delta.chatId, delta.floorId, delta.swipeId) && !hasHiddenPair(delta, context.hiddenFloorIds)
-      && matchesProseHashes(delta, currentHash ?? this.cachedProse(message).proseHash, context.pairedUserHash(delta.floorId - 1),
-        currentHash === delta.proseHash ? undefined : this.cachedProse(message).cleanedProse, context.pairedSwipeId(delta.floorId - 1),
-        currentHash === delta.proseHash ? undefined : message.mes);
+      && matchesProseHashes(delta, resolvedHash, context.pairedUserHash(delta.floorId - 1),
+        resolvedHash === delta.proseHash ? undefined : this.cachedProse(message).cleanedProse, context.pairedSwipeId(delta.floorId - 1),
+        resolvedHash === delta.proseHash ? undefined : message.mes);
   }
   captureChatIdentity(): ChatIdentity {
     const ctx = this.host.getContext();
