@@ -156,6 +156,9 @@ export interface RecallIntent {
 }
 
 export interface NextRecallOptions {
+  perspectiveScope?: RecallScope;
+  excludedClaims?: ReadonlySet<string>;
+  excludedSpans?: ReadonlySet<string>;
   cacheKeyGraph?: ProjectedGraph;
   policyRevision?: string;
   snapshotRevision?: string | number;
@@ -217,6 +220,12 @@ export interface RecallRequest {
 }
 
 export interface WireEncodeInput {
+  perspectiveScope?: RecallScope;
+  entityAudienceMap?: ReadonlyMap<string, readonly string[]>;
+  edgeAudienceMap?: ReadonlyMap<string, readonly string[]>;
+  chapterAudienceMap?: ReadonlyMap<string, readonly string[]>;
+  eventAudienceMap?: ReadonlyMap<string, readonly string[]>;
+  quoteAudienceMap?: ReadonlyMap<string, readonly string[]>;
   /** Gap targets in the historical slice, including evidence on already sent floors. */
   epistemicGapTargetIds?: ReadonlySet<string>;
   candidateScores?: ReadonlyMap<string, number>;
@@ -243,6 +252,7 @@ export interface WireEncodeInput {
   };
 }
 
+export type RecallScope = 'intersection' | 'union';
 export type RecallPerspective = { mode: 'omniscient' | 'character'; entityIds?: string[] };
 export type RecallExcludedItem = { id: string; nodeType: 'event' | 'edge' | 'span' | 'chapter'; reason: string };
 

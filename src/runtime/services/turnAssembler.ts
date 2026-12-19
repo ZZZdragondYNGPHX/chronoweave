@@ -1,16 +1,16 @@
 import type { NearFloorMaskDiffPreview, RerollIntent } from '../../types/runtime';
 import type { ChatMessage } from '../../st/hostBridge';
 import { mapInterceptorFloors } from '../../st/truncator';
-import { maskChatCopy, MASKED_FLOOR, withPromptSource } from '../../core/chatCopyMasker';
+import { collectMaskedSentExclusions, maskChatCopy, MASKED_FLOOR, withPromptSource } from '../../core/chatCopyMasker';
 import { requiresIsolatedGeneration, resolveAccessPolicy } from '../../core/epistemicPolicy';
 import type { FloorDelta, ProjectedGraph } from '../../types/graph';
 import type { EpistemicGuardMode, LlmApiPreset, MemoGraphSettings } from '../../types/settings';
 import { isCovenantStageEnabledForChat } from '../../types/settings';
 import { projectVisibleCovenant, resolveTurnStageContext, type TurnStageContextInput } from '../../core/cognitiveStage';
 import { covenantBreakEvidence, projectCovenants } from '../../core/covenantEngine';
-import type { RecallPerspective, TruncationPlan } from '../../types/recall';
+import type { RecallPerspective, RecallScope, TruncationPlan } from '../../types/recall';
 import { isFloorDeltaValid } from '../../core/ledger';
-import { filterByPerspective } from '../../core/epistemic';
+import { exclusionDigest, filterByPerspective, type PerspectiveExclusions } from '../../core/epistemic';
 import { sliceProjectedGraphAsOfFloor } from '../../core/temporal';
 import { hashJson, hashText } from '../../core/hash';
 import { resolveApiEndpoint } from '../../core/llmClient';
@@ -20,16 +20,18 @@ import { classifyRecallIntent } from '../../core/queryPlanner';
 import { type RuntimeSession, branchSignatureFor, truncationSignatureFor, type RuntimeActions } from './runtimeSession';
 import { retrievalPresets } from './settingsService';
 
-export function visibleRecallGraph(graph: ProjectedGraph, authority: ProjectedGraph, perspective: RecallPerspective, asOfFloor?: number): ProjectedGraph {
-  return recallProjection(graph, authority, perspective, asOfFloor).graph;
+export function visibleRecallGraph(graph: ProjectedGraph, authority: ProjectedGraph, perspective: RecallPerspective, asOfFloor?: number,
+  combine: RecallScope = 'intersection', exclusions?: PerspectiveExclusions): ProjectedGraph {
+  return recallProjection(graph, authority, perspective, asOfFloor, combine, exclusions).graph;
 }
 
-function recallProjection(graph: ProjectedGraph, authority: ProjectedGraph, perspective: RecallPerspective, asOfFloor?: number) {
+function recallProjection(graph: ProjectedGraph, authority: ProjectedGraph, perspective: RecallPerspective, asOfFloor?: number,
+  combine: RecallScope = 'intersection', exclusions?: PerspectiveExclusions) {
   if (perspective.mode !== 'character') return { graph, secretFloors: new Set<number>() };
   const view = filterByPerspective(authority, perspective, {
     entities: [...graph.entities.values()], events: [...graph.events.values()],
     edges: [...graph.edges.values()], spans: [...graph.spans.values()], asOfFloor,
-  });
+  }, { combine, ...exclusions });
   // Do not retain an omniscient world, manual revisions or embeddings on a local query view.
   const projected: ProjectedGraph = { chatId: graph.chatId, activeFloorSwipes: graph.activeFloorSwipes, floorDeltaStatus: graph.floorDeltaStatus,
     manualOverrides: { revisions: [] }, timeline: view.timeline,
@@ -38,7 +40,11 @@ function recallProjection(graph: ProjectedGraph, authority: ProjectedGraph, pers
     edges: new Map(view.edges!.map(edge => [edge.id, edge])),
     spans: new Map(view.spans!.map(span => [span.id, span])),
   };
-  return { graph: projected, secretFloors: view.secretFloors };
+  return { graph: projected, secretFloors: view.secretFloors, unionRestrictions: view.eventKnownBy && {
+    events: Object.fromEntries(view.eventKnownBy), spans: Object.fromEntries(view.spanKnownBy!),
+    entities: Object.fromEntries(view.entityKnownBy!), edges: Object.fromEntries(view.edgeKnownBy!),
+    secretFloors: [...view.secretFloors].sort((a, b) => a - b), secretTerms: [...view.secretTerms].sort(),
+  } };
 }
 
 // hashJson sorts object keys. Convert keyed collections explicitly so insertion order
@@ -109,16 +115,23 @@ export class TurnAssembler {
       chatId: authorityGraph.chatId, authorityGraph, effectiveMaxFloor: authorityGraph.activeFloorSwipes.at(-1)?.floorId ?? -1,
       covenantSettings: mode ? { ...state.settings.covenant, epistemicGuardMode: mode } : state.settings.covenant,
       userName: host.userName, characterName: host.characterName, draftedSpeakerName: explicit ? null : state.draftedSpeakerName,
-      unresolvedGroupDraft: !explicit && session.unresolvedGroupDraft,
+      isGroupChat: Boolean(host.groupId), unresolvedGroupDraft: !explicit && session.unresolvedGroupDraft,
     };
     const policy = resolveAccessPolicy(access);
     if (explicit) {
-      if (explicit.mode === 'character' && mode !== 'off' && mode !== 'advisory_affirmative') {
-        policy.mode = 'strict_speaker';
-        policy.maskNearFloorExplicitTags = true;
-      }
+      policy.recallScope = 'intersection';
       policy.perspective = structuredClone(explicit);
       policy.audienceEntityIds = explicit.entityIds?.slice() ?? [];
+      if (explicit.mode === 'character') {
+        if (mode !== 'off' && mode !== 'advisory_affirmative') {
+          policy.mode = 'strict_speaker';
+          policy.maskNearFloorExplicitTags = true;
+        }
+        policy.speakerEntityId = policy.audienceEntityIds.length === 1 ? policy.audienceEntityIds[0] : undefined;
+        policy.onstageNpcIds = policy.audienceEntityIds.slice();
+        policy.policyRevision = hashJson([policy.policyRevision, policy.mode, policy.recallScope,
+          policy.maskNearFloorExplicitTags, policy.speakerEntityId, policy.onstageNpcIds]);
+      }
     }
     const maskRestricted = (policy.mode === 'scene_partitioned' || policy.mode === 'strict_speaker')
       && (policy.maskNearFloorExplicitTags || requiresIsolatedGeneration(policy));
@@ -253,7 +266,10 @@ export class TurnAssembler {
       ? maskChatCopy({ chatCopy: [{ mes: queryOverride, is_user: true }], policy }).sanitizedQueryText
       : queryOverride);
 
-    const { graph: visible, secretFloors } = recallProjection(authorityGraph, authorityGraph, perspective);
+    const maskedSentExclusions = authorityGraph.world && (policy.recallScope === 'union' || maskRestricted)
+      ? collectMaskedSentExclusions(authorityGraph.world, sentFloorIds, sentMessages, maskResult, policy.recallScope) : undefined;
+    const projection = recallProjection(authorityGraph, authorityGraph, perspective, undefined, policy.recallScope, maskedSentExclusions);
+    const { graph: visible, secretFloors } = projection;
 
     const live = state.projectedCovenants;
     const covenantsFor = (view: ProjectedGraph) => {
@@ -293,13 +309,14 @@ export class TurnAssembler {
     const fromFloor = initialIntent.timeConstraint?.fromFloor;
     const authorityForCheck = upperFloor === undefined || effectiveMaxFloor < 0 ? authorityGraph
       : sliceProjectedGraphAsOfFloor(authorityGraph, upperFloor, { preserveDeletions: true });
-    const localGraph = authorityForCheck === authorityGraph ? visible
-      : visibleRecallGraph(authorityForCheck, authorityForCheck, perspective, upperFloor);
+    const local = authorityForCheck === authorityGraph ? projection
+      : recallProjection(authorityForCheck, authorityForCheck, perspective, upperFloor, policy.recallScope, maskedSentExclusions);
+    const localGraph = local.graph;
     if (authorityForCheck !== authorityGraph) projectedCovenants = covenantsFor(authorityForCheck);
-    const turnContext = resolveTurnStageContext({ ...access, policy, erasedFloors, hiddenFloorIds: plan.hiddenFloorIds,
+    const turnContext = resolveTurnStageContext({ ...access, policy, erasedFloors, maskedSentExclusions, hiddenFloorIds: plan.hiddenFloorIds,
       generationType: kind, initialIntent, queryText: initialQuery, recentTexts: [] });
     const visibleFloor = (id: number) => !erasedFloors.has(id) && !hiddenFloors.has(id)
-      && !turnContext.perspectiveView.secretFloors.has(id);
+      && !local.secretFloors.has(id);
     const currentFloorDeliveries = covenantsFor(projected)?.deliveries.filter(item => item.floorId === effectiveMaxFloor);
     const projectedSimulation = authorityForCheck === state.projectedGraph ? state.projectedSimulation
       : session.simulationLedger && this.actions.projectWorld(authorityForCheck, session.simulationLedger);
@@ -350,7 +367,7 @@ export class TurnAssembler {
     const branchSignature = projected === state.projectedGraph && plan.hiddenFloorIds === state.truncationPlan?.hiddenFloorIds
       ? session.branchSignature : branchSignatureFor(projected, new Set(plan.hiddenFloorIds));
     return { failClosedReason: undefined, chatId, branchSignature, planSignature: truncationSignatureFor(plan),
-      graph, authorityGraph, authorityForCheck, localGraph, turnContext, initialIntent, projectedCovenants, projectedSimulation,
+      graph, authorityGraph, authorityForCheck, localGraph, maskedSentExclusions, unionRestrictions: local.unionRestrictions, turnContext, initialIntent, projectedCovenants, projectedSimulation,
       currentFloorDeliveries, covenantResetEpoch: session.covenantResetEpoch, simResetEpoch: session.simResetEpoch,
       hasAwaitingCovenant: awaiting(turnContext), queryText, recentTexts, latestAssistantText, deltas, sanitized: queryText !== initialQuery,
       sentMessages: actorMessages, sentFloorIds, queryFloorId, cleanProse, maskedMessages, masking, floorIds, byFloor, erasedFloors, mappingWarnings, withheld, deliveredSpanIds: maskResult.report.deliveredSpanIds };
@@ -367,6 +384,8 @@ export class TurnAssembler {
     const { rewritePreset, decisionPreset, embedding, rerankPreset } = retrievalPresets(settings);
     // A restriction can itself be hidden from the speaker while still blocking other evidence.
     const restrictions = perspective.mode === 'character' && {
+      union: turn.unionRestrictions,
+      exclusions: exclusionDigest(turn.maskedSentExclusions),
       edges: Object.fromEntries([...turn.authorityForCheck.edges].filter(([, edge]) =>
         ['KNOWS', 'UNAWARE_OF', 'CONCEALS', 'MISBELIEVES'].includes(edge.kind))),
       secretTerms: [...turn.turnContext.perspectiveView.secretTerms].sort(),
@@ -379,7 +398,7 @@ export class TurnAssembler {
       perspective.mode, perspective.entityIds?.slice().sort(), this.session.state.draftedSpeakerName,
       turn.initialIntent.timeConstraint, asOfFloor, effectiveMaxFloor,
       settings.budget, settings.truncation, settings.compatibility.fenceWireForGuards, settings.compatibility.stripInvisibleChars,
-      settings.covenant.epistemicGuardMode, settings.covenant.enabled, turn.turnContext.policy.policyRevision,
+      settings.covenant.epistemicGuardMode, settings.covenant.enabled, turn.turnContext.policy.policyRevision, turn.turnContext.policy.recallScope,
       settings.covenant.maskNearFloorExplicitTags, settings.covenant.maskNearFloorParentheticalThoughts,
       settings.covenant.dualPassIsolatedGeneration, settings.covenant.dualPassPresetId, settings.retrieval.mode, turn.deliveredSpanIds,
       rollLlmConfig(rewritePreset), rollLlmConfig(decisionPreset),

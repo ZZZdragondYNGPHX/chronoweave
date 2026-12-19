@@ -406,6 +406,7 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
     return blocked(holder);
   }
   const replacements: { old: string; claimId: ClaimId; at: Position; evidence: SpanId[] }[] = [];
+  const sceneActors = new Map<SpanId, Set<EntityId>>();
   function compileFact(r: Row, index: number, isEvent: boolean, edge = false) {
     const anchor = anchorFor(r, index);
     if (!anchor) return;
@@ -480,6 +481,23 @@ export function compileExtractionToRevision(input: CognitiveExtractionInput, par
     if (old && isEvent && str(loop.description)) replacements.push({ old, claimId: claim, at: anchor.at, evidence: anchor.spans.map(s => s.id) });
     if (modality === 'FACT') assertWorld(claim, anchor, strings(r.supersedes));
     const observers = new Set([...actors, ...recipients, ...ids(r.observerIds ?? r.observers ?? r.witnessIds)]);
+    if (isEvent) {
+      for (const span of anchor.spans) {
+        if (isRestrictedSpan(span) || span.perception.audience !== 'scene') continue;
+        const present = sceneActors.get(span.id) ?? new Set<EntityId>();
+        for (const id of actors) {
+          if (entities.get(id)?.kind === 'character' && !span.perception.excluded?.includes(id)) present.add(id);
+        }
+        sceneActors.set(span.id, present);
+      }
+    } else if (!edge && !observers.size
+      && ![r.actorIds, r.actors, r.actor, p.recipients, r.observerIds, r.observers, r.witnessIds].some(v => strings(v).length)
+      && anchor.spans.every(s => !isRestrictedSpan(s) && s.perception.audience === 'scene' && !s.perception.recipients?.length)) {
+      const [first] = anchor.spans;
+      if (first) for (const id of sceneActors.get(first.id) ?? []) {
+        if (anchor.spans.every(s => sceneActors.get(s.id)?.has(id) && !s.perception.excluded?.includes(id))) observers.add(id);
+      }
+    }
     schedule(anchor, 0, () => {
       for (const holder of observers) {
         const offstageActor = actors.includes(holder) && entities.get(holder)?.kind === 'character' && anchor.spans.length > 0

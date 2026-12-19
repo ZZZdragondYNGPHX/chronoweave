@@ -1,5 +1,5 @@
 import type { EntityNode, EvidenceSpan, ProjectedGraph } from '../types/graph';
-import type { RecallPerspective } from '../types/recall';
+import type { RecallPerspective, RecallScope } from '../types/recall';
 import { isCovenantStageEnabledForChat, type CovenantStageSettings, type EpistemicGuardMode } from '../types/settings';
 import { isRestrictedSpan } from './cognitive/spanSplitter';
 import { isPlayerEntity } from './covenantEngine';
@@ -9,6 +9,7 @@ import { normalizeForIndex } from './tokenizer';
 export interface AccessPolicy {
   mode: EpistemicGuardMode;
   policyRevision: string;
+  recallScope: RecallScope;
   perspective: RecallPerspective;
   audienceEntityIds: string[];
   speakerEntityId?: string;
@@ -29,6 +30,7 @@ export interface AccessPolicyInput {
   effectiveMaxFloor: number;
   covenantSettings: CovenantStageSettings;
   characterName?: string;
+  isGroupChat?: boolean;
   draftedSpeakerName?: string | null;
   unresolvedGroupDraft?: boolean;
   lockedSpeakerEntityId?: string;
@@ -102,18 +104,21 @@ export function resolveAccessPolicy(input: AccessPolicyInput): AccessPolicy {
   const characters = new Map(cast.filter(entity => !players.has(entity.id)).map(entity => [entity.id, entity]));
   const restricted = mode === 'strict_speaker' || mode === 'scene_partitioned';
   const draft = input.draftedSpeakerName?.trim();
-  const matches = draft ? matchingCharacters(cast, draft) : matchingCharacters(characters.values(), input.characterName);
+  const matches = draft ? matchingCharacters(cast, draft)
+    : mode === 'strict_speaker' && input.isGroupChat ? [] : matchingCharacters(characters.values(), input.characterName);
   const ambiguousDraft = !!draft && matches.length >= 2;
   const playerDraft = !!draft && (matches.some(entity => !characters.has(entity.id))
     || !!input.userName?.trim() && normalizeForIndex(draft) === normalizeForIndex(input.userName.trim()));
   const failed = restricted && (Boolean(input.unresolvedGroupDraft) || ambiguousDraft || playerDraft);
-  const speaker = failed || playerDraft ? undefined
+  let speaker = failed || playerDraft ? undefined
     : !draft && input.lockedSpeakerEntityId ? characters.get(input.lockedSpeakerEntityId)
     : matches.length === 1 ? matches[0] : undefined;
   // A valid ST draft can predate its first extraction. Never borrow the current scene's audience.
   const { npcIds, playerIds } = failed || (draft ? !speaker : input.lockedSpeakerEntityId)
     ? { npcIds: [], playerIds: [] } : activeCharacters(graph, floor, characters, players);
   const onstageNpcIds = [...new Set(speaker ? [speaker.id, ...npcIds] : npcIds)];
+  if (mode === 'strict_speaker' && !input.isGroupChat && !failed && !draft && !input.lockedSpeakerEntityId
+    && matches.length === 0 && onstageNpcIds.length === 1) speaker = characters.get(onstageNpcIds[0]);
   const audienceEntityIds = mode === 'scene_partitioned' ? [...onstageNpcIds] : mode === 'strict_speaker' && speaker ? [speaker.id] : [];
   if (mode === 'scene_partitioned' && !onstageNpcIds.length && playerIds.length === 1) audienceEntityIds.push(playerIds[0]);
   const perspective: RecallPerspective = restricted ? { mode: 'character', entityIds: [...audienceEntityIds] } : { mode: 'omniscient' };
@@ -122,9 +127,11 @@ export function resolveAccessPolicy(input: AccessPolicyInput): AccessPolicy {
     maskNearFloorParentheticalThoughts: settings.maskNearFloorParentheticalThoughts,
     dualPassEnabled: settings.dualPassIsolatedGeneration,
   };
+  const recallScope = mode === 'scene_partitioned' && !flags.dualPassEnabled && audienceEntityIds.length >= 2
+    ? 'union' : 'intersection';
   return {
-    mode, perspective, audienceEntityIds, onstageNpcIds, ...flags,
-    policyRevision: hashJson([mode, flags, settings.dualPassPresetId, failed]),
+    mode, perspective, audienceEntityIds, onstageNpcIds, recallScope, ...flags,
+    policyRevision: hashJson([mode, flags, settings.dualPassPresetId, failed, recallScope]),
     speakerEntityId: speaker?.id,
     ...(failed && { failClosedReason: 'unresolved_group_speaker' as const }),
   };

@@ -6,7 +6,7 @@ import type { LlmClient } from './llmClient';
 import { type AccessPolicy, requiresIsolatedGeneration } from './epistemicPolicy';
 import { containsSecretText, normalizeSecretText } from './epistemic';
 import { isRestrictedSpan } from './cognitive/spanSplitter';
-import type { WorldSnapshot } from './cognitive/worldModel';
+import type { ActorWorldView, WorldSnapshot } from './cognitive/worldModel';
 import { formatRerollAnchorPrompt } from './sentinel';
 import { buildSceneCompartments, renderCompartment } from './cognitiveStage';
 import type { ChatMessage } from '../st/hostBridge';
@@ -37,6 +37,7 @@ export interface DualPassInput extends TurnInput {
   queryFloorId?: number;
   cleanProse?: MaskChatCopyInput['cleanProse'];
   world: WorldSnapshot;
+  sharedView?: ActorWorldView;
   authorityGraph: ProjectedGraph;
   policy: AccessPolicy;
   llm: Pick<LlmClient, 'complete'>;
@@ -100,7 +101,7 @@ export async function runDualPassIsolatedGeneration(input: DualPassInput) {
   }
   if (!preset) throw new Error('分角色独立生成需要有效的副模型预设或抽取预设');
   const privateTexts = new Set([...world.spans.values()].filter(isRestrictedSpan).map(span => span.text.trim()).filter(Boolean));
-  const { shared, roles } = buildSceneCompartments(world, authorityGraph, policy.onstageNpcIds, privateTexts);
+  const { shared, roles } = buildSceneCompartments(world, authorityGraph, policy.onstageNpcIds, privateTexts, [], input.sharedView);
   if (input.reroll) {
     const role = roles.get(input.reroll.actorId);
     if (!role) throw new Error('分角色独立生成缺少有效的角色授权');

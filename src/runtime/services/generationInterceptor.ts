@@ -16,6 +16,7 @@ import { type RuntimeSession, type RuntimeActions } from './runtimeSession';
 import { type PreparedTurn } from './turnAssembler';
 
 const warnings = {
+  unresolved_strict_speaker: '严格发言者隔离未能匹配唯一发言角色，本次已跳过记忆与舞台注入；单卡多角色或世界卡请切换为「单卡多角色分仓」或「温和正向防护」。',
   unresolved_group_speaker: '群聊发言角色尚未唯一确定，本次已降级为仅脱敏显式私密块，不中断生成。',
   ambiguous_floor_mapping: '近楼层映射或正文有差异，已按当前文本尽力脱敏并继续生成。',
   restricted_generation: '视角防护未能完成，已跳过本次记忆和舞台注入，继续生成。',
@@ -31,7 +32,8 @@ export class GenerationInterceptor {
       | 'reusableRollRecall' | 'simulationInjectionSnapshot' | 'stageSnapshot'>,
   ) {}
 
-  async stageSnapshot(turn: PreparedTurn, recallSnapshot: RecallSnapshot | null, stale: () => boolean, proposalsPromptText = ''): Promise<CognitiveStageSnapshot | null> {
+  async stageSnapshot(turn: PreparedTurn, recallSnapshot: RecallSnapshot | null, stale: () => boolean, proposalsPromptText = '',
+    sharedOnlyFallback = false): Promise<CognitiveStageSnapshot | null> {
     const { settings } = this.session.state;
     const { chatId, turnContext, authorityForCheck: authorityGraph, projectedCovenants, queryText, recentTexts, currentFloorDeliveries } = turn;
     const ordinary = isCovenantStageEnabledForChat(settings.covenant, chatId) && settings.covenant.stageBriefingEnabled;
@@ -49,7 +51,7 @@ export class GenerationInterceptor {
       }
       const available = Math.max(0, budget - (block ? estimateTokens(block + '\n') : 0));
       const stage: CognitiveStageSnapshot = ordinary ? compileCognitiveStage({ chatId, turnContext, authorityGraph, recallSnapshot, covenants: projectedCovenants,
-        currentFloorDeliveries, hasRerollAnchor: !!turn.reroll, suppressNarrativeBeat,
+        currentFloorDeliveries, hasRerollAnchor: !!turn.reroll, suppressNarrativeBeat, sharedOnlyFallback,
         covenantSettings: { ...settings.covenant, injectTokenBudget: available }, queryText, recentTexts })
         : { chatId, floorId: turnContext.effectiveMaxFloor, speakerEntityId: turnContext.speakerEntityId,
           onstageEntityIds: turnContext.policy.onstageNpcIds, perspective: turnContext.perspective, lanes: [], trajectories: [],
@@ -196,7 +198,8 @@ export class GenerationInterceptor {
     if (!world) throw new Error('分角色独立生成缺少世界快照');
     if (settings.retrieval.mode === 'local_only') throw new Error('纯本地检索模式不调用副模型');
     const { promptText } = await runDualPassIsolatedGeneration({
-      world, authorityGraph: turn.authorityForCheck, policy, reroll: turn.reroll, llm: this.session.llm, signal,
+      world, authorityGraph: turn.authorityForCheck, sharedView: turn.turnContext.perspectiveView.actorView,
+      policy, reroll: turn.reroll, llm: this.session.llm, signal,
       preset: resolveDualPassPreset(settings), withheld: turn.withheld, logger: this.session.logger,
       sanitizedQueryText: turn.queryText, sanitizedRecentTexts: turn.recentTexts,
       sentMessages: turn.sentMessages, sentFloorIds: turn.sentFloorIds, queryFloorId: turn.queryFloorId, cleanProse: turn.cleanProse,
@@ -295,6 +298,11 @@ export class GenerationInterceptor {
           return skipInjection();
         }
         const turn: PreparedTurn = prepared;
+        const { policy } = turn.turnContext;
+        if (policy.mode === 'strict_speaker' && !policy.audienceEntityIds.length && !this.session.state.draftedSpeakerName
+          && [...turn.authorityGraph.entities.values()].some(e => e.kind === 'character')) {
+          this.warn('unresolved_strict_speaker', { characterName: this.session.host.characterName, onstageNpcIds: policy.onstageNpcIds });
+        }
         if (pending && pending === this.session.state.pendingRerollIntent) turn.reroll = this.session.sentinel.match(turn, generationType);
         const isolated = requiresIsolatedGeneration(turn.turnContext.policy);
         const rollContextKey = this.actions.computeRollContextKey(turn, plan, settings);
@@ -341,9 +349,7 @@ export class GenerationInterceptor {
             if (cancelled()) return;
             if (!staleProjection()) {
               this.warn('isolated_generation', { error });
-              // The isolated renderer omits role compartments. Re-enable them for a single pass.
-              turn.turnContext.policy = { ...turn.turnContext.policy, dualPassEnabled: false };
-              briefing = await this.actions.stageSnapshot(turn, snapshot, staleProjection);
+              briefing = await this.actions.stageSnapshot(turn, snapshot, staleProjection, '', true);
             } else this.session.logger.log('warn', 'stage', '分角色独立生成失败，视角已变化，等待重新召回', { error });
           }
         } else if (snapshot && !staleProjection()) {

@@ -24,12 +24,21 @@ import { encodeWire } from './wireEncoder';
 import { hashJson } from './hash';
 import { devLogger, type DevLogger } from './devLogger';
 import { buildStateSlotIndex, sliceProjectedGraphAsOfFloor } from './temporal';
-import { canUseActorEventVector, classifyKnowsEdge, collectEpistemicGapTargetIds, EPISTEMIC_GAP_KINDS, filterByPerspective, isRoutineKnowsSignal } from './epistemic';
+import { canUseActorChapterVector, canUseActorEventVector, classifyKnowsEdge, collectEpistemicGapTargetIds, EPISTEMIC_GAP_KINDS, exclusionDigest, filterByPerspective, isRoutineKnowsSignal } from './epistemic';
 import { buildProspectiveIndex, scoreProspectiveTriggers } from './prospective';
 import { coordinateHierarchy } from './hierarchy';
 import { getProjectionSource } from './ledger';
 
 type ContextualRecallRequest = RecallRequest & Pick<ClassifyRecallIntentInput, 'latestAssistantText' | 'hasAwaitingCovenant'>;
+
+function recallAudienceKey(options: RecallRequest['nextOptions']) {
+  if (options?.perspective?.mode !== 'character') return 'omniscient';
+  return JSON.stringify([options.perspectiveScope ?? 'intersection', [...new Set(options.perspective.entityIds)].sort(), exclusionDigest(options)]);
+}
+
+function perspectiveOptions({ perspectiveScope: combine, excludedClaims, excludedSpans }: NonNullable<RecallRequest['nextOptions']> = {}) {
+  return { combine, excludedClaims, excludedSpans };
+}
 
 export function prepareRecallCandidates(graph: ProjectedGraph, request: ContextualRecallRequest) {
   const prepareStart = performance.now();
@@ -45,6 +54,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   let authorityGraph: ProjectedGraph = request.nextOptions?.authorityGraph ?? graph;
   const cacheKeyGraph = request.nextOptions?.cacheKeyGraph ?? authorityGraph;
   const effectivePerspective = request.nextOptions?.perspective;
+  const perspectiveScope = request.nextOptions?.perspectiveScope ?? 'intersection';
   if (asOfFloor !== undefined) {
     const original = graph;
     const originalAuthority = authorityGraph;
@@ -121,12 +131,15 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   // while floor cropping (`allowed`) only determines which records may be recalled/emitted.
   const perspectiveGraph: ProjectedGraph = authorityGraph;
   let authorizedLoops: ReturnType<typeof filterByPerspective>['authorizedLoops'];
+  let owners: Pick<ReturnType<typeof filterByPerspective>, 'eventKnownBy' | 'spanKnownBy' | 'entityKnownBy' | 'edgeKnownBy' | 'chapterKnownBy'> = {};
   // Omniscient preparation is an identity view; its highlights are only used at injection.
   if (effectivePerspective?.mode === 'character') {
     const view = filterByPerspective(perspectiveGraph, effectivePerspective, {
       events: [...events.values()], edges: validEdges, spans: [...spans.values()], chapters, entities: [...entities.values()], asOfFloor, timeline: graph.timeline,
-    });
+    }, perspectiveOptions(request.nextOptions));
     excludedItems.push(...view.excludedItems);
+    const { eventKnownBy, spanKnownBy, entityKnownBy, edgeKnownBy, chapterKnownBy } = view;
+    owners = { eventKnownBy, spanKnownBy, entityKnownBy, edgeKnownBy, chapterKnownBy };
     authorizedLoops = view.authorizedLoops;
     events = new Map(view.events!.map(event => [event.id, event]));
     spans = new Map(view.spans!.map(span => [span.id, span]));
@@ -151,7 +164,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   }
   const documents = [
     ...chapters.map(chapter => ({ id: chapter.id, type: 'chapter' as const, embedding: !restricted
-      || chapter.embeddingMetadata?.disclosureScope === 'public' || chapter.embeddingMetadata?.disclosureScope === 'claim'
+      || canUseActorChapterVector(chapter)
       ? nodeVector(chapter) : undefined })),
     ...[...entities.values()].map(e => ({ id: e.id, type: 'entity' as const, embedding: restricted ? undefined : nodeVector(e) })),
     ...[...events.keys()].map(id => ({ id, type: 'event' as const, embedding: eventVectors.get(id) })),
@@ -196,10 +209,11 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   const nextOpts = request.nextOptions;
   const useEntityChannel = nextOpts?.useEntityChannel ?? true;
   const fusionMode = nextOpts?.fusionMode ?? 'intent_rrf';
+  const audienceKey = recallAudienceKey(nextOpts);
   const indexLookup = getOrBuildRetrievalIndexWithStatus(graph, {
     cacheKeyGraph,
     snapshotRevision: nextOpts?.snapshotRevision,
-    audienceKey: restricted ? JSON.stringify([...new Set(effectivePerspective.entityIds)].sort()) : 'omniscient',
+    audienceKey,
     policyRevision: nextOpts?.policyRevision,
     allowedFloors: allowed,
     entities,
@@ -301,7 +315,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   const chapterDirectScores = direct.chapterDirectScores;
   if (nextOpts?.enableEmptyGating !== false) {
     evidence = scoreEventEvidence({
-      index: retrievalIndex, selection, queryText: request.queryText, intent: resolvedIntent, direct, events, spans, entities: authorityGraph.entities,
+      index: retrievalIndex, selection, queryText: request.queryText, intent: resolvedIntent, direct, events, spans, entities: restricted ? entities : authorityGraph.entities,
       sceneIds, farFloors, plannerEntityIds: request.plannerEntityIds, plannerLoopIds: request.plannerLoopIds,
       prospective: prospectiveScores,
     });
@@ -541,11 +555,18 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   }
   const prepareMs = Math.max(0, Number((performance.now() - prepareStart).toFixed(2)));
   return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, eventVectors, seedScores, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent: resolvedIntent, fusionResult, spanDirectScores, chapterDirectScores, evidence, small,
-    temporalGraph: graph, perspectiveGraph, effectivePerspective, authoritativeOpenLoopIds, excludedItems, asOfFloor, indexCacheHit, prepareMs, queries,
+    temporalGraph: graph, perspectiveGraph, effectivePerspective, perspectiveScope, audienceKey, ...owners,
+    authoritativeOpenLoopIds, excludedItems, asOfFloor, indexCacheHit, prepareMs, queries,
     usedEmbedding: nodeVectors.hasVector.size > 0 };
 }
 
 export type PreparedRecallCandidates = ReturnType<typeof prepareRecallCandidates>;
+
+/** 重排、裁判与最终编码只复用同一受众和同一轮证据限制下的候选池。 */
+export function resolveRecallCandidates(graph: ProjectedGraph, request: ContextualRecallRequest, prepared?: PreparedRecallCandidates) {
+  return prepared && prepared.audienceKey === recallAudienceKey(request.nextOptions)
+    ? prepared : prepareRecallCandidates(graph, request);
+}
 
 /** The Decision model can inspect a wider pool on sparse graphs. On mature
  * graphs, both remote stages share the same absolute admission boundary. */
@@ -577,7 +598,7 @@ function hasSpanSupport(pool: PreparedRecallCandidates, id: string) {
 
 /** Select remote rerank inputs before applying the final Wire budget. */
 export function selectRerankCandidates(graph: ProjectedGraph, request: ContextualRecallRequest, prepared?: PreparedRecallCandidates): Array<{ id: string; text: string }> {
-  const pool = prepared ?? prepareRecallCandidates(graph, request);
+  const pool = resolveRecallCandidates(graph, request, prepared);
   const { spans, ppr, fusionResult, spanDirectScores } = pool;
   if (fusionResult.suppressFarRecall) return [];
   const far = new Set(request.truncationPlan.farTruncatedFloorIds);
@@ -613,8 +634,8 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     truncationPlan: request.truncationPlan, totalCandidateCount: 0, seedScores: [], activatedChapterIds: [], activatedEntityIds: [], activatedEventIds: [], activatedEdgeIds: [], activatedSpanIds: [], bridgeEventIds: [], highlightedPaths: [], wireText: '', humanReadableSummary: '',
     tokenUsage: { totalBudget: request.budget.totalTokens, totalUsed: 0, bridgeUsed: 0, graphUsed: 0, quoteUsed: 0, headerUsed: 0 },
   };
-  const preparedSupplied = prepared !== undefined;
-  const resolvedPrepared = prepared ?? prepareRecallCandidates(graph, request);
+  const resolvedPrepared = resolveRecallCandidates(graph, request, prepared);
+  const preparedSupplied = resolvedPrepared === prepared;
   metadata.effectiveQueryText = resolvedPrepared.queries.join('\n');
   const { chapters, events, spans, entities, filtered, edgesByNode, documents, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents: baseProtectedEvents, protectedEdges, seedScores: baseSeedScores, intent, fusionResult, spanDirectScores, chapterDirectScores,
     temporalGraph, perspectiveGraph: authorityGraph, authoritativeOpenLoopIds, excludedItems: preparedExclusions, asOfFloor, indexCacheHit, prepareMs, evidence, small } = resolvedPrepared;
@@ -824,18 +845,46 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
             || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0),
           )
           .slice(0, 3);
+  const { perspectiveScope } = resolvedPrepared;
+  const wireEntities = new Map([...entities].filter(([id]) => chosenEntityIds.has(id)));
+  const audienceIds = new Set(audience?.entityIds?.map(id => authorityGraph.world?.mergedEntities.get(id) ?? id));
+  const partitioned = perspectiveScope === 'union' && audience?.mode === 'character' && audienceIds.size >= 2;
+  // 知情者未必在原楼出现。仅补入最终裁决，编码时随依赖行一起计费。
+  if (partitioned) for (const id of audienceIds) {
+    const owner = authorityGraph.entities.get(id);
+    if (owner && !wireEntities.has(id)) wireEntities.set(id, owner);
+  }
   const injection = {
-    chapters: rankedChapters, entities: [...entities.values()].filter(e => chosenEntityIds.has(e.id)), bridgeEvents,
+    chapters: rankedChapters, entities: [...wireEntities.values()], bridgeEvents,
     recalledEvents: rankedEvents, edges: chosenEdges, spans: rankedSpans, verbatimQuotes: quotes, protectedEvents, protectedEdges, asOfFloor, timeline: graph.timeline,
   };
   const perspective = resolvedPrepared.effectivePerspective;
   // Without an explicit perspective, no highlights are serialized.
   const view = perspective
-    ? filterByPerspective(authorityGraph, perspective, injection) : injection;
+    ? filterByPerspective(authorityGraph, perspective, injection, perspectiveOptions(request.nextOptions)) : injection;
   if ('excludedItems' in view) excludedItems.push(...view.excludedItems);
   const candidateScores = new Map<string, number>();
   let hierarchyPlan: ReturnType<typeof coordinateHierarchy> | undefined;
   const wireEvents = [...view.bridgeEvents!, ...view.recalledEvents!];
+  const eventAudienceMap = new Map<string, string[]>(), quoteAudienceMap = new Map<string, string[]>();
+  const entityAudienceMap = new Map<string, string[]>(), edgeAudienceMap = new Map<string, string[]>(), chapterAudienceMap = new Map<string, string[]>();
+  if (partitioned && 'eventKnownBy' in view) {
+    const partial = (owners?: string[]): owners is string[] => !!owners?.length && owners.length < audienceIds.size;
+    for (const event of wireEvents) {
+      const owners = view.eventKnownBy?.get(event.id);
+      if (!partial(owners)) continue;
+      eventAudienceMap.set(event.id, owners);
+      for (const text of event.verbatimQuotes) quoteAudienceMap.set(event.floorId + ':' + text, owners);
+    }
+    for (const span of view.spans ?? []) {
+      const owners = view.spanKnownBy?.get(span.id);
+      if (partial(owners)) quoteAudienceMap.set(span.id, owners);
+    }
+    for (const [knownBy, map] of [[view.entityKnownBy, entityAudienceMap], [view.edgeKnownBy, edgeAudienceMap],
+      [view.chapterKnownBy, chapterAudienceMap]] as const) {
+      for (const [id, owners] of knownBy ?? []) if (partial(owners)) map.set(id, owners);
+    }
+  }
   const eventPeak = Math.max(Number.EPSILON, ...view.recalledEvents!.map(event => rank(event.id, event.floorId)));
   const chapterPeak = Math.max(Number.EPSILON, ...(view.chapters ?? []).map(chapter =>
     chapterDirectScores.get(chapter.id) ?? ppr.get(chapter.id) ?? 0));
@@ -902,7 +951,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   const wireChapters = view.chapters?.map(chapter => request.truncationPlan.alwaysKeptFloor0 && chapter.floorStart === 0
     ? { ...chapter, floorStart: 1 } : chapter);
   const wire = encodeWire({ timeline: view.timeline, chapters: wireChapters, sentFloorIds: wireSentFloors, truncatedFloorIds: [...allowed], entities: view.entities!, bridgeEvents: view.bridgeEvents!, recalledEvents: view.recalledEvents!, edges: view.edges!, verbatimQuotes: view.verbatimQuotes!, budget: request.budget,
-    epistemicGapTargetIds: gapTargetIds,
+    epistemicGapTargetIds: gapTargetIds, perspectiveScope, eventAudienceMap, quoteAudienceMap, entityAudienceMap, edgeAudienceMap, chapterAudienceMap,
     candidateScores, protectedEventIds: wireProtectedEvents, protectedEdgeIds: wireProtectedEdges,
     intent, hierarchyPlan,
     ...(perspective ? { perspective, epistemicHighlights: 'epistemicHighlights' in view ? view.epistemicHighlights : undefined } : {}) });

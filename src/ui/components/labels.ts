@@ -381,12 +381,12 @@ export const EPISTEMIC_GUARD_MODE_OPTIONS: Record<
   scene_partitioned: {
     label: '单卡多角色分仓',
     tag: '推荐默认',
-    desc: '场外隔离，场内按角色分仓',
+    desc: '场外隔离，场内并集召回并按角色分仓',
   },
   strict_speaker: {
     label: '严格发言者隔离',
     tag: '单角色硬隔离',
-    desc: '仅按当前发言者隔离',
+    desc: '仅限单角色卡或群聊，按单一发言者硬隔离',
   },
 };
 

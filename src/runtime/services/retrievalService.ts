@@ -2,6 +2,7 @@ import { activeEmbeddingFingerprint, compatibleEmbedding } from '../../core/llmC
 import { retrievalPresets } from './settingsService';
 import type { RecallDecisionResult, RecallSnapshot, TruncationPlan } from '../../types/recall';
 import { getProjectionSource } from '../../core/ledger';
+import { canUseActorChapterVector } from '../../core/epistemic';
 import { sliceProjectedGraphAsOfFloor } from '../../core/temporal';
 import { buildLocalRecallContext, planRecallQueries } from '../../core/queryPlanner';
 import { prepareRecallCandidates, recall, selectRerankCandidates, type PreparedRecallCandidates } from '../../core/recall';
@@ -121,6 +122,7 @@ export class RetrievalService {
     const { asOfFloor: upperFloor, perspective } = turnContext, fromFloor = initialIntent.timeConstraint?.fromFloor;
     const nextOptions = {
       intent: initialIntent, authorityGraph, perspective, policyRevision: turnContext.policy.policyRevision,
+      perspectiveScope: turnContext.policy.recallScope, ...turn.maskedSentExclusions,
       cacheKeyGraph: graph, snapshotRevision: turn.branchSignature,
       // A range already carries its upper bound. An explicit override would erase its lower bound.
       ...(fromFloor === undefined ? { asOfFloor: upperFloor } : {}),
@@ -175,7 +177,8 @@ export class RetrievalService {
           };
           plannerGraph.spans = new Map([...plannerGraph.spans].filter(([, span]) => (fromFloor === undefined || span.floorId >= fromFloor)
             && span.eventIds.every(id => plannerGraph.events.has(id))));
-          plannerGraph = visibleRecallGraph(plannerGraph, authorityForCheck, perspective, upperFloor);
+          plannerGraph = visibleRecallGraph(plannerGraph, authorityForCheck, perspective, upperFloor,
+            turnContext.policy.recallScope, turn.maskedSentExclusions);
           if (fromFloor !== undefined) {
             const referenced = new Set([
               ...[...plannerGraph.events.values()].flatMap(event => [...event.actorIds, ...event.targetIds]),
@@ -194,12 +197,13 @@ export class RetrievalService {
         }
       }
       if (!await awaitPendingRefreshIfNeeded()) return null;
+      const vectorChapters = perspective.mode === 'character' ? chapters.filter(canUseActorChapterVector) : chapters;
       if (settings.activeEmbeddingPresetId) {
         try {
           const stored = await this.session.storage.getEmbeddingsForChat(chatId!);
           if (stale()) return null;
-          for (const chapter of chapters) {
-            if (perspective.mode === 'character' || !compatibleEmbedding(chapter.embeddingMetadata, embeddingFingerprint)) continue;
+          for (const chapter of vectorChapters) {
+            if (!compatibleEmbedding(chapter.embeddingMetadata, embeddingFingerprint)) continue;
             const record = stored.get(chapter.id);
             if (record?.extractedAt === chapter.createdAt && record.vector.length && compatibleEmbedding(record, embeddingFingerprint)) nodeEmbeddings.set(chapter.id, record.vector);
           }
@@ -217,7 +221,7 @@ export class RetrievalService {
         }
       }
       const hasHistoricalEmbedding = nodeEmbeddings.size > 0 || [...graph.entities.values(), ...graph.events.values(), ...graph.spans.values(),
-        ...(perspective.mode === 'character' ? [] : chapters)].some(node => !!node.embedding?.length && compatibleEmbedding(node.embeddingMetadata, embeddingFingerprint));
+        ...vectorChapters].some(node => !!node.embedding?.length && compatibleEmbedding(node.embeddingMetadata, embeddingFingerprint));
       if (preset && hasHistoricalEmbedding && queries.length) {
         if (!await awaitPendingRefreshIfNeeded()) return null;
         try { queryEmbeddings = await this.session.embeddings.embed(preset, queries.slice(0, 4), abort.signal); }

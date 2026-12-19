@@ -3,8 +3,10 @@ import type { WireEncodeInput, WireEncodeOutput } from '../types/recall';
 import { classifyKnowsEdge, collectEpistemicGapTargetIds, EPISTEMIC_GAP_KINDS, isRoutineKnowsSignal } from './epistemic';
 import {
   IncrementalWireBudget, selectBudgetedClosure, WIRE_SECTIONS, wireChannelOf,
-  type BudgetClosureCandidate, type WireChannel as Channel, type WireRecord as RecordLine,
+  type BudgetClosureCandidate, type WireChannel as Channel, type WireRecord,
 } from './budgetSelector';
+
+type RecordLine = WireRecord & { owners?: readonly string[] };
 
 export function wrapWireForGuards(wireText: string): string {
   const escaped = wireText.replace(/```/g, '``\\u0060');
@@ -34,7 +36,17 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     const end = sentFloors[index];
     ranges.push(start === end ? `f${start}` : `f${start}-f${end}`);
   }
-  const pov = input.perspective ? input.perspective.mode === 'character'
+  const audience = input.perspective?.entityIds ?? [];
+  const partitioned = input.perspective?.mode === 'character' && input.perspectiveScope === 'union' && audience.length >= 2;
+  const withOwners = (line: RecordLine, owners?: readonly string[]): RecordLine => {
+    if (!partitioned || !owners?.length || owners.length >= audience.length) return line;
+    line.owners = owners;
+    line.text += ` only_known_by=[${owners.join(',')}]`;
+    return line;
+  };
+  const pov = partitioned
+    ? ` POV: ${safe(audience.join(','))} (partitioned; only_known_by belongs strictly to listed roles).`
+    : input.perspective ? input.perspective.mode === 'character'
     ? ` POV: ${safe((input.perspective.entityIds ?? []).join(','))} (restricted).`
     : ' POV: omniscient; @EPISTEMIC=actor knowledge.' : '';
   const protocol = input.perspective ? 'ChronoWeave v1 | FACT/CLAIM/BELIEF/PLAN; historical [from,until).'
@@ -78,7 +90,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const entityLine = (entity: EntityNode): RecordLine => {
     let line = entityLines.get(entity.id);
     if (!line) {
-      line = { key: `entity:${entity.id}`, section: '@ENT', channel: 'graph', id: entity.id, type: 'entity', text: `${entity.id}=${safe(entity.name)}${entity.aliases.length ? ` aka=${safe(entity.aliases.join('/'))}` : ''} ${entity.kind} ${safe(entity.summary)}` };
+      line = withOwners({ key: `entity:${entity.id}`, section: '@ENT', channel: 'graph', id: entity.id, type: 'entity', text: `${entity.id}=${safe(entity.name)}${entity.aliases.length ? ` aka=${safe(entity.aliases.join('/'))}` : ''} ${entity.kind} ${safe(entity.summary)}` }, input.entityAudienceMap?.get(entity.id));
       entityLines.set(entity.id, line);
     }
     return line;
@@ -90,9 +102,10 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     const lines: RecordLine[] = [];
     const clock = input.timeline?.active ? input.timeline.floorClocks.get(event.floorId) : undefined;
     const tLabel = clock ? (clock.spanLabel ?? clock.label) : undefined;
+    const owners = input.eventAudienceMap?.get(event.id);
     for (const id of new Set([...event.actorIds, ...event.targetIds])) if (entities.has(id)) lines.push(entityLine(entities.get(id)!));
-    lines.push({ key: `event:${event.id}`, section: bridgeIds.has(event.id) ? '@BRIDGE' : '@RECALLED_CHAIN', channel: bridgeIds.has(event.id) ? 'bridge' : 'graph', id: event.id, type: 'event', sortFloor: event.floorId, text: `${event.id} f${event.floorId}/s${event.swipeId}${tLabel ? ` t=${safe(tLabel)}` : ''} ${event.modality} [${event.actorIds.join(',')}]->[${event.targetIds.join(',')}] ${safe(event.atom)}${event.causalNotes ? ` cause=${safe(event.causalNotes)}` : ''}${event.sceneTag ? ` scene=${safe(event.sceneTag)}` : ''}${event.mvuDiffNotes?.length ? ` MVU=${safe(event.mvuDiffNotes.join(';'))}` : ''}${event.mvuDiscrepancy ? ` MVU_CONFLICT=${safe(event.mvuDiscrepancy)}` : ''}` });
-    if (event.openLoop) lines.push({ key: `loop:${event.id}`, section: '@OPEN_LOOPS', channel: 'graph', text: `${event.id} ${event.openLoop.status}${event.openLoop.resolvedAtFloor === undefined ? '' : `@f${event.openLoop.resolvedAtFloor}`} ${safe(event.openLoop.description)} trigger=${safe(event.openLoop.triggerCondition)}` });
+    lines.push(withOwners({ key: `event:${event.id}`, section: bridgeIds.has(event.id) ? '@BRIDGE' : '@RECALLED_CHAIN', channel: bridgeIds.has(event.id) ? 'bridge' : 'graph', id: event.id, type: 'event', sortFloor: event.floorId, text: `${event.id} f${event.floorId}/s${event.swipeId}${tLabel ? ` t=${safe(tLabel)}` : ''} ${event.modality} [${event.actorIds.join(',')}]->[${event.targetIds.join(',')}] ${safe(event.atom)}${event.causalNotes ? ` cause=${safe(event.causalNotes)}` : ''}${event.sceneTag ? ` scene=${safe(event.sceneTag)}` : ''}${event.mvuDiffNotes?.length ? ` MVU=${safe(event.mvuDiffNotes.join(';'))}` : ''}${event.mvuDiscrepancy ? ` MVU_CONFLICT=${safe(event.mvuDiscrepancy)}` : ''}` }, owners));
+    if (event.openLoop) lines.push(withOwners({ key: `loop:${event.id}`, section: '@OPEN_LOOPS', channel: 'graph', text: `${event.id} ${event.openLoop.status}${event.openLoop.resolvedAtFloor === undefined ? '' : `@f${event.openLoop.resolvedAtFloor}`} ${safe(event.openLoop.description)} trigger=${safe(event.openLoop.triggerCondition)}` }, owners));
     if (input.perspective?.mode === 'omniscient') for (const highlight of input.epistemicHighlights ?? []) {
       if (highlight.targetId !== event.id || !entities.has(highlight.actorId)) continue;
       const matchingKind = highlight.status === 'KNOWN' ? 'KNOWS' : highlight.status === 'UNAWARE' ? 'UNAWARE_OF'
@@ -117,7 +130,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     }
     let line = edgeLineCache.get(edge);
     if (!line) {
-      line = { key: `edge:${edge.id}`, section: edge.kind === 'STATE' ? '@STATE_EVO' : epistemic.has(edge.kind) ? '@EPISTEMIC' : '@RECALLED_CHAIN', channel: 'graph', id: edge.id, type: 'edge', sortFloor: edge.sourceFloor, text: `${edge.id} ${edge.fromId}-${edge.kind}->${edge.toId} ${safe(edge.label)}${edge.detail ? ` detail=${safe(edge.detail)}` : ''} [f${edge.validFromFloor},${edge.invalidAtFloor === undefined ? 'now' : `f${edge.invalidAtFloor}`})` };
+      line = withOwners({ key: `edge:${edge.id}`, section: edge.kind === 'STATE' ? '@STATE_EVO' : epistemic.has(edge.kind) ? '@EPISTEMIC' : '@RECALLED_CHAIN', channel: 'graph', id: edge.id, type: 'edge', sortFloor: edge.sourceFloor, text: `${edge.id} ${edge.fromId}-${edge.kind}->${edge.toId} ${safe(edge.label)}${edge.detail ? ` detail=${safe(edge.detail)}` : ''} [f${edge.validFromFloor},${edge.invalidAtFloor === undefined ? 'now' : `f${edge.invalidAtFloor}`})` }, input.edgeAudienceMap?.get(edge.id));
       edgeLineCache.set(edge, line);
     }
     lines.push(line);
@@ -158,8 +171,8 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   };
   for (const chapter of input.chapters ?? []) {
     if (chapter.status !== 'ok' || !allowed.has(chapter.floorEnd) || input.sentFloorIds.some(id => id >= chapter.floorStart && id <= chapter.floorEnd)) continue;
-    graphCandidates.push(group([{ key: `chapter:${chapter.id}`, section: '@ARCS', channel: 'graph', type: 'chapter', id: chapter.id,
-      text: `${chapter.id} [f${chapter.floorStart}-f${chapter.floorEnd}]${chapter.storyTimeSpan ? ` time=${safe(chapter.storyTimeSpan)}` : ''} ${safe(chapter.title)}: ${safe(chapter.summary)} changes=${safe(chapter.netStateChanges.join(';'))}` }], chapter.id, 'chapter'));
+    graphCandidates.push(group([withOwners({ key: `chapter:${chapter.id}`, section: '@ARCS', channel: 'graph', type: 'chapter', id: chapter.id,
+      text: `${chapter.id} [f${chapter.floorStart}-f${chapter.floorEnd}]${chapter.storyTimeSpan ? ` time=${safe(chapter.storyTimeSpan)}` : ''} ${safe(chapter.title)}: ${safe(chapter.summary)} changes=${safe(chapter.netStateChanges.join(';'))}` }, input.chapterAudienceMap?.get(chapter.id))], chapter.id, 'chapter'));
   }
   for (const event of bridgeEvents) {
     for (const edge of structuralByNode.get(event.id) ?? []) {
@@ -179,7 +192,11 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const candidates: Record<Channel, RecordLine[][]> = {
     bridge: bridgeEvents.map(event => group(bundle(event), event.id, 'event')),
     graph: graphCandidates.concat(edges.filter(edge => !emittedEdges.has(edge.id)).map(edge => group(edgeLines(edge), edge.id, 'edge'))),
-    quote: quotes.map((q, index) => group([{ key: `quote:${index}`, section: '@VERBATIM', channel: 'quote', text: `f${q.floorId}${q.speaker ? ` ${safe(q.speaker)}` : ''}: ${safe(q.text)}` }], `quote:${index}`, 'quote')),
+    quote: quotes.map((q, index) => {
+      const owners = q.spanId ? input.quoteAudienceMap?.get(q.spanId) : input.quoteAudienceMap?.get(`${q.floorId}:${q.text}`);
+      return group([withOwners({ key: `quote:${index}`, section: '@VERBATIM', channel: 'quote',
+        text: `f${q.floorId}${q.speaker ? ` ${safe(q.speaker)}` : ''}: ${safe(q.text)}` }, owners)], `quote:${index}`, 'quote');
+    }),
   };
   const ratios = { bridge: Math.max(0, input.budget.bridgeRatio), graph: Math.max(0, input.budget.graphRatio), quote: Math.max(0, input.budget.quoteRatio) };
   const ratioTotal = ratios.bridge + ratios.graph + ratios.quote || 1;
@@ -203,7 +220,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const maxEventScore = Math.max(Number.EPSILON, ...[...allEvents.keys()].map(id => scores?.get(id) ?? 0));
   const normalizedScore = (id: string, fallback: number) => scores?.has(id) ? Math.max(0, scores.get(id)!) : fallback;
   // A bridge dependency closes over its chronological suffix: no holes or partial groups.
-  const closeBridge = (lines: RecordLine[]) => {
+  const closeDependencies = (lines: RecordLine[]) => {
     const closed = new Map(lines.map(line => [line.key, line]));
     let earliest = Infinity;
     for (;;) {
@@ -216,12 +233,21 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
         for (const line of candidate) closed.set(line.key, line);
       }
     }
+    // 新增的角色行也可能有归属。按行键去重，避免自引用和循环依赖。
+    if (partitioned) for (const line of closed.values()) for (const id of line.owners ?? []) {
+      if (closed.has(`entity:${id}`)) continue;
+      const owner = entities.get(id);
+      if (!owner) return;
+      const dependency = entityLine(owner);
+      closed.set(dependency.key, dependency);
+    }
     return [...closed.values()];
   };
   const closureCandidates: BudgetClosureCandidate[] = [];
   for (const channel of ['bridge', 'graph', 'quote'] as const) for (const original of candidates[channel]) {
     const root = roots.get(original)!;
-    const lines = closeBridge(original);
+    const lines = closeDependencies(original);
+    if (!lines) continue;
     const event = root.type === 'event' ? allEvents.get(root.id) : undefined;
     const edge = root.type === 'edge' ? edgeMap.get(root.id) : undefined;
     const quoteIndex = root.type === 'quote' ? Number(root.id.slice('quote:'.length)) : undefined;

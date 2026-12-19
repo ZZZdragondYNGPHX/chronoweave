@@ -2,7 +2,7 @@ import { hashJson } from './hash';
 import type { WorldSnapshot } from './cognitive';
 import { pendingLoopSnapshot } from '../types/graph';
 import type { ChapterSummaryNode, EntityNode, EventNode, EvidenceSpan, FloorDelta, FloorTimeMark, GraphEdge, ProjectedGraph, ProjectedTimeline } from '../types/graph';
-import type { RecallExcludedItem, RecallPerspective, WireEncodeInput } from '../types/recall';
+import type { RecallExcludedItem, RecallPerspective, RecallScope, WireEncodeInput } from '../types/recall';
 import { getProjectionSource, isAlertKnowledgeId } from './ledger';
 import { isRestrictedSpan, originalClaimEvidence, projectActorView, requiredKnowledgeClaims, type ActorViewOptions, type ActorWorldView } from './cognitive';
 import { sliceProjectedGraphAsOfFloor } from './temporal';
@@ -159,6 +159,11 @@ export function canUseActorEventVector(event: EventNode) {
   return scope === 'claim' || scope === 'public' || (!scope && !event.causalNotes);
 }
 
+export function canUseActorChapterVector(chapter: ChapterSummaryNode) {
+  const scope = chapter.embeddingMetadata?.disclosureScope;
+  return scope === 'public' || scope === 'claim';
+}
+
 // 排除存储元数据、向量与提取时间。断言身份、证据、认知范围与命题值共同决定有效性。
 export function chapterAssertionDigest(world: WorldSnapshot, ids: readonly string[], restricted = false) {
   return hashJson(ids.map(id => {
@@ -225,13 +230,41 @@ export interface PerspectiveInput {
   erasedFloors?: ReadonlySet<number>;
 }
 
-/**
- * Every listed actor must be authorized: a multi-actor restricted view represents
- * shared knowledge, never the union of individually private facts.
- */
-export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPerspective = { mode: 'omniscient' }, input: PerspectiveInput, options: Pick<ActorViewOptions, 'liveUserMessages' | 'excludedClaims' | 'excludedSpans' | 'stateChangeFloors'> = {}) {
-  const floor = input.asOfFloor ?? currentFloor(graph);
-  if (input.asOfFloor !== undefined && floor < currentFloor(graph)) {
+export type PerspectiveExclusions = Pick<ActorViewOptions, 'excludedClaims' | 'excludedSpans'>;
+type PerspectiveOptions = PerspectiveExclusions & Pick<ActorViewOptions, 'liveUserMessages' | 'stateChangeFloors'>;
+
+export function exclusionDigest(options?: PerspectiveExclusions) {
+  if (!options?.excludedClaims?.size && !options?.excludedSpans?.size) return;
+  return hashJson([[...(options.excludedClaims ?? [])].sort(), [...(options.excludedSpans ?? [])].sort()]);
+}
+
+interface PerspectiveResult extends PerspectiveInput {
+  excludedItems: RecallExcludedItem[];
+  epistemicHighlights: NonNullable<WireEncodeInput['epistemicHighlights']>;
+  actorView?: ActorWorldView;
+  visibleSpanIds?: Set<string>;
+  authorizedLoops?: Map<string, NonNullable<EventNode['openLoop']>>;
+  restrictedFacts: Set<string>;
+  secretTerms: Set<string>;
+  secretFloors: Set<number>;
+  eventKnownBy?: Map<string, string[]>;
+  spanKnownBy?: Map<string, string[]>;
+  entityKnownBy?: Map<string, string[]>;
+  edgeKnownBy?: Map<string, string[]>;
+  chapterKnownBy?: Map<string, string[]>;
+}
+
+function knownTraitTexts(view: ActorWorldView | undefined, id: string) {
+  return view?.entities.get(id)?.knownTraits.flatMap(v => v.kind === 'entity'
+    ? view.entities.get(v.id)?.knownName ?? [] : String(v.value)) ?? [];
+}
+
+/** 默认共享交集。仅单通道分仓召回显式合并各自独立裁决的视图。 */
+export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPerspective = { mode: 'omniscient' },
+  input: PerspectiveInput, options: PerspectiveOptions & { combine?: RecallScope } = {}): PerspectiveResult {
+  const latest = currentFloor(graph);
+  const floor = input.asOfFloor ?? latest;
+  if (floor < latest) {
     graph = sliceProjectedGraphAsOfFloor(graph, floor, { preserveDeletions: true });
     const historical = <T extends { id: string }>(items: T[] | undefined, index: Map<string, T>) =>
       items?.flatMap(item => index.get(item.id) ?? []);
@@ -245,15 +278,8 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
         : [...graph.events.values()].some(e => e.floorId === q.floorId && e.verbatimQuotes.includes(q.text)))) };
   }
   const actors = [...new Set((perspective.entityIds ?? []).map(id => graph.world?.mergedEntities.get(id) ?? id))];
-  const visibleSpans = new Set<string>();
-  const perceivedSpans = new Set<string>();
   const evidence = graph.world && perspective.mode === 'character' ? originalClaimEvidence(graph.world) : undefined;
-  let shared = graph.world && evidence
-    ? projectActorView(graph.world, actors, { ...options, visibleSpanIds: visibleSpans, perceivedSpanIds: perceivedSpans, originalEvidence: evidence }) : undefined;
-  const views = new Map<string, ReturnType<typeof indexKnowledge>>();
-  if (shared && actors.length === 1) views.set(actors[0], indexKnowledge(shared));
-  const epistemicHighlights: NonNullable<WireEncodeInput['epistemicHighlights']> = [];
-  const targets = new Set<string>(), cognitiveByPair = new Map<string, Map<string, GraphEdge[]>>(), concealersByTarget = new Map<string, Set<string>>();
+  const targets = new Set<string>(), cognitiveByPair = new Map<string, Map<string, GraphEdge[]>>();
   for (const edge of graph.edges.values()) {
     if (edge.sourceFloor > floor || edge.validFromFloor > floor) continue;
     if (cognitiveKinds.has(edge.kind)) {
@@ -262,22 +288,47 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       history.push(edge); byTarget.set(edge.toId, history); cognitiveByPair.set(edge.fromId, byTarget);
       if (active(edge, floor)) targets.add(edge.toId);
     } else if (edge.kind === 'CONCEALS' && active(edge, floor)) {
-      const concealers = concealersByTarget.get(edge.toId) ?? new Set<string>();
-      concealers.add(edge.fromId); concealersByTarget.set(edge.toId, concealers); targets.add(edge.toId);
+      targets.add(edge.toId);
     }
   }
+  const index = { floor, targets, cognitiveByPair, evidence };
+  if (perspective.mode === 'character' && options.combine === 'union' && actors.length >= 2) {
+    return unionPerspectives(graph, actors, input, options, index);
+  }
+  return filterAudience(graph, perspective.mode, actors, input, options, index).result;
+}
+
+interface PerspectiveIndex {
+  floor: number;
+  targets: Set<string>;
+  cognitiveByPair: Map<string, Map<string, GraphEdge[]>>;
+  evidence?: ActorViewOptions['originalEvidence'];
+}
+
+function filterAudience(graph: ProjectedGraph, mode: RecallPerspective['mode'], actors: string[], input: PerspectiveInput,
+  options: PerspectiveOptions, index: PerspectiveIndex, unionMember = false) {
+  const { floor, targets, cognitiveByPair, evidence } = index;
+  const visibleSpans = new Set<string>();
+  const perceivedSpans = new Set<string>();
+  let shared = graph.world && evidence
+    ? projectActorView(graph.world, actors, { ...options, visibleSpanIds: visibleSpans, perceivedSpanIds: perceivedSpans, originalEvidence: evidence }) : undefined;
+  const views = new Map<string, ReturnType<typeof indexKnowledge>>();
+  if (shared && actors.length === 1) views.set(actors[0], indexKnowledge(shared));
+  const epistemicHighlights: NonNullable<WireEncodeInput['epistemicHighlights']> = [];
   const knowledgeByPair = new Map<string, Map<string, ActorKnowledge>>();
   const knowledgeOf = (actor: string, target: string): ActorKnowledge => {
     const byTarget = knowledgeByPair.get(actor) ?? new Map<string, ActorKnowledge>();
     let knowledge = byTarget.get(target);
     if (!knowledge) {
-      if (graph.world && !views.has(actor) && perspective.mode === 'character') views.set(actor, indexKnowledge(projectActorView(graph.world, [actor], { originalEvidence: evidence })));
+      if (graph.world && !views.has(actor) && mode === 'character') views.set(actor, indexKnowledge(projectActorView(graph.world, [actor], {
+        originalEvidence: evidence, excludedClaims: options.excludedClaims, excludedSpans: options.excludedSpans,
+      })));
       knowledge = actorKnowledge(graph, actor, target, floor, cognitiveByPair.get(actor)?.get(target) ?? [], views.get(actor));
       byTarget.set(target, knowledge); knowledgeByPair.set(actor, byTarget);
     }
     return knowledge;
   };
-  const audience = actors.length || perspective.mode === 'character' ? actors
+  const audience = actors.length || mode === 'character' ? actors
     : [...graph.entities.values()].filter(entity => entity.kind === 'character').map(entity => entity.id);
   for (const targetId of targets) {
     for (const actorId of audience) {
@@ -286,8 +337,12 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     }
   }
   const excludedItems: RecallExcludedItem[] = [];
-  if (perspective.mode === 'omniscient') return { ...input, excludedItems, epistemicHighlights, actorView: undefined, visibleSpanIds: undefined, authorizedLoops: undefined,
-    restrictedFacts: new Set<string>(), secretTerms: new Set<string>(), secretFloors: new Set<number>() };
+  if (mode === 'omniscient') {
+    const result: PerspectiveResult = { ...input, excludedItems, epistemicHighlights,
+      actorView: undefined, visibleSpanIds: undefined, authorizedLoops: undefined,
+      restrictedFacts: new Set<string>(), secretTerms: new Set<string>(), secretFloors: new Set<number>() };
+    return { result, visibleEvents: new Set<string>(), floorsWithHiddenEvidence: new Set<number>() };
+  }
   const secretTerms = new Set<string>(), secretFloors = new Set<number>(), visibleFloors = new Set<number>();
   const restrictedFacts = new Set<string>(), shortFacts = new Set<string>();
   const confirmed = getProjectionSource(graph)?.confirmedRestatements;
@@ -308,6 +363,12 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       if (isSecretTerm(term)) secretTerms.add(term);
     }
   };
+  // 去壳后的受限证据可能仍标为公开，也可能只有特征命题，没有对应事件。
+  for (const id of options.excludedSpans ?? []) terms(graph.world?.spans.get(id)?.text);
+  for (const id of options.excludedClaims ?? []) {
+    const claim = graph.world?.claims.get(id);
+    if (claim?.value.kind === 'text') terms(claim.value.value);
+  }
   for (const event of graph.events.values()) {
     if (event.floorId > floor) continue;
     const dependencies = requiredKnowledgeClaims(graph.world?.claims.get(event.id));
@@ -353,6 +414,13 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       shared = projectActorView(graph.world, actors, { ...options, originalEvidence: evidence, excludedClaims, excludedSpans,
         visibleSpanIds: visibleSpans, perceivedSpanIds: perceivedSpans });
     }
+    for (const [id, claim] of graph.world.claims) {
+      if (claim.predicate !== 'event' && claim.predicate !== 'intent_conceal' && !claim.qualifiers?.kind
+        && !shared.claims.has(id) && claim.value.kind === 'text'
+        && !graph.events.has(claim.value.value) && !graph.entities.has(claim.value.value)) {
+        terms(claim.value.value);
+      }
+    }
   }
   const floorsWithHiddenEvidence = new Set(secretFloors);
   for (const span of graph.spans.values()) {
@@ -395,23 +463,28 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   };
   const eventAllowed = (event: EventNode) => visibleEvents.has(event.id) || exclude(event.id, 'event',
     actors.map(id => knowledgeOf(id, event.id).status).join(', ') || 'character perspective has no audience');
+  // 短命题只检查整栏照抄，长命题同时检查嵌入其他文字的情况。
+  const revealsSecret = (text: string) => shortFacts.has(normalizeSecretText(text)) || containsSecretText(secretTerms, text);
   const edgeAllowed = (edge: GraphEdge) => {
     const assertion = graph.world?.assertionHistory.get(edge.id);
     const visible = (id: string) => visibleEntities.has(id) || visibleEvents.has(id);
     const personal = cognitiveKinds.has(edge.kind) || edge.kind === 'CONCEALS';
     const needsClaim = edge.kind === 'STATE' || edge.kind === 'SYNONYM'
       || assertion && graph.world?.claims.get(assertion.claim)?.predicate === 'same_identity';
-    const allowed = actors.length && visible(edge.fromId) && visible(edge.toId)
+    const supported = !shared || !assertion || (!options.excludedClaims?.has(assertion.claim)
+      && assertion.evidence.every(id => !options.excludedSpans?.has(id) && (visibleSpans.has(id) || perceivedSpans.has(id))));
+    const allowed = actors.length && visible(edge.fromId) && visible(edge.toId) && supported
       && (!personal || actors.every(actor => actor === edge.fromId))
+      && ![edge.label, edge.detail ?? ''].some(revealsSecret)
       && (!shared || !needsClaim || assertion && shared.claims.has(assertion.claim));
     return !!allowed || exclude(edge.id, 'edge', 'missing personal evidence');
   };
   const entities = input.entities?.filter(e => visibleEntities.has(e.id)).map(e => {
     const known = shared?.entities.get(e.id);
-    const summary = known?.knownTraits.flatMap(v => v.kind === 'entity'
-      ? shared?.entities.get(v.id)?.knownName ?? [] : String(v.value)).join('、') ?? '';
+    const summary = unionMember ? '' : knownTraitTexts(shared, e.id).join('、');
     const { embedding, embeddingMetadata, ...identity } = e;
-    return { ...identity, name: known?.knownName ?? (shared ? e.id : e.name),
+    // 旧图没有角色名录证据，合并时只可使用实体 ID。
+    return { ...identity, name: known?.knownName ?? (shared || unionMember ? e.id : e.name),
       aliases: known?.knownAliases ?? [], summary };
   });
   const chapterAllowed = (chapter: ChapterSummaryNode) => {
@@ -422,9 +495,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
       && chapter.milestoneEventIds.every(id => visibleEvents.has(id))
       && chapter.keyEntityIds.every(id => visibleEntities.has(id))
       && (!graph.world || !!shared && chapterAssertionsValid(graph.world, chapter, shared, visibleEvents))
-      // 短命题只检查整栏照抄，日常用词重合不影响章节。
-      && ![chapter.title, chapter.summary, chapter.storyTimeSpan ?? '', ...chapter.netStateChanges]
-        .some(t => shortFacts.has(normalizeSecretText(t)) || containsSecretText(secretTerms, t));
+      && ![chapter.title, chapter.summary, chapter.storyTimeSpan ?? '', ...chapter.netStateChanges].some(revealsSecret);
     return allowed || exclude(chapter.id, 'chapter', !chapter.perspectiveScope || chapter.perspectiveScope === 'omniscient'
       ? 'omniscient chapter excluded in restricted view' : 'chapter outside authorized perspective');
   };
@@ -470,6 +541,9 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
         : actors.every(actor => views.get(actor)?.witnesses.has(event.id));
       if (!witnessedLoop) delete visible.openLoop;
     }
+    if (visible.openLoop && [visible.openLoop.description, visible.openLoop.triggerCondition].some(revealsSecret)) {
+      delete visible.openLoop;
+    }
     if (visible.openLoop?.resolvedAtFloor !== undefined
       && !witnessedResolution(visible.openLoop, floor, witnessedFloors, unwitnessedUpdates, visibleEvents,
         graph.world?.commitmentResolutionEvidence.get(event.id), perceivedSpans)) {
@@ -479,11 +553,161 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
   };
   const authorizedLoops = new Map<string, NonNullable<EventNode['openLoop']>>();
   for (const id of visibleEvents) {
-    const event = sanitizeVisibleEvent(graph.events.get(id)!);
+    const source = graph.events.get(id)!;
+    if (!source.openLoop && !(input.verbatimQuotes?.length && source.verbatimQuotes.length)) continue;
+    const event = sanitizeVisibleEvent(source);
     if (event.openLoop) authorizedLoops.set(id, event.openLoop);
+    if (!input.verbatimQuotes?.length) continue;
     if (!quotes.has(event.floorId)) quotes.set(event.floorId, new Set());
     for (const quote of event.verbatimQuotes) quotes.get(event.floorId)!.add(quote);
   }
+  const visibleText = input.verbatimQuotes?.length || !unionMember && (input.timeline ?? graph.timeline)?.active
+    ? visibleFloorText(graph, visibleSpans) : new Map<number, string[]>();
+  const timeline = !unionMember && actors.length
+    ? visibleTimeline(graph, input, floor, secretFloors, secretTerms, floorsWithHiddenEvidence, visibleText) : undefined;
+  const result: PerspectiveResult = { ...input, timeline, restrictedFacts, secretTerms, secretFloors, entities, actorView: shared, visibleSpanIds: visibleSpans, authorizedLoops,
+    events: input.events?.filter(eventAllowed).map(sanitizeVisibleEvent),
+    bridgeEvents: input.bridgeEvents?.filter(eventAllowed).map(sanitizeVisibleEvent),
+    recalledEvents: input.recalledEvents?.filter(eventAllowed).map(sanitizeVisibleEvent),
+    edges: input.edges?.filter(edgeAllowed).map(redactEdge),
+    spans: input.spans?.filter(span => visibleSpans.has(span.id) || exclude(span.id, 'span', 'missing span evidence'))
+      .map(span => {
+        const speaker = graph.world?.spans.get(span.id)?.speaker;
+        return { ...span, entityIds: span.entityIds.filter(id => visibleEntities.has(id)),
+          speaker: shared || unionMember ? (speaker && shared?.entities.get(speaker)?.knownName) || '' : span.speaker };
+      }),
+    chapters: input.chapters?.filter(chapterAllowed),
+    verbatimQuotes: input.verbatimQuotes?.filter((q, index) =>
+      (q.spanId ? visibleSpans.has(q.spanId) : quotes.get(q.floorId)?.has(q.text)
+        || visibleText.get(q.floorId)?.some(text => text.includes(q.text))) ||
+        exclude('quote:' + q.floorId + ':' + index, 'span', 'missing quote evidence')),
+    protectedEvents: input.protectedEvents && new Set([...input.protectedEvents].filter(id => visibleEvents.has(id))),
+    protectedEdges: input.protectedEdges?.filter(edgeAllowed).map(redactEdge), excludedItems,
+    epistemicHighlights: epistemicHighlights.filter(item => visibleEvents.has(item.targetId) && actors.includes(item.actorId)),
+  };
+  return { result, visibleEvents, floorsWithHiddenEvidence };
+}
+
+// 同一事件只输出一次。原话、场景和结案必须对所有知情者安全。
+function commonLoop(a?: EventNode['openLoop'], b?: EventNode['openLoop']) {
+  if (!a || !b) return;
+  return a.status === b.status && a.resolvedAtFloor === b.resolvedAtFloor ? a : pendingLoopSnapshot(a);
+}
+
+function unionPerspectives(graph: ProjectedGraph, actors: string[], input: PerspectiveInput,
+  options: PerspectiveOptions, index: PerspectiveIndex): PerspectiveResult {
+  const eventKnownBy = new Map<string, string[]>(), spanKnownBy = new Map<string, string[]>();
+  const entityKnownBy = new Map<string, string[]>(), edgeKnownBy = new Map<string, string[]>(), chapterKnownBy = new Map<string, string[]>();
+  const commonNames = new Map<string, Set<string>>(), commonTraits = new Map<string, Set<string>>();
+  const authorizedLoops = new Map<string, NonNullable<EventNode['openLoop']>>();
+  const entities = new Map<string, EntityNode>(), events = new Map<string, EventNode>();
+  const edges = new Map<string, GraphEdge>(), spans = new Map<string, EvidenceSpan>();
+  const quotes = new Set<WireEncodeInput['verbatimQuotes'][number]>();
+  const epistemicHighlights: PerspectiveResult['epistemicHighlights'] = [];
+  const floorsWithHiddenEvidence = new Set<number>();
+  let secretFloors = new Set<number>(), secretTerms = new Set<string>(), restrictedFacts = new Set<string>();
+  let excludedItems: RecallExcludedItem[] = [];
+  const intersect = <T>(current: Set<T>, next: Set<T>) => {
+    for (const value of current) if (!next.has(value)) current.delete(value);
+  };
+  // 逐人合并，复用同一历史切面、证据和认知边索引，不保留多份世界视图。
+  for (const actor of actors) {
+    const recordOwner = (map: Map<string, string[]>, id: string) => {
+      const owners = map.get(id);
+      if (!owners) map.set(id, [actor]);
+      else if (owners.at(-1) !== actor) owners.push(actor); // 普通边和保护边可引用同一条记录。
+    };
+    const stateChangeFloors = options.stateChangeFloors && new Set<number>();
+    const { result: view, visibleEvents, floorsWithHiddenEvidence: hidden } = filterAudience(
+      graph, 'character', [actor], input, { ...options, stateChangeFloors }, index, true);
+    for (const floor of stateChangeFloors ?? []) options.stateChangeFloors!.add(floor);
+    for (const floor of hidden) floorsWithHiddenEvidence.add(floor);
+    if (actor === actors[0]) {
+      ({ secretFloors, secretTerms, restrictedFacts, excludedItems } = view);
+    } else {
+      intersect(secretFloors, view.secretFloors);
+      intersect(secretTerms, view.secretTerms);
+      intersect(restrictedFacts, view.restrictedFacts);
+      const excluded = new Set(view.excludedItems.map(item => item.id));
+      excludedItems = excludedItems.filter(item => excluded.has(item.id));
+    }
+    for (const id of visibleEvents) {
+      const owners = eventKnownBy.get(id);
+      const loop = view.authorizedLoops?.get(id);
+      const allowed = owners ? commonLoop(authorizedLoops.get(id), loop) : loop;
+      if (allowed) authorizedLoops.set(id, allowed);
+      else authorizedLoops.delete(id);
+      recordOwner(eventKnownBy, id);
+    }
+    for (const id of view.visibleSpanIds!) recordOwner(spanKnownBy, id);
+    for (const rows of [view.events, view.bridgeEvents, view.recalledEvents]) for (const event of rows ?? []) {
+      const prior = events.get(event.id);
+      if (!prior) events.set(event.id, event);
+      else {
+        prior.verbatimQuotes = prior.verbatimQuotes.filter(text => event.verbatimQuotes.includes(text));
+        if (!event.sceneTag) delete prior.sceneTag;
+        prior.openLoop = commonLoop(prior.openLoop, event.openLoop);
+      }
+    }
+    for (const entity of view.entities ?? []) {
+      const { id } = entity;
+      recordOwner(entityKnownBy, id);
+      const names = new Set([entity.name, ...entity.aliases]);
+      names.delete(id);
+      const traits = new Set(knownTraitTexts(view.actorView, id));
+      const prior = entities.get(id);
+      if (!prior) {
+        entities.set(id, entity);
+        commonNames.set(id, names);
+        commonTraits.set(id, traits);
+      } else {
+        intersect(commonNames.get(id)!, names);
+        intersect(commonTraits.get(id)!, traits);
+      }
+    }
+    for (const rows of [view.edges, view.protectedEdges]) for (const edge of rows ?? []) {
+      recordOwner(edgeKnownBy, edge.id);
+      if (!edges.has(edge.id) || edge.invalidAtFloor === undefined) edges.set(edge.id, edge);
+    }
+    for (const span of view.spans ?? []) {
+      const prior = spans.get(span.id);
+      if (!prior) spans.set(span.id, span);
+      else {
+        prior.speaker ||= span.speaker;
+        prior.entityIds = [...new Set([...prior.entityIds, ...span.entityIds])];
+      }
+    }
+    for (const chapter of view.chapters ?? []) recordOwner(chapterKnownBy, chapter.id);
+    for (const quote of view.verbatimQuotes ?? []) quotes.add(quote);
+    for (const item of view.epistemicHighlights) epistemicHighlights.push(item);
+  }
+  // 仅在知情者之间求交。无共同称呼时回退实体 ID，避免泄露任一角色的个人称呼。
+  for (const [id, entity] of entities) {
+    const names = commonNames.get(id)!;
+    const canonical = graph.entities.get(id)?.name;
+    entity.name = canonical && names.has(canonical) ? canonical : names.values().next().value ?? id;
+    names.delete(entity.name);
+    entity.aliases = [...names];
+    entity.summary = [...commonTraits.get(id)!].join('、');
+  }
+  const visibleSpanIds = new Set(spanKnownBy.keys());
+  const timeline = visibleTimeline(graph, input, index.floor, secretFloors, secretTerms, floorsWithHiddenEvidence,
+    visibleFloorText(graph, visibleSpanIds));
+  // 保留输入的检索顺序，不按首次授权角色重新排序。
+  const ordered = <T extends { id: string }>(rows: T[] | undefined, allowed: Map<string, T>) =>
+    rows?.flatMap(row => allowed.get(row.id) ?? []);
+  return { ...input, timeline, secretFloors, secretTerms, restrictedFacts, excludedItems, epistemicHighlights,
+    eventKnownBy, spanKnownBy, entityKnownBy, edgeKnownBy, chapterKnownBy, visibleSpanIds, authorizedLoops,
+    entities: ordered(input.entities, entities), events: ordered(input.events, events),
+    bridgeEvents: ordered(input.bridgeEvents, events), recalledEvents: ordered(input.recalledEvents, events),
+    edges: ordered(input.edges, edges), protectedEdges: ordered(input.protectedEdges, edges),
+    spans: ordered(input.spans, spans), chapters: input.chapters?.filter(chapter => chapterKnownBy.has(chapter.id)),
+    verbatimQuotes: input.verbatimQuotes?.filter(quote => quotes.has(quote)),
+    protectedEvents: input.protectedEvents && new Set([...input.protectedEvents].filter(id => eventKnownBy.has(id))),
+  };
+}
+
+function visibleFloorText(graph: ProjectedGraph, visibleSpans: Iterable<string>) {
   const visibleText = new Map<number, string[]>();
   for (const id of visibleSpans) {
     const span = graph.world?.spans.get(id) ?? graph.spans.get(id);
@@ -491,7 +715,12 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     if (!visibleText.has(span.floorId)) visibleText.set(span.floorId, []);
     visibleText.get(span.floorId)!.push(span.text);
   }
-  let timeline = actors.length ? input.timeline ?? graph.timeline : undefined;
+  return visibleText;
+}
+
+function visibleTimeline(graph: ProjectedGraph, input: PerspectiveInput, floor: number, secretFloors: Set<number>,
+  secretTerms: Set<string>, floorsWithHiddenEvidence: Set<number>, visibleText: Map<number, string[]>) {
+  let timeline = input.timeline ?? graph.timeline;
   if (timeline?.active) {
     const clocks = new Map<string, Pick<FloorDelta, 'status' | 'proseHash' | 'timeMark'>>();
     const overrides: Record<string, FloorTimeMark | null> = {};
@@ -529,26 +758,7 @@ export function filterByPerspective(graph: ProjectedGraph, perspective: RecallPe
     }
     timeline = replayTimeline(graph.activeFloorSwipes, clocks, blocked, undefined, overrides);
   }
-  return { ...input, timeline, restrictedFacts, secretTerms, secretFloors, entities, actorView: shared, visibleSpanIds: visibleSpans, authorizedLoops,
-    events: input.events?.filter(eventAllowed).map(sanitizeVisibleEvent),
-    bridgeEvents: input.bridgeEvents?.filter(eventAllowed).map(sanitizeVisibleEvent),
-    recalledEvents: input.recalledEvents?.filter(eventAllowed).map(sanitizeVisibleEvent),
-    edges: input.edges?.filter(edgeAllowed).map(redactEdge),
-    spans: input.spans?.filter(span => visibleSpans.has(span.id) || exclude(span.id, 'span', 'missing span evidence'))
-      .map(span => {
-        const speaker = graph.world?.spans.get(span.id)?.speaker;
-        return { ...span, entityIds: span.entityIds.filter(id => visibleEntities.has(id)),
-          speaker: shared ? (speaker && shared.entities.get(speaker)?.knownName) || '' : span.speaker };
-      }),
-    chapters: input.chapters?.filter(chapterAllowed),
-    verbatimQuotes: input.verbatimQuotes?.filter((q, index) =>
-      (q.spanId ? visibleSpans.has(q.spanId) : quotes.get(q.floorId)?.has(q.text)
-        || visibleText.get(q.floorId)?.some(text => text.includes(q.text))) ||
-        exclude('quote:' + q.floorId + ':' + index, 'span', 'missing quote evidence')),
-    protectedEvents: input.protectedEvents && new Set([...input.protectedEvents].filter(id => visibleEvents.has(id))),
-    protectedEdges: input.protectedEdges?.filter(edgeAllowed).map(redactEdge), excludedItems,
-    epistemicHighlights: epistemicHighlights.filter(item => visibleEvents.has(item.targetId) && actors.includes(item.actorId)),
-  };
+  return timeline;
 }
 
 export function buildAdjudicatedActorView(graph: ProjectedGraph, audienceEntityIds: readonly string[], asOfFloor?: number) {

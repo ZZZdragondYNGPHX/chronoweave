@@ -200,7 +200,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
     const { mode, entityIds } = options.perspective ?? context.perspective;
     const perspective = { mode, entityIds };
     const asOfFloor = context.asOfFloor ?? options.asOfFloor;
-    const view = resolvePerspectiveView(graph, perspective, asOfFloor, prepared.authorityForCheck, context.erasedFloors);
+    const view = resolvePerspectiveView(graph, perspective, asOfFloor, prepared.authorityForCheck, context.erasedFloors, prepared.maskedSentExclusions);
     const speaker = context.speakerEntityId && view.sanitizedEntities.get(context.speakerEntityId);
     prepared.turnContext = { ...context, perspective, asOfFloor, perspectiveView: view, epistemicHiddenIds: view.excludedIds,
       speakerEntityId: speaker ? speaker.id : undefined, speakerName: speaker ? speaker.name : undefined,
@@ -343,7 +343,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
         }
         const output = recall(graph, { queryText, deliveredSpanIds, recentTexts: [], truncationPlan: plan, chapters, embeddingFingerprint, nodeEmbeddings, queryEmbedding,
           budget: { ...state.settings.budget, totalTokens },
-          nextOptions: { perspective, authorityGraph, asOfFloor, useProspective: true, pprMode: 'relation' },
+          nextOptions: { perspective, authorityGraph, asOfFloor, ...prepared.maskedSentExclusions, useProspective: true, pprMode: 'relation' },
         }, new DevLogger({ mirrorToConsole: false }));
         if (perspective.mode === 'character') delete output.excludedItems;
         return result(output);

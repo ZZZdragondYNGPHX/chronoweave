@@ -2,7 +2,7 @@ import type { EventNode, ProjectedGraph } from '../types/graph';
 import type { RecallDecisionResult, RecallRequest } from '../types/recall';
 import type { LlmApiPreset } from '../types/settings';
 import type { LlmClient } from './llmClient';
-import { prepareRecallCandidates, rankFarEvents, type PreparedRecallCandidates } from './recall';
+import { resolveRecallCandidates, rankFarEvents, type PreparedRecallCandidates } from './recall';
 import { devLogger, type DevLogger } from './devLogger';
 import { escapeJsonStringControlChars, splitLeadingThinking } from './extractor';
 
@@ -34,7 +34,7 @@ export interface RecallDecisionInput {
 const clip = (text: string, max: number) => Array.from(text).slice(0, max).join('');
 
 export function selectDecisionCandidates(graph: ProjectedGraph, request: RecallRequest, prepared?: PreparedRecallCandidates, maxCandidates = 30): DecisionCandidatePool {
-  const pool = prepared ?? prepareRecallCandidates(graph, request);
+  const pool = resolveRecallCandidates(graph, request, prepared);
   if (request.queryText.trim() && pool.intent.primary === 'low_info' && !pool.queries.length) return { events: [], chapters: [] };
   const timeline = pool.temporalGraph.timeline ?? graph.timeline;
   const far = new Set(request.truncationPlan.farTruncatedFloorIds);

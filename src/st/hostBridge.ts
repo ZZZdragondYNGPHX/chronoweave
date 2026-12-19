@@ -202,6 +202,7 @@ export class HostBridge {
     return typeof this.scriptGetRequestHeaders === 'function' ? { ...this.scriptGetRequestHeaders() } : {};
   }
   get chat(): ChatMessage[] { return this.getContext()?.chat ?? []; }
+  get groupId(): string | undefined { return this.getContext()?.groupId; }
   get extensionSettings(): Record<string, unknown> { return this.getContext()?.extensionSettings ?? this.standaloneSettings; }
   get chatMetadata(): Record<string, unknown> { return this.getContext()?.chatMetadata ?? {}; }
   get characterKey(): string | null {

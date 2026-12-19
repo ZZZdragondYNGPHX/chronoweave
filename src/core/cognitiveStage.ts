@@ -7,7 +7,7 @@ import type { RecallIntent, RecallPerspective, RecallSnapshot } from '../types/r
 import { isCovenantStageEnabledForChat, type CovenantStageSettings } from '../types/settings';
 import { contradictedEvent, covenantBreakEvidence, independentlyLearned, isParticipantVisibleToAudience, isPlayerEntity, knowsCovenantMeaning,
   matchForegroundCovenant, offerExpired, replayCovenantHistory, witnessedOffer } from './covenantEngine';
-import { containsSecretText, filterByPerspective, normalizeSecretText } from './epistemic';
+import { containsSecretText, filterByPerspective, normalizeSecretText, type PerspectiveExclusions } from './epistemic';
 import { requiresIsolatedGeneration, resolveAccessPolicy, type AccessPolicy, type AccessPolicyInput } from './epistemicPolicy';
 import { projectActorView, requiredKnowledgeClaims, type ActorWorldView, type WorldSnapshot } from './cognitive';
 import { sliceProjectedGraphAsOfFloor } from './temporal';
@@ -27,6 +27,7 @@ interface StageTurnEvidence {
 
 export interface TurnStageContextInput extends AccessPolicyInput, StageTurnEvidence {
   policy?: AccessPolicy;
+  maskedSentExclusions?: PerspectiveExclusions;
   truncatedGraph?: ProjectedGraph;
   queryText: string;
   recentTexts: readonly string[];
@@ -52,6 +53,7 @@ export interface TurnStageContext extends StageTurnEvidence {
 }
 
 export interface CompileCognitiveStageInput extends StageTurnEvidence {
+  sharedOnlyFallback?: boolean;
   suppressNarrativeBeat?: boolean;
   chatId: string;
   turnContext: TurnStageContext;
@@ -78,7 +80,8 @@ class StagePerspectiveView {
   readonly edges: ProjectedGraph['edges'];
   readonly timeline: ProjectedGraph['timeline'];
 
-  constructor(graph: ProjectedGraph, perspective: RecallPerspective, floor?: number, erasedFloors?: ReadonlySet<number>) {
+  constructor(graph: ProjectedGraph, perspective: RecallPerspective, floor?: number, erasedFloors?: ReadonlySet<number>,
+    exclusions?: PerspectiveExclusions) {
     this.breakEvidence = covenantBreakEvidence(graph);
     if (perspective.mode === 'omniscient') {
       this.sanitizedEntities = graph.entities;
@@ -92,7 +95,7 @@ class StagePerspectiveView {
     }
     const view = filterByPerspective(graph, perspective, {
       events: [...graph.events.values()], edges: [...graph.edges.values()], entities: [...graph.entities.values()], asOfFloor: floor, erasedFloors,
-    }, { stateChangeFloors: this.stateChangeFloors });
+    }, { stateChangeFloors: this.stateChangeFloors, ...exclusions });
     this.actorView = view.actorView;
     this.sanitizedEntities = new Map(view.entities!.map(entity => [entity.id, entity]));
     this.events = new Map(view.events!.map(event => [event.id, event]));
@@ -106,7 +109,7 @@ class StagePerspectiveView {
     // Entities and loop IDs are independent dependency keys in the world channel.
     for (const id of graph.entities.keys()) if (!this.sanitizedEntities.has(id)) this.excludedIds.add(id);
     for (const event of graph.events.values()) {
-      if (event.openLoop && !this.events.has(event.id)) this.excludedIds.add(event.openLoop.id);
+      if (event.openLoop && !this.events.get(event.id)?.openLoop) this.excludedIds.add(event.openLoop.id);
     }
   }
 
@@ -127,8 +130,8 @@ function graphAtFloor(graph: ProjectedGraph, floor?: number) {
 }
 
 export function resolvePerspectiveView(graph: ProjectedGraph, perspective: RecallPerspective, floor?: number,
-  historical = graphAtFloor(graph, floor), erasedFloors?: ReadonlySet<number>) {
-  const view = new StagePerspectiveView(historical, perspective, floor, erasedFloors);
+  historical = graphAtFloor(graph, floor), erasedFloors?: ReadonlySet<number>, exclusions?: PerspectiveExclusions) {
+  const view = new StagePerspectiveView(historical, perspective, floor, erasedFloors, exclusions);
   if (perspective.mode === 'character' && historical !== graph) {
     for (const id of graph.entities.keys()) if (!historical.entities.has(id)) view.excludedIds.add(id);
     for (const id of graph.edges.keys()) if (!historical.edges.has(id)) view.excludedIds.add(id);
@@ -154,7 +157,7 @@ export function resolveTurnStageContext(input: TurnStageContextInput): TurnStage
   const playerEntityIds = new Set(cast.filter(entity => isPlayerEntity(entity, input.userName)).map(entity => entity.id));
   const policy = input.policy ?? resolveAccessPolicy(input);
   const { perspective, speakerEntityId } = policy;
-  const perspectiveView = resolvePerspectiveView(authorityGraph, perspective, floor, graph, input.erasedFloors);
+  const perspectiveView = resolvePerspectiveView(authorityGraph, perspective, floor, graph, input.erasedFloors, input.maskedSentExclusions);
   const sceneGraph = perspective.mode === 'character' ? { ...graph, events: perspectiveView.events, floorActiveEntityIds: undefined } : authorityGraph;
   const { onstageEntityIds } = resolveSimulationStage(sceneGraph, effectiveMaxFloor);
   if (policy.mode === 'scene_partitioned') {
@@ -643,15 +646,26 @@ export function compileCognitiveStage(input: CompileCognitiveStageInput): Compil
   const restricted = perspective.mode === 'character';
   if (restricted && !perspective.entityIds?.length) return snapshot;
   // An explicit workbench projection may narrow the live scene to a single observer.
-  const performance = turn.policy.dualPassEnabled ? ISOLATED_PERFORMANCE : PERFORMANCE;
+  const isolated = turn.policy.dualPassEnabled && !input.sharedOnlyFallback;
+  const performance = isolated ? ISOLATED_PERFORMANCE : PERFORMANCE;
   const sceneIds = turn.policy.onstageNpcIds;
   const partitioned = turn.policy.mode === 'scene_partitioned' && restricted && sceneIds.length >= 2
     && perspective.entityIds?.length === sceneIds.length && sceneIds.every(id => perspective.entityIds!.includes(id));
   const historical = graphAtFloor(input.authorityGraph, floor);
   if (partitioned) {
     if (!historical.world) return snapshot;
-    const scene = buildSceneCompartments(historical.world, historical, turn.policy.onstageNpcIds);
-    const text = renderPartitionedStage(scene, budget, turn.policy.dualPassEnabled);
+    const recall = input.recallSnapshot;
+    const scene = buildSceneCompartments(historical.world, historical, sceneIds, undefined,
+      recall?.chatId === chatId ? [...recall.activatedEventIds, ...recall.bridgeEventIds] : [], turn.perspectiveView.actorView);
+    if (input.sharedOnlyFallback) {
+      // 副模型失败时保留角色编排，主通道仍只使用交集中的称呼和事实。
+      for (const [id, role] of scene.roles) {
+        const name = turn.perspectiveView.sanitizedEntities.get(id)?.name ?? id;
+        role.opening = `<role id="${escapeXml(id)}" name="${escapeXml(name)}">`;
+        role.lines = [];
+      }
+    }
+    const text = renderPartitionedStage(scene, budget, isolated);
     if (!text) return snapshot;
     snapshot.promptText = text;
     snapshot.estimatedTokens = estimateTokens(text);
@@ -782,17 +796,27 @@ function metaLines(view: ActorWorldView, personal: ReadonlyMap<string, string>) 
   return lines;
 }
 
-export function buildSceneCompartments(world: WorldSnapshot, graph: ProjectedGraph, ids: readonly string[], withheld?: Set<string>) {
+export function buildSceneCompartments(world: WorldSnapshot, graph: ProjectedGraph, ids: readonly string[], withheld?: Set<string>,
+  prioritizedEventIds: readonly string[] = [], sharedView?: ActorWorldView) {
   const shared = projectActorView(world, ids);
   const common = positiveClaims(shared, world, graph);
+  // 公共输出使用本轮裁决。被遮蔽的共知命题仍属共知，不能再分发给每个私人仓。
+  const publishable = sharedView ? positiveClaims(sharedView, world, graph) : common;
+  // 排序只读取当前仓已获准的命题，召回结果本身不能授予可见性。
+  const priority = new Set(prioritizedEventIds);
+  const sharedLines: string[] = [];
+  for (const id of priority) if (common.has(id) && publishable.has(id)) sharedLines.push(publishable.get(id)!);
+  for (const [id, line] of [...publishable].reverse()) if (common.has(id) && !priority.has(id)) sharedLines.push(line);
   const section: Compartment = { opening: '<shared_scene>', closing: '</shared_scene>',
-    lines: [...common.values()].reverse().map(escapeXml) };
+    lines: sharedLines.map(escapeXml) };
   const roles = new Map<string, Compartment>();
   for (const id of ids) {
     const view = projectActorView(world, [id]);
     const name = view.entities.get(id)?.knownName ?? id;
     const personal = positiveClaims(view, world, graph);
-    const lines = new Set(metaLines(view, personal));
+    const lines = new Set<string>();
+    for (const key of priority) if (!common.has(key) && personal.has(key)) lines.add(personal.get(key)!);
+    for (const line of metaLines(view, personal)) lines.add(line);
     for (const edge of graph.edges.values()) {
       if (edge.kind !== 'CONCEALS' || edge.fromId !== id || edge.invalidAtFloor !== undefined) continue;
       const target = personal.get(edge.toId);
