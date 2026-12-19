@@ -97,7 +97,8 @@ export class SettingsService {
     return this.updateSettings(settings => ({
       ...settings, llmPresets: settings.llmPresets.filter(preset => preset.id !== presetId),
       activeExtractPresetId: clear(settings.activeExtractPresetId),
-      sentinel: { ...settings.sentinel, tier2PresetId: clear(settings.sentinel.tier2PresetId) },
+      sentinel: { ...settings.sentinel, tier2PresetId: clear(settings.sentinel.tier2PresetId),
+        auditAssistantPresetId: clear(settings.sentinel.auditAssistantPresetId) },
       simulation: { ...settings.simulation, presetId: clear(settings.simulation.presetId) },
       covenant: { ...settings.covenant, dualPassPresetId: clear(settings.covenant.dualPassPresetId) },
       retrieval: { ...settings.retrieval, decisionPresetId: clear(settings.retrieval.decisionPresetId),

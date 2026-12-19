@@ -3,7 +3,7 @@ import { nextCovenantCreatedAt, type ContinuityAlertResolution, type CovenantAct
 import type { ManualEditAction, ManualOverrideAction } from '../../types/runtime';
 import { type SimulationOverrideAction, type SimulationSource } from '../../types/simulation';
 import { applySimulationOverrideAction } from '../../core/simulationLedger';
-import { buildCovenantDraftFromEvent, createCovenantRecord, projectCovenants } from '../../core/covenantEngine';
+import { alertsWithDescendantDecisions, buildCovenantDraftFromEvent, createCovenantRecord, projectCovenants } from '../../core/covenantEngine';
 import { computeSwipeBranchDiff } from '../../core/swipeDiff';
 import { alertClaimId, alertGuessAssertionId, alertKnowledgeEdgeId, getProjectionSource, isAlertKnowledgeId, projectGraph, resolveMergedEntityId } from '../../core/ledger';
 import { hashJson } from '../../core/hash';
@@ -212,17 +212,7 @@ export class RevisionService {
               const active = getProjectionSource(graph)?.activeAlertGrants;
               const { resolution, note } = action;
               const silence = (resolution === 'dismissed' || resolution === 'resolved') && !note?.trim();
-              const descendantDecisions = new Set<string>();
-              if (silence) {
-                // 兄弟分支上的既有裁决也必须保留，不能用更短的路径覆盖它。
-                for (const history of [overrides.alertResolutions, manual.alertKnowledgeGrants ?? [], manual.alertGuessBeliefs ?? []]) {
-                  for (const { alertId, sourcePath } of history) {
-                    if (!ids.has(alertId) || descendantDecisions.has(alertId)) continue;
-                    const alert = byId.get(alertId)!;
-                    if (sourcePath.some(step => step.floorId > alert.floorId)) descendantDecisions.add(alertId);
-                  }
-                }
-              }
+              const descendantDecisions = silence && alertsWithDescendantDecisions(ids, byId, overrides, manual);
               let timestamp = nextGrantCreatedAt(manual, createdAt);
               const graphChanges = new Set<string>();
               for (const alertId of ids) {
@@ -259,7 +249,7 @@ export class RevisionService {
                   }
                 }
                 const mutatesGraph = graphChanges.has(alertId);
-                if (silence && !mutatesGraph && !descendantDecisions.has(alertId)) {
+                if (descendantDecisions && !mutatesGraph && !descendantDecisions.has(alertId)) {
                   const alertPrefix = sourcePath.filter(step => step.floorId <= alert.floorId);
                   if (alertPrefix.length) scope.sourcePath = alertPrefix;
                 }
@@ -376,12 +366,7 @@ export class RevisionService {
       case 'toggle_lock_event': if (!graph.events.has(action.eventId)) throw new Error('节点不存在'); break;
       case 'toggle_lock_edge': if (!grantEdit && !graph.edges.has(action.edgeId)) throw new Error('节点不存在'); break;
     }
-    this.session.sentinel.cancelDirectedReroll();
-    this.actions.cancelAllRecalls();
-    this.session.graphRevision++;
-    this.session.clearStagePrompt();
-    this.session.host.setMemoryPrompt('', this.session.state.settings);
-    const write = this.session.storage.updateOverrides(chatId, async (overrides, { loadDeltas }) => {
+    const write = () => this.session.storage.updateOverrides(chatId, async (overrides, { loadDeltas }) => {
       checkBranch();
       if (grantEdit) {
         const { action: edit, branchPath: sourcePath } = grantEdit;
@@ -444,22 +429,40 @@ export class RevisionService {
       this.session.historicalGraphCache.clear();
       await this.actions.refresh();
     };
-    const { overrides, committed } = await write.catch(async error => {
-      // 发布后响应丢失或旧分片清理失败时，以真正生效的 Manifest 重建投影。
-      if (action.type === 'delete_event' && this.session.host.chatId === chatId) {
-        try { await refreshAfterRetraction(); }
-        catch (refreshError) { throw new AggregateError([error, refreshError], '删除提交异常且图谱刷新失败'); }
-      }
-      throw error;
-    });
-    if (!committed) branchChanged();
-    if (this.session.host.chatId === chatId) {
+    // 聊天锁只覆盖落盘。复核还须等所有并发修订的投影发布，含提交异常后的恢复刷新。
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    this.session.overrideWrites = this.session.overrideWrites.then(() => pending);
+    this.session.overrideEpoch++;
+    try {
+      this.session.sentinel.cancelReviews();
       this.session.sentinel.cancelDirectedReroll();
-      this.session.overrides = overrides;
+      this.actions.cancelAllRecalls();
       this.session.graphRevision++;
-      if (action.type === 'delete_event' || action.type === 'record_actor_amnesia') return refreshAfterRetraction();
-      this.session.historicalGraphCache.clear();
+      this.session.clearStagePrompt();
+      this.session.host.setMemoryPrompt('', this.session.state.settings);
+      const { overrides, committed } = await write().catch(async error => {
+        // 发布后响应丢失或旧分片清理失败时，以真正生效的 Manifest 重建投影。
+        if (action.type === 'delete_event' && this.session.host.chatId === chatId) {
+          try { await refreshAfterRetraction(); }
+          catch (refreshError) { throw new AggregateError([error, refreshError], '删除提交异常且图谱刷新失败'); }
+        }
+        throw error;
+      });
+      if (!committed) branchChanged();
+      if (this.session.host.chatId === chatId) {
+        this.session.sentinel.cancelDirectedReroll();
+        this.session.overrides = overrides;
+        this.session.graphRevision++;
+        if (action.type === 'delete_event' || action.type === 'record_actor_amnesia') {
+          await refreshAfterRetraction();
+          return;
+        }
+        this.session.historicalGraphCache.clear();
+      }
+      await this.actions.refresh();
+    } finally {
+      release();
     }
-    await this.actions.refresh();
   }
 }

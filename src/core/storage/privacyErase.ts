@@ -325,7 +325,12 @@ export function scrubMemory(targets: EraseTargets, { deltas, revisions = [], ove
   const keepEdge = (edge: { id: string; fromId: string; toId: string }) =>
     keepClaim(edge.fromId) && keepClaim(edge.toId) && !removedAssertions.has(edge.id);
   if (overrides?.alertGuessBeliefs) overrides.alertGuessBeliefs = overrides.alertGuessBeliefs.filter(g => keepClaim(g.claimId));
-  if (overrides?.alertKnowledgeGrants) overrides.alertKnowledgeGrants = overrides.alertKnowledgeGrants.filter(g => !g.edge || keepEdge(g.edge));
+  if (overrides?.alertKnowledgeGrants) {
+    overrides.alertKnowledgeGrants = overrides.alertKnowledgeGrants.filter(g => !g.edge || keepEdge(g.edge));
+    for (const { edge } of overrides.alertKnowledgeGrants) {
+      if (edge?.detail && quoted(edge.detail)) delete edge.detail;
+    }
+  }
   for (const [delta, row] of compiled) {
     const before = JSON.stringify(delta);
     delta.upsertEvents = delta.upsertEvents.filter(e => keepClaim(e.id)).map(event => {
@@ -349,6 +354,10 @@ export function scrubMemory(targets: EraseTargets, { deltas, revisions = [], ove
     }
     if (row.sourceId && sources.has(row.sourceId)) delete delta.nextTurnHooks;
     if (delta.continuityAlerts) delta.continuityAlerts = delta.continuityAlerts.filter(a => !erasedAlerts.has(a.id));
+    for (const alert of delta.continuityAlerts ?? []) {
+      const review = alert.auditReview;
+      if (review && [review.headline, review.analysis, review.actionReason].some(quoted)) delete alert.auditReview;
+    }
     if (delta.upsertCovenants) delta.upsertCovenants = delta.upsertCovenants.filter(c => !erasedCovenants.has(c.id));
     if (erasedSpans.length) for (const c of delta.upsertCovenants ?? []) {
       const quote = c.originQuote;

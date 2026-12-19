@@ -119,7 +119,29 @@ export type ContinuityAlertTier = 'tier1a' | 'tier1b' | 'tier2';
 export type ContinuityAlertDetector = 'fast_lex' | 'sequential_audit' | 'stale_state' | 'identity_leak' | 'covenant_breach'
   | 'vector_paraphrase' | 'semantic_judge' | 'canon_contradiction' | 'covenant_missed' | 'timeline_paradox';
 
+export type ContinuityAlertReviewVerdict = 'confirmed' | 'false_positive' | 'uncertain';
+export type ContinuityAlertRecommendedAction = 'dismiss' | 'reroll_or_fix' | 'marked_guess' | 'confirmed_retcon' | 'keep_open';
+
+export function isValidAlertRecommendation(kind: ContinuityAlertKind, verdict: unknown, action: unknown): boolean {
+  if (verdict === 'false_positive') return action === 'dismiss';
+  if (verdict === 'uncertain') return action === 'keep_open';
+  return verdict === 'confirmed' && (action === 'reroll_or_fix' || action === 'confirmed_retcon'
+    || action === 'marked_guess' && kind === 'epistemic_leak');
+}
+
+export interface ContinuityAlertReview {
+  verdict: ContinuityAlertReviewVerdict;
+  recommendedAction: ContinuityAlertRecommendedAction;
+  headline: string;
+  analysis: string;
+  actionReason?: string;
+  reviewedAt: number;
+  presetName?: string;
+  model?: string;
+}
+
 export interface ContinuityAlert {
+  auditReview?: ContinuityAlertReview;
   tier?: ContinuityAlertTier;
   detector?: ContinuityAlertDetector;
   vectorParaphraseDegraded?: boolean;

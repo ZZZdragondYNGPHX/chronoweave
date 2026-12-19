@@ -8439,6 +8439,28 @@
   border-left-color: var(--mg-entity);
 }
 
+#memograph-root .mg-sentinel-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+#memograph-root .mg-sentinel-select-check {
+  width: 15px;
+  height: 15px;
+  margin: 3px 0 0;
+  flex-shrink: 0;
+  cursor: pointer;
+  accent-color: var(--mg-event);
+}
+
+#memograph-root .mg-sentinel-select-check:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 #memograph-root .mg-sentinel-row-main {
   flex: 1;
   min-width: 0;
@@ -8460,6 +8482,95 @@
   gap: 5px;
   flex-shrink: 0;
   flex-wrap: wrap;
+}
+
+/* Sentinel Alert Model Review Card (in FocusDrawer) */
+#memograph-root .mg-sentinel-review-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-bg);
+  border: 1px solid var(--mg-border);
+  border-left-width: 3px;
+}
+
+#memograph-root .mg-sentinel-review-card--confirmed {
+  border-color: color-mix(in srgb, var(--mg-danger) 30%, var(--mg-border));
+  border-left-color: var(--mg-danger);
+  background: color-mix(in srgb, var(--mg-danger-soft) 52%, var(--mg-bg));
+}
+
+#memograph-root .mg-sentinel-review-card--false_positive {
+  border-color: color-mix(in srgb, var(--mg-success) 30%, var(--mg-border));
+  border-left-color: var(--mg-success);
+  background: color-mix(in srgb, var(--mg-success-soft) 52%, var(--mg-bg));
+}
+
+#memograph-root .mg-sentinel-review-card--uncertain {
+  border-color: color-mix(in srgb, var(--mg-warning) 32%, var(--mg-border));
+  border-left-color: var(--mg-warning);
+  background: color-mix(in srgb, var(--mg-warning-soft) 52%, var(--mg-bg));
+}
+
+#memograph-root[data-mg-theme='night_study'] .mg-sentinel-review-card--confirmed {
+  background: color-mix(in srgb, var(--mg-danger-soft) 45%, var(--mg-surface));
+}
+
+#memograph-root[data-mg-theme='night_study'] .mg-sentinel-review-card--false_positive {
+  background: color-mix(in srgb, var(--mg-success-soft) 45%, var(--mg-surface));
+}
+
+#memograph-root[data-mg-theme='night_study'] .mg-sentinel-review-card--uncertain {
+  background: color-mix(in srgb, var(--mg-warning-soft) 45%, var(--mg-surface));
+}
+
+#memograph-root .mg-sentinel-review-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#memograph-root .mg-sentinel-review-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--mg-ink-muted);
+}
+
+#memograph-root .mg-sentinel-review-headline {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--mg-ink);
+  word-break: break-word;
+}
+
+#memograph-root .mg-sentinel-review-analysis {
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--mg-ink-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#memograph-root .mg-sentinel-review-reason {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--mg-ink-muted);
+  padding-top: 6px;
+  border-top: 1px dashed var(--mg-divider);
+  word-break: break-word;
+}
+
+#memograph-root .mg-sentinel-review-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 2px;
 }
 
 /* FocusDrawer Structured Detail Sections */
@@ -8523,10 +8634,23 @@
     padding: 11px 12px;
   }
 
+  #memograph-root .mg-sentinel-row-body {
+    gap: 8px;
+  }
+
+  #memograph-root .mg-sentinel-select-check {
+    margin-top: 2px;
+  }
+
   #memograph-root .mg-sentinel-row-actions {
     justify-content: flex-end;
     padding-top: 8px;
     border-top: 1px dashed var(--mg-divider);
+  }
+
+  #memograph-root .mg-sentinel-review-card {
+    padding: 10px 12px;
+    gap: 7px;
   }
 
   #memograph-root .mg-sim-confirm-strip {

@@ -1,14 +1,17 @@
 import { auditFloorContinuityWithStatus, type ContinuityAuditInput } from '../../core/continuityAuditor';
 import { hashJson } from '../../core/hash';
 import { activeEmbeddingFingerprint, compatibleEmbedding } from '../../core/llmClient';
-import { buildAudienceRestrictedIndex, buildPositiveRerollAnchors, isAlertEligibleForDirectedReroll, runTier1AFastCheck, runTier2SemanticJudge,
+import { buildAudienceRestrictedIndex, buildPositiveRerollAnchors, isAlertEligibleForDirectedReroll, runTier1AFastCheck, runAlertAuditAssistant, runTier2SemanticJudge,
   type AudienceRestrictedIndex } from '../../core/sentinel';
 import { isSentinelEnabledForChat, type MemoGraphSettings } from '../../types/settings';
-import type { ContinuityAlert } from '../../types/covenant';
+import { nextCovenantCreatedAt, type ContinuityAlert, type ManualCovenantOverrides } from '../../types/covenant';
 import type { RerollIntent, SentinelAuditStatus } from '../../types/runtime';
-import type { FloorDelta, ProjectedGraph, VectorMetadata } from '../../types/graph';
+import type { FloorDelta, ManualGraphOverrides, ProjectedGraph, VectorMetadata } from '../../types/graph';
 import type { SimulationSource } from '../../types/simulation';
-import type { RuntimeSession } from './runtimeSession';
+import { alertsWithDescendantDecisions, matchesBranchSourcePath, projectCovenants } from '../../core/covenantEngine';
+import { getProjectionSource, isFloorDeltaValid, projectGraph } from '../../core/ledger';
+import { sliceProjectedGraphAsOfFloor } from '../../core/temporal';
+import { matchesExpectedBranch, type RuntimeSession } from './runtimeSession';
 import type { PreparedTurn } from './turnAssembler';
 
 const unavailable = '当前告警不在活跃分支或无法定位目标角色，无法发起定向纠偏重 Roll';
@@ -38,12 +41,21 @@ function judgePreset(settings: MemoGraphSettings, chatId: string) {
   return id ? settings.llmPresets.find(p => p.id === id) : undefined;
 }
 
+function assistantPreset(settings: MemoGraphSettings) {
+  const { sentinel } = settings;
+  const id = sentinel.auditAssistantPresetId ?? sentinel.tier2PresetId ?? settings.activeExtractPresetId;
+  return id ? settings.llmPresets.find(p => p.id === id) : undefined;
+}
+
 export class SentinelService {
   private armed?: Armed;
   private expectedRegenerateDeleteFloor?: number;
   private removedRevision?: string;
   private rerollAlert?: ContinuityAlert;
   private readonly judges = new Map<number, AbortController>();
+  private readonly manualReviews = new Map<string, AbortController>();
+  private readonly publishingDismissals = new Map<string, AbortController>();
+  private reviewEpoch = 0;
   private judgeQueue = Promise.resolve();
   private expiry?: ReturnType<typeof setTimeout>;
 
@@ -54,20 +66,29 @@ export class SentinelService {
     this.session.setState({ tier1aAlerts: [], lastSentinelAudit: null });
     this.disarm();
     this.cancelDirectedReroll();
+    this.cancelReviews();
     this.cancelJudges();
   }
 
   settingsChanged(next: MemoGraphSettings) {
     const { settings: prev } = this.session.state;
-    const enabled = next.enabled && isSentinelEnabledForChat(next.sentinel, this.session.host.chatId);
+    const { chatId } = this.session.host;
+    const enabled = next.enabled && isSentinelEnabledForChat(next.sentinel, chatId);
     if (!enabled || !next.sentinel.tier1aEnabled) {
       this.disarm();
       this.session.setState({ tier1aAlerts: [] });
     }
     if (!enabled || !next.sentinel.rerollEnabled) this.cancelDirectedReroll();
-    if (!enabled || hashJson(prev.sentinel) !== hashJson(next.sentinel) || next.retrieval.mode !== prev.retrieval.mode
-      || prev.activeExtractPresetId !== next.activeExtractPresetId || hashJson(prev.llmPresets) !== hashJson(next.llmPresets)) {
+    const sharedChanged = next.retrieval.mode !== prev.retrieval.mode
+      || next.sentinel.tier2PresetId !== prev.sentinel.tier2PresetId || next.activeExtractPresetId !== prev.activeExtractPresetId;
+    if (!enabled || sharedChanged || next.sentinel.tier2Enabled !== prev.sentinel.tier2Enabled
+      || hashJson(next.sentinel.disabledChatIds) !== hashJson(prev.sentinel.disabledChatIds)
+      || chatId && hashJson(judgePreset(next, chatId)) !== hashJson(judgePreset(prev, chatId))) {
       this.cancelJudges();
+    }
+    if (!next.enabled || sharedChanged || next.sentinel.auditAssistantPresetId !== prev.sentinel.auditAssistantPresetId
+      || hashJson(assistantPreset(next)) !== hashJson(assistantPreset(prev))) {
+      this.cancelReviews();
     }
   }
 
@@ -75,12 +96,13 @@ export class SentinelService {
     const floorId = args.find(arg => typeof arg === 'number');
     const switching = event === 'CHAT_CHANGED' || event === 'CHAT_DELETED';
     const cut = switching || event === 'MESSAGE_DELETED' || typeof floorId !== 'number' ? 0 : floorId;
+    this.cancelReviews();
     this.cancelJudges(cut);
     const intent = this.session.state.pendingRerollIntent;
     if (event === 'MESSAGE_DELETED' && this.session.generationType === 'regenerate' && intent
       && floorId === intent.floorId && floorId === this.expectedRegenerateDeleteFloor
       && this.session.host.chatId === intent.chatId && this.session.host.chat.length === floorId
-      && hashJson(this.session.liveBranchPath()) === intent.parentHead) {
+      && hashJson(this.session.liveBranchPath()) === intent.parentHead && this.rerollStillOpen(intent)) {
       this.expectedRegenerateDeleteFloor = undefined;
       this.removedRevision = intent.sourceRevision;
     } else if (event !== 'MESSAGE_SWIPED' || !roll(this.session.generationType)) {
@@ -194,8 +216,18 @@ export class SentinelService {
     if (this.session.state.pendingRerollIntent) this.session.setState({ pendingRerollIntent: null });
   }
 
+  private rerollStillOpen(intent: RerollIntent, removedTail = false) {
+    if (this.rerollAlert?.tier === 'tier1a') return true;
+    const { projectedGraph, continuityAlerts } = this.session.state;
+    if (projectedGraph?.chatId !== intent.chatId || this.publishingDismissals.has(intent.alertId)) return false;
+    const latest = continuityAlerts?.find(a => a.id === intent.alertId);
+    if (latest) return latest.resolution === 'open';
+    // 宿主 Regenerate 先删尾楼。只有删楼前已核实为 open 的原修订可沿用到父分支。
+    return removedTail && this.removedRevision === intent.sourceRevision && projectedGraph.activeFloorSwipes.length === intent.floorId;
+  }
+
   match(turn: PreparedTurn, type?: string) {
-    const { pendingRerollIntent: intent, settings } = this.session.state;
+    const { pendingRerollIntent: intent, settings, projectedGraph } = this.session.state;
     if (!intent) return;
     const { policy } = turn.turnContext;
     const path = this.session.liveBranchPath();
@@ -206,11 +238,12 @@ export class SentinelService {
       || !roll(type) || intent.chatId !== turn.chatId || !settings.sentinel.rerollEnabled
       || !isSentinelEnabledForChat(settings.sentinel, turn.chatId) || Date.now() > intent.expiresAt
       || path.length < intent.floorId || path.length > intent.floorId + 1 || hashJson(path.slice(0, intent.floorId)) !== intent.parentHead
-      || policy.perspective.mode === 'character' && !policy.audienceEntityIds.includes(intent.actorId)) {
+      || policy.perspective.mode === 'character' && !policy.audienceEntityIds.includes(intent.actorId)
+      || !this.rerollStillOpen(intent, type === 'regenerate' && !source)) {
       this.cancelDirectedReroll();
       return;
     }
-    const liveGraph = this.session.state.projectedGraph?.chatId === turn.chatId ? this.session.state.projectedGraph : turn.authorityForCheck;
+    const liveGraph = projectedGraph?.chatId === turn.chatId ? projectedGraph : turn.authorityForCheck;
     const positiveAnchors = buildPositiveRerollAnchors(turn.authorityForCheck, intent.actorId, alert, [intent.actorId], liveGraph);
     if (!positiveAnchors.length) { this.cancelDirectedReroll(); return; }
     return { ...intent, positiveAnchors };
@@ -245,6 +278,139 @@ export class SentinelService {
       }
     }
     return auditFloorContinuityWithStatus({ ...input, localVectors: { embeddingFingerprint, vectors } });
+  }
+
+  cancelReviews() {
+    this.reviewEpoch++;
+    for (const controller of this.manualReviews.values()) controller.abort();
+    this.manualReviews.clear();
+  }
+
+  async reviewAlerts(alertIds: string[], options?: { expectedBranch?: ReadonlyArray<SimulationSource> }) {
+    const session = this.session;
+    const reviewEpoch = this.reviewEpoch;
+    const ids = new Set(alertIds);
+    if (!ids.size) throw new Error('请至少选择一条告警');
+    const controller = new AbortController();
+    const { signal } = controller;
+    for (const id of ids) {
+      this.manualReviews.get(id)?.abort();
+      this.manualReviews.set(id, controller);
+    }
+    try {
+      await session.ready;
+      signal.throwIfAborted();
+      let writes, deletion, refresh;
+      do {
+        writes = session.overrideWrites;
+        await writes;
+        signal.throwIfAborted();
+        deletion = session.deletionWrites;
+        refresh = session.latestRefresh;
+        if (deletion || refresh) {
+          await (refresh ?? this.refresh());
+          signal.throwIfAborted();
+        }
+      } while (writes !== session.overrideWrites || session.deletionWrites && deletion !== session.deletionWrites
+        || session.latestRefresh && refresh !== session.latestRefresh);
+      if (session.refreshFailure?.revision === session.refreshRevision) throw session.refreshFailure.error;
+      const overrideEpoch = session.overrideEpoch;
+      const expectedRevisionCount = session.overrides.revisions.length;
+      const { settings, continuityAlerts, projectedGraph: graph, projectedCovenants } = session.state;
+      if (!settings.enabled || session.disposed || session.unloading) throw new Error('ChronoWeave 已禁用或关闭');
+      if (settings.retrieval.mode === 'local_only') throw new Error('纯本地模式（local_only）无法调用副模型审计');
+      const preset = assistantPreset(settings);
+      if (!preset) throw new Error('缺少可用的审计助理或抽取模型预设');
+      const identity = session.captureChatIdentity();
+      const epoch = session.covenantResetEpoch;
+      const messages = session.captureChatMessages();
+      const { branchPath, activeDeltas, checkedDeltas, branchProseHashes } = session.branchSnapshot();
+      if (!graph || graph.chatId !== identity.chatId || getProjectionSource(graph)?.manualOverrides.revisions.length !== expectedRevisionCount
+        || !matchesExpectedBranch(branchPath, options?.expectedBranch)) {
+        throw new Error('当前对话分支已切换，请刷新后重试');
+      }
+      const current = () => this.reviewEpoch === reviewEpoch && !signal.aborted && !session.disposed && !session.unloading && session.state.settings.enabled
+        && session.overrideEpoch === overrideEpoch && session.covenantResetEpoch === epoch && session.isChatIdentityCurrent(identity)
+        && !session.hasChatMessagesChanged(messages);
+      const erased = session.resolveErasedFloors(graph);
+      const byId = new Map(continuityAlerts?.map(a => [a.id, a]));
+      const groups = new Map<FloorDelta, ContinuityAlert[]>();
+      for (const id of ids) {
+        const alert = byId.get(id);
+        if (!alert) throw new Error('当前分支不存在该告警');
+        const delta = activeDeltas.get(alert.floorId);
+        if (!isFloorDeltaValid(delta) || delta.chatId !== graph.chatId || delta.swipeId !== alert.swipeId
+          || !delta.continuityAlerts?.some(a => a.id === id) || erased.has(alert.floorId) || session.host.chat[alert.floorId].is_system
+          || !matchesExpectedBranch(branchPath.slice(0, alert.floorId + 1), alert.sourcePath)) {
+          throw new Error('告警所在楼层已失效，请刷新后重试');
+        }
+        if (!groups.has(delta)) groups.set(delta, []);
+        groups.get(delta)!.push(alert);
+      }
+      const floors = Array.from(groups, ([delta, alerts]) => {
+        const { floorId } = delta;
+        const preFloorGraph = floorId === 0 ? projectGraph(graph.chatId, [], [])
+          : sliceProjectedGraphAsOfFloor(graph, floorId - 1, { preserveDeletions: true });
+        const postFloorGraph = sliceProjectedGraphAsOfFloor(graph, floorId, { preserveDeletions: true });
+        const covenants = alerts.some(a => a.relatedCovenantId) ? projectCovenants({ graph: postFloorGraph, deltas: checkedDeltas,
+          activeFloorSwipes: branchPath.slice(0, floorId + 1), manualOverrides: projectedCovenants?.manualOverrides,
+          ...session.covenantContext() }) : undefined;
+        const previousFloors = [];
+        for (let id = floorId - 1; id >= 0 && previousFloors.length < 2; id--) {
+          const message = session.host.chat[id];
+          if (!message.is_system && !erased.has(id)) previousFloors.unshift({ floorId: id, prose: session.cachedProse(message).cleanedProse });
+        }
+        return { delta, alerts, preFloorGraph, postFloorGraph, covenants, previousFloors,
+          prose: session.cachedProse(session.host.chat[floorId]).cleanedProse };
+      });
+      const reviews = await runAlertAuditAssistant({ floors, llm: session.llm, logger: session.logger, preset, signal });
+      const dismissals = [...reviews].filter(([, review]) => review.verdict === 'false_positive');
+      // 在聊天锁内回放最新裁决，包括审计期间的人工修改和重新打开。
+      const updateResolutions = dismissals.length ? (overrides: ManualCovenantOverrides, manual: ManualGraphOverrides, closed: Set<string>) => {
+        const autoDismissedIds: string[] = [];
+        const swipes = new Map(branchPath.map(s => [s.floorId, s.swipeId]));
+        const descendantDecisions = alertsWithDescendantDecisions(ids, byId, overrides, manual);
+        for (const op of [...overrides.alertResolutions].sort((a, b) => a.createdAt - b.createdAt)) {
+          if (!matchesBranchSourcePath(op.sourcePath, swipes, branchProseHashes)) continue;
+          if (op.resolution === 'open') closed.delete(op.alertId);
+          else closed.add(op.alertId);
+        }
+        for (const [alertId, review] of dismissals) {
+          if (closed.has(alertId)) continue;
+          const alert = byId.get(alertId)!;
+          const sourcePath = descendantDecisions.has(alertId) ? branchPath : branchPath.slice(0, alert.floorId + 1);
+          overrides.alertResolutions.push({ sourcePath,
+            createdAt: nextCovenantCreatedAt(overrides), alertId, resolution: 'dismissed', note: 'AI 审计判定为误报：' + review.headline });
+          // 预期删楼会重置写队列，取消复核后仍要防止尚未返回的提交被当作 open。
+          this.publishingDismissals.set(alertId, controller);
+          autoDismissedIds.push(alertId);
+        }
+        return autoDismissedIds;
+      } : undefined;
+      const operation = session.covenantWrites.then(async () => {
+        const saved = current() ? await session.storage.applyContinuityAlertReviews(groups, reviews, signal, current, expectedRevisionCount, updateResolutions) : null;
+        if (!saved) throw new Error('告警审计已过期，请刷新后重试');
+        // 清单已发布，取消请求不能撤回裁决。先同步当前聊天，再向调用方报告过期。
+        const intent = session.state.pendingRerollIntent;
+        if (intent?.chatId === identity.chatId && saved.includes(intent.alertId)) this.cancelDirectedReroll();
+        if (!session.disposed && !session.unloading && session.isChatIdentityCurrent(identity)) {
+          session.graphRevision++;
+          session.historicalGraphCache.clear();
+          await this.refresh();
+        }
+        if (!current()) throw new Error('告警审计已过期，请刷新后重试');
+        return saved;
+      });
+      session.covenantWrites = operation.then(() => {}, () => {});
+      const autoDismissedIds = await operation;
+      signal.throwIfAborted();
+      return { reviews: Object.fromEntries(reviews), autoDismissedIds };
+    } finally {
+      for (const id of ids) {
+        if (this.manualReviews.get(id) === controller) this.manualReviews.delete(id);
+        if (this.publishingDismissals.get(id) === controller) this.publishingDismissals.delete(id);
+      }
+    }
   }
 
   afterSave(audit: Audit, degraded: boolean | undefined) {

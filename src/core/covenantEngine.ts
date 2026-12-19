@@ -3,7 +3,7 @@ import {
   type CovenantDraftInput, type CovenantHistoryEntry, type CovenantOriginatorAwareness, type CovenantParticipantKnowledge, type CovenantRecord,
   type ManualCovenantOverrides, type ProjectedCovenantState, type StageDeliveryRecord,
 } from '../types/covenant';
-import type { EntityNode, EventNode, FloorDelta, GraphEdge, ProjectedGraph } from '../types/graph';
+import type { EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
 import type { RecallPerspective } from '../types/recall';
 import type { SimulationSource } from '../types/simulation';
 import { tokenize } from './bm25';
@@ -48,6 +48,20 @@ export function matchesBranchSourcePath(
     const activeHash = activeProseHashes?.get(floorId);
     return activeSwipeMap.get(floorId) === swipeId && (!proseHash || activeHash === undefined || activeHash === proseHash);
   });
+}
+
+/** 兄弟分支上的既有裁决也必须保留，不能用更短的路径覆盖它。 */
+export function alertsWithDescendantDecisions(ids: ReadonlySet<string>, alerts: ReadonlyMap<string, ContinuityAlert>,
+  overrides: ManualCovenantOverrides, manual: ManualGraphOverrides) {
+  const result = new Set<string>();
+  for (const history of [overrides.alertResolutions, manual.alertKnowledgeGrants ?? [], manual.alertGuessBeliefs ?? []]) {
+    for (const { alertId, sourcePath } of history) {
+      if (!ids.has(alertId) || result.has(alertId)) continue;
+      const alert = alerts.get(alertId);
+      if (alert && sourcePath.some(step => step.floorId > alert.floorId)) result.add(alertId);
+    }
+  }
+  return result;
 }
 
 export function buildCovenantDraftFromEvent(event: EventNode, graph: ProjectedGraph): CovenantDraftInput {

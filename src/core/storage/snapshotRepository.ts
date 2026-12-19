@@ -1,5 +1,5 @@
 import { createEmptyManualSimulationOverrides, type SimulationChunkPayload, type SimulationDelta, type SimulationExportSlice, type SimulationInjectionSnapshot, type SimulationMetaPayload, type ManualSimulationOverrides, type SimulationSource } from '../../types/simulation';
-import { createEmptyManualCovenantOverrides, type CovenantMetaPayload, type ManualCovenantOverrides, type StageDeliveryRecord } from '../../types/covenant';
+import { createEmptyManualCovenantOverrides, type ContinuityAlert, type ContinuityAlertReview, type CovenantMetaPayload, type ManualCovenantOverrides, type StageDeliveryRecord } from '../../types/covenant';
 import type { ChapterSummaryNode, FloorDelta, GraphExportBundle, ManualGraphOverrides } from '../../types/graph';
 import { createEmptyManualOverrides } from '../../types/graph';
 import type { RecallSnapshot } from '../../types/recall';
@@ -632,6 +632,55 @@ export class SnapshotRepository {
       row.continuityAlerts = [...row.continuityAlerts ?? [], ...additions];
       return !!await this.coordinator.commitChatChangesUnlocked({ chatId, baseManifest: manifest,
         dirtyDeltaBuckets: new Map([[bucket, rows]]), signal, shouldProceed });
+    });
+  }
+
+  /** 所有楼层的解读与分支裁决使用同一份清单提交，任何楼层换版都放弃整批。 */
+  async applyContinuityAlertReviews(groups: ReadonlyMap<FloorDelta, readonly ContinuityAlert[]>,
+    reviews: ReadonlyMap<string, ContinuityAlertReview>, signal: AbortSignal, shouldProceed: () => boolean, expectedRevisionCount: number,
+    updateResolutions?: (overrides: ManualCovenantOverrides, manual: ManualGraphOverrides, closed: Set<string>) => string[]): Promise<string[] | null> {
+    const chatId = groups.keys().next().value?.chatId;
+    if (!chatId || !reviews.size) return null;
+    return withChatLock(chatId, async () => {
+      signal.throwIfAborted();
+      if (!shouldProceed()) return null;
+      const manifest = await this.coordinator.readManifestUnlocked(chatId, signal);
+      if (!manifest) return null;
+      const manual = await this.readMetaUnlocked(chatId, manifest, signal);
+      if (manual.overrides.revisions.length !== expectedRevisionCount || !shouldProceed()) return null;
+      const dirtyDeltaBuckets = new Map<string, FloorDelta[]>();
+      const pending = new Map(reviews);
+      const closed = new Set<string>();
+      for (const [expected, alerts] of groups) {
+        if (!shouldProceed() || expected.chatId !== chatId) return null;
+        const bucket = deltaBucket(expected.floorId);
+        const rows = dirtyDeltaBuckets.get(bucket) ?? await this.readDeltaBucketUnlocked(chatId, manifest, bucket, signal);
+        const row = rows.find(d => d.key === expected.key);
+        if (!row || row.extractedAt !== expected.extractedAt || row.inputHash !== expected.inputHash
+          || !hasPublishedDelta(row, expected.proseHash, expected.pairedUserProseHash) || !shouldProceed()) return null;
+        const stored = new Map(row.continuityAlerts?.map(alert => [alert.id, alert]));
+        for (const { id } of alerts) {
+          const alert = stored.get(id), review = pending.get(id);
+          if (!review || !alert || alert.floorId !== row.floorId || alert.swipeId !== row.swipeId) return null;
+          if (alert.resolution !== 'open') closed.add(id);
+          alert.auditReview = structuredClone(review);
+          pending.delete(id);
+        }
+        dirtyDeltaBuckets.set(bucket, rows);
+      }
+      if (pending.size) return null;
+      let autoDismissedIds: string[] = [];
+      let nextCovenantMeta: CovenantMetaPayload | undefined;
+      if (updateResolutions) {
+        const meta = await this.readCovenantMetaUnlocked(chatId, manifest, signal);
+        if (!shouldProceed()) return null;
+        autoDismissedIds = updateResolutions(meta.overrides, manual.overrides, closed);
+        if (autoDismissedIds.length) nextCovenantMeta = { ...meta, overrides: validateCovenantOverrides(meta.overrides) };
+      }
+      if (!shouldProceed()) return null;
+      const committed = await this.coordinator.commitChatChangesUnlocked({ chatId, baseManifest: manifest, nextCovenantMeta,
+        dirtyDeltaBuckets, signal, shouldProceed });
+      return committed ? autoDismissedIds : null;
     });
   }
 

@@ -1,6 +1,6 @@
 import { chapterSummaryId } from '../chapterCompactor';
 import { simulationPredicates, type SimulationDelta, type SimulationExportSlice } from '../../types/simulation';
-import { createEmptyManualCovenantOverrides, type ManualCovenantOverrides } from '../../types/covenant';
+import { createEmptyManualCovenantOverrides, isValidAlertRecommendation, type ManualCovenantOverrides } from '../../types/covenant';
 import type { ChapterSummaryNode, FloorDelta, GraphExportBundle, ManualGraphOverrides } from '../../types/graph';
 import type { Revision, RevisionOp } from '../../types/cognitive';
 import { hasValidAlertGuessId, hasValidAlertKnowledgeId } from '../ledger';
@@ -101,6 +101,10 @@ export function parseExportBundle(json: string): GraphExportBundle {
       if (!paired && (span.floorId !== delta.floorId || span.swipeId !== delta.swipeId)) throw new Error('备份 EvidenceSpan 楼层不匹配');
     }
     for (const alert of delta.continuityAlerts ?? []) {
+      const review = alert.auditReview;
+      if (review && !isValidAlertRecommendation(alert.kind, review.verdict, review.recommendedAction)) {
+        throw new Error('备份 ContinuityAlert 审计建议与告警类型或结论不符');
+      }
       if (alert.floorId !== delta.floorId || alert.swipeId !== delta.swipeId) throw new Error('备份 ContinuityAlert 楼层不匹配');
     }
     for (const patch of delta.invalidateEdgeIds) fields(patch, { edgeId: text, invalidAtFloor: floor }, ['edgeId', 'invalidAtFloor'], '状态失效记录');
@@ -276,11 +280,17 @@ const outcomeActors = { actorId: simId, responderId: simId, evidenceEventId: sim
 const covenantUpdate = covenantObject('update', { covenantId: simId, outcome: covenantOutcome }, {
   ...outcomeActors, detail: text, signalText: text, newKnowledgeStatus: oneOf('observed_signal', 'learned', 'suspected', 'misunderstood', 'revoked'),
 });
+const nonBlank: Validator = value => typeof value === 'string' && !!value.trim();
+const auditReview = covenantObject('alert.auditReview', {
+  verdict: oneOf('confirmed', 'false_positive', 'uncertain'),
+  recommendedAction: oneOf('dismiss', 'reroll_or_fix', 'marked_guess', 'confirmed_retcon', 'keep_open'),
+  headline: nonBlank, analysis: nonBlank, reviewedAt: finite,
+}, { actionReason: nonBlank, presetName: text, model: text });
 const continuityAlert = covenantObject('alert', {
   id: simId, kind: oneOf('epistemic_leak', 'canon_contradiction', 'covenant_breach', 'covenant_missed', 'timeline_paradox'),
   severity: oneOf('high', 'medium', 'low'), floorId: floor, swipeId: floor, title: text, summary: text, evidence: text,
   involvedEntityIds: covenantIds, relatedEventIds: covenantIds, resolution: alertResolution, createdAt: finite,
-}, { tier: oneOf('tier1a', 'tier1b', 'tier2'), vectorParaphraseDegraded: bool,
+}, { auditReview, tier: oneOf('tier1a', 'tier1b', 'tier2'), vectorParaphraseDegraded: bool,
   detector: oneOf('fast_lex', 'sequential_audit', 'stale_state', 'identity_leak', 'covenant_breach', 'vector_paraphrase',
     'semantic_judge', 'canon_contradiction', 'covenant_missed', 'timeline_paradox'),
   epistemicMatch: oneOf('direct', 'overlap'), triggerEventIds: covenantIds, prerequisiteClaimIds: covenantIds,

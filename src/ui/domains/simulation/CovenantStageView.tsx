@@ -43,6 +43,7 @@ import {
   type ContinuityAlert,
   type ContinuityAlertKind,
   type ContinuityAlertResolution,
+  type ContinuityAlertReviewVerdict,
   type ContinuityAlertSeverity,
   type CovenantDraftInput,
   type CovenantKind,
@@ -72,6 +73,7 @@ import {
   ALERT_DETECTOR_LABELS,
   ALERT_KIND_LABELS,
   ALERT_RESOLUTION_LABELS,
+  ALERT_REVIEW_VERDICT_LABELS,
   ALERT_SEVERITY_LABELS,
   ALERT_TIER_LABELS,
   COVENANT_KIND_LABELS,
@@ -207,6 +209,12 @@ function getResolutionBadgeClass(resolution: ContinuityAlertResolution): string 
   if (resolution === 'marked_guess') return 'mg-badge--loop';
   if (resolution === 'resolved') return 'mg-badge--success';
   return 'mg-badge--muted';
+}
+
+function getReviewVerdictBadgeClass(verdict: ContinuityAlertReviewVerdict): string {
+  if (verdict === 'confirmed') return 'mg-badge--danger';
+  if (verdict === 'false_positive') return 'mg-badge--success';
+  return 'mg-badge--warning';
 }
 
 function copyTextFallback(text: string): Promise<void> {
@@ -414,6 +422,8 @@ export function CovenantStageView({
   const [sentinelKindFilter, setSentinelKindFilter] = useState<'all' | ContinuityAlertKind>('all');
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
   const [alertNoteDraft, setAlertNoteDraft] = useState('');
+  const [selectedReviewIds, setSelectedReviewIds] = useState<string[]>([]);
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
 
   // Panel 4: Swipe Causal Diff state
   const [selectedDiffFloor, setSelectedDiffFloor] = useState<number | null>(null);
@@ -527,6 +537,8 @@ export function CovenantStageView({
     setSentinelKindFilter('all');
     setSelectedAlertId(null);
     setAlertNoteDraft('');
+    setSelectedReviewIds([]);
+    setReviewNotice(null);
     setComputingDiff(false);
     setDiffReportState(null);
     setSelectedDiffFloor(null);
@@ -559,6 +571,8 @@ export function CovenantStageView({
     setSentinelKindFilter('all');
     setSelectedAlertId(null);
     setAlertNoteDraft('');
+    setSelectedReviewIds([]);
+    setReviewNotice(null);
     setComputingDiff(false);
     setDiffReportState(null);
     setExpandedSwipeTexts({});
@@ -698,6 +712,18 @@ export function CovenantStageView({
     [sortedAlerts],
   );
 
+  const sortedAlertIdSet = useMemo(() => new Set(sortedAlerts.map((a) => a.id)), [sortedAlerts]);
+
+  const effectiveSelectedReviewIds = useMemo(
+    () => selectedReviewIds.filter((id) => sortedAlertIdSet.has(id)),
+    [selectedReviewIds, sortedAlertIdSet],
+  );
+
+  const selectedReviewIdSet = useMemo(
+    () => new Set(effectiveSelectedReviewIds),
+    [effectiveSelectedReviewIds],
+  );
+
   const visibleTier1aAlerts = useMemo(
     () =>
       effectiveSentinelKindFilter === 'all'
@@ -789,6 +815,13 @@ export function CovenantStageView({
       setAlertNoteDraft('');
     }
   }, [tier1aAlerts, alerts, selectedAlertId]);
+
+  useEffect(() => {
+    setSelectedReviewIds((prev) => {
+      const next = prev.filter((id) => sortedAlertIdSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [sortedAlertIdSet]);
 
   useEffect(() => {
     if (
@@ -1136,6 +1169,48 @@ export function CovenantStageView({
     void runAction('alerts:batch-dismiss', () =>
       controller.resolveContinuityAlerts!(targetIds, 'dismissed', undefined, { expectedBranch }),
     );
+  };
+
+  const toggleReviewSelection = (alertId: string) => {
+    setSelectedReviewIds((prev) =>
+      prev.includes(alertId) ? prev.filter((id) => id !== alertId) : [...prev, alertId],
+    );
+  };
+
+  const handleReviewAlerts = () => {
+    if (
+      !controller.reviewContinuityAlerts ||
+      state.settings.retrieval.mode === 'local_only' ||
+      busyKey !== null
+    ) {
+      return;
+    }
+    const targetIds =
+      effectiveSelectedReviewIds.length > 0
+        ? effectiveSelectedReviewIds
+        : visibleOpenAlerts.map((a) => a.id);
+    if (targetIds.length === 0) return;
+    const startedChatId = state.chatId;
+    const startedBranchSig = activeBranchSignature;
+    const expectedBranch = currentExpectedBranch;
+    setReviewNotice(null);
+    void runAction('alerts:batch-review', async () => {
+      const result = await controller.reviewContinuityAlerts!(targetIds, { expectedBranch });
+      if (
+        chatIdRef.current === startedChatId &&
+        branchSignatureRef.current === startedBranchSig
+      ) {
+        const reviewedCount = Object.keys(result.reviews).length;
+        const autoDismissedCount = result.autoDismissedIds.length;
+        const keptCount = Math.max(0, reviewedCount - autoDismissedCount);
+        setSelectedReviewIds([]);
+        setReviewNotice(
+          autoDismissedCount > 0
+            ? `复核完成：共 ${reviewedCount} 条，自动忽略 ${autoDismissedCount} 条误报，保留 ${keptCount} 条。`
+            : `复核完成：已更新 ${reviewedCount} 条告警的复核解读。`,
+        );
+      }
+    });
   };
 
   const handleDismissSelectedCovenantAlerts = () => {
@@ -2063,6 +2138,45 @@ export function CovenantStageView({
               <span class="mg-badge mg-badge--entity mg-mono">
                 低危 {alertSeverityCounts.low}
               </span>
+              {controller.reviewContinuityAlerts && (() => {
+                const selectedReviewCount = effectiveSelectedReviewIds.length;
+                const targetCount =
+                  selectedReviewCount > 0 ? selectedReviewCount : visibleOpenAlerts.length;
+                const isLocalOnly = state.settings.retrieval.mode === 'local_only';
+                const isReviewing = busyKey === 'alerts:batch-review';
+                return (
+                  <>
+                    {selectedReviewCount > 0 && (
+                      <button
+                        type="button"
+                        class="mg-btn mg-btn--xs mg-btn--ghost"
+                        disabled={busyKey !== null}
+                        onClick={() => setSelectedReviewIds([])}
+                      >
+                        清空勾选
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs mg-btn--accent"
+                      disabled={targetCount === 0 || isLocalOnly || busyKey !== null}
+                      title={isLocalOnly ? '纯本地模式下不可调用模型复核' : undefined}
+                      onClick={handleReviewAlerts}
+                    >
+                      {isReviewing ? (
+                        <>
+                          <Loader2 size={11} class="mg-spin" />
+                          复核中…
+                        </>
+                      ) : selectedReviewCount > 0 ? (
+                        `复核所选 (${selectedReviewCount})`
+                      ) : (
+                        `模型复核 (${visibleOpenAlerts.length})`
+                      )}
+                    </button>
+                  </>
+                );
+              })()}
               {visibleOpenAlerts.length > 0 && controller.resolveContinuityAlerts && (
                 <button
                   type="button"
@@ -2076,6 +2190,23 @@ export function CovenantStageView({
               )}
             </div>
           </div>
+
+          {reviewNotice && (
+            <div class="mg-alert mg-alert--info">
+              <Sparkles size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+              <div class="mg-row-between" style={{ flex: 1, gap: '8px', alignItems: 'center' }}>
+                <span>{reviewNotice}</span>
+                <button
+                  type="button"
+                  class="mg-icon-btn"
+                  aria-label="关闭复核结果提示"
+                  onClick={() => setReviewNotice(null)}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )}
 
           {sentinelDisabledNotice && (
             <div class="mg-alert mg-alert--info">
@@ -2226,8 +2357,13 @@ export function CovenantStageView({
               })}
 
               {sortedAlerts.map((alert) => {
-                const isBusy = busyKey === `alert:${alert.id}` || busyKey === 'alerts:batch-dismiss';
+                const isBatchReviewing = busyKey === 'alerts:batch-review';
+                const isBusy =
+                  busyKey === `alert:${alert.id}` ||
+                  busyKey === 'alerts:batch-dismiss' ||
+                  isBatchReviewing;
                 const isOpen = alert.resolution === 'open';
+                const isSelected = selectedReviewIdSet.has(alert.id);
                 const isRerollArmed = activeRerollIntent?.alertId === alert.id;
                 const isRerollLoading = busyKey === `reroll:${alert.id}`;
                 const canReroll = canRequestDirectedReroll(alert);
@@ -2240,44 +2376,65 @@ export function CovenantStageView({
                     }`}
                     onClick={() => openAlertDrawer(alert)}
                   >
-                    <div class="mg-sentinel-row-main">
-                      <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                        <span class={`mg-badge ${getSeverityBadgeClass(alert.severity)}`}>
-                          {ALERT_SEVERITY_LABELS[alert.severity]}
-                        </span>
-                        {alert.tier && (
-                          <span class="mg-badge mg-badge--tom">
-                            {ALERT_TIER_LABELS[alert.tier]}
-                          </span>
-                        )}
-                        {alert.detector && (
-                          <span class="mg-badge mg-badge--entity">
-                            {ALERT_DETECTOR_LABELS[alert.detector]}
-                          </span>
-                        )}
-                        <span class="mg-badge">{ALERT_KIND_LABELS[alert.kind]}</span>
-                        <span class={`mg-badge ${getResolutionBadgeClass(alert.resolution)}`}>
-                          {ALERT_RESOLUTION_LABELS[alert.resolution]}
-                        </span>
-                        <button
-                          type="button"
-                          class="mg-badge mg-mono"
-                          title="跳转原楼层"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            controller.jumpToFloor(alert.floorId);
-                          }}
-                        >
-                          #{alert.floorId}
-                          <ExternalLink size={9} />
-                        </button>
-                      </div>
+                    <div class="mg-sentinel-row-body">
+                      <input
+                        type="checkbox"
+                        class="mg-sentinel-select-check"
+                        aria-label={`勾选复核告警：${alert.title}`}
+                        checked={isSelected}
+                        disabled={isBatchReviewing}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleReviewSelection(alert.id)}
+                      />
 
-                      <div class="mg-sentinel-row-text">
-                        <strong class="mg-serif" style={{ fontSize: '13.5px' }}>
-                          {alert.title}
-                        </strong>
-                        <span class="mg-hint mg-line-clamp-1">{alert.summary}</span>
+                      <div class="mg-sentinel-row-main">
+                        <div class="mg-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                          <span class={`mg-badge ${getSeverityBadgeClass(alert.severity)}`}>
+                            {ALERT_SEVERITY_LABELS[alert.severity]}
+                          </span>
+                          {alert.tier && (
+                            <span class="mg-badge mg-badge--tom">
+                              {ALERT_TIER_LABELS[alert.tier]}
+                            </span>
+                          )}
+                          {alert.detector && (
+                            <span class="mg-badge mg-badge--entity">
+                              {ALERT_DETECTOR_LABELS[alert.detector]}
+                            </span>
+                          )}
+                          <span class="mg-badge">{ALERT_KIND_LABELS[alert.kind]}</span>
+                          <span class={`mg-badge ${getResolutionBadgeClass(alert.resolution)}`}>
+                            {ALERT_RESOLUTION_LABELS[alert.resolution]}
+                          </span>
+                          {alert.auditReview && (
+                            <span
+                              class={`mg-badge ${getReviewVerdictBadgeClass(alert.auditReview.verdict)}`}
+                            >
+                              {ALERT_REVIEW_VERDICT_LABELS[alert.auditReview.verdict]}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            class="mg-badge mg-mono"
+                            title="跳转原楼层"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              controller.jumpToFloor(alert.floorId);
+                            }}
+                          >
+                            #{alert.floorId}
+                            <ExternalLink size={9} />
+                          </button>
+                        </div>
+
+                        <div class="mg-sentinel-row-text">
+                          <strong class="mg-serif" style={{ fontSize: '13.5px' }}>
+                            {alert.title}
+                          </strong>
+                          <span class="mg-hint mg-line-clamp-1">
+                            {alert.auditReview?.headline || alert.summary}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
@@ -2291,7 +2448,7 @@ export function CovenantStageView({
                           class={`mg-btn mg-btn--xs ${
                             isRerollArmed ? 'mg-btn--ghost' : 'mg-btn--accent'
                           }`}
-                          disabled={isRerollArmed || isRerollLoading}
+                          disabled={isRerollArmed || isRerollLoading || isBatchReviewing}
                           onClick={() => handleRequestDirectedReroll(alert)}
                         >
                           {isRerollLoading && <Loader2 size={11} class="mg-spin" />}
@@ -3803,6 +3960,10 @@ export function CovenantStageView({
               {(() => {
                 const isRerollArmed = activeRerollIntent?.alertId === selectedAlert.id;
                 const isRerollLoading = busyKey === `reroll:${selectedAlert.id}`;
+                const isAlertBusy =
+                  busyKey === `alert:${selectedAlert.id}` ||
+                  busyKey === 'alerts:batch-dismiss' ||
+                  busyKey === 'alerts:batch-review';
                 const canReroll = canRequestDirectedReroll(selectedAlert);
 
                 const rerollButton = canReroll ? (
@@ -3811,7 +3972,7 @@ export function CovenantStageView({
                     class={`mg-btn mg-btn--xs ${
                       isRerollArmed ? 'mg-btn--ghost' : 'mg-btn--accent'
                     }`}
-                    disabled={isRerollArmed || isRerollLoading}
+                    disabled={isRerollArmed || isRerollLoading || busyKey === 'alerts:batch-review'}
                     onClick={() => handleRequestDirectedReroll(selectedAlert)}
                   >
                     {isRerollLoading && <Loader2 size={11} class="mg-spin" />}
@@ -3831,10 +3992,7 @@ export function CovenantStageView({
                         <button
                           type="button"
                           class="mg-btn mg-btn--xs"
-                          disabled={
-                            busyKey === `alert:${selectedAlert.id}` ||
-                            busyKey === 'alerts:batch-dismiss'
-                          }
+                          disabled={isAlertBusy}
                           onClick={() =>
                             handleResolveAlert(selectedAlert, 'marked_guess', alertNoteDraft)
                           }
@@ -3845,10 +4003,7 @@ export function CovenantStageView({
                       <button
                         type="button"
                         class="mg-btn mg-btn--xs"
-                        disabled={
-                          busyKey === `alert:${selectedAlert.id}` ||
-                          busyKey === 'alerts:batch-dismiss'
-                        }
+                        disabled={isAlertBusy}
                         onClick={() =>
                           handleResolveAlert(selectedAlert, 'confirmed_retcon', alertNoteDraft)
                         }
@@ -3860,10 +4015,7 @@ export function CovenantStageView({
                       <button
                         type="button"
                         class="mg-btn mg-btn--xs mg-btn--primary"
-                        disabled={
-                          busyKey === `alert:${selectedAlert.id}` ||
-                          busyKey === 'alerts:batch-dismiss'
-                        }
+                        disabled={isAlertBusy}
                         onClick={() => handleResolveAlert(selectedAlert, 'resolved', alertNoteDraft)}
                       >
                         已手动修正
@@ -3871,10 +4023,7 @@ export function CovenantStageView({
                       <button
                         type="button"
                         class="mg-btn mg-btn--xs mg-btn--ghost"
-                        disabled={
-                          busyKey === `alert:${selectedAlert.id}` ||
-                          busyKey === 'alerts:batch-dismiss'
-                        }
+                        disabled={isAlertBusy}
                         onClick={() =>
                           handleResolveAlert(selectedAlert, 'dismissed', alertNoteDraft)
                         }
@@ -3889,7 +4038,7 @@ export function CovenantStageView({
                   <button
                     type="button"
                     class="mg-btn mg-btn--xs"
-                    disabled={busyKey === `alert:${selectedAlert.id}`}
+                    disabled={isAlertBusy}
                     onClick={() => handleResolveAlert(selectedAlert, 'open', '')}
                   >
                     <RotateCcw size={11} />
@@ -3903,6 +4052,142 @@ export function CovenantStageView({
       >
         {selectedAlert && (
           <div class="mg-col" style={{ gap: '14px' }}>
+            {selectedAlert.auditReview && (() => {
+              const review = selectedAlert.auditReview;
+              const sourceLabel = review.presetName || review.model;
+              const isAlertBusy =
+                busyKey === `alert:${selectedAlert.id}` ||
+                busyKey === 'alerts:batch-dismiss' ||
+                busyKey === 'alerts:batch-review';
+              const isRerollArmed = activeRerollIntent?.alertId === selectedAlert.id;
+              const isRerollLoading = busyKey === `reroll:${selectedAlert.id}`;
+              const canReroll = canRequestDirectedReroll(selectedAlert);
+
+              const renderAdoptButton = () => {
+                if (
+                  isSelectedAlertTier1a ||
+                  selectedAlert.resolution !== 'open' ||
+                  review.recommendedAction === 'keep_open'
+                ) {
+                  return null;
+                }
+                if (review.recommendedAction === 'dismiss') {
+                  return (
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs mg-btn--accent"
+                      disabled={isAlertBusy}
+                      onClick={() =>
+                        handleResolveAlert(
+                          selectedAlert,
+                          'dismissed',
+                          `模型复核判定误报：${review.headline}`,
+                        )
+                      }
+                    >
+                      采纳建议 · 忽略误报
+                    </button>
+                  );
+                }
+                if (
+                  review.recommendedAction === 'marked_guess' &&
+                  selectedAlert.kind === 'epistemic_leak'
+                ) {
+                  return (
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs mg-btn--accent"
+                      disabled={isAlertBusy}
+                      onClick={() =>
+                        handleResolveAlert(
+                          selectedAlert,
+                          'marked_guess',
+                          review.actionReason || review.headline,
+                        )
+                      }
+                    >
+                      采纳建议 · 标为角色猜测
+                    </button>
+                  );
+                }
+                if (review.recommendedAction === 'confirmed_retcon') {
+                  return (
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs mg-btn--accent"
+                      disabled={isAlertBusy}
+                      onClick={() =>
+                        handleResolveAlert(
+                          selectedAlert,
+                          'confirmed_retcon',
+                          review.actionReason || review.headline,
+                        )
+                      }
+                    >
+                      {selectedAlert.kind === 'epistemic_leak'
+                        ? '采纳建议 · 确认已知情（同步图谱）'
+                        : '采纳建议 · 确认为新设定'}
+                    </button>
+                  );
+                }
+                if (review.recommendedAction === 'reroll_or_fix') {
+                  if (canReroll) {
+                    return (
+                      <button
+                        type="button"
+                        class={`mg-btn mg-btn--xs ${
+                          isRerollArmed ? 'mg-btn--ghost' : 'mg-btn--accent'
+                        }`}
+                        disabled={isRerollArmed || isRerollLoading || isAlertBusy}
+                        onClick={() => handleRequestDirectedReroll(selectedAlert)}
+                      >
+                        {isRerollLoading && <Loader2 size={11} class="mg-spin" />}
+                        {isRerollArmed ? '已装载重 Roll' : '采纳建议 · 定向纠偏重 Roll'}
+                      </button>
+                    );
+                  }
+                  return (
+                    <button
+                      type="button"
+                      class="mg-btn mg-btn--xs mg-btn--accent"
+                      disabled={isAlertBusy}
+                      onClick={() => controller.jumpToFloor(selectedAlert.floorId)}
+                    >
+                      <ExternalLink size={11} />
+                      采纳建议 · 跳转原楼修正
+                    </button>
+                  );
+                }
+                return null;
+              };
+
+              const adoptButton = renderAdoptButton();
+
+              return (
+                <div class={`mg-sentinel-review-card mg-sentinel-review-card--${review.verdict}`}>
+                  <div class="mg-sentinel-review-head">
+                    <span class="mg-sentinel-review-title">复核解读</span>
+                    <span class={`mg-badge ${getReviewVerdictBadgeClass(review.verdict)}`}>
+                      {ALERT_REVIEW_VERDICT_LABELS[review.verdict]}
+                    </span>
+                    {sourceLabel && (
+                      <span class="mg-badge mg-badge--muted">{sourceLabel}</span>
+                    )}
+                  </div>
+                  <div class="mg-sentinel-review-headline">{review.headline}</div>
+                  {review.analysis && (
+                    <div class="mg-sentinel-review-analysis">{review.analysis}</div>
+                  )}
+                  {review.actionReason && (
+                    <div class="mg-sentinel-review-reason">{review.actionReason}</div>
+                  )}
+                  {adoptButton && (
+                    <div class="mg-sentinel-review-actions">{adoptButton}</div>
+                  )}
+                </div>
+              );
+            })()}
+
             <div class="mg-drawer-section">
               <div class="mg-drawer-section-title">冲突概述</div>
               <p class="mg-sim-summary" style={{ color: 'var(--mg-ink)' }}>

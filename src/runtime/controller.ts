@@ -267,6 +267,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   createCovenantFromEvent(...args: Parameters<RevisionService['createCovenantFromEvent']>) { return this.revision.createCovenantFromEvent(...args); }
   requestDirectedReroll(alertId: string) { return this.session.sentinel.requestDirectedReroll(alertId); }
   cancelDirectedReroll() { this.session.sentinel.cancelDirectedReroll(); }
+  reviewContinuityAlerts(...args: Parameters<NonNullable<MemoGraphController['reviewContinuityAlerts']>>) { return this.session.sentinel.reviewAlerts(...args); }
   resolveContinuityAlert(...args: Parameters<RevisionService['resolveContinuityAlert']>) { return this.revision.resolveContinuityAlert(...args); }
   resolveContinuityAlerts(...args: Parameters<RevisionService['resolveContinuityAlerts']>) { return this.revision.resolveContinuityAlerts(...args); }
   computeSwipeDiff(...args: Parameters<RevisionService['computeSwipeDiff']>) { return this.revision.computeSwipeDiff(...args); }

@@ -175,11 +175,13 @@ export interface SentinelSettings {
   tier1bEnabled: boolean;
   tier2Enabled: boolean;
   tier2PresetId: string | null;
+  auditAssistantPresetId: string | null;
   rerollEnabled: boolean;
 }
 
 export function createDefaultSentinelSettings(): SentinelSettings {
-  return { disabledChatIds: [], tier1aEnabled: true, tier1bEnabled: true, tier2Enabled: false, tier2PresetId: null, rerollEnabled: true };
+  return { disabledChatIds: [], tier1aEnabled: true, tier1bEnabled: true, tier2Enabled: false, tier2PresetId: null,
+    auditAssistantPresetId: null, rerollEnabled: true };
 }
 
 export function normalizeSentinelSettings(raw: unknown): SentinelSettings {
@@ -192,7 +194,9 @@ export function normalizeSentinelSettings(raw: unknown): SentinelSettings {
   if (Array.isArray(value.disabledChatIds)) {
     settings.disabledChatIds = [...new Set(value.disabledChatIds.filter((id): id is string => typeof id === 'string' && !!id.trim()))];
   }
-  if (typeof value.tier2PresetId === 'string') settings.tier2PresetId = value.tier2PresetId.trim() || null;
+  for (const key of ['tier2PresetId', 'auditAssistantPresetId'] as const) {
+    if (typeof value[key] === 'string') settings[key] = value[key].trim() || null;
+  }
   return settings;
 }
 

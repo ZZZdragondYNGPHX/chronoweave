@@ -795,6 +795,12 @@ export function SimulationPolicyView({
               const hasValidTier2Preset = sentinelSettings.tier2PresetId
                 ? state.settings.llmPresets.some((p) => p.id === sentinelSettings.tier2PresetId)
                 : Boolean(activeExtractPreset);
+              const auditPresetMissing = Boolean(
+                sentinelSettings.auditAssistantPresetId &&
+                  !state.settings.llmPresets.some(
+                    (p) => p.id === sentinelSettings.auditAssistantPresetId,
+                  ),
+              );
 
               return (
                 <div class="mg-card mg-section-card">
@@ -940,6 +946,46 @@ export function SimulationPolicyView({
                         )}
                       </>
                     )}
+
+                    <hr class="mg-divider" />
+
+                    <div class="mg-field">
+                      <label class="mg-label">
+                        <span>告警复核模型预设</span>
+                      </label>
+                      <div class="mg-hint">
+                        用于哨兵告警界面的模型复核与解读，默认跟随 Tier 2 或记忆抽取模型
+                      </div>
+                      <select
+                        class="mg-select"
+                        value={sentinelSettings.auditAssistantPresetId ?? ''}
+                        onChange={(e) => {
+                          const val = (e.target as HTMLSelectElement).value;
+                          void updateSentinel((prev) => ({
+                            ...prev,
+                            auditAssistantPresetId: val ? val : null,
+                          }));
+                        }}
+                      >
+                        <option value="">跟随 Tier 2 / 记忆抽取模型（默认）</option>
+                        {auditPresetMissing && sentinelSettings.auditAssistantPresetId && (
+                          <option value={sentinelSettings.auditAssistantPresetId} disabled>
+                            原选预设已失效（请重新选择）
+                          </option>
+                        )}
+                        {state.settings.llmPresets.map((preset) => (
+                          <option key={preset.id} value={preset.id}>
+                            {preset.name}
+                          </option>
+                        ))}
+                      </select>
+                      {auditPresetMissing && (
+                        <div class="mg-hint">原选预设已不存在，请重新选择预设或切换为默认</div>
+                      )}
+                      {state.settings.retrieval.mode === 'local_only' && (
+                        <div class="mg-hint">纯本地模式下不可调用复核模型</div>
+                      )}
+                    </div>
                   </div>
                 </div>
               );

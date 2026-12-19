@@ -16,7 +16,7 @@ import type {
 } from './graph';
 import type { RecallPerspective, RecallSnapshot, TruncationPlan } from './recall';
 import type {
-  CognitiveStageSnapshot, ContinuityAlert, ContinuityAlertResolution, CovenantAction,
+  CognitiveStageSnapshot, ContinuityAlert, ContinuityAlertReview, ContinuityAlertResolution, CovenantAction,
   ProjectedCovenantState, SwipeBranchDiffReport,
 } from './covenant';
 import type { ProjectedSimulation, SimulationInjectionSnapshot, SimulationMode, SimulationItemGroup, SimulationRecipientState, SimulationOverrideAction, SimulationSource, TensionReason, TensionState } from './simulation';
@@ -316,6 +316,10 @@ export interface MemoGraphController {
   createCovenantFromEvent?(eventId: string): Promise<void>;
   requestDirectedReroll(alertId: string): Promise<RerollIntent>;
   cancelDirectedReroll(): void;
+  reviewContinuityAlerts?(alertIds: string[], options?: { expectedBranch?: ReadonlyArray<SimulationSource> }): Promise<{
+    reviews: Record<string, ContinuityAlertReview>;
+    autoDismissedIds: string[];
+  }>;
   resolveContinuityAlert?(alertId: string, resolution: ContinuityAlertResolution, note?: string, options?: { expectedBranch?: ReadonlyArray<SimulationSource> }): Promise<void>;
   resolveContinuityAlerts?(alertIds: string[], resolution: ContinuityAlertResolution, note?: string, options?: { expectedBranch?: ReadonlyArray<SimulationSource> }): Promise<void>;
   previewCognitiveStage?(queryOverride?: string): Promise<CognitiveStageSnapshot | null>;

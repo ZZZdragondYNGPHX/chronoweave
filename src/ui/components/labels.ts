@@ -2,7 +2,9 @@ import type {
   ActiveCovenantOpportunity,
   ContinuityAlertDetector,
   ContinuityAlertKind,
+  ContinuityAlertRecommendedAction,
   ContinuityAlertResolution,
+  ContinuityAlertReviewVerdict,
   ContinuityAlertSeverity,
   ContinuityAlertTier,
   CovenantKind,
@@ -346,6 +348,20 @@ export const ALERT_DETECTOR_LABELS: Record<ContinuityAlertDetector, string> = {
   canon_contradiction: '事实冲突',
   covenant_missed: '默契未回应',
   timeline_paradox: '时间线异常',
+};
+
+export const ALERT_REVIEW_VERDICT_LABELS: Record<ContinuityAlertReviewVerdict, string> = {
+  confirmed: '确认穿帮',
+  false_positive: '判定误报',
+  uncertain: '存疑待定',
+};
+
+export const ALERT_REVIEW_ACTION_LABELS: Record<ContinuityAlertRecommendedAction, string> = {
+  dismiss: '忽略误报',
+  reroll_or_fix: '重 Roll / 修正',
+  marked_guess: '标为角色猜测',
+  confirmed_retcon: '确认已知情 / 新设定',
+  keep_open: '保持待裁决',
 };
 
 export const EPISTEMIC_GUARD_MODE_OPTIONS: Record<

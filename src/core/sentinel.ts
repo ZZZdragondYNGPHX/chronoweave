@@ -1,5 +1,5 @@
-import type { ContinuityAlert } from '../types/covenant';
-import type { FloorDelta, ProjectedGraph } from '../types/graph';
+import { isValidAlertRecommendation, type ContinuityAlert, type ContinuityAlertReview, type ProjectedCovenantState } from '../types/covenant';
+import type { FloorDelta, GraphEdge, ProjectedGraph } from '../types/graph';
 import type { SimulationSource } from '../types/simulation';
 import { isSentinelEnabledForChat, type LlmApiPreset, type SentinelSettings } from '../types/settings';
 import type { LlmClient } from './llmClient';
@@ -16,6 +16,28 @@ export const TIER2_SEMANTIC_JUDGE_PROMPT = `你是 ChronoWeave Tier 2 认知一�
 规则：
 1. 仅在有明确文本证据且角色在片段发生前确实不具备该前提知识时才报告违规；正常的合理猜测、试探、巧合、旁白客观叙述或同楼先公开再回应的情形严禁误报。
 2. 直接输出单个合法 JSON 对象：{"alerts":[{"kind":"epistemic_leak|covenant_breach","severity":"high|medium|low","actorId":"角色ID","relatedEventIds":["相关秘密事件ID"],"title":"简短违规标题","summary":"基于知识边界的具体原因说明","evidence":"本楼违规原句片段"}]}；若无违规输出 {"alerts":[]}。`;
+
+export const ALERT_AUDIT_ASSISTANT_PROMPT = `你是 ChronoWeave 哨兵审计助理。你的职责是复核哨兵系统产出的疑似穿帮告警，判断它究竟是「真穿帮」「误报」还是「存疑」，并用直白易懂的中文向玩家解释前因后果，给出最合适的处理建议。
+
+请严格遵守以下原则：
+1. 必须核对「本楼完整正文」「前序上下文」「关联历史事件」与「角色在生成前的真实知识边界」，绝不能只凭告警摘要下结论。
+2. 常见误报情形（应判为 false_positive，推荐 dismiss）：
+   - 仅仅因为词面或动作相似被规则误匹配，实际指向不同的人、物、地点或事件（例如不同角色各自递名片、各自谈生意）。
+   - 涉事内容只是旁白客观描写、其他已知情角色的台词/行动，或主语归属被误判给未获知角色。
+   - 本楼或紧邻前楼已经自然交代了知情过程（亲眼看到、听到、被告知、当众公开），或属于常识/公开信息。
+   - 时间线/状态表述属于正常回忆、比喻、修辞或合理时间推进，并无实质矛盾。
+3. 确有穿帮或需要玩家介入的情形（应判为 confirmed）：
+   - 角色在确不知情且无过渡的情况下，直接说出、引用或凭借未获知秘密做出针对性行为 -> 若希望重新生成或手动改文，推荐 reroll_or_fix。
+   - 角色并未把秘密当既成事实说出，而是合理的猜测、怀疑、试探（但告警类型为 epistemic_leak）-> 推荐 marked_guess。
+   - 文本语义合理，本质上是图谱漏记了该角色早已知道此事，或剧情明确采纳了新设定 -> 推荐 confirmed_retcon。
+4. 仅当上下文信息确实不足以断定真伪时，判为 uncertain，推荐 keep_open。
+5. recommendedAction 必须与告警类型匹配：
+   - 仅当 alert.kind === "epistemic_leak" 时才允许推荐 marked_guess；
+   - false_positive 必须推荐 dismiss；
+   - uncertain 必须推荐 keep_open。
+6. 语言要求：headline 控制在 24 字以内，直说结论；analysis 用 2~4 句通俗人话讲清“前文发生了什么、本楼实际写了什么、为什么算/不算穿帮”，禁止堆砌术语（不要出现 claimId、edge、Tier 1B、Tier 2、图谱节点等内部词）；actionReason 用 1 句话说明为什么建议该操作。
+7. 必须直接输出单个合法 JSON 对象，且 reviews 数组必须覆盖输入中的每一条 alertId，格式如下：
+{"reviews":[{"alertId":"原样填写告警ID","verdict":"confirmed|false_positive|uncertain","recommendedAction":"dismiss|reroll_or_fix|marked_guess|confirmed_retcon|keep_open","headline":"简短结论","analysis":"通俗易懂的完整人话分析","actionReason":"一句话建议理由"}]}`;
 
 export const REROLL_ANCHOR_HEADER = `@REROLL_ANCHORS
 本轮定向重演仅依据以下当前角色已真实亲历与明确获知的正向心智锚点展开，保持自然连贯与角色立场一致：`;
@@ -369,4 +391,169 @@ export async function runTier2SemanticJudge(input: {
   }
   if (accepted < result.alerts.length) invalid(`已忽略 ${result.alerts.length - accepted} 条无效告警`);
   return [...alerts.values()];
+}
+
+export const ALERT_AUDIT_BATCH_LIMIT = 12;
+
+export interface AlertReviewFloor {
+  delta: FloorDelta;
+  alerts: readonly ContinuityAlert[];
+  preFloorGraph: ProjectedGraph;
+  postFloorGraph: ProjectedGraph;
+  prose: string;
+  previousFloors?: readonly { floorId: number; prose: string }[];
+  covenants?: ProjectedCovenantState;
+}
+
+interface AlertReviewInput {
+  floors: readonly AlertReviewFloor[];
+}
+
+function buildFloorEvidence(input: AlertReviewFloor) {
+  const { preFloorGraph: pre, postFloorGraph: post, delta } = input;
+  // 角色视野中的名称、别名合并和限制边也只能按楼前状态解释。
+  const priorId = (id: string) => resolveMergedEntityId(id, pre.world?.mergedEntities);
+  const priorName = (id: string) => pre.entities.get(priorId(id))?.name ?? pre.events.get(id)?.atom ?? id;
+  const canonical = (id: string) => resolveMergedEntityId(id, post.world?.mergedEntities ?? pre.world?.mergedEntities);
+  const eventAt = (id: string) => post.events.get(id) ?? pre.events.get(id);
+  const name = (id: string) => post.entities.get(canonical(id))?.name ?? pre.entities.get(canonical(id))?.name ?? eventAt(id)?.atom ?? id;
+  const edgeInfo = ({ id, kind, fromId, toId, label, detail, validFromFloor }: GraphEdge, nameOf = name) =>
+    ({ id, kind, from: nameOf(fromId), to: nameOf(toId), label, detail, validFromFloor });
+  const actors = new Set<string>(), entities = new Set<string>(), events = new Set<string>();
+  const alerts = input.alerts.map(alert => {
+    const involvedActors = [...new Set(alert.involvedEntityIds.map(priorId))].flatMap(actorId => {
+      entities.add(actorId);
+      if ((pre.entities.get(actorId) ?? post.entities.get(canonical(actorId)))?.kind !== 'character') return [];
+      actors.add(actorId);
+      return [{ actorId, name: name(actorId) }];
+    });
+    const roles = new Map<string, 'prerequisite' | 'trigger' | 'related'>();
+    for (const id of alert.prerequisiteClaimIds ?? []) roles.set(id, 'prerequisite');
+    for (const id of alert.triggerEventIds ?? []) if (!roles.has(id)) roles.set(id, 'trigger');
+    for (const id of alert.relatedEventIds) if (!roles.has(id)) roles.set(id, 'related');
+    const relatedEvents = [...roles].map(([id, role]) => {
+      events.add(id);
+      const event = eventAt(id);
+      if (event) {
+        for (const entity of [...event.actorIds, ...event.targetIds]) entities.add(priorId(entity));
+        return { id, role, floorId: event.floorId, atom: event.atom, verbatimQuotes: event.verbatimQuotes,
+          actors: event.actorIds.map(name), targets: event.targetIds.map(name), modality: event.modality };
+      }
+      // 身份和状态前提可能只有命题，没有对应的事件节点。
+      const claim = pre.world?.claims.get(id) ?? post.world?.claims.get(id);
+      if (!claim) return { id, role };
+      const value = claim.value.kind === 'entity' ? name(claim.value.id) : claim.value.value;
+      return { id, role, atom: [name(claim.subject), claim.predicate, value].join(' ') };
+    });
+    const relatedEdges = (alert.relatedEdgeIds ?? []).flatMap(id => {
+      const edge = post.edges.get(id) ?? pre.edges.get(id);
+      if (!edge) return [];
+      entities.add(priorId(edge.fromId));
+      entities.add(priorId(edge.toId));
+      return [edgeInfo(edge)];
+    });
+    const record = alert.relatedCovenantId && input.covenants?.covenants.get(alert.relatedCovenantId);
+    const relatedCovenant = record ? { title: record.title, kind: record.kind, signal: record.signal, meaning: record.meaning,
+      expectedResponse: record.expectedResponse, lifecycle: record.lifecycle,
+      participants: record.participants.map(p => ({ name: name(p.entityId), status: p.status, acquiredAtFloor: p.acquiredAtFloor })) } : undefined;
+    const { id: alertId, kind, detector, severity, floorId, title, summary, evidence } = alert;
+    return { alertId, kind, detector, severity, floorId, title, summary, evidence, involvedActors, relatedEvents, relatedEdges, relatedCovenant };
+  });
+  const actorKnowledge = [...actors].map(actorId => {
+    const view = pre.world && projectActorView(pre.world, [actorId]);
+    const restrictions = [...pre.edges.values()].filter(edge => {
+      if (edge.validFromFloor >= delta.floorId || edge.sourceFloor >= delta.floorId || (edge.invalidAtFloor ?? Infinity) < delta.floorId) return false;
+      if (edge.kind === 'CONCEALS') return priorId(edge.fromId) !== actorId && !view?.claims.has(edge.toId)
+        && !pre.events.get(edge.toId)?.actorIds.some(id => priorId(id) === actorId);
+      return priorId(edge.fromId) === actorId && (edge.kind === 'UNAWARE_OF' || edge.kind === 'MISBELIEVES');
+    }).sort((a, b) => Number(events.has(b.toId)) - Number(events.has(a.toId)) || b.validFromFloor - a.validFromFloor)
+      .slice(0, 20).map(edge => edgeInfo(edge, priorName));
+    const slots = new Set([...view?.stateSlots.values() ?? []].map(slot => slot.claim));
+    const knowledge = [...view?.claims.values() ?? []].reverse().flatMap(({ id, subject, predicate, value }) => {
+      if (predicate !== 'event' && !slots.has(id)) return [];
+      const event = pre.events.get(id);
+      const relevant = [subject, ...event?.actorIds ?? [], ...event?.targetIds ?? [], ...(value.kind === 'entity' ? [value.id] : [])]
+        .some(ref => entities.has(priorId(ref)));
+      const priority = events.has(id) ? 2 : relevant ? 1 : 0;
+      const fact = { id, subject: priorName(subject), predicate, value: value.kind === 'entity' ? priorName(value.id) : value.value,
+        floorId: event?.floorId };
+      return [{ priority, fact }];
+    }).sort((a, b) => b.priority - a.priority || (b.fact.floorId ?? delta.floorId) - (a.fact.floorId ?? delta.floorId))
+      .slice(0, 25).map(item => item.fact);
+    return { actorId, name: priorName(actorId), asOfBeforeFloor: delta.floorId, explicitRestrictions: restrictions, knownFacts: knowledge.filter(f => f.predicate === 'event'),
+      stateSlots: knowledge.filter(f => f.predicate !== 'event') };
+  });
+  return { alerts, actorKnowledge };
+}
+
+export function buildAlertAuditPayload(input: AlertReviewInput) {
+  const prose = new Map<number, { floorId: number; prose: string; isContextOnly?: boolean }>();
+  const evidence = input.floors.map(group => {
+    const { floorId } = group.delta;
+    prose.set(floorId, { floorId, prose: group.prose });
+    for (const previous of group.previousFloors?.slice(-2) ?? []) {
+      if (!prose.has(previous.floorId)) prose.set(previous.floorId, { floorId: previous.floorId,
+        prose: Array.from(previous.prose).slice(-1200).join(''), isContextOnly: true });
+    }
+    return buildFloorEvidence(group);
+  });
+  return { floors: [...prose.values()].sort((a, b) => a.floorId - b.floorId),
+    alerts: evidence.flatMap(e => e.alerts), actorKnowledge: evidence.flatMap(e => e.actorKnowledge) };
+}
+
+interface ReviewOptions {
+  logger?: DevLogger;
+  llm: Pick<LlmClient, 'complete'>;
+  preset: LlmApiPreset;
+  signal: AbortSignal;
+}
+
+export async function runAlertAuditAssistant(input: AlertReviewInput & ReviewOptions) {
+  const reviews = new Map<string, ContinuityAlertReview>();
+  input.signal.throwIfAborted();
+  const rows = [...input.floors].sort((a, b) => a.delta.floorId - b.delta.floorId)
+    .flatMap(group => group.alerts.map(alert => ({ group, alert })));
+  for (let i = 0; i < rows.length; i += ALERT_AUDIT_BATCH_LIMIT) {
+    const batch = new Map<AlertReviewFloor, ContinuityAlert[]>();
+    for (const { group, alert } of rows.slice(i, i + ALERT_AUDIT_BATCH_LIMIT)) {
+      if (!batch.has(group)) batch.set(group, []);
+      batch.get(group)!.push(alert);
+    }
+    const floors = [...batch].map(([group, alerts]) => ({ ...group, alerts }));
+    const result = await reviewBatch(floors, input);
+    for (const [id, review] of result) reviews.set(id, review);
+  }
+  return reviews;
+}
+
+async function reviewBatch(floors: AlertReviewFloor[], input: ReviewOptions) {
+  const { llm, preset, signal } = input;
+  const targets = new Map(floors.flatMap(group => group.alerts.map(alert => [alert.id, alert] as const)));
+  const reviews = new Map<string, ContinuityAlertReview>();
+  signal.throwIfAborted();
+  const raw = await llm.complete(preset, [{ role: 'system', content: ALERT_AUDIT_ASSISTANT_PROMPT },
+    { role: 'user', content: JSON.stringify(buildAlertAuditPayload({ floors })) }], signal);
+  signal.throwIfAborted();
+  try {
+    const { reviews: rows } = parseModelJson(raw);
+    if (!Array.isArray(rows) || rows.length !== targets.size) throw new Error('哨兵审计助理未完整返回 reviews 数组');
+    const reviewedAt = Date.now();
+    for (const row of rows) {
+      const { alertId, verdict, recommendedAction, headline, analysis, actionReason } = row ?? {};
+      const alert = targets.get(alertId);
+      if (!alert || reviews.has(alertId) || !isValidAlertRecommendation(alert.kind, verdict, recommendedAction)
+        || typeof headline !== 'string' || !headline.trim() || Array.from(headline.trim()).length > 24
+        || typeof analysis !== 'string' || !analysis.trim() || actionReason !== undefined && (typeof actionReason !== 'string' || !actionReason.trim())) {
+        throw new Error('哨兵审计助理返回了无效解读');
+      }
+      reviews.set(alertId, { verdict, recommendedAction, headline: headline.trim(), analysis: analysis.trim(),
+        ...(actionReason && { actionReason: actionReason.trim() }), reviewedAt, presetName: preset.name, model: preset.model });
+    }
+    return reviews;
+  } catch (error) {
+    (input.logger ?? devLogger).log('error', 'sentinel', '哨兵审计助理结果校验失败', {
+      floorIds: floors.map(group => group.delta.floorId), error: String(error), rawOutput: Array.from(redactText(raw)).slice(0, 6000).join(''),
+    });
+    throw error;
+  }
 }

@@ -144,6 +144,8 @@ export class RuntimeSession {
   covenantResetEpoch = 0;
   simResetEpoch = 0;
   deletionWrites?: Promise<void>;
+  overrideEpoch = 0;
+  overrideWrites: Promise<void> = Promise.resolve();
   simulationWrites: Promise<void> = Promise.resolve();
   covenantWrites: Promise<void> = Promise.resolve();
   stagePreviewRevision = 0;
