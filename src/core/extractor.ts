@@ -3,13 +3,14 @@ import { compileExtractionToRevision, splitProseIntoSpans, edgeFor, type Proposi
 export { sanitizeRetrievalCues } from './cognitive/retrievalCues';
 import type { CovenantDeltaUpdate, CovenantDraftInput, CovenantKind, CovenantOutcomeKind, CovenantRecord } from '../types/covenant';
 import type { EntityNode, EventNode, FloorDelta, ProjectedGraph } from '../types/graph';
-import type { EmbeddingApiPreset, LlmApiPreset } from '../types/settings';
+import type { EmbeddingApiPreset, LlmApiPreset, MemoryProfile } from '../types/settings';
 import { hashInput, hashJson } from './hash';
 import { computeEmbeddingModelFingerprint, EmbeddingClient, LlmClient, type LlmMessage } from './llmClient';
 import { selectExtractionContext } from './contextSelector';
 import { devLogger, redactText, type DevLogger } from './devLogger';
 
 export interface ExtractionInput {
+  memoryProfile?: MemoryProfile;
   chatId: string; floorId: number; swipeId: number;
   cleanedProse: string; previousProse: string[];
   priorExtractionGap?: boolean;
@@ -381,6 +382,20 @@ export function createFloorDelta(input: ExtractionInput, raw: string, previousDe
   return delta;
 }
 
+function selectEmbeddingSpans(delta: FloorDelta, profile: MemoryProfile = 'balanced') {
+  const spans = delta.evidenceSpans;
+  if (profile === 'economy') return [];
+  if (spans.length <= (profile === 'epic' ? 12 : 8)) return spans;
+  const salience = new Map(delta.upsertEvents.map(event => [event.id, event.salience]));
+  const dialogue = new Set(delta.revision?.operations.flatMap(op =>
+    op.kind === 'upsert_span' && op.span.kind === 'dialogue' ? [op.span.id] : []));
+  return spans.filter(span => span.text.replace(/[\p{P}\s]/gu, '').length >= 3)
+    .map(span => ({ span, salience: span.eventIds.reduce((peak, id) => Math.max(peak, salience.get(id) ?? 0), -1) }))
+    .sort((a, b) => b.salience - a.salience || Number(dialogue.has(b.span.id)) - Number(dialogue.has(a.span.id))
+      || b.span.text.length - a.span.text.length)
+    .slice(0, profile === 'epic' ? 12 : 6).map(row => row.span);
+}
+
 export class Extractor {
   constructor(private readonly llm = new LlmClient(), private readonly embeddings = new EmbeddingClient(), private readonly logger: DevLogger = devLogger) {}
   async extract(input: ExtractionInput, preset: LlmApiPreset, embeddingPreset?: EmbeddingApiPreset, signal?: AbortSignal, stage?: (stage: 'calling_llm' | 'embedding') => void): Promise<FloorDelta> {
@@ -408,7 +423,7 @@ export class Extractor {
     }
     if (embeddingPreset) {
       stage?.('embedding');
-      const entries = [...delta.upsertEntities, ...delta.upsertEvents, ...delta.evidenceSpans]
+      const entries = [...delta.upsertEntities, ...delta.upsertEvents, ...selectEmbeddingSpans(delta, input.memoryProfile)]
         .map(node => ({ node, text: ('name' in node ? `${node.name} ${node.aliases.join(' ')} ${node.summary}` : 'atom' in node ? node.atom : node.text).trim() }))
         .filter(entry => entry.text);
       if (entries.length) try {

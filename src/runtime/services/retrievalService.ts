@@ -243,9 +243,8 @@ export class RetrievalService {
           try {
             const scores = await this.session.rerank.rerank(rerankPreset, prepared.queries.join('\n'), documents.map(document => document.text), abort.signal);
             if (stale()) return null;
-            // top_n omits lower-ranked rows; treat these as rejected candidates.
-            rerankScores = new Map(documents.map(document => [document.id, 0]));
-            for (const score of scores) rerankScores.set(documents[score.index].id, score.relevanceScore);
+            // 仅记录 Rerank 实际返回的文档分；top_n 落选代表句不写入，避免 scoreThreshold === 0 时误放行。
+            rerankScores = new Map(scores.filter(score => documents[score.index]).map(score => [documents[score.index]!.id, score.relevanceScore]));
             rerankThreshold = rerankPreset.scoreThreshold;
           } catch (error) {
             if (stale()) return null;

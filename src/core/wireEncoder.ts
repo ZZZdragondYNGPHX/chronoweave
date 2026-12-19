@@ -77,17 +77,20 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     }
   });
   const serialize = (records: Map<string, RecordLine>) => {
+    const includedSpanIds: string[] = [];
     const chunks = WIRE_SECTIONS.map(section => {
       const rows = [...records.values()].filter(row => row.section === section);
-      if (section === '@VERBATIM') rows.sort((a, b) => (a.sortFloor! - b.sortFloor!)
-        || (a.sortSequence ?? Infinity) - (b.sortSequence ?? Infinity));
+      if (section === '@VERBATIM') {
+        rows.sort((a, b) => (a.sortFloor! - b.sortFloor!) || (a.sortSequence ?? Infinity) - (b.sortSequence ?? Infinity));
+        for (const row of rows) if (row.id) includedSpanIds.push(row.id);
+      }
       if (section === '@BRIDGE' || section === '@RECALLED_CHAIN') rows.sort((a, b) => (a.sortFloor ?? Infinity) - (b.sortFloor ?? Infinity) || Number(a.type === 'edge') - Number(b.type === 'edge'));
       return { section, text: rows.length ? `${section}\n${rows.map(row => row.text).join('\n')}\n` : '' };
     });
     const usage = { bridge: 0, graph: 0, quote: 0 };
     for (const chunk of chunks) usage[wireChannelOf(chunk.section)] += estimateTokens(chunk.text);
     const headerUsed = records.size ? estimateTokens(header) : 0;
-    return { text: records.size ? header + chunks.map(chunk => chunk.text).join('') : '', usage, headerUsed, total: headerUsed + usage.bridge + usage.graph + usage.quote };
+    return { includedSpanIds, text: records.size ? header + chunks.map(chunk => chunk.text).join('') : '', usage, headerUsed, total: headerUsed + usage.bridge + usage.graph + usage.quote };
   };
   const entityLines = new Map<string, RecordLine>();
   const entityLine = (entity: EntityNode): RecordLine => {
@@ -197,7 +200,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     graph: graphCandidates.concat(edges.filter(edge => !emittedEdges.has(edge.id)).map(edge => group(edgeLines(edge), edge.id, 'edge'))),
     quote: quotes.map((q, index) => {
       const owners = q.spanId ? input.quoteAudienceMap?.get(q.spanId) : input.quoteAudienceMap?.get(`${q.floorId}:${q.text}`);
-      return group([withOwners({ key: `quote:${index}`, section: '@VERBATIM', channel: 'quote', sortFloor: q.floorId, sortSequence: q.sequence,
+      return group([withOwners({ key: `quote:${index}`, section: '@VERBATIM', channel: 'quote', id: q.spanId, sortFloor: q.floorId, sortSequence: q.sequence,
         text: `f${q.floorId}${q.speaker ? ` ${safe(q.speaker)}` : ''}: ${safe(q.text)}` }, owners)], `quote:${index}`, 'quote');
     }),
   };
@@ -217,14 +220,17 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     return input.protectedQuoteKeys?.has(key) ? input.protectedQuotePriority?.get(key) ?? 1 : 0;
   });
   const quoteOwners = partitioned ? candidates.quote.map(lines => JSON.stringify(lines[0].owners)) : undefined;
+  const quoteKeys = quotes.map(q => q.spanId ?? `${q.floorId}:${q.text}`);
+  const quoteIndices = new Map(quoteKeys.map((key, index) => [key, index]));
+  const requiredQuotes = new Set<string>();
+  for (const ids of input.quoteDependencies?.values() ?? []) for (const id of ids) requiredQuotes.add(id);
   const bridgeQuotes = new Set<number>();
   if (input.bridgeQuoteGroups?.length) {
-    const bySpan = new Map(quotes.map((quote, index) => [quote.spanId, index]));
     for (const group of input.bridgeQuoteGroups) {
       // 每个较早片段都携带完整的后缀。二次授权出现缺口时，缺口之前的候选不可用。
       let suffix: RecordLine[] | undefined = [];
       for (const id of group) {
-        const index = bySpan.get(id);
+        const index = quoteIndices.get(id);
         if (index === undefined) { suffix = undefined; continue; }
         bridgeQuotes.add(index);
         if (!suffix) { candidates.quote[index].length = 0; continue; }
@@ -240,7 +246,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   };
   const canReplace = (index: number, other: number) => {
     const a = quotes[index], b = quotes[other];
-    if (bridgeQuotes.has(other)) return false;
+    if (bridgeQuotes.has(other) || requiredQuotes.has(quoteKeys[other])) return false;
     if (quotePriority[other] || a.spanId && b.spanId && a.spanId !== b.spanId) return false;
     return quoteOwners?.[index] === quoteOwners?.[other] && a.text.includes(b.text);
   };
@@ -259,6 +265,16 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   // A bridge dependency closes over its chronological suffix: no holes or partial groups.
   const closeDependencies = (lines: RecordLine[]) => {
     const closed = new Map(lines.map(line => [line.key, line]));
+    // Map 迭代也会访问新加入的行。二次授权后若缺少任一锚点，整个邻句候选失效。
+    if (input.quoteDependencies?.size) for (const line of closed.values()) {
+      if (line.channel !== 'quote') continue;
+      const key = quoteKeys[Number(line.key.slice('quote:'.length))];
+      for (const id of input.quoteDependencies.get(key) ?? []) {
+        const index = quoteIndices.get(id);
+        if (index === undefined || !candidates.quote[index].length) return;
+        for (const dependency of candidates.quote[index]) closed.set(dependency.key, dependency);
+      }
+    }
     let earliest = Infinity;
     for (;;) {
       let nextEarliest = earliest;
@@ -338,8 +354,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   }
   const budgetDiagnostics = selectBudgetedClosure({ meter, candidates: closureCandidates, totalBudget, limits }).diagnostics;
   const final = serialize(selected);
-  const includedSpanIds = quotes.flatMap((quote, index) =>
-    quote.spanId && selected.has('quote:' + index) ? [quote.spanId] : []);
+  const { includedSpanIds } = final;
   if (final.total !== meter.total || final.total > totalBudget) throw new Error('Wire token accounting invariant failed');
   const ids = (type: RecordLine['type'], predicate: (line: RecordLine) => boolean = () => true) => [...selected.values()].filter(line => line.type === type && predicate(line)).map(line => line.id!);
   return { budgetDiagnostics, wireText: final.text, humanReadableSummary: [...selected.values()].map(line => line.text).join('\n'), tokenUsage: { totalBudget, totalUsed: final.total, bridgeUsed: final.usage.bridge, graphUsed: final.usage.graph, quoteUsed: final.usage.quote, headerUsed: final.headerUsed },

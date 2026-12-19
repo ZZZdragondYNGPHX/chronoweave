@@ -1,9 +1,16 @@
 import { maxBy } from './maxBy';
 import { createEmptyManualOverrides, pendingLoopSnapshot } from '../types/graph';
+import type { CognitiveSpan } from '../types/cognitive';
 import type { EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
 import { deriveGraph, getProjectionSource, projectGraph, type ProjectionOptions } from './ledger';
 import { replayTimeline } from './timeline';
 import { canReplayWorld, claimScope, edgeFor, predicateScope, projectWorldAsOf, statePredicate } from './cognitive';
+
+const degradedSpanOrigins = new WeakMap<ProjectedGraph, ReadonlyMap<string, CognitiveSpan>>();
+
+export function getOriginalSpans(graph: ProjectedGraph): ReadonlyMap<string, CognitiveSpan> | undefined {
+  return graph.world?.spans ?? degradedSpanOrigins.get(graph);
+}
 
 function assertFloor(floor: number): void {
   if (!Number.isInteger(floor) || floor < 0) throw new RangeError('asOfFloor must be a non-negative integer');
@@ -45,6 +52,10 @@ export function sliceProjectedGraphAsOfFloor(graph: ProjectedGraph, asOfFloor: n
     edges: new Map([...graph.edges].filter(([, e]) => e.sourceFloor <= asOfFloor)),
     floorDeltaStatus: new Map([...graph.floorDeltaStatus].filter(([f]) => f <= asOfFloor)) };
   for (const [id, span] of sliced.spans) if (span.eventIds.some(eventId => !sliced.events.has(eventId))) sliced.spans.delete(id);
+  if (!sliced.world) {
+    const origins = getOriginalSpans(graph);
+    if (origins) degradedSpanOrigins.set(sliced, new Map([...origins].filter(([id]) => sliced.spans.has(id))));
+  }
   for (const [id, event] of sliced.events) {
     if ((event.openLoop?.resolvedAtFloor ?? 0) > asOfFloor) {
       sliced.events.set(id, { ...event, openLoop: pendingLoopSnapshot(event.openLoop!) });

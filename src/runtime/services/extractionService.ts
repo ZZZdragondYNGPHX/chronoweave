@@ -530,6 +530,7 @@ export class ExtractionService {
       activeFloorSwipes: sourcePath.slice(0, -1), alertResolutionPath: fullBranchPath, ...context });
     const enabled = isCovenantStageEnabledForChat(settings.covenant, chatId);
     const delta = await this.session.extractor.extract({
+      memoryProfile: settings.memoryProfile,
       debugLogging: this.session.logger.debugLogging,
       ...(priorExtractionGap ? { priorExtractionGap: true } : {}),
       pairedUserMessage, chatId, floorId, swipeId, cleanedProse, graph, role: message.is_user ? 'user' : 'assistant', speaker: message.name ?? '',

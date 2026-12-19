@@ -235,6 +235,8 @@ export interface WireEncodeInput {
   /** 逐段保护使用真实 spanId，独立事件引文使用 quote:<floorId>:<text>。 */
   protectedQuoteKeys?: ReadonlySet<string>;
   protectedQuotePriority?: ReadonlyMap<string, number>;
+  /** 邻句与必需锚点均以 spanId 标识，无 ID 的引文使用 <floorId>:<text>。 */
+  quoteDependencies?: ReadonlyMap<string, readonly string[]>;
   /** 每楼一组连续热桥接片段，按原始序号从新到旧排列。 */
   bridgeQuoteGroups?: readonly (readonly string[])[];
   protectedEventIds?: ReadonlySet<string>;

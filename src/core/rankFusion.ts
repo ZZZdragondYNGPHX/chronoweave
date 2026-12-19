@@ -18,7 +18,15 @@ import type {
 import { cosineSimilarity } from './bm25';
 import { compactRecallQueries, contextualQueries, isLocalQueryList, retrievalText, type LocalRecallIntent } from './queryPlanner';
 import { HUB_MIN_FLOORS, measureEntityFloors, querySourceWeight, searchQueries, type EntityFloorStats, type RetrievalIndex } from './retrievalIndex';
-import { ENTITY_TOKEN_PREFIX, IDENTIFIER_RE, normalizeForIndex, SERIAL_TOKEN_RE, tokenizeText } from './tokenizer';
+import { ENTITY_TOKEN_PREFIX, IDENTIFIER_RE, normalizeForIndex, SERIAL_TOKEN_RE, tokenizeText, type EntityTrie } from './tokenizer';
+
+export function hasSubstantiveText(text: string): boolean {
+  return /[\p{L}\p{N}].*[\p{L}\p{N}]/su.test(text.replace(/[嗯哦啊呀呐啦吧呢呵哈唉哼喂]/g, ''));
+}
+
+export function isSubstantiveSpanMatch(span: EvidenceSpan, trie: EntityTrie): boolean {
+  return hasSubstantiveText(span.text) || trie.match(span.text).some(match => match.confidence >= 0.5);
+}
 
 export const RECALL_CHANNEL_IDS: readonly RecallChannelId[] = [
   'bm25f',
@@ -514,16 +522,21 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
   );
 
   // 1. BM25F raw scores across all docs, then align event + span.eventIds into `bm25fEvents`
+  const substantiveQuery = effectiveQueries.some(q =>
+    hasSubstantiveText(q) || retrievalIndex.entityTrie.match(q).some(match => match.confidence >= 0.5));
   const bm25RawByDoc = retrievalIndex.searchBm25fMulti(effectiveQueries, decaySecondary);
   const bm25fEvents = new Map<string, number>();
-  for (const eventId of events.keys()) {
-    const raw = bm25RawByDoc.get(eventId) ?? 0;
-    if (raw > 0) bm25fEvents.set(eventId, raw);
+  if (substantiveQuery) {
+    for (const eventId of events.keys()) {
+      const raw = bm25RawByDoc.get(eventId) ?? 0;
+      if (raw > 0) bm25fEvents.set(eventId, raw);
+    }
   }
   const spanDirectScores = new Map<string, number>();
   const runnersUp = new Map<string, number>();
   for (const span of spans.values()) {
-    const sRaw = bm25RawByDoc.get(span.id) ?? 0;
+    if (!isSubstantiveSpanMatch(span, retrievalIndex.entityTrie)) continue;
+    const sRaw = substantiveQuery ? (bm25RawByDoc.get(span.id) ?? 0) : 0;
     const sVec = nodeHasVector.has(span.id) ? (nodeVectorScores.get(span.id) ?? 0) : 0;
     if (sRaw >= dynamicThresholds.bm25f * 0.5 || sVec >= CHANNEL_MIN_SIGNIFICANCE.vector) {
       spanDirectScores.set(span.id, Math.max(sRaw, sVec * 3));
@@ -616,7 +629,7 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
       vectorEvents.set(eventId, nodeVectorScores.get(eventId) ?? 0);
     }
     for (const span of spans.values()) {
-      if (!nodeHasVector.has(span.id) || span.eventIds.length === 0) continue;
+      if (!nodeHasVector.has(span.id) || span.eventIds.length === 0 || !isSubstantiveSpanMatch(span, retrievalIndex.entityTrie)) continue;
       const score = nodeVectorScores.get(span.id) ?? 0;
       for (const evId of span.eventIds) {
         if (!events.has(evId)) continue;
@@ -782,6 +795,7 @@ export function scoreEventEvidence(input: {
       conflicts.add(span.id);
       continue;
     }
+    if (!isSubstantiveSpanMatch(span, index.entityTrie)) continue;
     const support = content.get(span.id);
     if (support) for (const id of span.eventIds) content.set(id, Math.max(content.get(id) ?? 0, support));
   }

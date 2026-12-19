@@ -10,21 +10,27 @@ import {
   allocateGatedSeeds,
   CHANNEL_MIN_SIGNIFICANCE,
   collectDirectChannelScores,
+  computeDynamicLexicalThresholds,
   computeNodeVectorScores,
   fuseEventCandidates,
+  hasSubstantiveText,
+  isSubstantiveSpanMatch,
   scoreEventEvidence,
   selectEffectiveQueries,
   STRONG_CONTENT_EVIDENCE,
   type GatedSeedCandidate,
 } from './rankFusion';
-import { getOrBuildRetrievalIndexWithStatus, HUB_MIN_FLOORS } from './retrievalIndex';
+import { BM25FIndex } from './bm25f';
+import { ENTITY_TOKEN_PREFIX, tokenizeText } from './tokenizer';
+import { buildAuthorizedPassages, hydrateNeighborSpans, type RecallPassage } from './passageBuilder';
+import { getOrBuildRetrievalIndexWithStatus, HUB_MIN_FLOORS, searchQueries } from './retrievalIndex';
 import { DEFAULT_PPR_DAMPING, directedPersonalizedPageRank } from './ppr';
 import { buildRelationGraph } from './relationGraph';
 import { selectDiverseEventsMMR } from './mmr';
 import { encodeWire, estimateTokens } from './wireEncoder';
 import { hashJson } from './hash';
 import { devLogger, type DevLogger } from './devLogger';
-import { buildStateSlotIndex, sliceProjectedGraphAsOfFloor } from './temporal';
+import { buildStateSlotIndex, getOriginalSpans, sliceProjectedGraphAsOfFloor } from './temporal';
 import { canUseActorChapterVector, canUseActorEventVector, classifyKnowsEdge, collectEpistemicGapTargetIds, EPISTEMIC_GAP_KINDS, exclusionDigest, filterByPerspective, isRoutineKnowsSignal } from './epistemic';
 import { buildProspectiveIndex, scoreProspectiveTriggers } from './prospective';
 import { coordinateHierarchy } from './hierarchy';
@@ -325,18 +331,79 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
       spanDirectScores.delete(id);
       chapterDirectScores.delete(id);
     }
-    for (const id of spanDirectScores.keys()) {
-      const span = spans.get(id)!;
-      if (!farFloors.has(span.floorId)) continue;
-      // A paired user quote may precede its assistant event by one floor.
-      if ((evidence.content.get(id) ?? 0) >= 0.5 && !span.eventIds.some(eventId => evidence!.conflicts.has(eventId))) continue;
-      if (span.eventIds.length ? !span.eventIds.some(eventId => evidence!.scores.has(eventId)) : !small) spanDirectScores.delete(id);
-    }
     if (!small && !resolvedIntent.kinds.includes('overview')) {
       for (const id of chapterDirectScores.keys()) {
         if ((evidence.content.get(id) ?? 0) < 0.5 && !chapters.find(c => c.id === id)?.keyEntityIds
           .some(entityId => resolvedIntent.explicitEntityIds.includes(entityId))) chapterDirectScores.delete(id);
       }
+    }
+  }
+
+  // 先断开冲突与回执造成的缺口，再用同一组授权段落做检索、重排和邻域展开。
+  const delivered = new Set(request.deliveredSpanIds);
+  const farSpans: EvidenceSpan[] = [];
+  // 仅用原句索引确认贡献，段落语境头与邻句的词频不能替代原句命中。
+  const queryTokens = new Set(queries.flatMap(query =>
+    tokenizeText(query, retrievalIndex.entityTrie, { emitIdentifierParts: false }).tokens)
+    .filter(token => token.startsWith(ENTITY_TOKEN_PREFIX) || hasSubstantiveText(token)));
+  const substantiveQuery = queryTokens.size > 0 || queries.some(hasSubstantiveText);
+  const lexicalHits = new Set<string>();
+  for (const token of queryTokens) for (const { docId } of retrievalIndex.bm25f.getPostings(token)) {
+    if (spans.has(docId)) lexicalHits.add(docId);
+  }
+  const directAnchorSpans = new Set<string>();
+  const strongIndependentSpans = new Set<string>();
+  for (const span of spans.values()) {
+    const { id, eventIds } = span;
+    if (!farFloors.has(span.floorId)) continue;
+    if (delivered.has(id) || spanConflicts(span, evidence?.conflicts)) {
+      spanDirectScores.delete(id);
+      continue;
+    }
+    farSpans.push(span);
+    const content = evidence?.content.get(id) ?? 0;
+    const lexical = direct.bm25RawByDoc.get(id) ?? 0;
+    const vector = nodeVectors.scores.get(id) ?? 0;
+    // 单字人名在连续正文中可能被分词器降权，需同时核对原句的实体关联与字面署名。
+    if (span.entityIds.some(entityId => {
+      const name = entities.get(entityId)?.name;
+      return name && queryTokens.has(ENTITY_TOKEN_PREFIX + entityId) && span.text.includes(name);
+    })) lexicalHits.add(id);
+    if (!substantiveQuery || !isSubstantiveSpanMatch(span, retrievalIndex.entityTrie)
+      || !(lexicalHits.has(id) || content >= 0.5 || vector >= CHANNEL_MIN_SIGNIFICANCE.vector)) {
+      spanDirectScores.delete(id);
+      continue;
+    }
+    directAnchorSpans.add(id);
+    if (content >= 0.5 || vector >= 0.85
+      || (!evidence && lexical >= direct.dynamicThresholds.bm25f * 1.15)) {
+      strongIndependentSpans.add(id);
+      if (!spanDirectScores.has(id)) spanDirectScores.set(id, lexical || content);
+    } else if (evidence && (eventIds.length ? !eventIds.some(eventId => evidence!.scores.has(eventId)) : !small)) {
+      spanDirectScores.delete(id);
+    }
+  }
+  const originalSpans = getOriginalSpans(perspectiveGraph) ?? getOriginalSpans(authorityGraph);
+  const passages = buildAuthorizedPassages({ spans: farSpans, events, entities, world: perspectiveGraph.world, originalSpans, ...owners });
+  const passageBySpan = new Map<string, RecallPassage>();
+  const contextualAnchors = new Set<string>();
+  const passageDocs = passages.filter(p => p.spanIds.length > 1 || p.contextHeader)
+    .map(p => ({ id: p.id, fields: { verbatim: p.text, cues: p.contextHeader } }));
+  const passageIndex = new BM25FIndex(passageDocs, nextOpts?.bm25f, retrievalIndex.entityTrie, nextOpts?.useUniformWeights);
+  const passageScores = searchQueries(queries, decaySecondary, query => passageIndex.search(query));
+  // 独立段落语料的 IDF 量级可能远低于全图（例如全图只有一个可展开段落）。
+  const passageThreshold = computeDynamicLexicalThresholds(passageDocs.length, queries[0] ?? '').bm25f * 1.15;
+  for (const passage of passages) {
+    const score = passageScores.get(passage.id) ?? 0;
+    for (const id of passage.spanIds) {
+      passageBySpan.set(id, passage);
+      const span = spans.get(id)!;
+      const content = evidence?.content.get(id) ?? 0;
+      if (!queryTokens.size || score < passageThreshold || !directAnchorSpans.has(id)
+        || (span.eventIds.length > 0 ? content < 0.5 : !lexicalHits.has(id) && content < 0.5)) continue;
+      if (!strongIndependentSpans.has(id)) contextualAnchors.add(id);
+      strongIndependentSpans.add(id);
+      spanDirectScores.set(id, Math.max(spanDirectScores.get(id) ?? 0, score));
     }
   }
 
@@ -391,7 +458,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     const vectorScore = hasVector ? (nodeVectors.scores.get(document.id) ?? 0) : 0;
     const fusedSeedScore = hasVector ? 0.35 * lexicalScore + 0.65 * vectorScore : lexicalScore;
 
-    if (!evidence || (document.type === 'event' ? evidence.scores.has(document.id) : !evidence.conflicts.has(document.id))) gatedCandidates.push({
+    const neighbor = document.type === 'span' && passageBySpan.has(document.id) && !directAnchorSpans.has(document.id);
+    if (!neighbor && (!evidence || (document.type === 'event' ? evidence.scores.has(document.id) : !evidence.conflicts.has(document.id)))) gatedCandidates.push({
       nodeId: document.id,
       nodeType: document.type,
       rawLexicalScore,
@@ -464,7 +532,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     hasSignificantChapter: direct.chapterDirectScores.size > 0,
     hasDirectOpenLoop: hasDirectLoop,
     hasStructuralEvidence,
-    hasSignificantSpan: [...direct.spanDirectScores.keys()].some(id => farFloors.has(spans.get(id)!.floorId)),
+    hasSignificantSpan: strongIndependentSpans.size > 0 || [...direct.spanDirectScores.keys()].some(id => farFloors.has(spans.get(id)!.floorId)),
     fusionMode,
     rrfK: nextOpts?.rrfK,
     channelTopK: nextOpts?.channelTopK,
@@ -560,6 +628,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   }
   const prepareMs = Math.max(0, Number((performance.now() - prepareStart).toFixed(2)));
   return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, eventVectors, seedScores, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent: resolvedIntent, fusionResult, spanDirectScores, chapterDirectScores, evidence, small,
+    passages, passageBySpan, strongIndependentSpans, directAnchorSpans, contextualAnchors,
+    rerankMembers: undefined as ReadonlyMap<string, readonly string[]> | undefined,
     temporalGraph: graph, perspectiveGraph, effectivePerspective, perspectiveScope, audienceKey, ...owners,
     hasDirectLoop, authoritativeOpenLoopIds, excludedItems, asOfFloor, indexCacheHit, prepareMs, queries,
     usedEmbedding: nodeVectors.hasVector.size > 0 };
@@ -602,11 +672,15 @@ export function rankFarEvents(pool: PreparedRecallCandidates, request: RecallReq
     || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0) || b.salience - a.salience);
 }
 
-function hasSpanSupport(pool: PreparedRecallCandidates, id: string) {
-  if (pool.evidence?.conflicts.has(id)) return false;
-  if (pool.spanDirectScores.has(id)) return true;
-  if ((pool.ppr.get(id) ?? 0) <= 0) return false;
-  return !pool.evidence || pool.small || pool.spans.get(id)!.eventIds.some(eventId =>
+function spanConflicts(span: EvidenceSpan, conflicts?: ReadonlySet<string>) {
+  return conflicts && (conflicts.has(span.id) || span.eventIds.some(id => conflicts.has(id)));
+}
+
+function hasSpanSupport(pool: PreparedRecallCandidates, span: EvidenceSpan) {
+  if (pool.spanDirectScores.has(span.id)) return true;
+  if ((pool.ppr.get(span.id) ?? 0) <= 0) return false;
+  if (!span.eventIds.length && !pool.directAnchorSpans.has(span.id) && !hasSubstantiveText(span.text)) return false;
+  return !pool.evidence || pool.small || span.eventIds.some(eventId =>
     pool.evidence!.scores.has(eventId) || pool.protectedEvents.has(eventId));
 }
 
@@ -614,18 +688,34 @@ function hasSpanSupport(pool: PreparedRecallCandidates, id: string) {
 export function selectRerankCandidates(graph: ProjectedGraph, request: ContextualRecallRequest, prepared?: PreparedRecallCandidates): Array<{ id: string; text: string }> {
   const pool = resolveRecallCandidates(graph, request, prepared);
   const { spans, ppr, fusionResult, spanDirectScores } = pool;
+  const rerankMembers = new Map<string, readonly string[]>();
+  pool.rerankMembers = rerankMembers;
   if (quietEconomyTurn(request, pool) || fusionResult.suppressFarRecall) return [];
   const far = new Set(request.truncationPlan.farTruncatedFloorIds);
-  return [
-    ...rankFarEvents(pool, request).slice(0, 32).map(event => ({
-      id: event.id, text: [event.atom, event.causalNotes ?? '', ...event.verbatimQuotes].join(' '),
-    })),
-    ...[...spans.values()]
-      .filter(span => far.has(span.floorId) && !request.truncationPlan.bridgeFloorIds.includes(span.floorId) && hasSpanSupport(pool, span.id))
-      .sort((a, b) => (spanDirectScores.get(b.id) ?? 0) - (spanDirectScores.get(a.id) ?? 0)
-        || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0))
-      .map(span => ({ id: span.id, text: span.text })),
-  ];
+  const candidates = rankFarEvents(pool, request).slice(0, 32).map(event => ({
+    id: event.id, text: [event.atom, event.causalNotes ?? '', ...event.verbatimQuotes].join(' '),
+  }));
+  const delivered = new Set(request.deliveredSpanIds);
+  const ranked = [...spans.values()]
+    .filter(span => far.has(span.floorId) && !request.truncationPlan.bridgeFloorIds.includes(span.floorId)
+      && pool.passageBySpan.has(span.id) && !delivered.has(span.id) && hasSpanSupport(pool, span))
+    .sort((a, b) => (spanDirectScores.get(b.id) ?? 0) - (spanDirectScores.get(a.id) ?? 0)
+      || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0));
+  const sent = new Set<string>();
+  let remaining = 12_000;
+  for (const span of ranked) {
+    const passage = pool.passageBySpan.get(span.id);
+    if (!passage || sent.has(passage.id)) continue;
+    const merged = passage.spanIds.length > 1 && !passage.spanIds.some(id => delivered.has(id));
+    const body = merged ? passage.text : span.text;
+    const text = body.slice(0, Math.min(500, remaining));
+    candidates.push({ id: span.id, text });
+    if (merged) rerankMembers.set(span.id, passage.spanIds);
+    sent.add(passage.id);
+    remaining -= text.length;
+    if (sent.size >= 24 || !remaining) break;
+  }
+  return candidates;
 }
 
 /** 只选真实片段。缺失序号时无法证明连续性，收尾仅取一段。 */
@@ -709,7 +799,18 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     temporalGraph, perspectiveGraph: authorityGraph, authoritativeOpenLoopIds, excludedItems: preparedExclusions, asOfFloor, indexCacheHit, prepareMs, evidence, small } = resolvedPrepared;
   graph = temporalGraph;
   const excludedItems = [...preparedExclusions];
-  const seedScores = baseSeedScores.map(score => ({ ...score, ...(request.rerankScores?.has(score.nodeId) ? { rerankScore: request.rerankScores.get(score.nodeId) } : {}) }));
+  // 每次编码从原始分数重建，不能把成员自己的高分反向传播给代表句。
+  let effectiveRerankScores: Map<string, number> | undefined;
+  if (request.rerankScores) {
+    effectiveRerankScores = new Map(request.rerankScores);
+    if (!resolvedPrepared.rerankMembers) selectRerankCandidates(graph, request, resolvedPrepared);
+    for (const [representative, members] of resolvedPrepared.rerankMembers ?? []) {
+      const score = request.rerankScores.get(representative);
+      if (score === undefined) continue;
+      for (const id of members) effectiveRerankScores.set(id, Math.max(score, effectiveRerankScores.get(id) ?? -Infinity));
+    }
+  }
+  const seedScores = baseSeedScores.map(score => ({ ...score, ...(effectiveRerankScores?.has(score.nodeId) ? { rerankScore: effectiveRerankScores.get(score.nodeId) } : {}) }));
   const farFloors = new Set(request.truncationPlan.farTruncatedFloorIds);
   const protectedEvents = new Set(baseProtectedEvents);
   const isFarEvent = (id: string) => events.has(id) && farFloors.has(events.get(id)!.floorId) && !bridgeIds.has(id) && !request.truncationPlan.bridgeFloorIds.includes(events.get(id)!.floorId);
@@ -731,7 +832,8 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     activeChannels: fusionResult.activeChannels, skippedChannels: fusionResult.skippedChannels,
   });
   const threshold = request.rerankThreshold ?? 0.15;
-  const passesRerank = (id: string, floorId: number) => !request.rerankScores || !farFloors.has(floorId) || protectedEvents.has(id) || (request.rerankScores.get(id) ?? 0) >= threshold;
+  const passesRerank = (id: string, floorId: number) => !effectiveRerankScores || !farFloors.has(floorId) || protectedEvents.has(id)
+    || (effectiveRerankScores.has(id) && effectiveRerankScores.get(id)! >= threshold);
   const maxPpr = maxBy(ppr.values(), score => score, Number.EPSILON);
   const maxFusion = maxBy(fusionResult.candidates, c => c.fusionScore, Number.EPSILON);
   const audience = resolvedPrepared.effectivePerspective;
@@ -743,8 +845,8 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     const event = events.get(id);
     if (event) {
       const fused = fusionResult.candidateMap.get(id)?.fusionScore ?? 0;
-      const score = request.rerankScores && farFloors.has(floorId)
-        ? 0.7 * (request.rerankScores.get(id) ?? 0) + 0.3 * (fused / maxFusion)
+      const score = effectiveRerankScores && farFloors.has(floorId)
+        ? 0.7 * (effectiveRerankScores.get(id) ?? 0) + 0.3 * (fused / maxFusion)
         : fused;
       const far = farFloors.has(floorId), protectedEvent = authoritativeOpenLoopIds.has(id) || protectedEvents.has(id) || bridgeIds.has(id);
       const decay = computeRecencySalienceFactor(event, far, protectedEvent);
@@ -753,7 +855,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
         ? maxBy(fuzzy, measure => measure(id)) : 0;
       return score * decay * (fuzziness > 0.5 ? 1 - (fuzziness - 0.5) * 0.3 : 1);
     }
-    const score = request.rerankScores && farFloors.has(floorId) ? 0.7 * (request.rerankScores.get(id) ?? 0) + 0.3 * (ppr.get(id) ?? 0) / maxPpr : (ppr.get(id) ?? 0);
+    const score = effectiveRerankScores && farFloors.has(floorId) ? 0.7 * (effectiveRerankScores.get(id) ?? 0) + 0.3 * (ppr.get(id) ?? 0) / maxPpr : (ppr.get(id) ?? 0);
     return score;
   };
   const sortedEvents = [...events.values()].filter(e => !bridgeIds.has(e.id) && (skipFar ? false : hasSelection ? decisionEventSet.has(e.id) : ((fusionResult.candidateMap.get(e.id)?.fusionScore ?? 0) > 0 || protectedEvents.has(e.id)) && passesRerank(e.id, e.floorId)))
@@ -892,18 +994,26 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     if (!delivered.has(span.id)) carriers.get(span.floorId)?.remaining.push(span.text);
   }
   const { hot, tail, hotFloors } = selectHotBridge(resolvedPrepared, request.memoryProfile, delivered);
-  const rankedSpans = [...spans.values()].filter(s => {
-    if (delivered.has(s.id)) return false;
-    if (evidence?.conflicts.has(s.id)) return false;
+  const { strongIndependentSpans, directAnchorSpans, passageBySpan, contextualAnchors } = resolvedPrepared;
+  const eligible = (s: EvidenceSpan) => !delivered.has(s.id) && !spanConflicts(s, evidence?.conflicts);
+  const directAllowed = (id: string) => strongIndependentSpans.has(id)
+    && (!decisionSkipFar || intent.needsVerbatim || (evidence?.content.get(id) ?? 0) >= STRONG_CONTENT_EVIDENCE);
+  const highEvents = new Set(rankedEvents.slice(0, 3).map(event => event.id));
+  const highSupport = (s: EvidenceSpan) => s.eventIds.some(id => highEvents.has(id));
+  const canExpand = request.memoryProfile !== 'economy' || intent.needsVerbatim;
+  const ranked = [...spans.values()].filter(s => {
     if (hotFloors.has(s.floorId)) return hot.has(s.id);
+    if (!eligible(s)) return false;
     if (quiet) return false;
     if (!farFloors.has(s.floorId)) return ((ppr.get(s.id) ?? 0) > 0 || (spanDirectScores.get(s.id) ?? 0) > 0)
       && passesRerank(s.id, s.floorId);
+    if (decisionSkipFar) return directAllowed(s.id);
     if (skipFar) return false;
-    if (hasSelection) return decisionEventSet.size > 0 && alignedSpan(s);
-    return hasSpanSupport(resolvedPrepared, s.id) && passesRerank(s.id, s.floorId);
+    if (hasSelection) return directAllowed(s.id) || (alignedSpan(s) && (s.eventIds.length > 0 || directAnchorSpans.has(s.id)));
+    return (hasSpanSupport(resolvedPrepared, s) || (canExpand && highSupport(s)))
+      && passesRerank(s.id, s.floorId);
   }).sort((a, b) => {
-    if (!request.rerankScores) {
+    if (!effectiveRerankScores) {
       const directDiff = (spanDirectScores.get(b.id) ?? 0) - (spanDirectScores.get(a.id) ?? 0);
       if (Math.abs(directDiff) > 1e-6) return directDiff;
     }
@@ -911,6 +1021,38 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     if (Math.abs(rankDiff) > 1e-12) return rankDiff;
     return (spanDirectScores.get(b.id) ?? 0) - (spanDirectScores.get(a.id) ?? 0);
   });
+  // 段落分可以选中锚点，但不能使每个短句都独立触发展开，尤其是 economy。
+  const rankedIds = new Set(ranked.map(s => s.id));
+  const rankedSpans: EvidenceSpan[] = [];
+  const quoteDependencies = new Map<string, string[]>();
+  const expanded = new Set<string>(), anchorByMember = new Map<string, EvidenceSpan>();
+  let extraWindows = 0;
+  for (const anchor of ranked) {
+    if (anchorByMember.has(anchor.id)) continue;
+    const passage = passageBySpan.get(anchor.id);
+    let group = [anchor];
+    if (passage && expanded.has(passage.id) && contextualAnchors.has(anchor.id)) continue;
+    const extra = passage && !hasSelection && !hasSpanSupport(resolvedPrepared, anchor);
+    const expand = passage && !expanded.has(passage.id) && (directAllowed(anchor.id)
+      || (canExpand && extraWindows < 3 && (intent.needsVerbatim || highSupport(anchor))));
+    if (extra && !expand) continue;
+    if (expand) {
+      if (!strongIndependentSpans.has(anchor.id)) extraWindows++;
+      expanded.add(passage.id);
+      group = hydrateNeighborSpans(anchor, passage, spans, {
+        memoryProfile: request.memoryProfile, needsVerbatim: intent.needsVerbatim,
+        eligible: s => eligible(s) && (!s.eventIds.length || (!decisionSkipFar && !hasSelection)
+          || alignedSpan(s) || directAllowed(s.id)),
+      });
+    }
+    for (const member of group) {
+      if (anchorByMember.has(member.id)) continue;
+      anchorByMember.set(member.id, anchor);
+      if (member.id !== anchor.id && !rankedIds.has(member.id)) quoteDependencies.set(member.id, [anchor.id]);
+      const sequence = authorityGraph.world?.spans.get(member.id)?.sequence ?? member.sequence;
+      rankedSpans.push(sequence === member.sequence ? member : { ...member, sequence });
+    }
+  }
   const spanTexts = new Set(rankedSpans.map(s => `${s.floorId}:${s.text}`));
   const eventQuotes = new Map<string, { floorId: number; text: string }>();
   if (!quiet) for (const event of [...rankedEvents, ...bridgeEvents]) for (const text of event.verbatimQuotes) {
@@ -968,9 +1110,12 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     if (tailBudget < 0) break;
     protectedQuotePriority.set(id, 1);
   }
+  const spanRelevance = (span: EvidenceSpan) => effectiveRerankScores && farFloors.has(span.floorId)
+    ? rank(span.id, span.floorId) : spanDirectScores.get(span.id) ?? ppr.get(span.id) ?? 0;
   if (intent.needsVerbatim) {
-    const directHits = [...authorizedQuotes.keys()].filter(id => (spanDirectScores.get(id) ?? 0) > 0)
-      .sort((a, b) => spanDirectScores.get(b)! - spanDirectScores.get(a)!);
+    const directHits = [...authorizedQuotes.keys()].filter(id => spanDirectScores.has(id)
+      && (!farFloors.has(spans.get(id)!.floorId) || directAnchorSpans.has(id)))
+      .sort((a, b) => spanRelevance(spans.get(b)!) - spanRelevance(spans.get(a)!));
     for (const id of directHits.slice(0, 2)) protectedQuotePriority.set(id, 2);
   }
   const candidateScores = new Map<string, number>();
@@ -998,7 +1143,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   const eventPeak = maxBy(view.recalledEvents!, event => rank(event.id, event.floorId), Number.EPSILON);
   const chapterPeak = maxBy(view.chapters ?? [], chapter =>
     chapterDirectScores.get(chapter.id) ?? ppr.get(chapter.id) ?? 0, Number.EPSILON);
-  const spanPeak = maxBy(view.spans ?? [], span => spanDirectScores.get(span.id) ?? ppr.get(span.id) ?? 0, Number.EPSILON);
+  const spanPeak = maxBy(view.spans ?? [], spanRelevance, Number.EPSILON);
   for (const score of seedScores) if (bridgeIds.has(score.nodeId)) candidateScores.set(score.nodeId, score.fusedSeedScore);
   for (const event of view.recalledEvents!) candidateScores.set(event.id, Math.max(
     decisionEventSet.has(event.id) ? 1 + 1 / decisionRanks.get(event.id)! : 0,
@@ -1025,11 +1170,19 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   for (const event of wireEvents) for (const text of event.verbatimQuotes) candidateScores.set(
     `quote:${event.floorId}:${text}`, (candidateScores.get(event.id) ?? 0) * 0.6,
   );
+  const spanScore = (span: EvidenceSpan) => spanRelevance(span) / spanPeak;
   for (const span of view.spans ?? []) {
     const id = `quote:${span.floorId}:${span.text}`;
-    candidateScores.set(id, Math.max(candidateScores.get(id) ?? 0,
+    // 零 PPR 的邻句也可凭二次授权后的锚点参与预算竞争，不新增保护名额。
+    const anchor = anchorByMember.get(span.id);
+    let support = 0;
+    if (anchor && authorizedQuotes.has(anchor.id) && passageBySpan.has(anchor.id)) {
+      support = anchor.eventIds.reduce((best, eventId) => Math.max(best, (candidateScores.get(eventId) ?? 0) * 0.6), 0);
+      if (anchor.id !== span.id) support = Math.max(spanScore(anchor), support) * 0.7;
+    }
+    candidateScores.set(id, Math.max(candidateScores.get(id) ?? 0, support,
       hot.has(span.id) ? 0.5 : 0, span.eventIds.some(id => decisionEventSet.has(id)) ? 1 : 0,
-      (spanDirectScores.get(span.id) ?? ppr.get(span.id) ?? 0) / spanPeak));
+      spanScore(span)));
   }
   const wireProtectedEvents = new Set([...protectedEvents, ...decisionEventSet]);
   // Respect already mandatory knowledge/state dependencies, but an ordinary
@@ -1062,7 +1215,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     ? { ...chapter, floorStart: 1 } : chapter);
   const wire = encodeWire({ timeline: view.timeline, chapters: wireChapters, sentFloorIds: wireSentFloors, truncatedFloorIds: [...allowed], entities: view.entities!, bridgeEvents: view.bridgeEvents!, recalledEvents: view.recalledEvents!, edges: view.edges!, verbatimQuotes: view.verbatimQuotes!, budget: request.budget,
     epistemicGapTargetIds: gapTargetIds, perspectiveScope, eventAudienceMap, quoteAudienceMap, entityAudienceMap, edgeAudienceMap, chapterAudienceMap,
-    bridgeQuoteGroups: [...hotFloors.values()], protectedQuoteKeys: new Set(protectedQuotePriority.keys()), protectedQuotePriority,
+    bridgeQuoteGroups: [...hotFloors.values()], quoteDependencies, protectedQuoteKeys: new Set(protectedQuotePriority.keys()), protectedQuotePriority,
     candidateScores, protectedEventIds: wireProtectedEvents, protectedEdgeIds: wireProtectedEdges,
     intent, hierarchyPlan,
     ...(perspective ? { perspective, epistemicHighlights: 'epistemicHighlights' in view ? view.epistemicHighlights : undefined } : {}) });

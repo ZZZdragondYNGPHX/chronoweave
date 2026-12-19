@@ -189,20 +189,38 @@ export function selectBudgetedClosure(input: {
     const trial = meter.preview(candidate.lines, candidate.replaces);
     if (trial.total <= totalBudget) accept(candidate, trial);
   }
+  const QUOTE_REFERENCE_TOKENS = 48;
   const select = (pooled: boolean) => {
     for (;;) {
+      let maxDeferredQuoteGain = 0;
+      if (!pooled) {
+        for (const candidate of candidates) {
+          if (candidate.channel !== 'quote' || chosen.has(candidate) || (candidate.protectedPriority ?? 0) > 0) continue;
+          const marginalGain = gain(candidate);
+          if (!(marginalGain > 0)) continue;
+          const trial = meter.preview(candidate.lines, candidate.replaces);
+          if (trial.total > totalBudget) continue;
+          const headerDelta = trial.headerUsed - (meter.records.size ? meter.headerTokens : 0);
+          if (consumed.quote + trial.deltaTokens - headerDelta > limits.quote && marginalGain > maxDeferredQuoteGain) {
+            maxDeferredQuoteGain = marginalGain;
+          }
+        }
+      }
       let best: { candidate: BudgetClosureCandidate; trial: WireBudgetTrial; ratio: number; gain: number } | undefined;
       for (const candidate of candidates) {
         if (chosen.has(candidate) || (candidate.protectedPriority ?? 0) > 0) continue;
         const marginalGain = gain(candidate);
         if (!(marginalGain > 0)) continue;
+        if (!pooled && candidate.channel === 'quote' && marginalGain < maxDeferredQuoteGain) continue;
         const trial = meter.preview(candidate.lines, candidate.replaces);
         if (trial.total > totalBudget) continue;
         const headerDelta = trial.headerUsed - (meter.records.size ? meter.headerTokens : 0);
         if (!pooled && consumed[candidate.channel] + trial.deltaTokens - headerDelta > limits[candidate.channel]) continue;
-        const effectiveCost = candidate.channel === 'quote' ? Math.pow(Math.max(1, trial.deltaTokens), 0.72) : trial.deltaTokens;
+        const effectiveCost = candidate.channel === 'quote' ? QUOTE_REFERENCE_TOKENS : trial.deltaTokens;
         const ratio = trial.deltaTokens <= 0 ? Infinity : marginalGain / effectiveCost;
-        if (!best || ratio > best.ratio || (ratio === best.ratio && marginalGain > best.gain)) {
+        if (!best || ratio > best.ratio
+          || (ratio === best.ratio && (marginalGain > best.gain
+            || (marginalGain === best.gain && trial.deltaTokens < best.trial.deltaTokens)))) {
           best = { candidate, trial, ratio, gain: marginalGain };
         }
       }
