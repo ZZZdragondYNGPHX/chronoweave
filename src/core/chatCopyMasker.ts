@@ -81,13 +81,78 @@ function stripSecretText(text: string, secret: string): string {
   return out;
 }
 
-// 每个清洗间隙只能整段删除、原样保留或完整保留非受限包装标签和边缘空白。
+function isSubsequence(needle: string, haystack: string): boolean {
+  let cursor = 0;
+  for (const ch of needle) {
+    cursor = haystack.indexOf(ch, cursor);
+    if (cursor < 0) return false;
+    cursor++;
+  }
+  return true;
+}
+
+const gapTagToken = /<\s*(\/?)\s*([^\s/<>="']+)(?=[\s/>]|$)(?:"[^"]*"|'[^']*'|[^'">])*>/y;
+
+function parseGapBlocks(text: string, start: number, end: number, wrappers: ReadonlySet<number>, trimmed: ReadonlySet<number>) {
+  const blocks: { start: number; text: string }[] = [];
+  let externalWs = '';
+  for (let j = start; j < end; ) {
+    if (wrappers.has(j)) { j++; continue; }
+    if (/\s/.test(text[j])) {
+      if (!trimmed.has(j)) externalWs += text[j];
+      j++;
+      continue;
+    }
+    let pos = j;
+    gapTagToken.lastIndex = pos;
+    const first = gapTagToken.exec(text);
+    if (first && first.index + first[0].length <= end) {
+      const stack: string[] = [];
+      while (pos < end && !wrappers.has(pos)) {
+        gapTagToken.lastIndex = pos;
+        const match = gapTagToken.exec(text);
+        if (match && match.index + match[0].length <= end) {
+          const closing = !!match[1], name = match[2].toLowerCase();
+          const selfClosing = /\/\s*>$/.test(match[0]);
+          if (closing) {
+            const idx = stack.lastIndexOf(name);
+            if (idx >= 0) stack.length = idx;
+          } else if (!selfClosing && !name.startsWith('!')) {
+            stack.push(name);
+          }
+          pos += match[0].length;
+          if (!stack.length) break;
+          continue;
+        }
+        pos++;
+      }
+    } else {
+      while (pos < end && !wrappers.has(pos) && !/\s/.test(text[pos])) {
+        if (text[pos] === '<') {
+          gapTagToken.lastIndex = pos;
+          const nextTag = gapTagToken.exec(text);
+          if (nextTag && nextTag.index + nextTag[0].length <= end) break;
+        }
+        pos++;
+      }
+    }
+    blocks.push({ start: j, text: text.slice(j, pos) });
+    j = pos;
+  }
+  return { blocks, externalWs };
+}
+
+// 每个清洗间隙只能删减非受限的顶层完整已清洗块/空白，不能新增、篡改、提取嵌套块、跨间隙搬移或拆分重组包装标签。
 function onlyRemovedGaps(raw: string, original: ProseMapping, prose: string, copy: ProseMapping,
-  restrictedRanges: readonly { start: number; end: number }[] = []) {
+  rawRestricted: readonly { start: number; end: number }[] = [],
+  copyRestricted: readonly { start: number; end: number }[] = []) {
   if (original.cleanedProse !== copy.cleanedProse) return false;
-  const inRestricted = (offset: number) => restrictedRanges.some(r => offset >= r.start && offset < r.end);
-  const originalKept = new Set([...original.wrapperOffsets, ...(original.trimmedOffsets ?? [])].filter(i => !inRestricted(i)));
-  const copyKept = new Set([...copy.wrapperOffsets, ...(copy.trimmedOffsets ?? [])]);
+  const inRanges = (ranges: readonly { start: number; end: number }[], offset: number) =>
+    ranges.some(r => offset >= r.start && offset < r.end);
+  const originalWrappers = new Set(original.wrapperOffsets.filter(i => !inRanges(rawRestricted, i)));
+  const copyWrappers = new Set(copy.wrapperOffsets);
+  const originalTrimmed = new Set((original.trimmedOffsets ?? []).filter(i => !inRanges(rawRestricted, i)));
+  const copyTrimmed = new Set(copy.trimmedOffsets ?? []);
   let rawPos = 0, copyPos = 0;
   const length = copy.cleanedProse.length;
   for (let i = 0; i <= length; i++) {
@@ -95,10 +160,44 @@ function onlyRemovedGaps(raw: string, original: ProseMapping, prose: string, cop
     const copyEnd = i === length ? prose.length : copy.rawOffsets[i];
     if (rawEnd < rawPos || copyEnd < copyPos) return false;
     if (i < length && (raw[rawEnd] !== original.cleanedProse[i] || prose[copyEnd] !== copy.cleanedProse[i])) return false;
+    const rawGap = raw.slice(rawPos, rawEnd);
     const copyGap = prose.slice(copyPos, copyEnd);
-    if (copyGap && copyGap !== raw.slice(rawPos, rawEnd)) {
-      const keptSlice = raw.slice(rawPos, rawEnd).split('').filter((_, j) => originalKept.has(rawPos + j)).join('');
-      if (copyGap !== keptSlice || !copyGap.split('').every((_, j) => copyKept.has(copyPos + j))) return false;
+    if (copyGap && copyGap !== rawGap) {
+      let rawWrap = '', copyWrap = '';
+      for (let j = rawPos; j < rawEnd; j++) if (originalWrappers.has(j)) rawWrap += raw[j];
+      for (let j = copyPos; j < copyEnd; j++) if (copyWrappers.has(j)) copyWrap += prose[j];
+      if (copyWrap && copyWrap !== rawWrap) return false;
+
+      let rawTrim = '', copyTrim = '';
+      for (let j = rawPos; j < rawEnd; j++) if (originalTrimmed.has(j)) rawTrim += raw[j];
+      for (let j = copyPos; j < copyEnd; j++) if (copyTrimmed.has(j)) copyTrim += prose[j];
+      if (copyTrim && !isSubsequence(copyTrim, rawTrim)) return false;
+
+      const rawParsed = parseGapBlocks(raw, rawPos, rawEnd, originalWrappers, originalTrimmed);
+      const copyParsed = parseGapBlocks(prose, copyPos, copyEnd, copyWrappers, copyTrimmed);
+      if (copyParsed.externalWs) {
+        const rawExternalWs = rawParsed.externalWs.split('').filter(Boolean).join('');
+        // 仅允许来自原文非受限区域的顶层外部空白。
+        let allowedRawWs = '';
+        for (let j = rawPos; j < rawEnd; j++) if (!inRanges(rawRestricted, j) && !originalWrappers.has(j) && !originalTrimmed.has(j) && /\s/.test(raw[j])) allowedRawWs += raw[j];
+        if (!isSubsequence(copyParsed.externalWs, rawExternalWs) || !isSubsequence(copyParsed.externalWs, allowedRawWs)) return false;
+      }
+      let cursor = 0;
+      for (const copyBlock of copyParsed.blocks) {
+        let matched = false;
+        while (cursor < rawParsed.blocks.length) {
+          const rawBlock = rawParsed.blocks[cursor++];
+          if (rawBlock.text !== copyBlock.text) continue;
+          let ok = true;
+          for (let d = 0; d < copyBlock.text.length; d++) {
+            if (inRanges(rawRestricted, rawBlock.start + d) && !inRanges(copyRestricted, copyBlock.start + d)) {
+              ok = false; break;
+            }
+          }
+          if (ok) { matched = true; break; }
+        }
+        if (!matched) return false;
+      }
     }
     rawPos = rawEnd + 1;
     copyPos = copyEnd + 1;
@@ -220,10 +319,11 @@ export function maskChatCopy({ chatCopy, floorIds, queryFloorId, world, authorit
     let originalSplit: ReturnType<typeof splitMessage> | undefined;
     const getOriginalSplit = () => originalSplit ??= splitMessage(prompt!.raw);
     const expectedRaw = enabled ? prompt?.raw.replace(leadingReasoningTag, '') : prompt?.raw;
+    const split = prose.trim() ? splitMessage(prose) : undefined;
     const verified = expectedRaw === undefined || expectedRaw === prose || (aligned && mapping && cleanProse
       && onlyRemovedGaps(expectedRaw, cleanProse(expectedRaw), prose, mapping,
-        splitMessage(expectedRaw).spans.filter(isRestrictedSpan)));
-    const split = prose.trim() ? splitMessage(prose) : undefined;
+        splitMessage(expectedRaw).spans.filter(isRestrictedSpan),
+        split?.spans.filter(isRestrictedSpan) ?? []));
     const unindexedPublicTransform = !matches.length && !floorErased && !!split && !split.diagnostics.length
       && !cognitiveOrReasoningTag.test(prose) && (!prompt?.raw || !cognitiveOrReasoningTag.test(prompt.raw));
     if (mappingInvalid || !Number.isInteger(floorId) || floorId < 0) {
