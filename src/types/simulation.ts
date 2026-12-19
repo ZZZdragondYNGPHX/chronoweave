@@ -130,6 +130,8 @@ export function createEmptyManualSimulationOverrides(): ManualSimulationOverride
   return { deletions: [], patches: [], lockedSnapshots: [], vetoes: [], visibilityOverrides: [], directorSeeds: [], seedCancellations: [], timeOffsets: [] };
 }
 export interface SimulationInjectionSnapshot {
+  /** 本轮注入对应的楼层，旧快照可能未记录。 */
+  floorId?: number;
   chatId: string; promptText: string; estimatedTokens: number;
   injectedItemIds: string[]; suppressedLatentCount: number;
 }

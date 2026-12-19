@@ -18,7 +18,7 @@ import type {
 import { cosineSimilarity } from './bm25';
 import { compactRecallQueries, contextualQueries, isLocalQueryList, retrievalText, type LocalRecallIntent } from './queryPlanner';
 import { HUB_MIN_FLOORS, measureEntityFloors, querySourceWeight, searchQueries, type EntityFloorStats, type RetrievalIndex } from './retrievalIndex';
-import { ENTITY_TOKEN_PREFIX, IDENTIFIER_RE, SERIAL_TOKEN_RE, tokenizeText } from './tokenizer';
+import { ENTITY_TOKEN_PREFIX, IDENTIFIER_RE, normalizeForIndex, SERIAL_TOKEN_RE, tokenizeText } from './tokenizer';
 
 export const RECALL_CHANNEL_IDS: readonly RecallChannelId[] = [
   'bm25f',
@@ -160,6 +160,7 @@ export function getIntentChannelWeights(
 
 export interface EffectiveQuerySelection {
   queries: string[];
+  loopQueries: string[];
   decaySecondary: boolean;
   usedRecentContext: boolean;
 }
@@ -179,7 +180,10 @@ export function selectEffectiveQueries(
     : retrievalText(supplied[0]) === primary
       ? compactRecallQueries(supplied.slice(1), primary)
       : compactRecallQueries(supplied);
-  return { queries, decaySecondary: local, usedRecentContext: local && (queries.length > 1 || queries[0] !== primary) };
+  // 重写可以替换检索词，但不能替换用户的触发口令，也不能改变向量对应的查询顺序。
+  const loopQueries = (!local || request.usedQueryRewrite) && primary && primary !== queries[0]
+    ? [primary, ...queries.filter(q => q !== primary)] : queries;
+  return { queries, loopQueries, decaySecondary: local, usedRecentContext: local && (queries.length > 1 || queries[0] !== primary) };
 }
 
 export interface ExpandEntityChannelOptions {
@@ -460,6 +464,7 @@ export interface DirectChannelBundle {
   entityEvents: Map<string, number>;
   conceptEvents: Map<string, number>;
   openLoopEvents: Map<string, number>;
+  directOpenLoopIds: Set<string>;
   vectorEvents: Map<string, number>;
   spanDirectScores: Map<string, number>;
   chapterDirectScores: Map<string, number>;
@@ -502,7 +507,7 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
   } = input;
 
   const entityChannelEnabled = request.nextOptions?.useEntityChannel ?? true;
-  const { queries: effectiveQueries, decaySecondary } = input.selection ?? selectEffectiveQueries(request, intent, retrievalIndex);
+  const { queries: effectiveQueries, loopQueries, decaySecondary } = input.selection ?? selectEffectiveQueries(request, intent, retrievalIndex);
   const dynamicThresholds = computeDynamicLexicalThresholds(
     retrievalIndex.docTypes.size,
     effectiveQueries[0] ?? request.queryText,
@@ -575,9 +580,24 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
     for (const { entityId } of request.activeEntityAnchors ?? []) loopActiveEntities.add(entityId);
   }
   for (const id of intent.excludedEntityIds ?? []) loopActiveEntities.delete(id);
-  const openLoopEvents = searchQueries(effectiveQueries, decaySecondary, q =>
-    retrievalIndex.searchOpenLoops(q, loopActiveEntities.size > 0 ? loopActiveEntities : undefined),
-  );
+  // 参与者先验和规划器加分只用于排序，不能作为触发条件的独立证据。
+  const lexicalLoops = searchQueries(loopQueries, decaySecondary, q => retrievalIndex.searchOpenLoops(q));
+  const openLoopEvents = loopActiveEntities.size
+    ? searchQueries(loopQueries, decaySecondary, q => retrievalIndex.searchOpenLoops(q, loopActiveEntities))
+    : lexicalLoops;
+  const directOpenLoopIds = new Set<string>();
+  const primary = normalizeForIndex(loopQueries[0] ?? '').trim();
+  const rewritten = normalizeForIndex(effectiveQueries[0] ?? '').trim();
+  for (const id of input.openLoopIds ?? lexicalLoops.keys()) {
+    const loop = events.get(id)?.openLoop;
+    if (!loop) continue;
+    // 仅有一个开放伏笔时 IDF 可能很低，完整口令仍是直接证据。
+    const condition = normalizeForIndex(loop.triggerCondition).trim();
+    const exact = condition && (primary === condition || rewritten === condition);
+    if (!exact && (lexicalLoops.get(id) ?? 0) < CHANNEL_MIN_SIGNIFICANCE.openLoop) continue;
+    directOpenLoopIds.add(id);
+    openLoopEvents.set(id, Math.max(openLoopEvents.get(id) ?? 0, CHANNEL_MIN_SIGNIFICANCE.openLoop));
+  }
   for (const id of request.plannerLoopIds ?? []) {
     if (input.openLoopIds?.has(id) ?? isPendingLoop(events.get(id)?.openLoop)) {
       openLoopEvents.set(id, Math.max(openLoopEvents.get(id) ?? 0, 4.0));
@@ -626,6 +646,7 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
     entityEvents,
     conceptEvents,
     openLoopEvents,
+    directOpenLoopIds,
     vectorEvents,
     spanDirectScores,
     chapterDirectScores,
@@ -807,7 +828,8 @@ export function scoreEventEvidence(input: {
     const concept = (direct.conceptEvents.get(id) ?? 0) / direct.dynamicThresholds.concept;
     const cosine = direct.vectorEvents.get(id) ?? 0;
     const vector = Math.max(0, (cosine - CHANNEL_MIN_SIGNIFICANCE.vector) / (1 - CHANNEL_MIN_SIGNIFICANCE.vector));
-    const loop = trigger >= CHANNEL_MIN_SIGNIFICANCE.openLoop && (lexical >= 0.25 || input.prospective.has(id))
+    const loop = direct.directOpenLoopIds.has(id) ? Math.max(0.5, Math.min(1, trigger / 3))
+      : trigger >= CHANNEL_MIN_SIGNIFICANCE.openLoop && (lexical >= 0.25 || input.prospective.has(id))
       ? Math.min(1, trigger / 3) : 0;
     const anchor = small && participants.some(pid => sceneIds.has(pid)) ? 0.5 : 0;
     const directHit = Math.max(lexical, 0.65 * named, 0.75 * contextual, anchor, loop,
@@ -850,6 +872,7 @@ export interface FuseEventCandidatesInput {
   };
   /** Explicit planner entity/loop anchors that override empty/low-info suppression. */
   hasPlannerAnchor?: boolean;
+  hasDirectOpenLoop?: boolean;
   /** Whether a chapter passed direct significance gating (prevents suppressing valid overview/chapter queries). */
   hasSignificantChapter?: boolean;
   /** Whether a standalone span passed direct significance gating (prevents suppressing exact span-only hits). */
@@ -974,7 +997,7 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
   let suppressFarRecall = false;
   let suppressReason: string | null = null;
 
-  if (enableEmptyGating) {
+  if (enableEmptyGating && !input.hasDirectOpenLoop) {
     if (
       intent.primary === 'low_info'
       && !hasExplicitAnchor

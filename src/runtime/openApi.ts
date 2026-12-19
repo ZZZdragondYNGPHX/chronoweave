@@ -340,7 +340,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
           const vector = match && compatibleEmbedding(match.embeddingMetadata, embeddingFingerprint) && !graph.invalidatedEmbeddingIds?.has(match.id) && (match.embedding ?? nodeEmbeddings?.get(match.id));
           if (vector) queryEmbedding = Array.from(vector);
         }
-        const output = recall(graph, { queryText, deliveredSpanIds, recentTexts: [], truncationPlan: plan, chapters, embeddingFingerprint, nodeEmbeddings, queryEmbedding,
+        const output = recall(graph, { memoryProfile: state.settings.memoryProfile, queryText, deliveredSpanIds, recentTexts: [], truncationPlan: plan, chapters, embeddingFingerprint, nodeEmbeddings, queryEmbedding,
           budget: { ...state.settings.budget, totalTokens },
           nextOptions: { perspective, authorityGraph, asOfFloor, ...prepared.maskedSentExclusions, useProspective: true, pprMode: 'relation' },
         }, new DevLogger({ mirrorToConsole: false }));

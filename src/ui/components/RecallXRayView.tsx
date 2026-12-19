@@ -18,6 +18,7 @@ import {
 } from 'lucide-preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { detectMemoryMode, getMemoryModeLabel } from '../../core/memoryMode';
+import { computeTokenSavingsSummary, truncationPlanSignature } from '../../core/tokenLedger';
 import type {
   Attitude,
   ChapterSummaryNode,
@@ -317,6 +318,61 @@ export function RecallXRayView({
     [settings],
   );
 
+  const runtimeState = controller.getState();
+  const {
+    chronicle,
+    lastStageBriefing: runtimeStageBriefing,
+    lastSimulationInjection,
+    settings: runtimeSettings,
+  } = runtimeState;
+  const effectiveSettings = settings ?? runtimeSettings;
+  const effectiveStageBriefing = lastStageBriefing ?? runtimeStageBriefing;
+
+  const savings = useMemo(() => {
+    if (!lastRecall || lastRecall.chatId !== runtimeState.chatId || chronicle.length < lastRecall.truncationPlan.totalFloors) {
+      return null;
+    }
+    const chat = chronicle.map((item) => ({
+      mes: item.rawText,
+      is_system: item.isHidden,
+      is_user: item.role === 'user',
+    }));
+    const livePlan = runtimeState.truncationPlan;
+    const planMatchesLive =
+      !!livePlan &&
+      truncationPlanSignature(livePlan) === truncationPlanSignature(lastRecall.truncationPlan);
+    const hiddenSet = new Set(lastRecall.truncationPlan.hiddenFloorIds);
+    let maxVisibleFloor = -1;
+    for (const id of lastRecall.truncationPlan.sentFloorIds) if (!hiddenSet.has(id) && id > maxVisibleFloor) maxVisibleFloor = id;
+    for (const id of lastRecall.truncationPlan.truncatedFloorIds) if (!hiddenSet.has(id) && id > maxVisibleFloor) maxVisibleFloor = id;
+    const stageMatches =
+      planMatchesLive &&
+      !!effectiveStageBriefing &&
+      effectiveStageBriefing.chatId === lastRecall.chatId &&
+      effectiveStageBriefing.floorId === maxVisibleFloor;
+    const simMatches =
+      planMatchesLive &&
+      !!lastSimulationInjection &&
+      lastSimulationInjection.chatId === lastRecall.chatId &&
+      lastSimulationInjection.floorId === maxVisibleFloor;
+    return computeTokenSavingsSummary({
+      chat,
+      plan: lastRecall.truncationPlan,
+      settings: effectiveSettings,
+      memoryInjectTokens: lastRecall.tokenUsage.totalUsed,
+      stageTokens: stageMatches ? effectiveStageBriefing.estimatedTokens : 0,
+      simulationTokens: simMatches ? lastSimulationInjection.estimatedTokens : 0,
+    });
+  }, [
+    lastRecall,
+    runtimeState.chatId,
+    runtimeState.truncationPlan,
+    chronicle,
+    effectiveSettings,
+    effectiveStageBriefing,
+    lastSimulationInjection,
+  ]);
+
   const resolveName = (id: string): string => {
     const ch = chapterById.get(id);
     if (ch) return `[章节] f${ch.floorStart}-f${ch.floorEnd} ${ch.title}`;
@@ -565,6 +621,9 @@ export function RecallXRayView({
                       ({Math.round(lastRecall.intent.confidence * 100)}%)
                     </span>
                   )}
+                  {lastRecall.intent?.needsVerbatim && (
+                    <span class="mg-badge mg-badge--entity">原文优先</span>
+                  )}
                   {lastRecall.diagnostics?.totalMs !== undefined && (
                     <span
                       class="mg-badge mg-mono"
@@ -680,6 +739,15 @@ export function RecallXRayView({
                         远期检索 {farRange}（{farTruncatedFloorIds.length}楼）
                       </span>
                     )}
+                  </div>
+                )}
+
+              {lastRecall &&
+                savings &&
+                savings.truncatedFloorCount > 0 &&
+                savings.fullChatTokens > 0 && (
+                  <div class="mg-hint mg-mono">
+                    {`估算正文 ~${savings.fullChatTokens}t → 发送 ~${savings.sentProseTokens}t + 注入 ${savings.injectTokens}t · 预计省 ~${savings.savedVsFullTokens}t（${Math.round(savings.savedRatio * 100)}%）`}
                   </div>
                 )}
             </div>

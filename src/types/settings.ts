@@ -517,7 +517,7 @@ export function createDefaultLlmPreset(id = 'preset-default-llm'): LlmApiPreset 
     apiKey: '',
     model: 'gpt-4o-mini',
     temperature: 0.2,
-    maxTokens: 2048,
+    maxTokens: 3072,
     timeoutSec: 60,
     thinkingEffort: 'auto',
     stream: true,
@@ -572,9 +572,6 @@ export function createDefaultSettings(): MemoGraphSettings {
     truncation: normalizeTruncationSettings(undefined),
     budget: {
       ...MEMORY_PROFILE_SPECS.balanced.budget,
-      bridgeRatio: 0.35,
-      graphRatio: 0.45,
-      quoteRatio: 0.2,
       injectPosition: 'in_chat',
       injectDepth: 1,
       injectRole: 'system',

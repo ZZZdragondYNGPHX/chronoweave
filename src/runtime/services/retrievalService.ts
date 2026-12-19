@@ -232,7 +232,7 @@ export class RetrievalService {
         }
         if (stale()) return null;
       }
-      const request = { nextOptions, deliveredSpanIds: turn.deliveredSpanIds, chapters, queryText, recentTexts, latestAssistantText: turn.latestAssistantText, hasAwaitingCovenant: turn.hasAwaitingCovenant,
+      const request = { memoryProfile: settings.memoryProfile, nextOptions, deliveredSpanIds: turn.deliveredSpanIds, chapters, queryText, recentTexts, latestAssistantText: turn.latestAssistantText, hasAwaitingCovenant: turn.hasAwaitingCovenant,
         queries, rewrittenQueries, usedQueryRewrite: rewrittenQueries.length > 0,
         queryEmbeddings, embeddingFingerprint, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, truncationPlan: plan, budget: settings.budget };
       prepared = prepareRecallCandidates(graph, request);
@@ -279,7 +279,7 @@ export class RetrievalService {
     const totalBudget = Math.max(0, Math.floor(budget.totalTokens));
     let encodingBudget = totalBudget;
     const encode = () => {
-      const result = recall(graph, { nextOptions, deliveredSpanIds: turn.deliveredSpanIds, decisionResult, decisionAllowSkipRecall: settings.retrieval.decisionAllowSkipRecall, chapters, queryText, recentTexts,
+      const result = recall(graph, { memoryProfile: settings.memoryProfile, nextOptions, deliveredSpanIds: turn.deliveredSpanIds, decisionResult, decisionAllowSkipRecall: settings.retrieval.decisionAllowSkipRecall, chapters, queryText, recentTexts,
         latestAssistantText: turn.latestAssistantText, hasAwaitingCovenant: turn.hasAwaitingCovenant, queries, queryEmbeddings, embeddingFingerprint, nodeEmbeddings, activeEntityAnchors: local.activeEntityAnchors, plannerEntityIds, plannerLoopIds, rewrittenQueries, usedQueryRewrite: rewrittenQueries.length > 0, rerankScores, rerankThreshold, truncationPlan: plan, budget: { ...budget, totalTokens: encodingBudget } }, this.session.logger, prepared);
       if (result.wireText && this.session.state.settings.compatibility.fenceWireForGuards) {
         const wrapped = wrapWireForGuards(result.wireText);

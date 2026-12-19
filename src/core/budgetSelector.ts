@@ -11,6 +11,7 @@ export interface WireRecord {
   id?: string;
   type?: 'entity' | 'event' | 'edge' | 'chapter';
   sortFloor?: number;
+  sortSequence?: number;
 }
 export const wireChannelOf = (section: WireSection): WireChannel =>
   section === '@BRIDGE' ? 'bridge' : section === '@VERBATIM' ? 'quote' : 'graph';
@@ -199,7 +200,8 @@ export function selectBudgetedClosure(input: {
         if (trial.total > totalBudget) continue;
         const headerDelta = trial.headerUsed - (meter.records.size ? meter.headerTokens : 0);
         if (!pooled && consumed[candidate.channel] + trial.deltaTokens - headerDelta > limits[candidate.channel]) continue;
-        const ratio = trial.deltaTokens <= 0 ? Infinity : marginalGain / trial.deltaTokens;
+        const effectiveCost = candidate.channel === 'quote' ? Math.pow(Math.max(1, trial.deltaTokens), 0.72) : trial.deltaTokens;
+        const ratio = trial.deltaTokens <= 0 ? Infinity : marginalGain / effectiveCost;
         if (!best || ratio > best.ratio || (ratio === best.ratio && marginalGain > best.gain)) {
           best = { candidate, trial, ratio, gain: marginalGain };
         }

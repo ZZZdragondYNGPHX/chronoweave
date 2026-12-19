@@ -1,3 +1,4 @@
+import type { MemoryProfile } from './settings';
 import type { ChapterSummaryNode, EntityNode, EventNode, GraphEdge, ProjectedGraph, ProjectedTimeline } from './graph';
 
 export interface TruncationPlan {
@@ -144,6 +145,7 @@ export interface RecallIntentTimeConstraint {
 }
 
 export interface RecallIntent {
+  needsVerbatim?: boolean;
   kinds: RecallIntentKind[];
   primary: RecallIntentKind;
   activeEntityIds: string[];
@@ -190,6 +192,7 @@ export interface NextRecallOptions {
 }
 
 export interface RecallRequest {
+  memoryProfile?: MemoryProfile;
   deliveredSpanIds?: string[];
   nextOptions?: NextRecallOptions;
   decisionResult?: RecallDecisionResult;
@@ -229,6 +232,11 @@ export interface WireEncodeInput {
   /** Gap targets in the historical slice, including evidence on already sent floors. */
   epistemicGapTargetIds?: ReadonlySet<string>;
   candidateScores?: ReadonlyMap<string, number>;
+  /** 逐段保护使用真实 spanId，独立事件引文使用 quote:<floorId>:<text>。 */
+  protectedQuoteKeys?: ReadonlySet<string>;
+  protectedQuotePriority?: ReadonlyMap<string, number>;
+  /** 每楼一组连续热桥接片段，按原始序号从新到旧排列。 */
+  bridgeQuoteGroups?: readonly (readonly string[])[];
   protectedEventIds?: ReadonlySet<string>;
   protectedEdgeIds?: ReadonlySet<string>;
   intent?: RecallIntent;
@@ -243,7 +251,7 @@ export interface WireEncodeInput {
   bridgeEvents: EventNode[];
   recalledEvents: EventNode[];
   edges: GraphEdge[];
-  verbatimQuotes: Array<{ floorId: number; speaker?: string; text: string; spanId?: string }>;
+  verbatimQuotes: Array<{ floorId: number; speaker?: string; text: string; spanId?: string; sequence?: number }>;
   budget: {
     totalTokens: number;
     bridgeRatio: number;

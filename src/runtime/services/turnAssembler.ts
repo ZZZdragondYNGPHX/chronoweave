@@ -397,7 +397,7 @@ export class TurnAssembler {
       turn.queryText, turn.latestAssistantText, turn.recentTexts, turn.hasAwaitingCovenant, turn.sanitized,
       perspective.mode, perspective.entityIds?.slice().sort(), this.session.state.draftedSpeakerName,
       turn.initialIntent.timeConstraint, asOfFloor, effectiveMaxFloor,
-      settings.budget, settings.truncation, settings.compatibility.fenceWireForGuards, settings.compatibility.stripInvisibleChars,
+      settings.memoryProfile, settings.budget, settings.truncation, settings.compatibility.fenceWireForGuards, settings.compatibility.stripInvisibleChars,
       settings.covenant.epistemicGuardMode, settings.covenant.enabled, turn.turnContext.policy.policyRevision, turn.turnContext.policy.recallScope,
       settings.covenant.maskNearFloorExplicitTags, settings.covenant.maskNearFloorParentheticalThoughts,
       settings.covenant.dualPassIsolatedGeneration, settings.covenant.dualPassPresetId, settings.retrieval.mode, turn.deliveredSpanIds,

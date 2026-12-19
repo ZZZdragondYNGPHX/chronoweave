@@ -304,10 +304,12 @@ export class ConsolidationService {
     const { settings } = this.session.state;
     const { chatId, projectedSimulation: simulation, authorityForCheck: graph, turnContext } = turn;
     if (!simulation || simulation.chatId !== chatId) return null;
-    return encodeSimulationInjection({ chatId, simulation, settings: { ...settings.simulation, injectTokenBudget }, graph,
+    const snapshot = encodeSimulationInjection({ chatId, simulation, settings: { ...settings.simulation, injectTokenBudget }, graph,
       perspective: turnContext.perspective, asOfFloor: turnContext.asOfFloor, epistemicHiddenIds: turnContext.epistemicHiddenIds,
       secretTextGuard: turnContext.perspectiveView.containsSecretText,
       activeEntityIds: turnContext.onstageEntityIds, bodyClockLabel: graph.timeline?.currentClock });
+    snapshot.floorId = turnContext.effectiveMaxFloor;
+    return snapshot;
   }
   async simulationInjectionSnapshot(turn: PreparedTurn, stale: () => boolean): Promise<SimulationInjectionSnapshot | null> {
     const { settings } = this.session.state;

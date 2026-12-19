@@ -79,6 +79,8 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   const serialize = (records: Map<string, RecordLine>) => {
     const chunks = WIRE_SECTIONS.map(section => {
       const rows = [...records.values()].filter(row => row.section === section);
+      if (section === '@VERBATIM') rows.sort((a, b) => (a.sortFloor! - b.sortFloor!)
+        || (a.sortSequence ?? Infinity) - (b.sortSequence ?? Infinity));
       if (section === '@BRIDGE' || section === '@RECALLED_CHAIN') rows.sort((a, b) => (a.sortFloor ?? Infinity) - (b.sortFloor ?? Infinity) || Number(a.type === 'edge') - Number(b.type === 'edge'));
       return { section, text: rows.length ? `${section}\n${rows.map(row => row.text).join('\n')}\n` : '' };
     });
@@ -195,11 +197,13 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     graph: graphCandidates.concat(edges.filter(edge => !emittedEdges.has(edge.id)).map(edge => group(edgeLines(edge), edge.id, 'edge'))),
     quote: quotes.map((q, index) => {
       const owners = q.spanId ? input.quoteAudienceMap?.get(q.spanId) : input.quoteAudienceMap?.get(`${q.floorId}:${q.text}`);
-      return group([withOwners({ key: `quote:${index}`, section: '@VERBATIM', channel: 'quote',
+      return group([withOwners({ key: `quote:${index}`, section: '@VERBATIM', channel: 'quote', sortFloor: q.floorId, sortSequence: q.sequence,
         text: `f${q.floorId}${q.speaker ? ` ${safe(q.speaker)}` : ''}: ${safe(q.text)}` }, owners)], `quote:${index}`, 'quote');
     }),
   };
   const ratios = { bridge: Math.max(0, input.budget.bridgeRatio), graph: Math.max(0, input.budget.graphRatio), quote: Math.max(0, input.budget.quoteRatio) };
+  // 权重归一化后原文至少占 40%，其余两档的相对权重保持不变。
+  if (input.intent?.needsVerbatim) ratios.quote = Math.max(ratios.quote, (ratios.bridge + ratios.graph) * 2 / 3);
   const ratioTotal = ratios.bridge + ratios.graph + ratios.quote || 1;
   const available = Math.max(0, totalBudget - estimateTokens(header));
   const limits = Object.fromEntries(Object.entries(ratios).map(([key, value]) => [key, Math.floor(available * value / ratioTotal)])) as Record<Channel, number>;
@@ -208,8 +212,40 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
     const indices = quotesByFloor.get(quote.floorId) ?? [];
     indices.push(index); quotesByFloor.set(quote.floorId, indices);
   });
+  const quotePriority = quotes.map(q => {
+    const key = q.spanId ?? `quote:${q.floorId}:${q.text}`;
+    return input.protectedQuoteKeys?.has(key) ? input.protectedQuotePriority?.get(key) ?? 1 : 0;
+  });
+  const quoteOwners = partitioned ? candidates.quote.map(lines => JSON.stringify(lines[0].owners)) : undefined;
+  const bridgeQuotes = new Set<number>();
+  if (input.bridgeQuoteGroups?.length) {
+    const bySpan = new Map(quotes.map((quote, index) => [quote.spanId, index]));
+    for (const group of input.bridgeQuoteGroups) {
+      // 每个较早片段都携带完整的后缀。二次授权出现缺口时，缺口之前的候选不可用。
+      let suffix: RecordLine[] | undefined = [];
+      for (const id of group) {
+        const index = bySpan.get(id);
+        if (index === undefined) { suffix = undefined; continue; }
+        bridgeQuotes.add(index);
+        if (!suffix) { candidates.quote[index].length = 0; continue; }
+        candidates.quote[index].push(...suffix);
+        suffix = candidates.quote[index];
+      }
+    }
+  }
+  const coversQuote = (event: EventNode, index: number) => {
+    if (!partitioned) return true;
+    const owners = input.eventAudienceMap?.get(event.id);
+    return !owners?.length || (candidates.quote[index][0].owners ?? audience).every(id => owners.includes(id));
+  };
+  const canReplace = (index: number, other: number) => {
+    const a = quotes[index], b = quotes[other];
+    if (bridgeQuotes.has(other)) return false;
+    if (quotePriority[other] || a.spanId && b.spanId && a.spanId !== b.spanId) return false;
+    return quoteOwners?.[index] === quoteOwners?.[other] && a.text.includes(b.text);
+  };
   const quoteReplacements = (index: number) => quotesByFloor.get(quotes[index].floorId)!
-    .filter(other => quotes[index].text.includes(quotes[other].text)).map(other => `quote:${other}`);
+    .filter(other => canReplace(index, other)).map(other => `quote:${other}`);
   for (const channel of ['bridge', 'graph', 'quote'] as const) for (const candidate of candidates[channel]) meter.prepare(candidate);
   const edgeMap = new Map(edges.map(edge => [edge.id, edge]));
   const protectedEdgePriority = (edge: GraphEdge) => {
@@ -248,6 +284,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   };
   const closureCandidates: BudgetClosureCandidate[] = [];
   for (const channel of ['bridge', 'graph', 'quote'] as const) for (const original of candidates[channel]) {
+    if (!original.length) continue;
     const root = roots.get(original)!;
     const lines = closeDependencies(original);
     if (!lines) continue;
@@ -269,7 +306,7 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
       ? protectedEdgePriority(edge)
       : event && input.protectedEventIds?.has(root.id) ? 2
         : root.type === 'chapter' && hierarchy?.preferredGranularity === 'chapter' && relevance > 0 ? 2
-          : reservedBridge ? 1 : 0;
+          : quoteIndex !== undefined ? quotePriority[quoteIndex] : reservedBridge ? 1 : 0;
     const sceneId = event && hierarchy?.eventSceneIds.get(event.id);
     closureCandidates.push({
       id: `${root.type}:${root.id}`, channel, lines, relevance,
@@ -277,15 +314,15 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
         : quote ? [`quote:${quote.floorId}`] : root.type === 'chapter' ? [`chapter:${root.id}`] : [],
       dependencySupport: lines.filter(line => line.type === 'entity').map(line => line.key),
       redundancy: event ? [`atom:${event.atom.replace(/\s+/g, '').toLowerCase()}`] : [],
-      protectedPriority, protectedIds: protectedPriority ? [root.id] : [],
+      protectedPriority, protectedIds: protectedPriority ? [quote?.spanId ?? root.id] : [],
       requiredKeys: [root.type === 'quote' ? root.id : `${root.type}:${root.id}`],
       ...(quoteIndex === undefined ? {} : {
         replaces: quoteReplacements(quoteIndex),
         supersededBy: [...quotesByFloor.get(quote!.floorId)!.filter(index => index !== quoteIndex
           && (quotes[index].text.length > quote!.text.length || index < quoteIndex)
-          && quotes[index].text.includes(quote!.text)).map(index => `quote:${index}`),
+          && canReplace(index, quoteIndex)).map(index => `quote:${index}`),
         ...[...allEvents.values()].filter(event => event.floorId === quote!.floorId
-          && event.atom.includes(quote!.text)).map(event => `event:${event.id}`)],
+          && event.atom.includes(quote!.text) && coversQuote(event, quoteIndex)).map(event => `event:${event.id}`)],
       }),
       hierarchyPenalty: hierarchy ? records => {
         if (event && !hierarchy.exemptEventIds.has(event.id)

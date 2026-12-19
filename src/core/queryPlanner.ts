@@ -411,6 +411,8 @@ export function classifyRecallIntent(input: ClassifyRecallIntentInput): LocalRec
   return {
     kinds,
     primary: kinds[0],
+    ...(/原话|说过什么|怎么说的|怎么回的|具体|细节|描写|写了什么|内容是什么|穿着|戴着|长什么样|什么颜色|表情|动作|逐字|一字不差|\b(?:exact|verbatim|quote|wording|what did .* say|wearing|details?)\b/i.test(cleaned)
+      ? { needsVerbatim: true } : {}),
     activeEntityIds,
     explicitEntityIds,
     ...(excluded.size ? { excludedEntityIds: [...excluded] } : {}),

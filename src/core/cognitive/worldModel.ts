@@ -48,6 +48,9 @@ export interface WorldSnapshot {
   commitments: Map<ClaimId, CommitmentRecord>;
   commitmentResolutionEvidence: Map<ClaimId, SpanId[]>;
   observations: Map<ObservationId, Observation>;
+  /** 原文的一阶证据归属，独立于当前仍能授予知情权的观察与断言。 */
+  readonly evidenceClaimLinks: ReadonlyMap<SpanId, ReadonlySet<ClaimId>>;
+  readonly transmissionEvidenceAudiences: ReadonlyMap<SpanId, ReadonlyMap<string, ReadonlySet<EntityId>>>;
   assertions: Map<AssertionId, Assertion>;
   assertionHistory: Map<AssertionId, Assertion>;
   retractedAt: Map<string, number>;
@@ -357,11 +360,13 @@ export function projectWorldAsOf(world: WorldSnapshot, asOfFloor: number, option
 }
 
 function materialize(replay: Replay): WorldSnapshot {
+  const evidenceClaimLinks = new Map<SpanId, Set<ClaimId>>();
+  const transmissionEvidenceAudiences = new Map<SpanId, Map<string, Set<EntityId>>>();
   const w: WorldSnapshot = {
     chatId: replay.chatId, activeFloorSwipes: [...replay.paths], floorDeltaStatus: new Map(replay.statuses),
     revisionOrigins: new Map(), entityOnlyFloors: replay.entityOnlyFloors, sources: new Map(), entitySources: new Map(), entities: new Map(), mergedEntities: new Map(), claims: new Map(), mentions: [],
     spans: new Map(), observations: new Map(), assertions: new Map(), assertionHistory: new Map(), commitments: new Map(), commitmentResolutionEvidence: new Map(),
-    amnesiaCutoffs: new Map(), supersededAt: new Map(), stateSlotHistory: new Map(),
+    evidenceClaimLinks, transmissionEvidenceAudiences, amnesiaCutoffs: new Map(), supersededAt: new Map(), stateSlotHistory: new Map(),
     retractedAt: new Map(), retractions: new Map(), suppressedSpanIds: new Set(), erasedSpanIds: new Set(), erasedSourceIds: new Set(), erasedContentHashes: new Set(replay.erasedContentHashes), pins: new Map(),
     danglingPins: new Map(), timeMarks: new Map(), manualTimeMarks: new Map(), stateSlots: new Map(), slotConflicts: [],
     diagnostics: [...replay.diagnostics],
@@ -491,6 +496,15 @@ function materialize(replay: Replay): WorldSnapshot {
   const usable = (ids: SpanId[]) => !ids.length || ids.every(activeSpan);
   const supported = new Set<ClaimId>();
   for (const op of ops) {
+    // 删除观察者或持有者只能撤销授权，不能让片段退回无归属的公开描写。
+    const record = supports(op);
+    if (record && !('scope' in record && record.scope.kind === 'meta')) {
+      for (const id of record.evidence) {
+        let claims = evidenceClaimLinks.get(id);
+        if (!claims) evidenceClaimLinks.set(id, claims = new Set());
+        claims.add(record.claim);
+      }
+    }
     if (op.kind === 'record_mention') {
       const m = op.mention, entityId = resolve(m.entityId);
       if (activeSpan(m.spanId) && w.spans.get(m.spanId)?.sourceId === m.sourceId && !deleted.has(entityId)) {
@@ -498,9 +512,20 @@ function materialize(replay: Replay): WorldSnapshot {
       }
     }
     if (op.kind !== 'record_observation') continue;
-    const o = op.observation, observer = resolve(o.observer);
+    const o = op.observation, observer = resolve(o.observer), informant = o.informant ? resolve(o.informant) : undefined;
+    if (o.via === 'read' || o.via === 'overheard' || o.via === 'heard') {
+      const groupKey = `${o.claim}::${o.via}::${informant ?? ''}`;
+      for (const id of o.evidence) {
+        let groups = transmissionEvidenceAudiences.get(id);
+        if (!groups) transmissionEvidenceAudiences.set(id, groups = new Map());
+        let allowed = groups.get(groupKey);
+        if (!allowed) groups.set(groupKey, allowed = new Set());
+        allowed.add(observer);
+        if (o.via !== 'overheard' && informant) allowed.add(informant);
+      }
+    }
     if (!usable(o.evidence) || !w.claims.has(o.claim) || deleted.has(observer) || w.retractions.get(o.claim)?.targetKind === 'claim') continue;
-    w.observations.set(o.id, { ...o, observer, informant: o.informant && resolve(o.informant) });
+    w.observations.set(o.id, { ...o, observer, informant });
     supported.add(o.claim);
   }
   for (const op of ops) {
@@ -775,13 +800,19 @@ export function projectActorView(world: WorldSnapshot, actorIds: readonly Entity
     for (const observation of world.assertionHistory.get(id)?.observations ?? []) revoked.add(observation);
   }
   const denied = new Map(actors.map(id => [id, new Set<ClaimId>()]));
-  for (const { claim, scope } of world.assertions.values()) {
+  const claimedSpans = new Set(world.evidenceClaimLinks.keys());
+  for (const ids of options.originalEvidence?.values() ?? []) for (const id of ids) claimedSpans.add(id);
+  for (const { claim, scope, evidence } of world.assertions.values()) {
+    if (scope.kind === 'meta') for (const id of evidence) claimedSpans.add(id);
     if (scope.kind === 'belief' && scope.attitude !== 'accepts' && world.claims.get(claim)?.modality !== 'BELIEF') {
       denied.get(scope.holder)?.add(claim);
     }
   }
   const observations: Observation[] = [];
+  const overheard = new Set<SpanId>();
   for (const o of world.observations.values()) {
+    // 偷听者不一定在场，原场景角色也不能据此察觉偷听。
+    if (o.via === 'overheard') o.evidence.forEach(id => overheard.add(id));
     if (!grants.has(o.observer)) continue;
     const cutoff = world.amnesiaCutoffs.get(o.observer)?.get(o.claim);
     if (cutoff && comparePosition(o.at, cutoff) <= 0) {
@@ -800,21 +831,40 @@ export function projectActorView(world: WorldSnapshot, actorIds: readonly Entity
     // 二阶判断本身不能授权所引用的片段。
     if (s.kind === 'belief') a.evidence.forEach(id => grants.get(s.holder)!.add(id));
   }
+  // 只由尚有效的公开证据推定同一来源内的在场资格。受限授权不可向外扩散。
+  // 部分擦除也标记整个来源。幸存片段仍须原有独立授权，禁止以该来源推定在场。
+  const publicScene = (s: CognitiveSpan) => !isRestrictedSpan(s) && s.perception.audience === 'scene'
+    && s.perception.channel !== 'internal' && !s.perception.recipients && !world.erasedSourceIds.has(s.sourceId) && !overheard.has(s.id);
+  const presentInPublicSource = new Map(actors.map(id => [id, new Set<SourceId>()]));
+  for (const o of observations) {
+    if (o.via !== 'witness') continue;
+    for (const spanId of o.evidence) {
+      const s = world.spans.get(spanId);
+      if (!s || !publicScene(s)
+        || s.perception.excluded?.length || world.suppressedSpanIds.has(spanId) || world.erasedSpanIds.has(spanId)
+        || forgottenSpans.get(o.observer)!.has(spanId) || options.excludedSpans?.has(spanId)) continue;
+      presentInPublicSource.get(o.observer)!.add(s.sourceId);
+    }
+  }
   // 先独立裁决感知与一阶知识。混合片段被拒绝时仍保留已经获准的结构化命题。
   const perceived = new Map(actors.map(id => [id, new Set<SpanId>()]));
   const known = new Map(actors.map(id => [id, new Set<ClaimId>()]));
   for (const s of world.spans.values()) {
     if (world.suppressedSpanIds.has(s.id) || world.erasedSpanIds.has(s.id)) continue;
+    const erasedSource = world.erasedSourceIds.has(s.sourceId);
+    if (erasedSource && !world.sources.get(s.sourceId)?.privacyErased) continue;
     const p = s.perception;
-    const publicQuestion = options.liveUserMessages && s.role === 'user' && p.audience === 'scene' && !isRestrictedSpan(s)
-      && !p.recipients && !p.excluded?.length;
+    const isPublic = publicScene(s);
+    // 同源目击只补充未绑定命题或观察的公开描写，转述不授予原文。
+    const publicDescription = isPublic && !p.excluded?.length && !claimedSpans.has(s.id);
+    const publicQuestion = options.liveUserMessages && s.role === 'user';
     for (const id of actors) {
       if (p.excluded?.includes(id) || p.audience === 'unknown') continue;
       const granted = grants.get(id)!.has(s.id);
-      if (forgottenSpans.get(id)!.has(s.id) && !granted) continue;
+      if (!granted && (forgottenSpans.get(id)!.has(s.id) || erasedSource || overheard.has(s.id))) continue;
       const allowed = p.audience === 'self' ? p.recipients?.includes(id) ?? s.speaker === id
         : p.audience === 'explicit' || p.recipients ? p.recipients?.includes(id)
-        : granted || options.sceneActorIds?.includes(id) || publicQuestion;
+        : granted || publicDescription && (publicQuestion || options.sceneActorIds?.includes(id) || presentInPublicSource.get(id)!.has(s.sourceId));
       if (allowed) perceived.get(id)!.add(s.id);
     }
   }
@@ -841,10 +891,26 @@ export function projectActorView(world: WorldSnapshot, actorIds: readonly Entity
     return allowed;
   };
   const blocked = new Set<SpanId>(options.excludedSpans);
-  const evidence = options.originalEvidence ?? originalClaimEvidence(world);
-  for (const [claim, spans] of evidence) {
-    if (actors.every(id => known.get(id)!.has(claim) && authorized(id, claim))) continue;
+  // 共用证据仍可支持未遗忘的结构化事实，但不能再交付整段原文。
+  for (const ids of forgottenSpans.values()) for (const id of ids) blocked.add(id);
+  const sharedKnowledge = (claim: ClaimId) => actors.every(id => known.get(id)!.has(claim) && authorized(id, claim));
+  for (const [claim, spans] of options.originalEvidence ?? []) {
+    if (sharedKnowledge(claim)) continue;
     for (const span of spans) blocked.add(span);
+  }
+  for (const [span, claims] of world.evidenceClaimLinks) {
+    for (const claim of claims) {
+      if (sharedKnowledge(claim)) continue;
+      blocked.add(span);
+      break;
+    }
+  }
+  for (const [span, groups] of world.transmissionEvidenceAudiences) {
+    for (const allowed of groups.values()) {
+      if (actors.every(id => allowed.has(id))) continue;
+      blocked.add(span);
+      break;
+    }
   }
   const visibleIds = new Set<SpanId>();
   const sequences = new Map<number, number>();

@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, Scissors, SlidersHorizontal } from 'lucide-preact';
-import { useState } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
+import { computeTokenSavingsSummary, truncationPlanSignature } from '../../../core/tokenLedger';
 import type {
   MemoGraphController,
   MemoGraphSettings,
@@ -14,6 +15,58 @@ interface BudgetTriggerSectionProps {
 export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSectionProps) {
   const [syncingRegex, setSyncingRegex] = useState(false);
   const [advancedBudgetOpen, setAdvancedBudgetOpen] = useState(false);
+
+  const {
+    chatId,
+    chronicle,
+    truncationPlan,
+    lastRecall,
+    lastStageBriefing,
+    lastSimulationInjection,
+  } = controller.getState();
+
+  const savings = useMemo(() => {
+    if (!truncationPlan || chronicle.length === 0) return null;
+    const chat = chronicle.map((item) => ({
+      mes: item.rawText,
+      is_system: item.isHidden,
+      is_user: item.role === 'user',
+    }));
+    const hiddenSet = new Set(truncationPlan.hiddenFloorIds);
+    const recallMatches =
+      !!lastRecall &&
+      lastRecall.chatId === chatId &&
+      truncationPlanSignature(lastRecall.truncationPlan) === truncationPlanSignature(truncationPlan);
+    let maxVisibleFloor = -1;
+    for (const id of truncationPlan.sentFloorIds) if (!hiddenSet.has(id) && id > maxVisibleFloor) maxVisibleFloor = id;
+    for (const id of truncationPlan.truncatedFloorIds) if (!hiddenSet.has(id) && id > maxVisibleFloor) maxVisibleFloor = id;
+    const stageMatches =
+      recallMatches &&
+      !!lastStageBriefing &&
+      lastStageBriefing.chatId === chatId &&
+      lastStageBriefing.floorId === maxVisibleFloor;
+    const simMatches =
+      recallMatches &&
+      !!lastSimulationInjection &&
+      lastSimulationInjection.chatId === chatId &&
+      lastSimulationInjection.floorId === maxVisibleFloor;
+    return computeTokenSavingsSummary({
+      chat,
+      plan: truncationPlan,
+      settings,
+      memoryInjectTokens: recallMatches ? lastRecall.tokenUsage.totalUsed : 0,
+      stageTokens: stageMatches ? lastStageBriefing.estimatedTokens : 0,
+      simulationTokens: simMatches ? lastSimulationInjection.estimatedTokens : 0,
+    });
+  }, [
+    chatId,
+    settings,
+    chronicle,
+    truncationPlan,
+    lastRecall,
+    lastStageBriefing,
+    lastSimulationInjection,
+  ]);
 
   return (
     <div class="mg-col" style={{ gap: '16px' }}>
@@ -237,6 +290,14 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
             </button>
           </div>
         </div>
+
+        {savings && savings.fullChatTokens > 0 && (
+          <div class="mg-hint mg-mono" style={{ marginTop: '12px' }}>
+            {savings.savedVsLegacyTokens > 0
+              ? `当前估算：全量 ~${savings.fullChatTokens}t → 发送 ~${savings.sentProseTokens}t + 注入 ${savings.injectTokens}t · 较全量省 ~${savings.savedVsFullTokens}t（${Math.round(savings.savedRatio * 100)}%），较旧8楼省 ~${savings.savedVsLegacyTokens}t`
+              : `当前估算：全量 ~${savings.fullChatTokens}t → 发送 ~${savings.sentProseTokens}t + 注入 ${savings.injectTokens}t · 较全量省 ~${savings.savedVsFullTokens}t（${Math.round(savings.savedRatio * 100)}%）`}
+          </div>
+        )}
       </div>
 
       {/* Card 2: Token Budget & Prompt Injection */}
