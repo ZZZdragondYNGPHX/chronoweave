@@ -55,6 +55,7 @@ import {
 interface NodeInspectorProps {
   selection: GraphSelection;
   graph: ProjectedGraph | null;
+  branchGraph?: ProjectedGraph | null;
   projectedCovenants?: ProjectedCovenantState | null;
   continuityAlerts?: ContinuityAlert[];
   controller: MemoGraphController;
@@ -65,6 +66,7 @@ interface NodeInspectorProps {
 export function NodeInspector({
   selection,
   graph,
+  branchGraph,
   projectedCovenants,
   continuityAlerts,
   controller,
@@ -256,17 +258,18 @@ export function NodeInspector({
     eventQuotesKey,
   ]);
 
+  const writeGraph = branchGraph ?? graph;
   const currentExpectedBranch = useMemo(
     () =>
-      graph?.activeFloorSwipes.map((item) => {
-        const proseHash = graph.floorProseHashes?.get(item.floorId);
+      writeGraph?.activeFloorSwipes.map((item) => {
+        const proseHash = writeGraph.floorProseHashes?.get(item.floorId);
         return {
           floorId: item.floorId,
           swipeId: item.swipeId,
           ...(proseHash !== undefined ? { proseHash } : {}),
         };
       }),
-    [graph?.activeFloorSwipes, graph?.floorProseHashes],
+    [writeGraph?.activeFloorSwipes, writeGraph?.floorProseHashes],
   );
 
   useEffect(() => {
@@ -510,7 +513,7 @@ export function NodeInspector({
       await controller.applyManualOverride({
         type: 'patch_event',
         eventId: event.id,
-        patch: buildManualLoopPatch(graph, event, nextStatus),
+        patch: buildManualLoopPatch(writeGraph ?? graph, event, nextStatus),
       });
     } catch (err) {
       setLoopError(err instanceof Error ? err.message : '更新伏笔状态失败');

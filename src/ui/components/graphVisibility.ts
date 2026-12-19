@@ -623,7 +623,8 @@ export function computeVisibleGraphElements(
         link.curveOffset = 18;
       } else {
         const spread = (idx - (n - 1) / 2) * 34;
-        link.curveOffset = spread === 0 ? 12 : spread;
+        const canonOffset = spread === 0 ? 12 : spread;
+        link.curveOffset = link.sourceId > link.targetId ? -canonOffset : canonOffset;
       }
     });
   }

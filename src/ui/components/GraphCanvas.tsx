@@ -13,14 +13,15 @@ import {
 import {
   Compass,
   Crosshair,
+  Dna,
   Eye,
   EyeOff,
   Filter,
   KeyRound,
-  Layers,
   Minus,
   Orbit,
   Plus,
+  Pyramid,
   RotateCcw,
   Search,
   Settings,
@@ -29,6 +30,7 @@ import {
   Zap,
 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { sliceProjectedGraphAsOfFloor } from '../../core/temporal';
 import type {
   ChapterSummaryNode,
   CovenantHistoryEntry,
@@ -45,27 +47,46 @@ import type {
   SimulationSource,
 } from '../../types';
 import {
-  computeStrataZMap,
+  computeCausalityHighlight,
+  computeLoomLayout,
+  computeOrreryLayout,
+  computePrismLayout,
   createDefaultCamera3D,
   fitCamera3D,
-  hitTestLinks3D,
+  getPresetCameraAngles,
   hitTestNodes3D,
+  hitTestPolylines3D,
+  lerpCamera3D,
+  lerpPositions3D,
   orbitCamera3D,
   panCamera3D,
-  projectPoint3D,
+  resolveActorEpistemicMap,
   selectVisibleLabels3D,
-  sortNodesBackToFront,
-  stepCloudZLayout,
   zoomCamera3D,
+  type ActorEpistemicResolution,
+  type ActorEpistemicStatus,
   type Camera3D,
+  type CameraPreset3D,
+  type CausalityHighlight3D,
   type ChapterStratumInput,
-  type ChapterStratumPlane,
   type Graph3DLayoutMode,
   type LabelCandidate3D,
   type Link3DInput,
   type Node3DInput,
-  type ProjectedNode3D,
+  type Vec3,
 } from './graph3d';
+import {
+  getSharedAtlasTokens,
+  isPointInViewport,
+  isPolylineInViewport,
+  render3DCanvas,
+  resolveQuadBezierArrowTip,
+  type CanvasPalette,
+  type CovenantCanvasArc3D,
+  type LayoutSceneData3D,
+  type ProjectedLink3DRender,
+  type ProjectedNode3DRender,
+} from './graph3dRenderer';
 import { COVENANT_KNOWLEDGE_LABELS, ENTITY_KIND_LABELS } from './labels';
 import {
   AUTO_FOCUS_THRESHOLD,
@@ -82,34 +103,47 @@ export type { GraphSelection };
 
 type DimensionMode = '2d' | '3d';
 
-interface ProjectedNode3DRender extends ProjectedNode3D {
-  radius: number;
-  visualRadius: number;
-  simNode: SimNode;
-}
-
-interface ProjectedLink3DRender {
-  id: string;
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  depth: number;
-  scale: number;
-  depthAlpha: number;
-  isParticipation?: boolean;
-  simLink: SimLink;
-}
-
-interface FocusAnim3D {
+interface CameraAnim3D {
   startTime: number;
   duration: number;
-  fromX: number;
-  fromY: number;
-  fromZ: number;
-  toX: number;
-  toY: number;
-  toZ: number;
+  from: Camera3D;
+  to: Camera3D;
+}
+
+interface MorphAnim3D {
+  startTime: number;
+  duration: number;
+  fromPositions: Map<string, Vec3>;
+  toPositions: Map<string, Vec3>;
+  modeChanged: boolean;
+}
+
+interface OrbitInertia3D {
+  vyaw: number;
+  vpitch: number;
+  lastTime: number;
+}
+
+const MAX_CAMERA_PITCH_3D = 1.42;
+const ORBIT_INERTIA_STOP_EPS = 0.0005;
+const ORBIT_SENSITIVITY_3D = 0.0065;
+const MORPH_DURATION_MAJOR_MS = 460;
+const MORPH_DURATION_MINOR_MS = 220;
+const CAMERA_FLIGHT_DURATION_MS = 340;
+const CAMERA_FOCUS_DURATION_MS = 260;
+
+const HINT_3D_BY_MODE: Record<Graph3DLayoutMode, string> = {
+  loom: '左键旋转 · 右键/Shift 平移 · 滚轮缩放 · 双击聚焦',
+  orrery: '左键旋转 · 滚轮缩放 · 双击节点设为星核 · 双击空白还原',
+  prism: '左键旋转 · 摇至下方透视暗流 · 右上切换角色心镜',
+};
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
 }
 
 const ALL_VIEW_WARN_THRESHOLD = 400;
@@ -123,40 +157,7 @@ interface SimNode extends VisibleNodeData, SimulationNodeDatum {}
 
 interface SimLink extends VisibleLinkData, SimulationLinkDatum<SimNode> {}
 
-interface CovenantCanvasArc {
-  id: string;
-  covenantId: string;
-  title: string;
-  sourceId: string;
-  targetId: string;
-  status: Exclude<CovenantKnowledgeStatus, 'revoked'>;
-  acquiredAtFloor: number;
-  isAwaiting: boolean;
-  curveOffset: number;
-}
-
-interface CanvasPalette {
-  bg: string;
-  dot: string;
-  vignette: string;
-  ink: string;
-  inkMuted: string;
-  surface: string;
-  entity: string;
-  entityFill: string;
-  event: string;
-  eventFill: string;
-  loop: string;
-  tom: string;
-  invalid: string;
-  xray: string;
-  xrayGlow: string;
-  covenant: string;
-  covenantGlow: string;
-  covenantPillBg: string;
-  edgeDefault: string;
-  selectionRing: string;
-}
+type CovenantCanvasArc = CovenantCanvasArc3D;
 
 function getPalette(theme: ManuscriptTheme): CanvasPalette {
   if (theme === 'night_study') {
@@ -248,6 +249,42 @@ function quadPoint(
   ];
 }
 
+function drawQuadMote2D(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  cx: number,
+  cy: number,
+  x1: number,
+  y1: number,
+  time: number,
+  color: string,
+  glowColor: string,
+  speed: number,
+  radius: number,
+  alpha: number,
+): void {
+  const phase = (time * speed) % 1;
+  const [mx, my] = quadPoint(x0, y0, cx, cy, x1, y1, phase);
+  const fade = Math.sin(phase * Math.PI);
+  const a = alpha * (0.35 + 0.65 * fade);
+  if (a <= 0.02) return;
+
+  ctx.save();
+  ctx.globalAlpha = a * 0.55;
+  ctx.fillStyle = glowColor;
+  ctx.beginPath();
+  ctx.arc(mx, my, radius * 2.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalAlpha = Math.min(1, a * 1.15);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(mx, my, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 function distToSegment(
   px: number,
   py: number,
@@ -305,795 +342,6 @@ function clamp(value: number, min: number, max: number): number {
 function truncateText(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
   return `${text.slice(0, maxLen - 1)}…`;
-}
-
-function render3DCanvas(
-  ctx: CanvasRenderingContext2D,
-  w: number,
-  h: number,
-  time: number,
-  pal: CanvasPalette,
-  cam3d: Camera3D,
-  layout3dMode: Graph3DLayoutMode,
-  nodes: SimNode[],
-  links: SimLink[],
-  zMap: ReadonlyMap<string, number>,
-  strataPlanes: ReadonlyArray<ChapterStratumPlane>,
-  strataBounds: { minFloor: number; maxFloor: number },
-  spot: {
-    primaryId: string;
-    hop1Nodes: Set<string>;
-    hop2Nodes: Set<string>;
-    hotEdges: Set<string>;
-  } | null,
-  sel: GraphSelection,
-  hov: { id: string | null; kind: 'node' | 'edge' | null },
-  xray: {
-    enabled: boolean;
-    sets: { seeds: Set<string>; activeNodes: Set<string>; activeEdges: Set<string> };
-  },
-  covenantLayer: {
-    enabled: boolean;
-    arcs: CovenantCanvasArc[];
-  },
-): {
-  projectedNodes: ProjectedNode3DRender[];
-  projectedLinks: ProjectedLink3DRender[];
-  hasVisibleAnimation: boolean;
-} {
-  const viewport = { width: w, height: h };
-  const pulse = 0.5 + 0.5 * Math.sin(time * 0.0024);
-  let hasVisibleAnimation = false;
-
-  // 1. Parchment paper base + soft manuscript vignette (no 2D dot-grid)
-  ctx.fillStyle = pal.bg;
-  ctx.fillRect(0, 0, w, h);
-
-  const vig = ctx.createRadialGradient(
-    w * 0.5,
-    h * 0.48,
-    Math.min(w, h) * 0.25,
-    w * 0.5,
-    h * 0.5,
-    Math.max(w, h) * 0.72,
-  );
-  vig.addColorStop(0, 'rgba(0,0,0,0)');
-  vig.addColorStop(1, pal.vignette);
-  ctx.fillStyle = vig;
-  ctx.fillRect(0, 0, w, h);
-
-  // Compute scene XY center & ring radius for 3D strata / horizon reference
-  let sumX = 0;
-  let sumY = 0;
-  let positionedCount = 0;
-  for (const n of nodes) {
-    if (n.x !== undefined && n.y !== undefined) {
-      sumX += n.x;
-      sumY += n.y;
-      positionedCount += 1;
-    }
-  }
-  const centerX = positionedCount > 0 ? sumX / positionedCount : 0;
-  const centerY = positionedCount > 0 ? sumY / positionedCount : 0;
-
-  let maxR = 140;
-  let minNodeZ = Infinity;
-  let maxNodeZ = -Infinity;
-  for (const n of nodes) {
-    if (n.x !== undefined && n.y !== undefined) {
-      const d = Math.hypot(n.x - centerX, n.y - centerY);
-      if (d > maxR) maxR = d;
-    }
-    const nz = zMap.get(n.id) ?? 0;
-    if (nz < minNodeZ) minNodeZ = nz;
-    if (nz > maxNodeZ) maxNodeZ = nz;
-  }
-  if (!Number.isFinite(minNodeZ)) {
-    minNodeZ = 0;
-    maxNodeZ = 0;
-  }
-  const ringR = clamp(maxR + 36, 170, 900);
-
-  const drawRing3D = (
-    z: number,
-    alpha: number,
-    dash: number[],
-    lineWidth: number,
-  ): {
-    rightmost: { sx: number; sy: number; depthAlpha: number } | null;
-  } => {
-    const segments = 36;
-    const pts: Array<{ sx: number; sy: number; visible: boolean; depthAlpha: number }> = [];
-    let rightmost: { sx: number; sy: number; depthAlpha: number } | null = null;
-    for (let i = 0; i < segments; i += 1) {
-      const theta = (i / segments) * Math.PI * 2;
-      const px = centerX + Math.cos(theta) * ringR;
-      const py = centerY + Math.sin(theta) * ringR;
-      const p = projectPoint3D(px, py, z, cam3d, viewport);
-      pts.push(p);
-      if (
-        p.visible &&
-        p.sx >= 16 &&
-        p.sx <= w - 16 &&
-        p.sy >= 24 &&
-        p.sy <= h - 24 &&
-        (!rightmost || p.sx > rightmost.sx)
-      ) {
-        rightmost = { sx: p.sx, sy: p.sy, depthAlpha: p.depthAlpha };
-      }
-    }
-
-    ctx.save();
-    ctx.strokeStyle = pal.inkMuted;
-    ctx.globalAlpha = alpha;
-    ctx.lineWidth = lineWidth;
-    ctx.setLineDash(dash);
-    ctx.beginPath();
-    let drawing = false;
-    for (let i = 0; i <= segments; i += 1) {
-      const p = pts[i % segments];
-      if (!p.visible) {
-        drawing = false;
-        continue;
-      }
-      if (!drawing) {
-        ctx.moveTo(p.sx, p.sy);
-        drawing = true;
-      } else {
-        ctx.lineTo(p.sx, p.sy);
-      }
-    }
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-
-    return { rightmost };
-  };
-
-  // 2. 3D Spatial Reference / Time Strata Ruler & Chapter Rings
-  if (nodes.length > 0) {
-    if (layout3dMode === 'strata') {
-      type StratumDrawItem = {
-        z: number;
-        label: string;
-        emphasized: boolean;
-        depth: number;
-        depthAlpha: number;
-      };
-      const rawItems: Array<{ z: number; label: string; emphasized: boolean }> = [];
-      if (strataPlanes.length > 0) {
-        for (const ch of strataPlanes) {
-          const rangeText =
-            ch.floorStart === ch.floorEnd
-              ? `#${ch.floorStart}`
-              : `#${ch.floorStart}-${ch.floorEnd}`;
-          const titlePart = ch.title ? ` ${truncateText(ch.title, 12)}` : '';
-          rawItems.push({
-            z: ch.z,
-            label: `${rangeText}${titlePart}`,
-            emphasized: true,
-          });
-        }
-      } else if (maxNodeZ - minNodeZ > 8) {
-        const midFloor = Math.round((strataBounds.minFloor + strataBounds.maxFloor) * 0.5);
-        rawItems.push(
-          { z: minNodeZ, label: `早期 · #${strataBounds.minFloor}`, emphasized: false },
-          { z: (minNodeZ + maxNodeZ) * 0.5, label: `中期 · #${midFloor}`, emphasized: false },
-          { z: maxNodeZ, label: `近期 · #${strataBounds.maxFloor}`, emphasized: true },
-        );
-      } else {
-        rawItems.push({
-          z: minNodeZ,
-          label: `时间基准 · #${strataBounds.minFloor}`,
-          emphasized: false,
-        });
-      }
-
-      // Faint vertical time spine connecting earliest to latest plane
-      if (rawItems.length >= 2) {
-        const firstZ = Math.min(...rawItems.map((it) => it.z));
-        const lastZ = Math.max(...rawItems.map((it) => it.z));
-        if (lastZ - firstZ > 6) {
-          const p0 = projectPoint3D(centerX, centerY, firstZ, cam3d, viewport);
-          const p1 = projectPoint3D(centerX, centerY, lastZ, cam3d, viewport);
-          if (p0.visible && p1.visible) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.moveTo(p0.sx, p0.sy);
-            ctx.lineTo(p1.sx, p1.sy);
-            ctx.strokeStyle = pal.inkMuted;
-            ctx.globalAlpha = 0.2;
-            ctx.lineWidth = 1;
-            ctx.setLineDash([3, 5]);
-            ctx.stroke();
-            ctx.setLineDash([]);
-            ctx.restore();
-          }
-        }
-      }
-
-      const strataItems: StratumDrawItem[] = rawItems.map((it) => {
-        const cp = projectPoint3D(centerX, centerY, it.z, cam3d, viewport);
-        return {
-          ...it,
-          depth: cp.depth,
-          depthAlpha: cp.depthAlpha,
-        };
-      });
-
-      const sortedStrata = sortNodesBackToFront(strataItems);
-      const placedLabelYs: number[] = [];
-
-      for (const item of sortedStrata) {
-        const ringAlpha = clamp(item.depthAlpha * (item.emphasized ? 0.34 : 0.24), 0.09, 0.38);
-        const { rightmost } = drawRing3D(item.z, ringAlpha, [4, 5], item.emphasized ? 1.05 : 0.85);
-        if (!rightmost) continue;
-
-        const tooClose = placedLabelYs.some((py) => Math.abs(py - rightmost.sy) < 16);
-        if (tooClose) continue;
-        placedLabelYs.push(rightmost.sy);
-
-        ctx.save();
-        ctx.font = `500 10px 'JetBrains Mono', -apple-system, BlinkMacSystemFont, 'PingFang SC', monospace`;
-        const tw = ctx.measureText(item.label).width;
-        const pillW = tw + 10;
-        const pillH = 16;
-        const lx = Math.min(w - pillW - 12, rightmost.sx + 8);
-        const ly = clamp(rightmost.sy, 22, h - 22);
-
-        // Rim tick dot
-        ctx.fillStyle = pal.inkMuted;
-        ctx.globalAlpha = clamp(rightmost.depthAlpha * 0.55, 0.2, 0.65);
-        ctx.beginPath();
-        ctx.arc(rightmost.sx, rightmost.sy, 2.2, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Backing pill
-        ctx.fillStyle = pal.bg;
-        ctx.globalAlpha = clamp(rightmost.depthAlpha * 0.78, 0.35, 0.85);
-        ctx.beginPath();
-        ctx.roundRect(lx, ly - pillH * 0.5, pillW, pillH, 4);
-        ctx.fill();
-        ctx.strokeStyle = pal.inkMuted;
-        ctx.globalAlpha = clamp(rightmost.depthAlpha * 0.26, 0.12, 0.32);
-        ctx.lineWidth = 0.75;
-        ctx.stroke();
-
-        ctx.fillStyle = pal.inkMuted;
-        ctx.globalAlpha = clamp(rightmost.depthAlpha * 0.88, 0.35, 0.9);
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(item.label, lx + 5, ly + 0.5);
-        ctx.restore();
-      }
-    } else {
-      // Cloud mode: subtle equatorial astrolabe ring + 4 cardinal ticks at z = 0
-      drawRing3D(0, 0.16, [3, 6], 0.9);
-      const tickAngles = [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5];
-      ctx.save();
-      ctx.strokeStyle = pal.inkMuted;
-      ctx.globalAlpha = 0.22;
-      ctx.lineWidth = 1;
-      for (const ang of tickAngles) {
-        const inner = projectPoint3D(
-          centerX + Math.cos(ang) * (ringR - 10),
-          centerY + Math.sin(ang) * (ringR - 10),
-          0,
-          cam3d,
-          viewport,
-        );
-        const outer = projectPoint3D(
-          centerX + Math.cos(ang) * (ringR + 6),
-          centerY + Math.sin(ang) * (ringR + 6),
-          0,
-          cam3d,
-          viewport,
-        );
-        if (inner.visible && outer.visible) {
-          ctx.beginPath();
-          ctx.moveTo(inner.sx, inner.sy);
-          ctx.lineTo(outer.sx, outer.sy);
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-    }
-  }
-
-  // 3. Project all visible nodes & links
-  const projectedNodes: ProjectedNode3DRender[] = [];
-  const projById = new Map<string, ProjectedNode3DRender>();
-
-  for (const node of nodes) {
-    if (node.x === undefined || node.y === undefined) continue;
-    const z = zMap.get(node.id) ?? 0;
-    const proj = projectPoint3D(node.x, node.y, z, cam3d, viewport);
-    const visualRadius = proj.visible ? clamp(node.radius * proj.scale, 3.5, 42) : 0;
-    const hitRadiusInput =
-      proj.visible && proj.scale > 0 ? visualRadius / proj.scale : node.radius;
-    const item: ProjectedNode3DRender = {
-      id: node.id,
-      sx: proj.sx,
-      sy: proj.sy,
-      depth: proj.depth,
-      scale: proj.scale,
-      visible: proj.visible,
-      depthAlpha: proj.depthAlpha,
-      radius: hitRadiusInput,
-      visualRadius,
-      simNode: node,
-    };
-    projectedNodes.push(item);
-    projById.set(node.id, item);
-  }
-
-  const projectedLinks: ProjectedLink3DRender[] = [];
-  for (const link of links) {
-    const ps = projById.get(link.sourceId);
-    const pt = projById.get(link.targetId);
-    if (!ps || !pt || !ps.visible || !pt.visible) continue;
-    projectedLinks.push({
-      id: link.id,
-      x1: ps.sx,
-      y1: ps.sy,
-      x2: pt.sx,
-      y2: pt.sy,
-      depth: (ps.depth + pt.depth) * 0.5,
-      scale: (ps.scale + pt.scale) * 0.5,
-      depthAlpha: (ps.depthAlpha + pt.depthAlpha) * 0.5,
-      isParticipation: link.isParticipation,
-      simLink: link,
-    });
-  }
-
-  // 4. Draw Links Back-to-Front
-  const sortedLinks = sortNodesBackToFront(projectedLinks);
-  for (const pl of sortedLinks) {
-    if (
-      Math.max(pl.x1, pl.x2) < -60 ||
-      Math.min(pl.x1, pl.x2) > w + 60 ||
-      Math.max(pl.y1, pl.y2) < -60 ||
-      Math.min(pl.y1, pl.y2) > h + 60
-    ) {
-      continue;
-    }
-
-    const link = pl.simLink;
-    const depthScale = clamp(pl.scale, 0.35, 1.8);
-
-    if (link.isParticipation) {
-      const inSpot = !spot || spot.hotEdges.has(link.id);
-      const bothXrayActive =
-        xray.enabled &&
-        xray.sets.activeNodes.has(link.sourceId) &&
-        xray.sets.activeNodes.has(link.targetId);
-
-      if (pl.scale < 0.45 && !(spot && inSpot) && !bothXrayActive) continue;
-
-      let alpha = spot ? (inSpot ? 0.65 : 0.05) : 0.28;
-      if (xray.enabled) {
-        alpha = bothXrayActive ? Math.max(alpha, 0.42) : Math.min(alpha, 0.07);
-      }
-      alpha *= pl.depthAlpha;
-
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.beginPath();
-      ctx.moveTo(pl.x1, pl.y1);
-      ctx.lineTo(pl.x2, pl.y2);
-      ctx.strokeStyle = pal.inkMuted;
-      ctx.setLineDash([2.5, 4]);
-      ctx.lineWidth = (spot && inSpot ? 1.2 : 0.9) * depthScale;
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
-      continue;
-    }
-
-    const isSelected = sel?.kind === 'edge' && sel.id === link.id;
-    const isHovered = hov.kind === 'edge' && hov.id === link.id;
-    const isXrayEdge = xray.enabled && xray.sets.activeEdges.has(link.id);
-    const inSpot = !spot || spot.hotEdges.has(link.id);
-
-    if (isXrayEdge) {
-      hasVisibleAnimation = true;
-    }
-
-    let alpha = inSpot ? 0.88 : 0.12;
-    if (xray.enabled && !isXrayEdge && !isSelected && !isHovered) {
-      alpha = Math.min(alpha, 0.14);
-    }
-    if (link.isInvalid && !isSelected && !isHovered) {
-      alpha *= 0.62;
-    }
-    alpha *=
-      isSelected || isHovered || isXrayEdge ? Math.max(pl.depthAlpha, 0.72) : pl.depthAlpha;
-
-    ctx.save();
-    ctx.globalAlpha = alpha;
-
-    if (isXrayEdge) {
-      ctx.beginPath();
-      ctx.moveTo(pl.x1, pl.y1);
-      ctx.lineTo(pl.x2, pl.y2);
-      ctx.strokeStyle = pal.xrayGlow;
-      ctx.lineWidth = (6.5 + pulse * 2.2) * depthScale;
-      ctx.lineCap = 'round';
-      ctx.stroke();
-    }
-
-    ctx.beginPath();
-    ctx.moveTo(pl.x1, pl.y1);
-    ctx.lineTo(pl.x2, pl.y2);
-
-    if (isXrayEdge) {
-      ctx.strokeStyle = pal.xray;
-      ctx.lineWidth = 2.2 * depthScale;
-    } else if (link.isInvalid) {
-      ctx.strokeStyle = pal.invalid;
-      ctx.setLineDash([4, 5]);
-      ctx.lineWidth = 1.2 * depthScale;
-    } else if (link.isTomGap) {
-      ctx.strokeStyle = pal.tom;
-      ctx.setLineDash([6, 4]);
-      ctx.lineWidth = (isSelected || isHovered ? 2.3 : 1.65) * depthScale;
-    } else if (link.edge?.kind === 'CONTRADICTS') {
-      ctx.strokeStyle = pal.event;
-      ctx.setLineDash([3, 3]);
-      ctx.lineWidth = (isSelected || isHovered ? 2.3 : 1.55) * depthScale;
-    } else {
-      ctx.strokeStyle = isSelected || isHovered ? pal.ink : pal.edgeDefault;
-      ctx.lineWidth = (isSelected || isHovered ? 2.2 : 1.35) * depthScale;
-    }
-
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Nib-pen arrowhead pulled back to target node rim
-    const ps = projById.get(link.sourceId);
-    const pt = projById.get(link.targetId);
-    const segDx = pl.x2 - pl.x1;
-    const segDy = pl.y2 - pl.y1;
-    const segLen = Math.hypot(segDx, segDy);
-    const srcR = ps?.visualRadius ?? 0;
-    const dstR = pt?.visualRadius ?? 0;
-    if (segLen > srcR + dstR + 10) {
-      const ux = segDx / segLen;
-      const uy = segDy / segLen;
-      const ax = pl.x2 - ux * (dstR + 3);
-      const ay = pl.y2 - uy * (dstR + 3);
-      const angle = Math.atan2(segDy, segDx);
-      const arrowLen = clamp((isSelected || isXrayEdge ? 8.2 : 6.6) * depthScale, 4, 11);
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(
-        ax - arrowLen * Math.cos(angle - Math.PI / 6.5),
-        ay - arrowLen * Math.sin(angle - Math.PI / 6.5),
-      );
-      ctx.lineTo(
-        ax - arrowLen * Math.cos(angle + Math.PI / 6.5),
-        ay - arrowLen * Math.sin(angle + Math.PI / 6.5),
-      );
-      ctx.closePath();
-      ctx.fillStyle = isXrayEdge
-        ? pal.xray
-        : link.isInvalid
-          ? pal.invalid
-          : link.isTomGap
-            ? pal.tom
-            : pal.edgeDefault;
-      ctx.fill();
-    }
-
-    // Edge semantic label for focused / xray edges
-    if ((isSelected || isHovered || isXrayEdge) && link.edge?.label) {
-      const lx = (pl.x1 + pl.x2) * 0.5;
-      const ly = (pl.y1 + pl.y2) * 0.5;
-      const labelText = truncateText(link.edge.label, 18);
-      ctx.font = `500 10.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif`;
-      const tw = ctx.measureText(labelText).width;
-      const px = 5;
-      const ph = 16;
-      ctx.fillStyle = pal.surface;
-      ctx.globalAlpha = Math.min(0.95, alpha + 0.14);
-      ctx.beginPath();
-      ctx.roundRect(lx - tw * 0.5 - px, ly - ph * 0.5, tw + px * 2, ph, 4);
-      ctx.fill();
-      ctx.strokeStyle = isXrayEdge
-        ? pal.xray
-        : link.isTomGap
-          ? pal.tom
-          : pal.invalid;
-      ctx.lineWidth = 0.8;
-      ctx.stroke();
-
-      ctx.fillStyle = isXrayEdge ? pal.ink : link.isTomGap ? pal.tom : pal.inkMuted;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(labelText, lx, ly + 0.5);
-    }
-
-    ctx.restore();
-  }
-
-  // 4b. Draw Covenant & Cognitive Overlay Arcs in 3D when toggled
-  if (covenantLayer.enabled && covenantLayer.arcs.length > 0) {
-    for (const arc of covenantLayer.arcs) {
-      const ps = projById.get(arc.sourceId);
-      const pt = projById.get(arc.targetId);
-      if (!ps || !pt || !ps.visible || !pt.visible || arc.sourceId === arc.targetId) continue;
-      if (arc.isAwaiting) hasVisibleAnimation = true;
-      const depthScale = clamp((ps.scale + pt.scale) * 0.5, 0.4, 1.7);
-      const [cx, cy] = computeControlPoint(ps.sx, ps.sy, pt.sx, pt.sy, arc.curveOffset * depthScale);
-      ctx.save();
-      ctx.globalAlpha = clamp(Math.max(ps.depthAlpha, pt.depthAlpha), 0.55, 0.96);
-      ctx.beginPath();
-      ctx.moveTo(ps.sx, ps.sy);
-      ctx.quadraticCurveTo(cx, cy, pt.sx, pt.sy);
-      ctx.strokeStyle = pal.covenantGlow;
-      ctx.lineWidth = (5.5 + (arc.isAwaiting ? pulse * 2.2 : 0)) * depthScale;
-      ctx.lineCap = 'round';
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(ps.sx, ps.sy);
-      ctx.quadraticCurveTo(cx, cy, pt.sx, pt.sy);
-      ctx.strokeStyle = pal.covenant;
-      if (arc.status === 'learned') {
-        ctx.setLineDash([10, 5]);
-        ctx.lineWidth = 2.0 * depthScale;
-      } else if (arc.status === 'suspected' || arc.status === 'misunderstood') {
-        ctx.setLineDash([2.5, 4.5]);
-        ctx.lineWidth = 1.85 * depthScale;
-      } else {
-        ctx.lineWidth = 2.3 * depthScale;
-      }
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
-    }
-  }
-
-  // 5. Draw Nodes Back-to-Front
-  const sortedNodes = sortNodesBackToFront(projectedNodes);
-  const labelCandidates: LabelCandidate3D[] = [];
-  const labelMetaById = new Map<
-    string,
-    { caption: string; font: string; alpha: number; sx: number; sy: number; tw: number; accent: boolean }
-  >();
-
-  for (const pn of sortedNodes) {
-    if (!pn.visible) continue;
-    const r = pn.visualRadius;
-    if (
-      pn.sx + r + 32 < 0 ||
-      pn.sx - r - 32 > w ||
-      pn.sy + r + 32 < 0 ||
-      pn.sy - r - 32 > h
-    ) {
-      continue;
-    }
-
-    const node = pn.simNode;
-    const isSelected = sel !== null && sel.kind !== 'edge' && sel.id === node.id;
-    const isHovered = hov.kind === 'node' && hov.id === node.id;
-    const isXraySeed = xray.enabled && xray.sets.seeds.has(node.id);
-    const isXrayActive = xray.enabled && xray.sets.activeNodes.has(node.id);
-
-    if (node.hasOpenLoop || isXraySeed || isXrayActive) {
-      hasVisibleAnimation = true;
-    }
-
-    let alpha = 1;
-    if (spot) {
-      if (spot.hop1Nodes.has(node.id)) {
-        alpha = 1;
-      } else if (spot.hop2Nodes.has(node.id)) {
-        alpha = 0.55;
-      } else {
-        alpha = 0.14;
-      }
-    }
-    if (xray.enabled && !isXrayActive && !isXraySeed && !isSelected && !isHovered) {
-      alpha = Math.min(alpha, 0.2);
-    }
-    const depthFade =
-      isSelected || isHovered || isXraySeed ? Math.max(pn.depthAlpha, 0.78) : pn.depthAlpha;
-    alpha *= depthFade;
-
-    const strokeScale = clamp(pn.scale, 0.5, 1.5);
-
-    ctx.save();
-    ctx.globalAlpha = alpha;
-
-    // X-Ray warm gold halo
-    if (isXraySeed || isXrayActive) {
-      const glowR = r + (isXraySeed ? 10 + pulse * 4 : 6.5 + pulse * 2.5) * strokeScale;
-      const grad = ctx.createRadialGradient(pn.sx, pn.sy, r * 0.4, pn.sx, pn.sy, glowR);
-      grad.addColorStop(0, pal.xrayGlow);
-      grad.addColorStop(1, 'rgba(212, 148, 36, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(pn.sx, pn.sy, glowR, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Open-loop breathing amber dashed halo
-    if (node.hasOpenLoop) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(pn.sx, pn.sy, r + (5.5 + pulse * 2.8) * strokeScale, 0, Math.PI * 2);
-      ctx.strokeStyle = pal.loop;
-      ctx.globalAlpha = alpha * (0.45 + pulse * 0.45);
-      ctx.lineWidth = clamp(1.7 * strokeScale, 1, 2.4);
-      ctx.setLineDash([4, 4]);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    if (node.nodeType === 'entity') {
-      ctx.beginPath();
-      ctx.arc(pn.sx, pn.sy, r, 0, Math.PI * 2);
-      ctx.fillStyle = pal.entityFill;
-      ctx.fill();
-      ctx.lineWidth = clamp((isSelected || isHovered ? 2.5 : 1.8) * strokeScale, 1, 3.2);
-      ctx.strokeStyle = isXraySeed ? pal.xray : pal.entity;
-      ctx.stroke();
-
-      if (r >= 8) {
-        ctx.beginPath();
-        ctx.arc(pn.sx, pn.sy, Math.max(3, r - clamp(3.4 * strokeScale, 2, 4.5)), 0, Math.PI * 2);
-        ctx.lineWidth = 0.8;
-        ctx.strokeStyle = pal.entity;
-        ctx.globalAlpha = alpha * 0.48;
-        ctx.stroke();
-        ctx.globalAlpha = alpha;
-      }
-
-      if (r >= 9.5) {
-        const glyph = node.label.slice(0, 1).toUpperCase();
-        ctx.font = `700 ${Math.round(r * 0.66)}px 'Noto Serif SC', Georgia, serif`;
-        ctx.fillStyle = pal.entity;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(glyph, pn.sx, pn.sy + 0.5);
-      }
-    } else {
-      drawRoundedDiamond(ctx, pn.sx, pn.sy, r);
-      ctx.fillStyle = pal.eventFill;
-      ctx.fill();
-
-      const mod = node.event?.modality ?? 'FACT';
-      if (mod === 'BELIEF') {
-        ctx.setLineDash([2.5, 2.5]);
-      } else if (mod === 'PLAN') {
-        ctx.setLineDash([5, 3]);
-      }
-      ctx.lineWidth = clamp(
-        (isSelected || isHovered ? 2.4 : mod === 'FACT' ? 1.9 : 1.45) * strokeScale,
-        1,
-        3,
-      );
-      ctx.strokeStyle = isXraySeed ? pal.xray : pal.event;
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      if (mod === 'FACT' && r >= 9) {
-        drawRoundedDiamond(ctx, pn.sx, pn.sy, Math.max(3.5, r - clamp(3.2 * strokeScale, 2, 4.2)));
-        ctx.lineWidth = 0.75;
-        ctx.globalAlpha = alpha * 0.42;
-        ctx.strokeStyle = pal.event;
-        ctx.stroke();
-        ctx.globalAlpha = alpha;
-      }
-
-      if (r >= 11.5) {
-        const fontPx = Math.round(clamp(r * 0.54, 7.5, 11));
-        ctx.font = `600 ${fontPx}px 'JetBrains Mono', monospace`;
-        ctx.fillStyle = pal.event;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(node.sublabel ?? '', pn.sx, pn.sy + 0.5);
-      }
-    }
-
-    // Selection ring
-    if (isSelected) {
-      ctx.beginPath();
-      ctx.arc(pn.sx, pn.sy, r + clamp(4.5 * strokeScale, 2.5, 7), 0, Math.PI * 2);
-      ctx.strokeStyle = pal.selectionRing;
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-    }
-
-    // Locked gold wax-seal dot
-    if (node.locked && r >= 6) {
-      const lx = pn.sx + r * 0.72;
-      const ly = pn.sy - r * 0.72;
-      ctx.beginPath();
-      ctx.arc(lx, ly, clamp(4.6 * strokeScale, 2.2, 6), 0, Math.PI * 2);
-      ctx.fillStyle = pal.loop;
-      ctx.fill();
-      ctx.strokeStyle = pal.surface;
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
-    }
-
-    ctx.restore();
-
-    // Collect 3D label candidates for screen-space AABB collision culling
-    const alwaysShow = isSelected || isHovered || isXraySeed;
-    if (alwaysShow || (alpha >= 0.24 && r >= 5.5)) {
-      const caption = truncateText(node.label, node.nodeType === 'entity' ? 14 : 16);
-      const font =
-        node.nodeType === 'entity'
-          ? `600 11.5px 'Noto Serif SC', 'Songti SC', serif`
-          : `500 10.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif`;
-      ctx.font = font;
-      const tw = ctx.measureText(caption).width;
-      const ly = pn.sy + r + 10;
-      const basePriority =
-        node.nodeType === 'entity'
-          ? 40 + Math.min(node.degree * 4, 40)
-          : 20 + (node.event?.salience ?? 0.5) * 20 + (node.hasOpenLoop ? 15 : 0);
-      const priority =
-        basePriority +
-        (isXrayActive ? 30 : 0) +
-        (spot && spot.hop1Nodes.has(node.id) ? 25 : 0);
-
-      labelCandidates.push({
-        id: node.id,
-        sx: pn.sx,
-        sy: ly,
-        width: tw + 10,
-        height: 17,
-        depth: pn.depth,
-        priority,
-        alwaysShow,
-      });
-      labelMetaById.set(node.id, {
-        caption,
-        font,
-        alpha,
-        sx: pn.sx,
-        sy: ly,
-        tw,
-        accent: isSelected || isHovered || isXraySeed,
-      });
-    }
-  }
-
-  // 6. Draw AABB-culled Chinese node labels back-to-front
-  const visibleLabelIds = selectVisibleLabels3D(labelCandidates, 44);
-  for (const pn of sortedNodes) {
-    if (!visibleLabelIds.has(pn.id)) continue;
-    const meta = labelMetaById.get(pn.id);
-    if (!meta) continue;
-
-    ctx.save();
-    ctx.font = meta.font;
-    ctx.fillStyle = pal.bg;
-    ctx.globalAlpha = clamp(meta.alpha * 0.86, 0.35, 0.92);
-    ctx.beginPath();
-    ctx.roundRect(meta.sx - meta.tw * 0.5 - 4.5, meta.sy - 7.5, meta.tw + 9, 15, 4);
-    ctx.fill();
-
-    if (meta.accent) {
-      ctx.strokeStyle = pal.selectionRing;
-      ctx.globalAlpha = clamp(meta.alpha * 0.42, 0.2, 0.55);
-      ctx.lineWidth = 0.8;
-      ctx.stroke();
-    }
-
-    ctx.globalAlpha = clamp(meta.alpha, 0.32, 1);
-    ctx.fillStyle = pal.ink;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(meta.caption, meta.sx, meta.sy + 0.5);
-    ctx.restore();
-  }
-
-  return { projectedNodes: sortedNodes, projectedLinks: sortedLinks, hasVisibleAnimation };
 }
 
 function assignDeterministicRingPositions(
@@ -1398,6 +646,7 @@ function resolveCovenantTimeSlice(
   projectedCovenants: ProjectedCovenantState,
   maxFloor: number | null,
   ctx: CovenantBranchSliceContext | null,
+  displayGraph: ProjectedGraph = graph,
 ): ResolvedCovenantTimeSlice | null {
   const { active, creationFloor, creationRecord } = isCovenantActiveAtFloor(
     cov,
@@ -1411,7 +660,7 @@ function resolveCovenantTimeSlice(
   if (maxFloor === null) {
     const participants: ResolvedCovenantParticipant[] = [];
     for (const p of cov.participants) {
-      if (p.status === 'revoked' || !graph.entities.has(p.entityId)) continue;
+      if (p.status === 'revoked' || !displayGraph.entities.has(p.entityId)) continue;
       participants.push({
         entityId: p.entityId,
         status: p.status,
@@ -1475,7 +724,7 @@ function resolveCovenantTimeSlice(
 
   const sourceEventParticipantIds = new Set<string>();
   for (const evId of cov.sourceEventIds) {
-    const ev = graph.events.get(evId);
+    const ev = displayGraph.events.get(evId) ?? graph.events.get(evId);
     if (!ev || ev.floorId > maxFloor) continue;
     for (const id of ev.actorIds) sourceEventParticipantIds.add(id);
     for (const id of ev.targetIds) sourceEventParticipantIds.add(id);
@@ -1484,7 +733,7 @@ function resolveCovenantTimeSlice(
   const participants: ResolvedCovenantParticipant[] = [];
 
   for (const entityId of candidateIds) {
-    const entity = graph.entities.get(entityId);
+    const entity = displayGraph.entities.get(entityId);
     if (!entity || entity.firstFloor > maxFloor) continue;
 
     const curP = currentByEntity.get(entityId);
@@ -1789,7 +1038,9 @@ export function GraphCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const [dimensionMode, setDimensionMode] = useState<DimensionMode>('2d');
-  const [layout3dMode, setLayout3dMode] = useState<Graph3DLayoutMode>('strata');
+  const [layout3dMode, setLayout3dMode] = useState<Graph3DLayoutMode>('loom');
+  const [orreryFocalNodeId, setOrreryFocalNodeId] = useState<string | null>(null);
+  const [prismActorId, setPrismActorId] = useState<string | null>(null);
   const [show3dHint, setShow3dHint] = useState(true);
   const [covenantOverlay, setCovenantOverlay] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1813,26 +1064,45 @@ export function GraphCanvas({
     Map<string, { x: number; y: number; fx?: number | null; fy?: number | null }>
   >(new Map());
   const cameraRef = useRef<Camera>({ x: 0, y: 0, k: 1 });
-  const camera3dRef = useRef<Camera3D>(createDefaultCamera3D('strata'));
-  const zMapRef = useRef<Map<string, number>>(new Map());
-  const strataPlanesRef = useRef<ChapterStratumPlane[]>([]);
-  const strataFloorBoundsRef = useRef<{ minFloor: number; maxFloor: number }>({
-    minFloor: 0,
-    maxFloor: 0,
-  });
+  const camera3dRef = useRef<Camera3D>(createDefaultCamera3D('loom'));
+  const positions3dRef = useRef<Map<string, Vec3>>(new Map());
+  const renderedPositions3dRef = useRef<Map<string, Vec3>>(new Map());
+  const layoutScene3dRef = useRef<LayoutSceneData3D | null>(null);
   const projected3dRef = useRef<{
-    nodes: ProjectedNode3DRender[];
-    links: ProjectedLink3DRender[];
+    nodes: ProjectedNode3DRender<SimNode>[];
+    links: ProjectedLink3DRender<SimLink>[];
   }>({ nodes: [], links: [] });
   const hasFitted3DRef = useRef(false);
-  const prevLayout3dModeRef = useRef<Graph3DLayoutMode>('strata');
-  const focusAnim3dRef = useRef<FocusAnim3D | null>(null);
+  const prevLayout3dModeRef = useRef<Graph3DLayoutMode>('loom');
+  const prevOrreryFocalRef = useRef<string | null>(null);
+  const prevPrismActorRef = useRef<string | null>(null);
+  const cameraAnim3dRef = useRef<CameraAnim3D | null>(null);
+  const morph3dRef = useRef<MorphAnim3D | null>(null);
+  const orbitInertia3dRef = useRef<OrbitInertia3D | null>(null);
+  const orbitSampleRef = useRef<{ vyaw: number; vpitch: number; lastTime: number } | null>(null);
   const show3dHintRef = useRef(show3dHint);
   show3dHintRef.current = show3dHint;
   const dimensionModeRef = useRef<DimensionMode>(dimensionMode);
   dimensionModeRef.current = dimensionMode;
   const layout3dModeRef = useRef<Graph3DLayoutMode>(layout3dMode);
   layout3dModeRef.current = layout3dMode;
+  const orreryFocalNodeIdRef = useRef<string | null>(orreryFocalNodeId);
+  orreryFocalNodeIdRef.current = orreryFocalNodeId;
+  const prismActorIdRef = useRef<string | null>(prismActorId);
+  prismActorIdRef.current = prismActorId;
+  const maxFloorRef = useRef<number | null>(maxFloor);
+  maxFloorRef.current = maxFloor;
+  const slicedGraph = useMemo(
+    () =>
+      graph && maxFloor !== null
+        ? sliceProjectedGraphAsOfFloor(graph, Math.max(0, Math.floor(maxFloor)), {
+            preserveDeletions: true,
+          })
+        : graph,
+    [graph, maxFloor],
+  );
+  const timelineRef = useRef(slicedGraph?.timeline);
+  timelineRef.current = slicedGraph?.timeline;
   const sizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const needsDrawRef = useRef(true);
   const scheduleDrawRef = useRef<() => void>(() => {});
@@ -1844,6 +1114,8 @@ export function GraphCanvas({
   const userInteractedCameraRef = useRef(false);
   const lastCanvasSelectionKeyRef = useRef<string | null>(null);
   const pendingExternalFocusRef = useRef<GraphSelection>(null);
+  const inFlightExternalFocusRef = useRef<GraphSelection>(null);
+  const interrupted3DFocusRef = useRef<GraphSelection>(null);
 
   const getSelectionKey = (sel: GraphSelection): string | null =>
     sel ? `${sel.kind}:${sel.id}` : null;
@@ -1851,6 +1123,8 @@ export function GraphCanvas({
   const selectFromCanvas = (next: GraphSelection) => {
     lastCanvasSelectionKeyRef.current = getSelectionKey(next);
     pendingExternalFocusRef.current = null;
+    inFlightExternalFocusRef.current = null;
+    interrupted3DFocusRef.current = null;
     onSelect(next);
   };
 
@@ -1909,6 +1183,7 @@ export function GraphCanvas({
       return { arcs, nodeIds };
     }
     const pairCounts = new Map<string, number>();
+    const entityLookupGraph = slicedGraph ?? graph;
     for (const cov of projectedCovenants.covenants.values()) {
       const slice = resolveCovenantTimeSlice(
         cov,
@@ -1916,13 +1191,14 @@ export function GraphCanvas({
         projectedCovenants,
         maxFloor,
         covenantBranchContext,
+        entityLookupGraph,
       );
       if (!slice || slice.participants.length === 0) continue;
 
       const validParticipants = slice.participants;
 
       const validSourceEventId = cov.sourceEventIds.find((evId) => {
-        const ev = graph.events.get(evId);
+        const ev = entityLookupGraph.events.get(evId);
         return Boolean(ev && (maxFloor === null || ev.floorId <= maxFloor));
       });
 
@@ -1943,7 +1219,8 @@ export function GraphCanvas({
         const idx = pairCounts.get(pairKey) ?? 0;
         pairCounts.set(pairKey, idx + 1);
         const sign = idx % 2 === 0 ? 1 : -1;
-        const curveOffset = sign * (32 + Math.floor(idx / 2) * 24);
+        const canonOffset = sign * (32 + Math.floor(idx / 2) * 24);
+        const curveOffset = anchorId > participant.entityId ? -canonOffset : canonOffset;
 
         nodeIds.add(anchorId);
         nodeIds.add(participant.entityId);
@@ -1961,10 +1238,10 @@ export function GraphCanvas({
       }
     }
     return { arcs, nodeIds };
-  }, [covenantOverlay, projectedCovenants, graph, maxFloor, covenantBranchContext]);
+  }, [covenantOverlay, projectedCovenants, graph, slicedGraph, maxFloor, covenantBranchContext]);
 
   // In 'all' (and 'entities') mode without search, avoid rebuilding visible nodes or restarting d3-force on selection change
-  const totalGraphNodes = graph ? graph.entities.size + graph.events.size : 0;
+  const totalGraphNodes = slicedGraph ? slicedGraph.entities.size + slicedGraph.events.size : 0;
   const { requestedMode: requestedViewMode } = resolveRequestedViewMode(totalGraphNodes, viewMode);
   const selectionForVisibility =
     requestedViewMode === 'focused' ||
@@ -1976,7 +1253,7 @@ export function GraphCanvas({
   // Build filtered visible nodes & links via single source of truth
   const { visibleNodes, visibleLinks, stats, viewMeta } = useMemo(() => {
     const result = computeVisibleGraphElements({
-      graph,
+      graph: slicedGraph,
       maxFloor,
       searchQuery,
       viewMode,
@@ -2017,7 +1294,7 @@ export function GraphCanvas({
       viewMeta: result.viewMeta,
     };
   }, [
-    graph,
+    slicedGraph,
     maxFloor,
     searchQuery,
     viewMode,
@@ -2098,6 +1375,72 @@ export function GraphCanvas({
 
   const spotlightRef = useRef(spotlight);
   spotlightRef.current = spotlight;
+
+  // Shared 3D/2D graph inputs for causality ray & actor lens
+  const node3DInputs = useMemo<Node3DInput[]>(() => {
+    return visibleNodes.map((n) => {
+      let floorMin = 0;
+      let floorMax = 0;
+      if (n.nodeType === 'event' && n.event) {
+        floorMin = n.event.floorId;
+        floorMax = n.event.floorId;
+      } else if (n.nodeType === 'entity' && n.entity) {
+        floorMin = n.entity.firstFloor;
+        floorMax =
+          maxFloor !== null
+            ? Math.max(floorMin, Math.min(n.entity.lastFloor, maxFloor))
+            : Math.max(floorMin, n.entity.lastFloor);
+      }
+      return {
+        id: n.id,
+        nodeType: n.nodeType,
+        entityKind: n.entity?.kind,
+        modality: n.event?.modality,
+        radius: n.radius,
+        floorMin,
+        floorMax,
+        degree: n.degree,
+        salience: n.event?.salience,
+        hasOpenLoop: n.hasOpenLoop,
+        locked: n.locked,
+        actorIds: n.event?.actorIds,
+        targetIds: n.event?.targetIds,
+      };
+    });
+  }, [visibleNodes, maxFloor]);
+
+  const link3DInputs = useMemo<Link3DInput[]>(() => {
+    return visibleLinks.map((l) => ({
+      id: l.id,
+      sourceId: l.sourceId,
+      targetId: l.targetId,
+      edgeKind: l.edge?.kind,
+      isParticipation: l.isParticipation,
+      isInvalid: l.isInvalid,
+      isTomGap: l.isTomGap,
+    }));
+  }, [visibleLinks]);
+
+  const causality2d = useMemo<CausalityHighlight3D | null>(() => {
+    const focusNodeId =
+      hoveredKind === 'node' && hoveredId
+        ? hoveredId
+        : selection && selection.kind !== 'edge'
+          ? selection.id
+          : null;
+    if (!focusNodeId) return null;
+    return computeCausalityHighlight(focusNodeId, link3DInputs, 3);
+  }, [hoveredId, hoveredKind, selection, link3DInputs]);
+
+  const epistemic2d = useMemo<ActorEpistemicResolution | null>(() => {
+    if (!prismActorId) return null;
+    return resolveActorEpistemicMap(graph, maxFloor, prismActorId, node3DInputs, link3DInputs);
+  }, [graph, maxFloor, prismActorId, node3DInputs, link3DInputs]);
+
+  const causality2dRef = useRef<CausalityHighlight3D | null>(causality2d);
+  causality2dRef.current = causality2d;
+  const epistemic2dRef = useRef<ActorEpistemicResolution | null>(epistemic2d);
+  epistemic2dRef.current = epistemic2d;
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
   const hoveredRef = useRef({ id: hoveredId, kind: hoveredKind });
@@ -2117,11 +1460,34 @@ export function GraphCanvas({
     nodeIds: covenantLayerData.nodeIds,
   };
 
-  // Reset viewMode & covenantOverlay when switching chats
+  // Reset viewMode, covenantOverlay & 3D focal/lens state when switching chats
   useEffect(() => {
     setViewMode('auto');
     setCovenantOverlay(false);
+    setOrreryFocalNodeId(null);
+    setPrismActorId(null);
   }, [graph?.chatId]);
+
+  const prismActorCandidates = useMemo(() => {
+    const entities = visibleNodes.filter((n) => n.nodeType === 'entity');
+    const characters = entities.filter((n) => n.entity?.kind === 'character');
+    const pool = characters.length > 0 ? characters : entities;
+    return pool
+      .slice()
+      .sort((a, b) => b.degree - a.degree || a.label.localeCompare(b.label, 'zh-CN'));
+  }, [visibleNodes]);
+
+  const orreryFocalNode = useMemo(
+    () => (orreryFocalNodeId ? visibleNodes.find((n) => n.id === orreryFocalNodeId) ?? null : null),
+    [visibleNodes, orreryFocalNodeId],
+  );
+
+  const prismActorNode = useMemo(
+    () => (prismActorId ? visibleNodes.find((n) => n.id === prismActorId) ?? null : null),
+    [visibleNodes, prismActorId],
+  );
+  const prismActorLabelRef = useRef<string | null>(prismActorNode?.label ?? null);
+  prismActorLabelRef.current = prismActorNode?.label ?? null;
 
   const handleChangeViewMode = (nextMode: GraphViewMode) => {
     setViewMode(nextMode);
@@ -2137,12 +1503,47 @@ export function GraphCanvas({
     }
   };
 
-  const sync3DCoordinates = (
+  const clear3DRuntimeState = () => {
+    positions3dRef.current.clear();
+    renderedPositions3dRef.current.clear();
+    layoutScene3dRef.current = null;
+    projected3dRef.current = { nodes: [], links: [] };
+    morph3dRef.current = null;
+    cameraAnim3dRef.current = null;
+    orbitInertia3dRef.current = null;
+    hasFitted3DRef.current = false;
+  };
+
+  const animateCamera3DTo = (
+    targetCam: Camera3D,
+    duration = CAMERA_FLIGHT_DURATION_MS,
+    instant = false,
+  ) => {
+    orbitInertia3dRef.current = null;
+    if (instant || prefersReducedMotion()) {
+      cameraAnim3dRef.current = null;
+      camera3dRef.current = { ...targetCam };
+      requestDraw();
+      return;
+    }
+    cameraAnim3dRef.current = {
+      startTime: -1,
+      duration,
+      from: { ...camera3dRef.current },
+      to: { ...targetCam },
+    };
+    requestDraw();
+  };
+
+  const sync3DLayout = (
     nodes: SimNode[],
     links: SimLink[],
     mode: Graph3DLayoutMode,
     currentChapters: ChapterSummaryNode[] | undefined,
     currentMaxFloor: number | null,
+    effectiveFocalId: string | null,
+    effectiveActorId: string | null,
+    options: { modeChanged: boolean; focalChanged: boolean; actorChanged: boolean },
   ) => {
     const nodeInputs: Node3DInput[] = nodes.map((n) => {
       let floorMin = 0;
@@ -2160,17 +1561,32 @@ export function GraphCanvas({
       return {
         id: n.id,
         nodeType: n.nodeType,
-        x: n.x ?? 0,
-        y: n.y ?? 0,
-        z: zMapRef.current.get(n.id),
+        entityKind: n.entity?.kind,
+        modality: n.event?.modality,
         radius: n.radius,
         floorMin,
         floorMax,
         degree: n.degree,
+        salience: n.event?.salience,
+        hasOpenLoop: n.hasOpenLoop,
+        locked: n.locked,
+        actorIds: n.event?.actorIds,
+        targetIds: n.event?.targetIds,
       };
     });
 
-    if (mode === 'strata') {
+    const linkInputs: Link3DInput[] = links.map((l) => ({
+      id: l.id,
+      sourceId: l.sourceId,
+      targetId: l.targetId,
+      edgeKind: l.edge?.kind,
+      isParticipation: l.isParticipation,
+      isInvalid: l.isInvalid,
+      isTomGap: l.isTomGap,
+    }));
+
+    let nextPositions: Map<string, Vec3>;
+    if (mode === 'loom') {
       const validChapters: ChapterStratumInput[] = [];
       for (const ch of currentChapters ?? []) {
         if (ch.status !== 'ok') continue;
@@ -2186,41 +1602,89 @@ export function GraphCanvas({
           storyTimeSpan: ch.storyTimeSpan,
         });
       }
-      const res = computeStrataZMap(nodeInputs, validChapters);
-      zMapRef.current = res.zById;
-      strataPlanesRef.current = res.strataPlanes;
-      strataFloorBoundsRef.current = { minFloor: res.minFloor, maxFloor: res.maxFloor };
+      const loom = computeLoomLayout(nodeInputs, linkInputs, validChapters);
+      nextPositions = loom.positions;
+      layoutScene3dRef.current = { mode: 'loom', loom };
+    } else if (mode === 'orrery') {
+      const warmStart =
+        !options.modeChanged && !options.focalChanged && positions3dRef.current.size > 0
+          ? positions3dRef.current
+          : undefined;
+      const orrery = computeOrreryLayout(nodeInputs, linkInputs, {
+        focalNodeId: effectiveFocalId,
+        prevPositions: warmStart,
+      });
+      nextPositions = orrery.positions;
+      layoutScene3dRef.current = { mode: 'orrery', orrery };
     } else {
-      const linkInputs: Link3DInput[] = links.map((l) => ({
-        id: l.id,
-        sourceId: l.sourceId,
-        targetId: l.targetId,
-        isParticipation: l.isParticipation,
-      }));
-      zMapRef.current = stepCloudZLayout(nodeInputs, linkInputs, zMapRef.current);
-      strataPlanesRef.current = [];
+      const epistemic = resolveActorEpistemicMap(
+        graph,
+        currentMaxFloor,
+        effectiveActorId,
+        nodeInputs,
+        linkInputs,
+      );
+      const prism = computePrismLayout(nodeInputs, linkInputs, epistemic);
+      nextPositions = prism.positions;
+      layoutScene3dRef.current = { mode: 'prism', prism };
+    }
+
+    const prevRendered =
+      renderedPositions3dRef.current.size > 0
+        ? new Map(renderedPositions3dRef.current)
+        : new Map(positions3dRef.current);
+    positions3dRef.current = nextPositions;
+
+    const isMajorTransition = options.modeChanged || options.focalChanged || options.actorChanged;
+    if (prevRendered.size > 0 && hasFitted3DRef.current && !prefersReducedMotion()) {
+      morph3dRef.current = {
+        startTime: -1,
+        duration: isMajorTransition ? MORPH_DURATION_MAJOR_MS : MORPH_DURATION_MINOR_MS,
+        fromPositions: prevRendered,
+        toPositions: nextPositions,
+        modeChanged: options.modeChanged,
+      };
+    } else {
+      morph3dRef.current = null;
+      renderedPositions3dRef.current = new Map(nextPositions);
     }
   };
 
-  const fitCamera3DToNodes = (resetAngles = true, modeOverride?: Graph3DLayoutMode) => {
+  const fitCamera3DToNodes = (
+    resetAngles = true,
+    modeOverride?: Graph3DLayoutMode,
+    options?: { animate?: boolean; preset?: CameraPreset3D },
+  ) => {
     const mode = modeOverride ?? layout3dModeRef.current;
     const { w, h } = sizeRef.current;
-    const nodes = nodesRef.current;
-    focusAnim3dRef.current = null;
-    const baseCam = resetAngles ? createDefaultCamera3D(mode) : camera3dRef.current;
-    if (nodes.length === 0 || w <= 0 || h <= 0) {
-      camera3dRef.current = baseCam;
-      requestDraw();
+    orbitInertia3dRef.current = null;
+    const defaultCam = createDefaultCamera3D(mode);
+    let baseCam = resetAngles ? defaultCam : { ...camera3dRef.current };
+    if (options?.preset) {
+      const angles = getPresetCameraAngles(mode, options.preset);
+      baseCam = { ...defaultCam, yaw: angles.yaw, pitch: angles.pitch };
+    }
+    const pts = Array.from(positions3dRef.current.values());
+    if (pts.length === 0 || w <= 0 || h <= 0) {
+      animateCamera3DTo(baseCam, CAMERA_FLIGHT_DURATION_MS, !options?.animate);
       return;
     }
-    const pts = nodes.map((n) => ({
-      x: n.x ?? 0,
-      y: n.y ?? 0,
-      z: zMapRef.current.get(n.id) ?? 0,
-    }));
-    camera3dRef.current = fitCamera3D(pts, { width: w, height: h }, baseCam);
+    const fitted = fitCamera3D(pts, { width: w, height: h }, baseCam);
     hasFitted3DRef.current = true;
-    requestDraw();
+    animateCamera3DTo(fitted, CAMERA_FLIGHT_DURATION_MS, !options?.animate);
+  };
+
+  const handleCameraPreset3D = (preset: CameraPreset3D | 'reset') => {
+    pendingExternalFocusRef.current = null;
+    inFlightExternalFocusRef.current = null;
+    interrupted3DFocusRef.current = null;
+    userInteractedCameraRef.current = true;
+    dismiss3dHint();
+    if (preset === 'reset') {
+      fitCamera3DToNodes(true, layout3dModeRef.current, { animate: true });
+    } else {
+      fitCamera3DToNodes(true, layout3dModeRef.current, { animate: true, preset });
+    }
   };
 
   const getUnobstructedCenter = (
@@ -2280,40 +1744,53 @@ export function GraphCanvas({
         targetZ = shifted.targetZ;
       }
     }
-    const reducedMotion =
-      options?.instant ||
-      (typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-    if (reducedMotion) {
-      focusAnim3dRef.current = null;
-      camera3dRef.current = { ...cam, targetX, targetY, targetZ };
-      requestDraw();
-      return;
-    }
-    focusAnim3dRef.current = {
-      startTime: -1,
-      duration: 260,
-      fromX: cam.targetX,
-      fromY: cam.targetY,
-      fromZ: cam.targetZ,
-      toX: targetX,
-      toY: targetY,
-      toZ: targetZ,
-    };
-    requestDraw();
+    animateCamera3DTo(
+      { ...cam, targetX, targetY, targetZ },
+      CAMERA_FOCUS_DURATION_MS,
+      Boolean(options?.instant),
+    );
   };
 
   const handleChangeDimensionMode = (nextMode: DimensionMode) => {
     if (nextMode === dimensionModeRef.current) return;
-    focusAnim3dRef.current = null;
+    if (nextMode === '2d') {
+      const interrupted =
+        cameraAnim3dRef.current && inFlightExternalFocusRef.current
+          ? inFlightExternalFocusRef.current
+          : null;
+      if (interrupted) {
+        interrupted3DFocusRef.current = interrupted;
+        if (!pendingExternalFocusRef.current) {
+          pendingExternalFocusRef.current = interrupted;
+        }
+      }
+    } else if (nextMode === '3d') {
+      if (!pendingExternalFocusRef.current && interrupted3DFocusRef.current) {
+        pendingExternalFocusRef.current = interrupted3DFocusRef.current;
+      }
+      interrupted3DFocusRef.current = null;
+    }
+    inFlightExternalFocusRef.current = null;
+    cameraAnim3dRef.current = null;
+    orbitInertia3dRef.current = null;
+    orbitSampleRef.current = null;
     setIsDraggingCanvas(false);
     setHoveredId(null);
     setHoveredKind(null);
     dimensionModeRef.current = nextMode;
     setDimensionMode(nextMode);
     if (nextMode === '2d') {
-      if (!hasCenteredRef.current && nodesRef.current.length > 0 && sizeRef.current.w > 0 && sizeRef.current.h > 0) {
+      const isSimSettling = Boolean(
+        simRef.current && simRef.current.alpha() > simRef.current.alphaMin(),
+      );
+      if (flushPendingExternalFocus(isSimSettling) || pendingExternalFocusRef.current) {
+        // Restore pending/in-flight external focus target in 2D
+      } else if (
+        !hasCenteredRef.current &&
+        nodesRef.current.length > 0 &&
+        sizeRef.current.w > 0 &&
+        sizeRef.current.h > 0
+      ) {
         fitToView();
         hasCenteredRef.current = true;
       } else {
@@ -2324,7 +1801,11 @@ export function GraphCanvas({
 
   const handleChangeLayout3dMode = (nextMode: Graph3DLayoutMode) => {
     if (nextMode === layout3dModeRef.current) return;
-    focusAnim3dRef.current = null;
+    inFlightExternalFocusRef.current = null;
+    interrupted3DFocusRef.current = null;
+    cameraAnim3dRef.current = null;
+    orbitInertia3dRef.current = null;
+    orbitSampleRef.current = null;
     layout3dModeRef.current = nextMode;
     setLayout3dMode(nextMode);
   };
@@ -2332,8 +1813,10 @@ export function GraphCanvas({
   // Fit viewport to current nodes
   const fitToView = () => {
     pendingExternalFocusRef.current = null;
+    inFlightExternalFocusRef.current = null;
+    interrupted3DFocusRef.current = null;
     if (dimensionModeRef.current === '3d') {
-      fitCamera3DToNodes(true);
+      fitCamera3DToNodes(true, layout3dModeRef.current, { animate: true });
       return;
     }
     const nodes = nodesRef.current;
@@ -2376,9 +1859,12 @@ export function GraphCanvas({
     const { w, h } = sizeRef.current;
     if (w <= 0 || h <= 0) return;
     pendingExternalFocusRef.current = null;
+    inFlightExternalFocusRef.current = null;
+    interrupted3DFocusRef.current = null;
     userInteractedCameraRef.current = true;
     if (dimensionModeRef.current === '3d') {
-      focusAnim3dRef.current = null;
+      cameraAnim3dRef.current = null;
+      orbitInertia3dRef.current = null;
       dismiss3dHint();
       camera3dRef.current = zoomCamera3D(camera3dRef.current, factor > 0 ? 1 / factor : 1);
       requestDraw();
@@ -2427,6 +1913,33 @@ export function GraphCanvas({
     const { w, h } = sizeRef.current;
     if (w <= 0 || h <= 0) return false;
 
+    if (dimensionModeRef.current === '3d') {
+      if (sel.kind === 'entity' || sel.kind === 'event') {
+        const pos = positions3dRef.current.get(sel.id);
+        if (!pos) return false;
+        focusOn3DPoint(pos.x, pos.y, pos.z, {
+          instant,
+          useUnobstructedCenter: true,
+        });
+        inFlightExternalFocusRef.current = !instant && !prefersReducedMotion() ? sel : null;
+        return true;
+      }
+      if (sel.kind === 'edge') {
+        const link = linksRef.current.find((l) => !l.isParticipation && l.id === sel.id);
+        if (!link) return false;
+        const p0 = positions3dRef.current.get(link.sourceId);
+        const p1 = positions3dRef.current.get(link.targetId);
+        if (!p0 || !p1) return false;
+        focusOn3DPoint((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5, (p0.z + p1.z) * 0.5, {
+          instant,
+          useUnobstructedCenter: true,
+        });
+        inFlightExternalFocusRef.current = !instant && !prefersReducedMotion() ? sel : null;
+        return true;
+      }
+      return false;
+    }
+
     const isNodeReady = (node: SimNode | undefined): node is SimNode & { x: number; y: number } =>
       Boolean(
         node &&
@@ -2439,17 +1952,12 @@ export function GraphCanvas({
 
     let targetX: number | null = null;
     let targetY: number | null = null;
-    let targetZ: number | null = null;
 
     if (sel.kind === 'entity' || sel.kind === 'event') {
       const node = nodesRef.current.find((n) => n.id === sel.id);
       if (!isNodeReady(node)) return false;
       targetX = node.x;
       targetY = node.y;
-      if (dimensionModeRef.current === '3d') {
-        if (!zMapRef.current.has(node.id)) return false;
-        targetZ = zMapRef.current.get(node.id) ?? 0;
-      }
     } else if (sel.kind === 'edge') {
       const link = linksRef.current.find((l) => !l.isParticipation && l.id === sel.id);
       if (!link) return false;
@@ -2458,23 +1966,11 @@ export function GraphCanvas({
       if (!isNodeReady(src) || !isNodeReady(dst)) return false;
       targetX = (src.x + dst.x) * 0.5;
       targetY = (src.y + dst.y) * 0.5;
-      if (dimensionModeRef.current === '3d') {
-        if (!zMapRef.current.has(src.id) || !zMapRef.current.has(dst.id)) return false;
-        targetZ =
-          ((zMapRef.current.get(src.id) ?? 0) + (zMapRef.current.get(dst.id) ?? 0)) * 0.5;
-      }
     }
 
     if (targetX === null || targetY === null) return false;
 
-    if (dimensionModeRef.current === '3d') {
-      focusOn3DPoint(targetX, targetY, targetZ ?? 0, {
-        instant,
-        useUnobstructedCenter: true,
-      });
-    } else {
-      focusOnWorldPoint(targetX, targetY, Math.max(cameraRef.current.k, 1.05), true);
-    }
+    focusOnWorldPoint(targetX, targetY, Math.max(cameraRef.current.k, 1.05), true);
     return true;
   };
 
@@ -2493,9 +1989,11 @@ export function GraphCanvas({
   // auto-fit respects pending external focus on the same render.
   useEffect(() => {
     const nextKey = getSelectionKey(selection);
+    interrupted3DFocusRef.current = null;
     if (!selection) {
       lastCanvasSelectionKeyRef.current = null;
       pendingExternalFocusRef.current = null;
+      inFlightExternalFocusRef.current = null;
       return;
     }
     if (lastCanvasSelectionKeyRef.current === nextKey) {
@@ -2510,9 +2008,18 @@ export function GraphCanvas({
         : visibleNodes.some((n) => n.id === selection.id);
     if (!isTargetVisible) {
       pendingExternalFocusRef.current = null;
+      inFlightExternalFocusRef.current = null;
       return;
     }
     const willRestartLayout = nodesRef.current !== visibleNodes;
+    if (dimensionModeRef.current === '3d') {
+      if (!willRestartLayout && tryFocusOnExternalSelection(selection, false, false)) {
+        pendingExternalFocusRef.current = null;
+      } else {
+        pendingExternalFocusRef.current = selection;
+      }
+      return;
+    }
     const isSimSettling = Boolean(
       simRef.current && simRef.current.alpha() > simRef.current.alphaMin(),
     );
@@ -2530,17 +2037,17 @@ export function GraphCanvas({
       const isRealChatSwitch = prevChatIdRef.current !== null;
       prevChatIdRef.current = currentChatId;
       posCacheRef.current.clear();
-      zMapRef.current.clear();
-      strataPlanesRef.current = [];
-      projected3dRef.current = { nodes: [], links: [] };
-      focusAnim3dRef.current = null;
+      clear3DRuntimeState();
+      prevOrreryFocalRef.current = null;
+      prevPrismActorRef.current = null;
       hasPrewarmedRef.current = false;
       hasCenteredRef.current = false;
-      hasFitted3DRef.current = false;
       prevNodeCountRef.current = 0;
       userInteractedCameraRef.current = false;
       if (isRealChatSwitch) {
         pendingExternalFocusRef.current = null;
+        inFlightExternalFocusRef.current = null;
+        interrupted3DFocusRef.current = null;
         lastCanvasSelectionKeyRef.current = null;
       }
     }
@@ -2559,6 +2066,7 @@ export function GraphCanvas({
           : visibleNodes.some((n) => n.id === pending.id);
       if (!isPendingVisible) {
         pendingExternalFocusRef.current = null;
+        inFlightExternalFocusRef.current = null;
       }
     }
 
@@ -2618,12 +2126,16 @@ export function GraphCanvas({
             });
           }
         }
-        flushPendingExternalFocus(true);
-        requestDraw();
+        if (dimensionModeRef.current === '2d') {
+          flushPendingExternalFocus(true);
+          requestDraw();
+        }
       })
       .on('end', () => {
-        flushPendingExternalFocus(false);
-        requestDraw();
+        if (dimensionModeRef.current === '2d') {
+          flushPendingExternalFocus(false);
+          requestDraw();
+        }
       });
 
     simRef.current = sim;
@@ -2644,7 +2156,9 @@ export function GraphCanvas({
         hasPrewarmedRef.current = true;
         hasCenteredRef.current = false;
         userInteractedCameraRef.current = false;
-        flushPendingExternalFocus(sim.alpha() > sim.alphaMin());
+        if (dimensionModeRef.current === '2d') {
+          flushPendingExternalFocus(sim.alpha() > sim.alphaMin());
+        }
       }
 
       if (
@@ -2723,8 +2237,10 @@ export function GraphCanvas({
                 });
               }
             }
-            flushPendingExternalFocus(true);
-            requestDraw();
+            if (dimensionModeRef.current === '2d') {
+              flushPendingExternalFocus(true);
+              requestDraw();
+            }
           }
 
           if (completedTicks < PREWARM_MAX_TICKS && sim.alpha() > sim.alphaMin()) {
@@ -2739,12 +2255,7 @@ export function GraphCanvas({
               sizeRef.current.w > 0 &&
               sizeRef.current.h > 0
             ) {
-              if (dimensionModeRef.current === '3d') {
-                if (layout3dModeRef.current === 'cloud') {
-                  sync3DCoordinates(nodesRef.current, linksRef.current, 'cloud', chapters, maxFloor);
-                }
-                fitCamera3DToNodes(true);
-              } else {
+              if (dimensionModeRef.current === '2d') {
                 fitToView();
                 hasCenteredRef.current = true;
               }
@@ -2753,7 +2264,9 @@ export function GraphCanvas({
               sim.alphaMin(0.03).restart();
             } else {
               sim.stop();
-              flushPendingExternalFocus(false);
+              if (dimensionModeRef.current === '2d') {
+                flushPendingExternalFocus(false);
+              }
             }
           }
         };
@@ -2779,39 +2292,92 @@ export function GraphCanvas({
     };
   }, [graph?.chatId, visibleNodes, visibleLinks, layoutVersion]);
 
-  // Sync 3D Z coordinates & strata planes when in 3D mode
+  // Keep orrery focal node & prism lens actor valid whenever visible node set changes (time scrub / filter)
+  useEffect(() => {
+    const visibleIdSet = new Set(visibleNodes.map((n) => n.id));
+    if (orreryFocalNodeId && !visibleIdSet.has(orreryFocalNodeId)) {
+      setOrreryFocalNodeId(null);
+    }
+    if (prismActorId && !visibleIdSet.has(prismActorId)) {
+      setPrismActorId(null);
+    }
+  }, [visibleNodes, orreryFocalNodeId, prismActorId]);
+
+  // Sync true-3D layout (Loom / Orrery / Prism) when in 3D mode
   useEffect(() => {
     if (dimensionMode !== '3d') return;
-    const layoutChanged = prevLayout3dModeRef.current !== layout3dMode;
+    const visibleIdSet = new Set(visibleNodes.map((n) => n.id));
+    const effectiveFocalId =
+      orreryFocalNodeId && visibleIdSet.has(orreryFocalNodeId) ? orreryFocalNodeId : null;
+    const effectiveActorId =
+      prismActorId && visibleIdSet.has(prismActorId) ? prismActorId : null;
+
+    const modeChanged = prevLayout3dModeRef.current !== layout3dMode;
+    const focalChanged = prevOrreryFocalRef.current !== effectiveFocalId;
+    const actorChanged = prevPrismActorRef.current !== effectiveActorId;
     prevLayout3dModeRef.current = layout3dMode;
+    prevOrreryFocalRef.current = effectiveFocalId;
+    prevPrismActorRef.current = effectiveActorId;
 
     if (visibleNodes.length === 0) {
-      zMapRef.current.clear();
-      strataPlanesRef.current = [];
-      projected3dRef.current = { nodes: [], links: [] };
-      hasFitted3DRef.current = false;
+      clear3DRuntimeState();
       requestDraw();
       return;
     }
 
-    sync3DCoordinates(visibleNodes, visibleLinks, layout3dMode, chapters, maxFloor);
-
-    const isSimSettling = Boolean(
-      simRef.current && simRef.current.alpha() > simRef.current.alphaMin(),
+    const hadFittedBefore = hasFitted3DRef.current;
+    sync3DLayout(
+      visibleNodes,
+      visibleLinks,
+      layout3dMode,
+      chapters,
+      maxFloor,
+      effectiveFocalId,
+      effectiveActorId,
+      { modeChanged, focalChanged, actorChanged },
     );
-    const focusedPending = flushPendingExternalFocus(isSimSettling);
+
+    const focusedPending = flushPendingExternalFocus(false);
     if (
       !focusedPending &&
       !pendingExternalFocusRef.current &&
-      (!hasFitted3DRef.current || layoutChanged) &&
       sizeRef.current.w > 0 &&
       sizeRef.current.h > 0
     ) {
-      fitCamera3DToNodes(true, layout3dMode);
+      if (!hadFittedBefore) {
+        fitCamera3DToNodes(true, layout3dMode, { animate: false });
+      } else if (modeChanged) {
+        fitCamera3DToNodes(true, layout3dMode, { animate: true });
+      } else if (layout3dMode === 'orrery' && focalChanged) {
+        if (effectiveFocalId) {
+          animateCamera3DTo(
+            { ...camera3dRef.current, targetX: 0, targetY: 0, targetZ: 0 },
+            CAMERA_FLIGHT_DURATION_MS,
+          );
+        } else {
+          fitCamera3DToNodes(true, 'orrery', { animate: true });
+        }
+      } else if (layout3dMode === 'prism' && actorChanged) {
+        fitCamera3DToNodes(false, 'prism', { animate: true });
+      } else {
+        requestDraw();
+      }
     } else {
       requestDraw();
     }
-  }, [dimensionMode, layout3dMode, visibleNodes, visibleLinks, chapters, maxFloor, layoutVersion]);
+  }, [
+    dimensionMode,
+    layout3dMode,
+    orreryFocalNodeId,
+    prismActorId,
+    visibleNodes,
+    visibleLinks,
+    chapters,
+    maxFloor,
+    graph,
+    slicedGraph,
+    layoutVersion,
+  ]);
 
   // Trigger redraw on theme/selection/hover/xray/covenant/dimension change
   useEffect(() => {
@@ -2827,6 +2393,10 @@ export function GraphCanvas({
     covenantLayerData,
     dimensionMode,
     layout3dMode,
+    orreryFocalNodeId,
+    prismActorId,
+    causality2d,
+    epistemic2d,
   ]);
 
   // ResizeObserver & On-Demand High-DPI Canvas Renderer (0% idle spin)
@@ -2867,9 +2437,9 @@ export function GraphCanvas({
       canvas.height = Math.max(1, Math.floor(h * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (w > 0 && h > 0) {
-        const isSimSettling = Boolean(
-          simRef.current && simRef.current.alpha() > simRef.current.alphaMin(),
-        );
+        const isSimSettling =
+          dimensionModeRef.current === '2d' &&
+          Boolean(simRef.current && simRef.current.alpha() > simRef.current.alphaMin());
         if (flushPendingExternalFocus(isSimSettling) || pendingExternalFocusRef.current) {
           // External focus already positioned camera or will track layout convergence
         } else if (dimensionModeRef.current === '3d') {
@@ -2907,57 +2477,119 @@ export function GraphCanvas({
       const sel = selectionRef.current;
       const hov = hoveredRef.current;
       const xray = xrayRef.current;
+      const reducedMotion = prefersReducedMotion();
 
       if (dimensionModeRef.current === '3d') {
-        const anim = focusAnim3dRef.current;
-        if (anim) {
-          if (anim.startTime < 0) anim.startTime = time;
-          const t = clamp((time - anim.startTime) / anim.duration, 0, 1);
-          const ease = 1 - (1 - t) * (1 - t) * (1 - t);
-          camera3dRef.current = {
-            ...camera3dRef.current,
-            targetX: anim.fromX + (anim.toX - anim.fromX) * ease,
-            targetY: anim.fromY + (anim.toY - anim.fromY) * ease,
-            targetZ: anim.fromZ + (anim.toZ - anim.fromZ) * ease,
-          };
+        let archAlpha = 1;
+
+        // 1. 3D position morphing (60fps rAF only while active)
+        const morph = morph3dRef.current;
+        if (morph) {
+          if (morph.startTime < 0) morph.startTime = time;
+          const t = clamp((time - morph.startTime) / morph.duration, 0, 1);
+          const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) * 0.5;
+          renderedPositions3dRef.current = lerpPositions3D(
+            morph.fromPositions,
+            morph.toPositions,
+            ease,
+          );
+          if (morph.modeChanged) {
+            archAlpha = clamp(ease * 1.18, 0.15, 1);
+          }
           if (t < 1) {
             needsDrawRef.current = true;
           } else {
-            focusAnim3dRef.current = null;
+            renderedPositions3dRef.current = new Map(morph.toPositions);
+            morph3dRef.current = null;
+          }
+        } else if (
+          renderedPositions3dRef.current.size === 0 &&
+          positions3dRef.current.size > 0
+        ) {
+          renderedPositions3dRef.current = new Map(positions3dRef.current);
+        }
+
+        // 2. Smooth 3D camera flight / preset transition (60fps rAF only while active)
+        const camAnim = cameraAnim3dRef.current;
+        if (camAnim) {
+          if (camAnim.startTime < 0) camAnim.startTime = time;
+          const t = clamp((time - camAnim.startTime) / camAnim.duration, 0, 1);
+          const ease = 1 - (1 - t) * (1 - t) * (1 - t);
+          camera3dRef.current = lerpCamera3D(camAnim.from, camAnim.to, ease);
+          if (t < 1) {
+            needsDrawRef.current = true;
+          } else {
+            camera3dRef.current = { ...camAnim.to };
+            cameraAnim3dRef.current = null;
+            inFlightExternalFocusRef.current = null;
           }
         }
 
-        const res3d = render3DCanvas(
+        // 3. Orbit inertia damping (stops cleanly below threshold -> 0% idle CPU)
+        const inertia = orbitInertia3dRef.current;
+        if (inertia && !camAnim) {
+          const dtMs = inertia.lastTime > 0 ? clamp(time - inertia.lastTime, 4, 48) : 16;
+          inertia.lastTime = time;
+          const dtScale = dtMs / 16.67;
+          const cur = camera3dRef.current;
+          camera3dRef.current = {
+            ...cur,
+            yaw: cur.yaw + inertia.vyaw * dtScale,
+            pitch: clamp(
+              cur.pitch + inertia.vpitch * dtScale,
+              -MAX_CAMERA_PITCH_3D,
+              MAX_CAMERA_PITCH_3D,
+            ),
+          };
+          const decay = Math.pow(0.9, dtScale);
+          inertia.vyaw *= decay;
+          inertia.vpitch *= decay;
+          if (Math.hypot(inertia.vyaw, inertia.vpitch) >= ORBIT_INERTIA_STOP_EPS) {
+            needsDrawRef.current = true;
+          } else {
+            orbitInertia3dRef.current = null;
+          }
+        }
+
+        const res3d = render3DCanvas({
           ctx,
-          w,
-          h,
+          width: w,
+          height: h,
           time,
+          theme: themeRef.current,
           pal,
-          camera3dRef.current,
-          layout3dModeRef.current,
-          nodesRef.current,
-          linksRef.current,
-          zMapRef.current,
-          strataPlanesRef.current,
-          strataFloorBoundsRef.current,
+          cam3d: camera3dRef.current,
+          mode: layout3dModeRef.current,
+          archAlpha,
+          nodes: nodesRef.current,
+          links: linksRef.current,
+          positions: renderedPositions3dRef.current,
+          sceneData: layoutScene3dRef.current,
+          maxFloor: maxFloorRef.current,
+          timeline: timelineRef.current,
+          prismActorId: prismActorIdRef.current,
+          prismActorLabel: prismActorLabelRef.current,
           spot,
           sel,
           hov,
           xray,
-          covenantLayerRef.current,
-        );
+          covenantLayer: covenantLayerRef.current,
+          causality: causality2dRef.current,
+          reducedMotion,
+        });
         projected3dRef.current = {
           nodes: res3d.projectedNodes,
           links: res3d.projectedLinks,
         };
 
-        lastFrameHadVisibleAnim = res3d.hasVisibleAnimation;
+        const shouldLoopAnim = !reducedMotion && res3d.hasVisibleAnimation;
+        lastFrameHadVisibleAnim = shouldLoopAnim;
         if (needsDrawRef.current) {
           scheduleFrame();
-        } else if (res3d.hasVisibleAnimation && document.visibilityState === 'visible') {
+        } else if (shouldLoopAnim && document.visibilityState === 'visible') {
           animTimerId = window.setTimeout(() => {
             animTimerId = null;
-            if (!disposed && document.visibilityState === 'visible') {
+            if (!disposed && !prefersReducedMotion() && document.visibilityState === 'visible') {
               needsDrawRef.current = true;
               scheduleFrame();
             }
@@ -3011,8 +2643,42 @@ export function GraphCanvas({
       ctx.translate(cam.x, cam.y);
       ctx.scale(cam.k, cam.k);
 
-      const pulse = 0.5 + 0.5 * Math.sin(time * 0.0024);
+      const pulse = reducedMotion ? 0.65 : 0.5 + 0.5 * Math.sin(time * 0.0024);
       let hasVisibleAnimation = false;
+      const tokens = getSharedAtlasTokens(themeRef.current);
+      const causality = causality2dRef.current;
+      const epistemic = epistemic2dRef.current;
+      const focusNodeId =
+        hov.kind === 'node' && hov.id
+          ? hov.id
+          : sel && sel.kind !== 'edge'
+            ? sel.id
+            : null;
+
+      const isQuadVisibleOnScreen = (
+        x0: number,
+        y0: number,
+        cx: number,
+        cy: number,
+        x1: number,
+        y1: number,
+        padPx: number,
+      ): boolean => {
+        const samples = 6;
+        const pts = [];
+        for (let i = 0; i <= samples; i += 1) {
+          const [wx, wy] = quadPoint(x0, y0, cx, cy, x1, y1, i / samples);
+          pts.push({
+            sx: wx * cam.k + cam.x,
+            sy: wy * cam.k + cam.y,
+            depth: 1,
+            scale: 1,
+            visible: true,
+            depthAlpha: 1,
+          });
+        }
+        return isPolylineInViewport(pts, w, h, padPx);
+      };
 
       // 4. Draw Edges (with frustum culling & zoom LOD)
       for (const link of linksRef.current) {
@@ -3043,6 +2709,13 @@ export function GraphCanvas({
           if (xray.enabled) {
             alpha = bothXrayActive ? Math.max(alpha, 0.45) : Math.min(alpha, 0.08);
           }
+          if (epistemic) {
+            const sStatus = epistemic.statusById.get(link.sourceId);
+            const tStatus = epistemic.statusById.get(link.targetId);
+            if (sStatus === 'unaware' || tStatus === 'unaware') {
+              alpha *= 0.35;
+            }
+          }
 
           ctx.save();
           ctx.globalAlpha = alpha;
@@ -3071,9 +2744,14 @@ export function GraphCanvas({
         const isSelected = sel?.kind === 'edge' && sel.id === link.id;
         const isHovered = hov.kind === 'edge' && hov.id === link.id;
         const isXrayEdge = xray.enabled && xray.sets.activeEdges.has(link.id);
-        const inSpot = !spot || spot.hotEdges.has(link.id);
+        const isCausalEdge = Boolean(causality?.causalEdges.has(link.id));
+        const inSpot = !spot || spot.hotEdges.has(link.id) || isCausalEdge;
 
-        if (isXrayEdge) {
+        const [cx, cy] = computeControlPoint(s.x, s.y, t.x, t.y, link.curveOffset);
+        if (
+          (isXrayEdge || isCausalEdge) &&
+          isQuadVisibleOnScreen(s.x, s.y, cx, cy, t.x, t.y, 7 * cam.k + 2)
+        ) {
           hasVisibleAnimation = true;
         }
 
@@ -3084,13 +2762,26 @@ export function GraphCanvas({
         if (link.isInvalid && !isSelected && !isHovered) {
           alpha *= 0.65;
         }
+        if (epistemic) {
+          const sStatus = epistemic.statusById.get(link.sourceId);
+          const tStatus = epistemic.statusById.get(link.targetId);
+          if (sStatus === 'unaware' || tStatus === 'unaware') {
+            alpha *= isSelected || isHovered || isCausalEdge ? 0.75 : 0.35;
+          }
+        }
 
-        const [cx, cy] = computeControlPoint(s.x, s.y, t.x, t.y, link.curveOffset);
+        const isUpstreamCausal =
+          isCausalEdge &&
+          Boolean(
+            causality &&
+              (causality.upstreamNodes.has(link.sourceId) || link.targetId === focusNodeId),
+          );
+        const causalColor = isUpstreamCausal ? tokens.causalUp : tokens.causalDown;
 
         ctx.save();
         ctx.globalAlpha = alpha;
 
-        // X-Ray warm gold ink wash halo
+        // X-Ray warm gold ink wash halo or Causality ray glow
         if (isXrayEdge) {
           ctx.beginPath();
           ctx.moveTo(s.x, s.y);
@@ -3099,61 +2790,78 @@ export function GraphCanvas({
           ctx.lineWidth = 7 + pulse * 2.5;
           ctx.lineCap = 'round';
           ctx.stroke();
+        } else if (isCausalEdge) {
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.quadraticCurveTo(cx, cy, t.x, t.y);
+          ctx.strokeStyle = causalColor;
+          ctx.globalAlpha = alpha * 0.28;
+          ctx.lineWidth = 5.4 + pulse * 1.4;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+          ctx.globalAlpha = alpha;
         }
 
         ctx.beginPath();
         ctx.moveTo(s.x, s.y);
         ctx.quadraticCurveTo(cx, cy, t.x, t.y);
 
+        let strokeColor = pal.edgeDefault;
         if (isXrayEdge) {
-          ctx.strokeStyle = pal.xray;
+          strokeColor = pal.xray;
           ctx.lineWidth = 2.4;
+        } else if (isCausalEdge) {
+          strokeColor = causalColor;
+          ctx.lineWidth = isSelected || isHovered ? 2.4 : 1.95;
+          if (link.edge?.kind === 'CONTRADICTS') ctx.setLineDash([3.5, 3]);
         } else if (link.isInvalid) {
-          ctx.strokeStyle = pal.invalid;
+          strokeColor = pal.invalid;
           ctx.setLineDash([4, 5]);
           ctx.lineWidth = 1.25;
         } else if (link.isTomGap) {
-          ctx.strokeStyle = pal.tom;
+          strokeColor = pal.tom;
           ctx.setLineDash([6, 4]);
           ctx.lineWidth = isSelected || isHovered ? 2.4 : 1.75;
         } else if (link.edge?.kind === 'CONTRADICTS') {
-          ctx.strokeStyle = pal.event;
+          strokeColor = pal.event;
           ctx.setLineDash([3, 3]);
           ctx.lineWidth = isSelected || isHovered ? 2.4 : 1.65;
         } else {
-          ctx.strokeStyle = isSelected || isHovered ? pal.ink : pal.edgeDefault;
+          strokeColor = isSelected || isHovered ? pal.ink : pal.edgeDefault;
           ctx.lineWidth = isSelected || isHovered ? 2.3 : 1.45;
         }
 
+        ctx.strokeStyle = strokeColor;
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Nib-pen arrowhead positioned at edge of target node
-        const arrowT = 0.86;
-        const [ax, ay] = quadPoint(s.x, s.y, cx, cy, t.x, t.y, arrowT);
-        const dx = t.x - cx;
-        const dy = t.y - cy;
-        const angle = Math.atan2(dy, dx);
-        const arrowLen = isSelected || isXrayEdge ? 8.5 : 7;
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(
-          ax - arrowLen * Math.cos(angle - Math.PI / 6.5),
-          ay - arrowLen * Math.sin(angle - Math.PI / 6.5),
+        // Precision nib-pen arrowhead seated on target node perimeter
+        const arrowTip = resolveQuadBezierArrowTip(
+          s.x,
+          s.y,
+          cx,
+          cy,
+          t.x,
+          t.y,
+          s.radius,
+          t.radius,
         );
-        ctx.lineTo(
-          ax - arrowLen * Math.cos(angle + Math.PI / 6.5),
-          ay - arrowLen * Math.sin(angle + Math.PI / 6.5),
-        );
-        ctx.closePath();
-        ctx.fillStyle = isXrayEdge
-          ? pal.xray
-          : link.isInvalid
-            ? pal.invalid
-            : link.isTomGap
-              ? pal.tom
-              : pal.edgeDefault;
-        ctx.fill();
+        if (arrowTip) {
+          const arrowLen = isSelected || isXrayEdge || isCausalEdge ? 8.5 : 7;
+          ctx.beginPath();
+          ctx.moveTo(arrowTip.x, arrowTip.y);
+          ctx.lineTo(
+            arrowTip.x - arrowLen * Math.cos(arrowTip.angle - Math.PI / 6.5),
+            arrowTip.y - arrowLen * Math.sin(arrowTip.angle - Math.PI / 6.5),
+          );
+          ctx.lineTo(
+            arrowTip.x - arrowLen * Math.cos(arrowTip.angle + Math.PI / 6.5),
+            arrowTip.y - arrowLen * Math.sin(arrowTip.angle + Math.PI / 6.5),
+          );
+          ctx.closePath();
+          ctx.fillStyle = strokeColor;
+          ctx.fill();
+        }
 
         // Edge semantic label (zoom LOD skips non-selected/non-hovered labels when cam.k < 0.6)
         const showEdgeLabel = isZoomedOutLod
@@ -3178,9 +2886,11 @@ export function GraphCanvas({
           ctx.fill();
           ctx.strokeStyle = isXrayEdge
             ? pal.xray
-            : link.isTomGap
-              ? pal.tom
-              : pal.invalid;
+            : isCausalEdge
+              ? causalColor
+              : link.isTomGap
+                ? pal.tom
+                : pal.invalid;
           ctx.lineWidth = 0.8;
           ctx.stroke();
 
@@ -3191,19 +2901,114 @@ export function GraphCanvas({
         }
 
         ctx.restore();
+
+        // Gentle traveling light mote along active X-Ray or Causality ray
+        if (!reducedMotion) {
+          if (isXrayEdge) {
+            drawQuadMote2D(
+              ctx,
+              s.x,
+              s.y,
+              cx,
+              cy,
+              t.x,
+              t.y,
+              time,
+              pal.xray,
+              pal.xrayGlow,
+              0.00048,
+              2.7,
+              0.94,
+            );
+          } else if (isCausalEdge) {
+            drawQuadMote2D(
+              ctx,
+              s.x,
+              s.y,
+              cx,
+              cy,
+              t.x,
+              t.y,
+              time,
+              causalColor,
+              tokens.brassGlow,
+              0.00042,
+              2.4,
+              0.86,
+            );
+          }
+        }
+      }
+
+      // Build node lookup map when needed by covenant arcs or epistemic rift arcs
+      const covLayer = covenantLayerRef.current;
+      const needsNodeById =
+        (covLayer.enabled && covLayer.arcs.length > 0) ||
+        Boolean(epistemic && epistemic.rifts.length > 0);
+      let nodeById2d: Map<string, SimNode> | null = null;
+      if (needsNodeById) {
+        nodeById2d = new Map<string, SimNode>();
+        for (const n of nodesRef.current) {
+          nodeById2d.set(n.id, n);
+        }
+      }
+
+      // 4a. Draw Epistemic Rift Fault Arcs (misbelieved event -> truth event in Actor Lens)
+      if (epistemic && epistemic.rifts.length > 0 && nodeById2d) {
+        for (const rift of epistemic.rifts) {
+          if (rift.kind !== 'misbelieved' || !rift.truthEventId) continue;
+          const s = nodeById2d.get(rift.eventId);
+          const t = nodeById2d.get(rift.truthEventId);
+          if (
+            !s ||
+            !t ||
+            s.x === undefined ||
+            s.y === undefined ||
+            t.x === undefined ||
+            t.y === undefined ||
+            s.id === t.id
+          ) {
+            continue;
+          }
+          const [cx, cy] = computeControlPoint(s.x, s.y, t.x, t.y, 28);
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.quadraticCurveTo(cx, cy, t.x, t.y);
+          ctx.strokeStyle = tokens.riftGlow;
+          ctx.globalAlpha = 0.45;
+          ctx.lineWidth = 4.2;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.quadraticCurveTo(cx, cy, t.x, t.y);
+          ctx.strokeStyle = tokens.riftPrimary;
+          ctx.globalAlpha = 0.85;
+          ctx.lineWidth = 1.45;
+          ctx.setLineDash([5, 4]);
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.quadraticCurveTo(cx, cy, t.x, t.y);
+          ctx.strokeStyle = tokens.riftAccent;
+          ctx.globalAlpha = 0.65;
+          ctx.lineWidth = 1.0;
+          ctx.lineDashOffset = -5;
+          ctx.setLineDash([2.5, 6.5]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
       }
 
       // 4b. Draw Living Covenants & Epistemic Knowledge Arcs (2D Golden/Amber Layer)
-      const covLayer = covenantLayerRef.current;
-      if (covLayer.enabled && covLayer.arcs.length > 0) {
-        const nodeById = new Map<string, SimNode>();
-        for (const n of nodesRef.current) {
-          nodeById.set(n.id, n);
-        }
-
+      if (covLayer.enabled && covLayer.arcs.length > 0 && nodeById2d) {
         for (const arc of covLayer.arcs) {
-          const s = nodeById.get(arc.sourceId);
-          const t = nodeById.get(arc.targetId);
+          const s = nodeById2d.get(arc.sourceId);
+          const t = nodeById2d.get(arc.targetId);
           if (
             !s ||
             !t ||
@@ -3226,11 +3031,10 @@ export function GraphCanvas({
             continue;
           }
 
-          if (arc.isAwaiting) {
+          const [cx, cy] = computeControlPoint(s.x, s.y, t.x, t.y, arc.curveOffset);
+          if (arc.isAwaiting && isQuadVisibleOnScreen(s.x, s.y, cx, cy, t.x, t.y, 7 * cam.k + 2)) {
             hasVisibleAnimation = true;
           }
-
-          const [cx, cy] = computeControlPoint(s.x, s.y, t.x, t.y, arc.curveOffset);
           const isEndpointFocused =
             (sel !== null &&
               sel.kind !== 'edge' &&
@@ -3268,23 +3072,33 @@ export function GraphCanvas({
           ctx.stroke();
           ctx.setLineDash([]);
 
-          // Golden nib arrow pointing toward participant
-          const [ax, ay] = quadPoint(s.x, s.y, cx, cy, t.x, t.y, 0.86);
-          const angle = Math.atan2(t.y - cy, t.x - cx);
-          const arrowLen = isEndpointFocused ? 8.5 : 7.2;
-          ctx.beginPath();
-          ctx.moveTo(ax, ay);
-          ctx.lineTo(
-            ax - arrowLen * Math.cos(angle - Math.PI / 6),
-            ay - arrowLen * Math.sin(angle - Math.PI / 6),
+          // Precision golden nib arrow seated on participant perimeter
+          const covTip = resolveQuadBezierArrowTip(
+            s.x,
+            s.y,
+            cx,
+            cy,
+            t.x,
+            t.y,
+            s.radius,
+            t.radius,
           );
-          ctx.lineTo(
-            ax - arrowLen * Math.cos(angle + Math.PI / 6),
-            ay - arrowLen * Math.sin(angle + Math.PI / 6),
-          );
-          ctx.closePath();
-          ctx.fillStyle = pal.covenant;
-          ctx.fill();
+          if (covTip) {
+            const arrowLen = isEndpointFocused ? 8.5 : 7.2;
+            ctx.beginPath();
+            ctx.moveTo(covTip.x, covTip.y);
+            ctx.lineTo(
+              covTip.x - arrowLen * Math.cos(covTip.angle - Math.PI / 6),
+              covTip.y - arrowLen * Math.sin(covTip.angle - Math.PI / 6),
+            );
+            ctx.lineTo(
+              covTip.x - arrowLen * Math.cos(covTip.angle + Math.PI / 6),
+              covTip.y - arrowLen * Math.sin(covTip.angle + Math.PI / 6),
+            );
+            ctx.closePath();
+            ctx.fillStyle = pal.covenant;
+            ctx.fill();
+          }
 
           // Midpoint cognitive status pill when zoomed in or focused
           if (isEndpointFocused || (!isZoomedOutLod && cam.k >= 0.72)) {
@@ -3310,10 +3124,39 @@ export function GraphCanvas({
           }
 
           ctx.restore();
+
+          if (arc.isAwaiting && !reducedMotion) {
+            drawQuadMote2D(
+              ctx,
+              s.x,
+              s.y,
+              cx,
+              cy,
+              t.x,
+              t.y,
+              time,
+              pal.covenant,
+              pal.covenantGlow,
+              0.00038,
+              2.6,
+              0.92,
+            );
+          }
         }
       }
 
-      // 5. Draw Nodes (with frustum culling & zoom LOD)
+      // 5. Draw Nodes (with frustum culling, unified manuscript styling & deferred screen-space labels)
+      interface DeferredLabel2D {
+        node: SimNode;
+        sx: number;
+        sy: number;
+        rPx: number;
+        alpha: number;
+        alwaysShow: boolean;
+        priority: number;
+      }
+      const deferredLabels: DeferredLabel2D[] = [];
+
       for (const node of nodesRef.current) {
         if (node.x === undefined || node.y === undefined) continue;
 
@@ -3332,14 +3175,28 @@ export function GraphCanvas({
         const isHovered = hov.kind === 'node' && hov.id === node.id;
         const isXraySeed = xray.enabled && xray.sets.seeds.has(node.id);
         const isXrayActive = xray.enabled && xray.sets.activeNodes.has(node.id);
+        const epistemicStatus: ActorEpistemicStatus | undefined = epistemic
+          ? epistemic.statusById.get(node.id)
+          : undefined;
+        const isSelfActor = epistemicStatus === 'self';
+        const isUnaware = epistemicStatus === 'unaware';
+        const isMisbelieved = epistemicStatus === 'misbelieved';
+        const isConcealed = epistemicStatus === 'concealed';
+        const isCausalUp = Boolean(causality?.upstreamNodes.has(node.id));
+        const isCausalDown = Boolean(causality?.downstreamNodes.has(node.id));
 
         if (node.hasOpenLoop || isXraySeed || isXrayActive) {
-          hasVisibleAnimation = true;
+          const sxNode = node.x * cam.k + cam.x;
+          const syNode = node.y * cam.k + cam.y;
+          const animR = (node.radius + (isXraySeed ? 17 : isXrayActive ? 11 : 10.5)) * cam.k + 2;
+          if (isPointInViewport(sxNode, syNode, w, h, animR)) {
+            hasVisibleAnimation = true;
+          }
         }
 
         let alpha = 1;
         if (spot) {
-          if (spot.hop1Nodes.has(node.id)) {
+          if (spot.hop1Nodes.has(node.id) || isCausalUp || isCausalDown) {
             alpha = 1;
           } else if (spot.hop2Nodes.has(node.id)) {
             alpha = 0.55;
@@ -3349,6 +3206,9 @@ export function GraphCanvas({
         }
         if (xray.enabled && !isXrayActive && !isXraySeed && !isSelected && !isHovered) {
           alpha = Math.min(alpha, 0.2);
+        }
+        if (isUnaware && !isSelected && !isHovered && !isXrayActive) {
+          alpha = Math.min(alpha, 0.36);
         }
 
         ctx.save();
@@ -3371,6 +3231,37 @@ export function GraphCanvas({
           ctx.beginPath();
           ctx.arc(node.x, node.y, glowR, 0, Math.PI * 2);
           ctx.fill();
+        }
+
+        // Misbelieved soft violet epistemic aura (Actor Lens)
+        if (isMisbelieved) {
+          const riftR = node.radius + 9;
+          const grad = ctx.createRadialGradient(
+            node.x,
+            node.y,
+            node.radius * 0.35,
+            node.x,
+            node.y,
+            riftR,
+          );
+          grad.addColorStop(0, tokens.riftGlow);
+          grad.addColorStop(1, 'rgba(122, 75, 123, 0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, riftR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Causality upstream / downstream subtle outer ring
+        if (isCausalUp || isCausalDown) {
+          ctx.save();
+          ctx.strokeStyle = isCausalUp ? tokens.causalUp : tokens.causalDown;
+          ctx.globalAlpha = Math.min(1, alpha * 0.92);
+          ctx.lineWidth = 1.7;
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, node.radius + 4.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
         }
 
         // Open loop low-frequency breathing amber dashed halo
@@ -3398,61 +3289,139 @@ export function GraphCanvas({
           ctx.restore();
         }
 
-        if (node.nodeType === 'entity') {
-          // Double-ring indigo ink stamp circle
+        // Actor Lens self entity warm golden double corona
+        if (isSelfActor) {
+          ctx.save();
+          ctx.strokeStyle = tokens.brassBright;
+          ctx.globalAlpha = Math.min(1, alpha * 0.92);
+          ctx.lineWidth = 1.9;
           ctx.beginPath();
-          ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2);
-          ctx.fillStyle = pal.entityFill;
+          ctx.arc(node.x, node.y, node.radius + 4.5, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = tokens.brass;
+          ctx.globalAlpha = alpha * 0.56;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, node.radius + 8.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (node.nodeType === 'entity') {
+          const r = node.radius;
+          const entityKindColor = node.entity?.kind ? tokens.worldline[node.entity.kind] : pal.entity;
+          const entityRimColor = isXraySeed
+            ? pal.xray
+            : isSelfActor
+              ? tokens.brassBright
+              : isUnaware
+                ? tokens.unawareStroke
+                : entityKindColor;
+
+          // Double-ring manuscript ink stamp circle with subtle radial highlight
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+          if (isUnaware) {
+            ctx.fillStyle = tokens.unawareFill;
+          } else {
+            const sphereGrad = ctx.createRadialGradient(
+              node.x - r * 0.34,
+              node.y - r * 0.34,
+              r * 0.08,
+              node.x,
+              node.y,
+              r * 1.08,
+            );
+            sphereGrad.addColorStop(0, tokens.entityLit);
+            sphereGrad.addColorStop(0.48, tokens.entityMid);
+            sphereGrad.addColorStop(1, tokens.entityShade);
+            ctx.fillStyle = sphereGrad;
+          }
           ctx.fill();
           ctx.lineWidth = isSelected || isHovered ? 2.6 : 1.9;
-          ctx.strokeStyle = isXraySeed ? pal.xray : pal.entity;
+          ctx.strokeStyle = entityRimColor;
           ctx.stroke();
 
           // Inner archival seal ring
           ctx.beginPath();
-          ctx.arc(node.x, node.y, Math.max(4, node.radius - 3.6), 0, Math.PI * 2);
+          ctx.arc(node.x, node.y, Math.max(4, r - 3.6), 0, Math.PI * 2);
           ctx.lineWidth = 0.85;
-          ctx.strokeStyle = pal.entity;
+          ctx.strokeStyle = entityRimColor;
           ctx.globalAlpha = alpha * 0.48;
           ctx.stroke();
           ctx.globalAlpha = alpha;
 
           // Entity monogram character
           const glyph = node.label.slice(0, 1).toUpperCase();
-          ctx.font = `700 ${Math.round(node.radius * 0.68)}px 'Noto Serif SC', Georgia, serif`;
-          ctx.fillStyle = pal.entity;
+          ctx.font = `700 ${Math.round(r * 0.68)}px 'Noto Serif SC', Georgia, serif`;
+          ctx.fillStyle = isUnaware ? tokens.unawareStroke : entityKindColor;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(glyph, node.x, node.y + 0.5);
         } else {
-          // Event node: vermilion wax rounded diamond badge
-          drawRoundedDiamond(ctx, node.x, node.y, node.radius);
-          ctx.fillStyle = pal.eventFill;
+          const r = node.radius;
+          // Event node: vermilion wax rounded diamond badge with restrained linear highlight
+          drawRoundedDiamond(ctx, node.x, node.y, r);
+          if (isUnaware) {
+            ctx.fillStyle = tokens.unawareFill;
+          } else {
+            const diamGrad = ctx.createLinearGradient(
+              node.x - r,
+              node.y - r,
+              node.x + r,
+              node.y + r,
+            );
+            diamGrad.addColorStop(0, tokens.eventLit);
+            diamGrad.addColorStop(0.52, pal.eventFill);
+            diamGrad.addColorStop(1, tokens.eventShade);
+            ctx.fillStyle = diamGrad;
+          }
           ctx.fill();
 
           const mod = node.event?.modality ?? 'FACT';
+          const eventRimColor = isXraySeed
+            ? pal.xray
+            : isMisbelieved
+              ? tokens.riftPrimary
+              : isUnaware
+                ? tokens.unawareStroke
+                : pal.event;
           if (mod === 'BELIEF') {
             ctx.setLineDash([2.5, 2.5]);
           } else if (mod === 'PLAN') {
             ctx.setLineDash([5, 3]);
           }
           ctx.lineWidth = isSelected || isHovered ? 2.5 : mod === 'FACT' ? 2 : 1.5;
-          ctx.strokeStyle = isXraySeed ? pal.xray : pal.event;
+          ctx.strokeStyle = eventRimColor;
           ctx.stroke();
           ctx.setLineDash([]);
 
           if (mod === 'FACT') {
-            drawRoundedDiamond(ctx, node.x, node.y, Math.max(4, node.radius - 3.5));
+            drawRoundedDiamond(ctx, node.x, node.y, Math.max(4, r - 3.5));
             ctx.lineWidth = 0.75;
             ctx.globalAlpha = alpha * 0.42;
-            ctx.strokeStyle = pal.event;
+            ctx.strokeStyle = eventRimColor;
             ctx.stroke();
             ctx.globalAlpha = alpha;
           }
 
+          // Concealed dark-gold dashed outer diamond frame (Actor Lens)
+          if (isConcealed) {
+            ctx.save();
+            drawRoundedDiamond(ctx, node.x, node.y, r + 4.5);
+            ctx.strokeStyle = tokens.riftAccent;
+            ctx.setLineDash([3.5, 3]);
+            ctx.lineWidth = 1.25;
+            ctx.globalAlpha = Math.min(1, alpha * 0.92);
+            ctx.stroke();
+            ctx.restore();
+          }
+
           // Tiny floor mark inside diamond
           ctx.font = `600 9px 'JetBrains Mono', monospace`;
-          ctx.fillStyle = pal.event;
+          ctx.fillStyle = isUnaware ? tokens.unawareStroke : eventRimColor;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(node.sublabel ?? '', node.x, node.y + 0.5);
@@ -3480,52 +3449,126 @@ export function GraphCanvas({
           ctx.stroke();
         }
 
-        // Node caption below (zoom LOD skips unselected/unhovered captions when cam.k < 0.6)
-        const showCaption = isZoomedOutLod
-          ? isSelected || isHovered
-          : node.nodeType === 'entity' ||
-            isSelected ||
-            isHovered ||
-            isXrayActive ||
-            (spot !== null && spot.hop1Nodes.has(node.id)) ||
-            cam.k >= 0.85;
-
-        if (showCaption) {
-          const caption = truncateText(node.label, node.nodeType === 'entity' ? 14 : 18);
-          ctx.font =
-            node.nodeType === 'entity'
-              ? `600 12px 'Noto Serif SC', 'Songti SC', serif`
-              : `500 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif`;
-          const tw = ctx.measureText(caption).width;
-          const ly = node.y + node.radius + 12;
-
-          ctx.fillStyle = pal.bg;
-          ctx.globalAlpha = alpha * 0.82;
-          ctx.beginPath();
-          ctx.roundRect(node.x - tw * 0.5 - 4, ly - 7.5, tw + 8, 15, 4);
-          ctx.fill();
-
-          ctx.globalAlpha = alpha;
-          ctx.fillStyle = pal.ink;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(caption, node.x, ly);
-        }
-
         ctx.restore();
+
+        // Collect screen-space label candidate for post-restore AABB anti-overlap pass
+        const alwaysShow = isSelected || isHovered || isXraySeed || isSelfActor;
+        const sx = node.x * cam.k + cam.x;
+        const sy = node.y * cam.k + cam.y;
+        const rPx = node.radius * cam.k;
+        const eligibleForLabel = isZoomedOutLod
+          ? alwaysShow || (node.nodeType === 'entity' && node.degree >= 3 && alpha >= 0.4)
+          : alwaysShow || (alpha >= 0.22 && rPx >= 4.5);
+
+        if (eligibleForLabel) {
+          const basePriority =
+            node.nodeType === 'entity'
+              ? 42 + Math.min(node.degree * 4, 40)
+              : 20 + (node.event?.salience ?? 0.5) * 20 + (node.hasOpenLoop ? 15 : 0);
+          const priority =
+            basePriority +
+            (isXrayActive ? 30 : 0) +
+            (isCausalUp || isCausalDown ? 26 : 0) +
+            (spot && spot.hop1Nodes.has(node.id) ? 24 : 0) -
+            (isUnaware ? 16 : 0);
+          deferredLabels.push({
+            node,
+            sx,
+            sy,
+            rPx,
+            alpha,
+            alwaysShow,
+            priority,
+          });
+        }
       }
 
       ctx.restore();
 
-      lastFrameHadVisibleAnim = hasVisibleAnimation;
+      // 6. Screen-space Chinese label AABB anti-overlap pass (unified crisp font size)
+      if (deferredLabels.length > 0) {
+        const labelCandidates: LabelCandidate3D[] = [];
+        const labelMetaById = new Map<
+          string,
+          { caption: string; font: string; alpha: number; sx: number; sy: number; tw: number; accent: boolean }
+        >();
+
+        for (let i = 0; i < deferredLabels.length; i += 1) {
+          const item = deferredLabels[i];
+          const caption = truncateText(
+            item.node.label,
+            item.node.nodeType === 'entity' ? 14 : 16,
+          );
+          const font =
+            item.node.nodeType === 'entity'
+              ? `600 11.5px 'Noto Serif SC', 'Songti SC', serif`
+              : `500 10.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif`;
+          ctx.font = font;
+          const tw = ctx.measureText(caption).width;
+          const ly = item.sy + item.rPx + 10.5;
+
+          labelCandidates.push({
+            id: item.node.id,
+            sx: item.sx,
+            sy: ly,
+            width: tw + 10,
+            height: 17,
+            depth: -item.priority,
+            priority: item.priority,
+            alwaysShow: item.alwaysShow,
+          });
+          labelMetaById.set(item.node.id, {
+            caption,
+            font,
+            alpha: Math.max(item.alpha, item.alwaysShow ? 0.92 : 0),
+            sx: item.sx,
+            sy: ly,
+            tw,
+            accent: item.alwaysShow,
+          });
+        }
+
+        const visibleLabelIds = selectVisibleLabels3D(labelCandidates, 48);
+        for (let i = 0; i < deferredLabels.length; i += 1) {
+          const id = deferredLabels[i].node.id;
+          if (!visibleLabelIds.has(id)) continue;
+          const meta = labelMetaById.get(id);
+          if (!meta) continue;
+
+          ctx.save();
+          ctx.font = meta.font;
+          ctx.fillStyle = pal.bg;
+          ctx.globalAlpha = clamp(meta.alpha * 0.88, 0.36, 0.93);
+          ctx.beginPath();
+          ctx.roundRect(meta.sx - meta.tw * 0.5 - 4.5, meta.sy - 7.5, meta.tw + 9, 15, 4);
+          ctx.fill();
+
+          if (meta.accent) {
+            ctx.strokeStyle = tokens.brass;
+            ctx.globalAlpha = clamp(meta.alpha * 0.52, 0.24, 0.65);
+            ctx.lineWidth = 0.85;
+            ctx.stroke();
+          }
+
+          ctx.globalAlpha = clamp(meta.alpha, 0.34, 1);
+          ctx.fillStyle = pal.ink;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(meta.caption, meta.sx, meta.sy + 0.5);
+          ctx.restore();
+        }
+      }
+
+      const shouldLoopAnim = !reducedMotion && hasVisibleAnimation;
+      lastFrameHadVisibleAnim = shouldLoopAnim;
 
       if (needsDrawRef.current) {
         scheduleFrame();
-      } else if (hasVisibleAnimation && document.visibilityState === 'visible') {
+      } else if (shouldLoopAnim && document.visibilityState === 'visible') {
         // Throttle open-loop pulse / X-Ray halo to ~15fps only while page is visible
         animTimerId = window.setTimeout(() => {
           animTimerId = null;
-          if (!disposed && document.visibilityState === 'visible') {
+          if (!disposed && !prefersReducedMotion() && document.visibilityState === 'visible') {
             needsDrawRef.current = true;
             scheduleFrame();
           }
@@ -3535,7 +3578,13 @@ export function GraphCanvas({
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        if (lastFrameHadVisibleAnim || needsDrawRef.current) {
+        if (
+          (lastFrameHadVisibleAnim && !prefersReducedMotion()) ||
+          needsDrawRef.current ||
+          morph3dRef.current !== null ||
+          cameraAnim3dRef.current !== null ||
+          orbitInertia3dRef.current !== null
+        ) {
           needsDrawRef.current = true;
           scheduleFrame();
         }
@@ -3642,7 +3691,7 @@ export function GraphCanvas({
       if (found) return { kind: 'node', node: found.simNode };
     }
     const edgeThreshold = isTouch ? 16 : 8;
-    const hitLinkId = hitTestLinks3D(sx, sy, snap.links, edgeThreshold);
+    const hitLinkId = hitTestPolylines3D(sx, sy, snap.links, edgeThreshold);
     if (hitLinkId) {
       const found = snap.links.find((l) => l.id === hitLinkId);
       if (found) return { kind: 'edge', link: found.simLink };
@@ -3752,7 +3801,11 @@ export function GraphCanvas({
     // Second finger landed: switch immediately into multi-touch pinch-to-zoom + centroid pan
     if (activePointersRef.current.size >= 2) {
       pendingExternalFocusRef.current = null;
-      focusAnim3dRef.current = null;
+      inFlightExternalFocusRef.current = null;
+      interrupted3DFocusRef.current = null;
+      cameraAnim3dRef.current = null;
+      orbitInertia3dRef.current = null;
+      orbitSampleRef.current = null;
       restoreUnmovedDraggedNode();
       setIsDraggingCanvas(false);
       if (hoveredId !== null) {
@@ -3777,7 +3830,10 @@ export function GraphCanvas({
     }
 
     if (dimensionModeRef.current === '3d') {
-      focusAnim3dRef.current = null;
+      inFlightExternalFocusRef.current = null;
+      cameraAnim3dRef.current = null;
+      orbitInertia3dRef.current = null;
+      orbitSampleRef.current = { vyaw: 0, vpitch: 0, lastTime: performance.now() };
       const isPanGesture = e.button === 2 || e.button === 1 || (e.button === 0 && e.shiftKey);
       pointerRef.current = {
         mode: isPanGesture ? 'pan3d' : 'orbit3d',
@@ -3853,6 +3909,7 @@ export function GraphCanvas({
       const prev = pinchRef.current;
       if (prev) {
         pendingExternalFocusRef.current = null;
+        interrupted3DFocusRef.current = null;
         userInteractedCameraRef.current = true;
         if (dimensionModeRef.current === '3d') {
           dismiss3dHint();
@@ -3889,13 +3946,25 @@ export function GraphCanvas({
         }
         p.moved = true;
         pendingExternalFocusRef.current = null;
+        interrupted3DFocusRef.current = null;
         userInteractedCameraRef.current = true;
         dismiss3dHint();
       }
-      camera3dRef.current =
-        p.mode === 'orbit3d'
-          ? orbitCamera3D(camera3dRef.current, dx, dy)
-          : panCamera3D(camera3dRef.current, dx, dy);
+      if (p.mode === 'orbit3d') {
+        camera3dRef.current = orbitCamera3D(camera3dRef.current, dx, dy);
+        const now = performance.now();
+        const prevSample = orbitSampleRef.current;
+        const dt = prevSample ? Math.max(4, now - prevSample.lastTime) : 16;
+        const instVyaw = clamp((-dx * ORBIT_SENSITIVITY_3D * 16.67) / dt, -0.14, 0.14);
+        const instVpitch = clamp((dy * ORBIT_SENSITIVITY_3D * 16.67) / dt, -0.1, 0.1);
+        orbitSampleRef.current = {
+          vyaw: prevSample ? prevSample.vyaw * 0.45 + instVyaw * 0.55 : instVyaw,
+          vpitch: prevSample ? prevSample.vpitch * 0.45 + instVpitch * 0.55 : instVpitch,
+          lastTime: now,
+        };
+      } else {
+        camera3dRef.current = panCamera3D(camera3dRef.current, dx, dy);
+      }
       p.lastX = sx;
       p.lastY = sy;
       requestDraw();
@@ -3910,6 +3979,7 @@ export function GraphCanvas({
         }
         p.moved = true;
         pendingExternalFocusRef.current = null;
+        interrupted3DFocusRef.current = null;
       }
       cancelPrewarmRef.current?.();
       cancelPrewarmRef.current = null;
@@ -3931,6 +4001,7 @@ export function GraphCanvas({
       if (Math.hypot(sx - p.startX, sy - p.startY) > panThreshold) {
         p.moved = true;
         pendingExternalFocusRef.current = null;
+        interrupted3DFocusRef.current = null;
         userInteractedCameraRef.current = true;
       }
       cameraRef.current.x += dx;
@@ -3976,6 +4047,8 @@ export function GraphCanvas({
 
     // Smoothly handle finger release during pinch without jumping
     if (p.mode === 'pinch') {
+      orbitInertia3dRef.current = null;
+      orbitSampleRef.current = null;
       if (activePointersRef.current.size >= 2) {
         initPinchFromActivePointers();
         return;
@@ -4012,6 +4085,8 @@ export function GraphCanvas({
 
     if (p.mode === 'orbit3d' || p.mode === 'pan3d') {
       setIsDraggingCanvas(false);
+      const sample = orbitSampleRef.current;
+      orbitSampleRef.current = null;
       if (!p.moved && p.mode === 'orbit3d') {
         const hit = hitTest3D(sx, sy, isTouch);
         if (hit?.kind === 'node') {
@@ -4020,6 +4095,16 @@ export function GraphCanvas({
           selectFromCanvas({ kind: 'edge', id: hit.link.id });
         } else {
           selectFromCanvas(null);
+        }
+      } else if (p.moved && p.mode === 'orbit3d' && sample && !prefersReducedMotion()) {
+        const staleMs = performance.now() - sample.lastTime;
+        if (staleMs < 85 && Math.hypot(sample.vyaw, sample.vpitch) > 0.0012) {
+          orbitInertia3dRef.current = {
+            vyaw: sample.vyaw,
+            vpitch: sample.vpitch,
+            lastTime: 0,
+          };
+          requestDraw();
         }
       }
       resetPointerState();
@@ -4068,6 +4153,8 @@ export function GraphCanvas({
     activePointersRef.current.delete(e.pointerId);
 
     if (p.mode === 'pinch') {
+      orbitInertia3dRef.current = null;
+      orbitSampleRef.current = null;
       if (activePointersRef.current.size >= 2) {
         initPinchFromActivePointers();
         return;
@@ -4101,6 +4188,8 @@ export function GraphCanvas({
     }
 
     if (p.mode === 'orbit3d' || p.mode === 'pan3d') {
+      orbitInertia3dRef.current = null;
+      orbitSampleRef.current = null;
       setIsDraggingCanvas(false);
       resetPointerState();
       return;
@@ -4140,13 +4229,31 @@ export function GraphCanvas({
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     if (dimensionModeRef.current === '3d') {
+      orbitInertia3dRef.current = null;
       const hit = hitTest3D(sx, sy, false);
-      if (hit?.kind === 'node' && hit.node.x !== undefined && hit.node.y !== undefined) {
-        const tz = zMapRef.current.get(hit.node.id) ?? 0;
-        focusOn3DPoint(hit.node.x, hit.node.y, tz);
+      if (layout3dModeRef.current === 'orrery') {
+        if (hit?.kind === 'node') {
+          dismiss3dHint();
+          setOrreryFocalNodeId(hit.node.id);
+          selectFromCanvas({ kind: hit.node.nodeType, id: hit.node.id });
+        } else if (orreryFocalNodeIdRef.current !== null) {
+          dismiss3dHint();
+          setOrreryFocalNodeId(null);
+        } else {
+          handleCameraPreset3D('reset');
+        }
+        return;
+      }
+      if (hit?.kind === 'node') {
+        const pos =
+          renderedPositions3dRef.current.get(hit.node.id) ??
+          positions3dRef.current.get(hit.node.id);
+        if (pos) {
+          focusOn3DPoint(pos.x, pos.y, pos.z);
+        }
         selectFromCanvas({ kind: hit.node.nodeType, id: hit.node.id });
       } else {
-        fitToView();
+        handleCameraPreset3D('reset');
       }
       return;
     }
@@ -4164,9 +4271,12 @@ export function GraphCanvas({
     const canvas = canvasRef.current;
     if (!canvas) return;
     pendingExternalFocusRef.current = null;
+    inFlightExternalFocusRef.current = null;
+    interrupted3DFocusRef.current = null;
     userInteractedCameraRef.current = true;
     if (dimensionModeRef.current === '3d') {
-      focusAnim3dRef.current = null;
+      cameraAnim3dRef.current = null;
+      orbitInertia3dRef.current = null;
       dismiss3dHint();
       const factor = e.deltaY < 0 ? 0.89 : 1.12;
       camera3dRef.current = zoomCamera3D(camera3dRef.current, factor);
@@ -4190,14 +4300,14 @@ export function GraphCanvas({
 
   const handleResetLayout = () => {
     pendingExternalFocusRef.current = null;
+    inFlightExternalFocusRef.current = null;
+    interrupted3DFocusRef.current = null;
     userInteractedCameraRef.current = false;
     posCacheRef.current.clear();
-    zMapRef.current.clear();
-    strataPlanesRef.current = [];
-    focusAnim3dRef.current = null;
+    clear3DRuntimeState();
+    setOrreryFocalNodeId(null);
     hasPrewarmedRef.current = false;
     hasCenteredRef.current = false;
-    hasFitted3DRef.current = false;
     for (const n of nodesRef.current) {
       n.fx = null;
       n.fy = null;
@@ -4488,32 +4598,111 @@ export function GraphCanvas({
               )}
             </button>
 
+            {dimensionMode === '2d' && !mobileFilterOpen && prismActorCandidates.length > 0 && (
+              <label
+                class={`mg-3d-lens-pill mg-3d-lens-pill--mobile ${prismActorId ? 'mg-3d-lens-pill--active' : ''}`}
+                title="切换角色心镜，在画布中区分该角色已知事实与盲区认知差"
+              >
+                <Eye size={12} class="mg-3d-lens-icon" />
+                <select
+                  class="mg-3d-lens-select"
+                  aria-label="选择角色心镜视角"
+                  value={prismActorId ?? ''}
+                  onChange={(e) => {
+                    const val = (e.target as HTMLSelectElement).value;
+                    setPrismActorId(val ? val : null);
+                  }}
+                >
+                  <option value="">导演全知</option>
+                  {prismActorCandidates.map((ent) => (
+                    <option key={ent.id} value={ent.id}>
+                      心镜：{ent.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
             {dimensionMode === '3d' && !mobileFilterOpen && (
               <div
                 class="mg-3d-submode mg-atlas-3d-mobile-pill"
                 role="group"
                 aria-label="3D 空间布局模式"
-                title="单指旋转 · 双指缩放/平移 · 双击聚焦"
+                title={HINT_3D_BY_MODE[layout3dMode]}
               >
                 <button
                   type="button"
-                  class={`mg-3d-submode-btn ${layout3dMode === 'strata' ? 'mg-3d-submode-btn--active' : ''}`}
-                  onClick={() => handleChangeLayout3dMode('strata')}
+                  class={`mg-3d-submode-btn ${layout3dMode === 'loom' ? 'mg-3d-submode-btn--active' : ''}`}
+                  aria-pressed={layout3dMode === 'loom'}
+                  title="沿时光螺旋展开人物织线与跨章因果弧"
+                  onClick={() => handleChangeLayout3dMode('loom')}
                 >
-                  <Layers size={11} />
-                  时间地层
+                  <Dna size={11} />
+                  时光织机
                 </button>
                 <button
                   type="button"
-                  class={`mg-3d-submode-btn ${layout3dMode === 'cloud' ? 'mg-3d-submode-btn--active' : ''}`}
-                  onClick={() => handleChangeLayout3dMode('cloud')}
+                  class={`mg-3d-submode-btn ${layout3dMode === 'orrery' ? 'mg-3d-submode-btn--active' : ''}`}
+                  aria-pressed={layout3dMode === 'orrery'}
+                  title="三维星壳宇宙；双击任意节点设为星核"
+                  onClick={() => handleChangeLayout3dMode('orrery')}
                 >
                   <Orbit size={11} />
-                  自由星云
+                  浑天星盘
+                </button>
+                <button
+                  type="button"
+                  class={`mg-3d-submode-btn ${layout3dMode === 'prism' ? 'mg-3d-submode-btn--active' : ''}`}
+                  aria-pressed={layout3dMode === 'prism'}
+                  title="按客观真相、实体舞台与暗流心智三层剖视"
+                  onClick={() => handleChangeLayout3dMode('prism')}
+                >
+                  <Pyramid size={11} />
+                  认知棱镜
                 </button>
               </div>
             )}
           </div>
+
+          {dimensionMode === '3d' && !mobileFilterOpen && layout3dMode === 'orrery' && orreryFocalNode && (
+            <div class="mg-3d-context-pill mg-3d-context-pill--mobile">
+              <span class="mg-3d-context-label">
+                星核：{truncateText(orreryFocalNode.label, 12)}
+              </span>
+              <button
+                type="button"
+                class="mg-3d-context-clear"
+                title="恢复全局星盘"
+                aria-label="恢复全局星盘"
+                onClick={() => setOrreryFocalNodeId(null)}
+              >
+                <X size={11} />
+              </button>
+            </div>
+          )}
+
+          {dimensionMode === '3d' && !mobileFilterOpen && layout3dMode === 'prism' && (
+            <label class="mg-3d-lens-pill mg-3d-lens-pill--mobile">
+              <Eye size={12} class="mg-3d-lens-icon" />
+              <select
+                class="mg-3d-lens-select"
+                aria-label="选择角色心镜视角"
+                value={prismActorId ?? ''}
+                onChange={(e) => {
+                  const val = (e.target as HTMLSelectElement).value;
+                  dismiss3dHint();
+                  setPrismActorId(val ? val : null);
+                }}
+              >
+                <option value="">导演全知</option>
+                {prismActorCandidates.map((ent) => (
+                  <option key={ent.id} value={ent.id}>
+                    心镜：{ent.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           {mobileFilterOpen && (
             <div class="mg-atlas-mobile-popover">
@@ -4724,51 +4913,159 @@ export function GraphCanvas({
           </button>
         </div>
 
+        {dimensionMode === '2d' && prismActorCandidates.length > 0 && (
+          <div class="mg-3d-context-row">
+            <label
+              class={`mg-3d-lens-pill ${prismActorId ? 'mg-3d-lens-pill--active' : ''}`}
+              title="切换角色心镜，在画布中区分该角色已知事实与盲区认知差"
+            >
+              <Eye size={12} class="mg-3d-lens-icon" />
+              <select
+                class="mg-3d-lens-select"
+                aria-label="选择角色心镜视角"
+                value={prismActorId ?? ''}
+                onChange={(e) => {
+                  const val = (e.target as HTMLSelectElement).value;
+                  setPrismActorId(val ? val : null);
+                }}
+              >
+                <option value="">导演全知</option>
+                {prismActorCandidates.map((ent) => (
+                  <option key={ent.id} value={ent.id}>
+                    心镜：{ent.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
         {dimensionMode === '3d' && (
           <>
             <div
               class="mg-atlas-3d-bar"
               role="region"
               aria-label="3D 空间布局与视角控制"
-              title="左键旋转 · 右键/Shift 平移 · 滚轮缩放 · 双击聚焦"
+              title={HINT_3D_BY_MODE[layout3dMode]}
             >
               <div class="mg-3d-submode" role="group" aria-label="3D 布局模式">
                 <button
                   type="button"
-                  class={`mg-3d-submode-btn ${layout3dMode === 'strata' ? 'mg-3d-submode-btn--active' : ''}`}
-                  aria-pressed={layout3dMode === 'strata'}
-                  title="按楼层纵向展开"
-                  onClick={() => handleChangeLayout3dMode('strata')}
+                  class={`mg-3d-submode-btn ${layout3dMode === 'loom' ? 'mg-3d-submode-btn--active' : ''}`}
+                  aria-pressed={layout3dMode === 'loom'}
+                  title="沿时光螺旋展开人物织线与跨章因果弧"
+                  onClick={() => handleChangeLayout3dMode('loom')}
                 >
-                  <Layers size={12} />
-                  时间地层
+                  <Dna size={12} />
+                  时光织机
                 </button>
                 <button
                   type="button"
-                  class={`mg-3d-submode-btn ${layout3dMode === 'cloud' ? 'mg-3d-submode-btn--active' : ''}`}
-                  aria-pressed={layout3dMode === 'cloud'}
-                  title="3D 力导向分布"
-                  onClick={() => handleChangeLayout3dMode('cloud')}
+                  class={`mg-3d-submode-btn ${layout3dMode === 'orrery' ? 'mg-3d-submode-btn--active' : ''}`}
+                  aria-pressed={layout3dMode === 'orrery'}
+                  title="三维星壳宇宙；双击任意节点设为星核"
+                  onClick={() => handleChangeLayout3dMode('orrery')}
                 >
                   <Orbit size={12} />
-                  自由星云
+                  浑天星盘
+                </button>
+                <button
+                  type="button"
+                  class={`mg-3d-submode-btn ${layout3dMode === 'prism' ? 'mg-3d-submode-btn--active' : ''}`}
+                  aria-pressed={layout3dMode === 'prism'}
+                  title="按客观真相、实体舞台与暗流心智三层剖视"
+                  onClick={() => handleChangeLayout3dMode('prism')}
+                >
+                  <Pyramid size={12} />
+                  认知棱镜
                 </button>
               </div>
-              <button
-                type="button"
-                class="mg-3d-reset-btn"
-                title="居中适配"
-                aria-label="重置 3D 视角并居中适配"
-                onClick={() => fitToView()}
-              >
-                <Crosshair size={12} />
-              </button>
+
+              <div class="mg-3d-bar-sep" aria-hidden="true" />
+
+              <div class="mg-3d-presets" role="group" aria-label="3D 快捷机位">
+                <button
+                  type="button"
+                  class="mg-3d-preset-btn"
+                  title="全景视角"
+                  onClick={() => handleCameraPreset3D('overview')}
+                >
+                  全景
+                </button>
+                <button
+                  type="button"
+                  class="mg-3d-preset-btn"
+                  title="俯视平面"
+                  onClick={() => handleCameraPreset3D('top')}
+                >
+                  俯视
+                </button>
+                <button
+                  type="button"
+                  class="mg-3d-preset-btn"
+                  title="侧剖面视角"
+                  onClick={() => handleCameraPreset3D('side')}
+                >
+                  侧视
+                </button>
+                <button
+                  type="button"
+                  class="mg-3d-reset-btn"
+                  title="重置 3D 视角并居中适配"
+                  aria-label="重置 3D 视角并居中适配"
+                  onClick={() => handleCameraPreset3D('reset')}
+                >
+                  <Crosshair size={12} />
+                </button>
+              </div>
             </div>
 
-            {show3dHint && (
-              <div class="mg-atlas-3d-hint">
-                左键旋转 · 右键/Shift 平移 · 滚轮缩放 · 双击聚焦
+            {layout3dMode === 'orrery' && orreryFocalNode && (
+              <div class="mg-3d-context-row">
+                <div class="mg-3d-context-pill">
+                  <span class="mg-3d-context-label">
+                    星核：{truncateText(orreryFocalNode.label, 14)}
+                  </span>
+                  <button
+                    type="button"
+                    class="mg-3d-context-clear"
+                    title="恢复全局星盘"
+                    aria-label="恢复全局星盘"
+                    onClick={() => setOrreryFocalNodeId(null)}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
               </div>
+            )}
+
+            {layout3dMode === 'prism' && (
+              <div class="mg-3d-context-row">
+                <label class="mg-3d-lens-pill" title="切换角色视角，分离其已知明面与盲区认知差">
+                  <Eye size={12} class="mg-3d-lens-icon" />
+                  <select
+                    class="mg-3d-lens-select"
+                    aria-label="选择角色心镜视角"
+                    value={prismActorId ?? ''}
+                    onChange={(e) => {
+                      const val = (e.target as HTMLSelectElement).value;
+                      dismiss3dHint();
+                      setPrismActorId(val ? val : null);
+                    }}
+                  >
+                    <option value="">导演全知</option>
+                    {prismActorCandidates.map((ent) => (
+                      <option key={ent.id} value={ent.id}>
+                        心镜：{ent.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
+
+            {show3dHint && (
+              <div class="mg-atlas-3d-hint">{HINT_3D_BY_MODE[layout3dMode]}</div>
             )}
           </>
         )}

@@ -81,7 +81,7 @@ export function TimeScrubber({
     let activeEdges = 0;
     let invalidatedEdges = 0;
     for (const edge of graph.edges.values()) {
-      if (edge.validFromFloor > currentFloor) continue;
+      if (edge.validFromFloor > currentFloor || edge.sourceFloor > currentFloor) continue;
       if (edge.invalidAtFloor !== undefined && edge.invalidAtFloor <= currentFloor) {
         invalidatedEdges += 1;
       } else {

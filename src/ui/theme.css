@@ -1131,12 +1131,135 @@
   align-items: center;
   justify-content: center;
   color: var(--mg-ink-muted);
-  border-left: 1px solid var(--mg-divider);
   transition: background 0.14s ease, color 0.14s ease;
 }
 
 #memograph-root .mg-3d-reset-btn:hover {
   background: var(--mg-surface-hover);
+  color: var(--mg-ink);
+}
+
+#memograph-root .mg-3d-bar-sep {
+  width: 1px;
+  height: 15px;
+  background: var(--mg-divider);
+  flex-shrink: 0;
+}
+
+#memograph-root .mg-3d-presets {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+#memograph-root .mg-3d-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--mg-radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--mg-ink-muted);
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+#memograph-root .mg-3d-preset-btn:hover {
+  background: var(--mg-surface-hover);
+  color: var(--mg-ink);
+}
+
+#memograph-root .mg-3d-context-row {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+#memograph-root .mg-3d-context-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 6px 0 10px;
+  border-radius: var(--mg-radius-pill);
+  background: color-mix(in srgb, var(--mg-surface) 92%, var(--mg-loop-soft));
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--mg-loop-border);
+  box-shadow: var(--mg-shadow-sm);
+  color: var(--mg-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+#memograph-root .mg-3d-context-label {
+  white-space: nowrap;
+  color: var(--mg-loop);
+  font-weight: 600;
+}
+
+#memograph-root .mg-3d-context-clear {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mg-ink-muted);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+#memograph-root .mg-3d-context-clear:hover {
+  background: var(--mg-surface-hover);
+  color: var(--mg-ink);
+}
+
+#memograph-root .mg-3d-lens-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 9px;
+  border-radius: var(--mg-radius-pill);
+  background: color-mix(in srgb, var(--mg-surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--mg-tom-border);
+  box-shadow: var(--mg-shadow-sm);
+  color: var(--mg-ink);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+#memograph-root .mg-3d-lens-pill--active {
+  border-color: var(--mg-tom);
+  background: color-mix(in srgb, var(--mg-surface) 88%, var(--mg-tom-soft));
+}
+
+#memograph-root .mg-3d-lens-icon {
+  color: var(--mg-tom);
+  flex-shrink: 0;
+}
+
+#memograph-root .mg-3d-lens-select {
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 0 2px 0 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--mg-ink);
+  max-width: 168px;
+  cursor: pointer;
+}
+
+#memograph-root .mg-3d-lens-select option {
+  background: var(--mg-surface);
   color: var(--mg-ink);
 }
 
@@ -4286,12 +4409,29 @@
     backdrop-filter: blur(10px);
     border: 1px solid var(--mg-border-strong);
     box-shadow: var(--mg-shadow-sm);
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  #memograph-root .mg-atlas-3d-mobile-pill::-webkit-scrollbar {
+    display: none;
   }
 
   #memograph-root .mg-atlas-3d-mobile-pill .mg-3d-submode-btn {
     height: 28px;
-    padding: 0 8px;
+    padding: 0 7px;
+    font-size: 11px;
+  }
+
+  #memograph-root .mg-3d-context-pill--mobile,
+  #memograph-root .mg-3d-lens-pill--mobile {
+    height: 30px;
     font-size: 11.5px;
+  }
+
+  #memograph-root .mg-3d-lens-pill--mobile .mg-3d-lens-select {
+    max-width: 148px;
   }
 
   #memograph-root .mg-atlas-mobile-pill {

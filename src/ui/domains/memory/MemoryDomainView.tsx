@@ -1,3 +1,5 @@
+import { useMemo } from 'preact/hooks';
+import { sliceProjectedGraphAsOfFloor } from '../../../core/temporal';
 import type { MemoGraphController, MemoGraphRuntimeState } from '../../../types';
 import { ChronicleView } from '../../components/ChronicleView';
 import { GraphCanvas, type GraphSelection } from '../../components/GraphCanvas';
@@ -38,6 +40,14 @@ export function MemoryDomainView({
   onConsumePendingRuleSegment,
 }: MemoryDomainViewProps) {
   const isExtracting = state.activeJobs.length > 0;
+  const inspectorGraph = useMemo(() => {
+    if (!state.projectedGraph || scrubberFloor === null) return state.projectedGraph;
+    return sliceProjectedGraphAsOfFloor(
+      state.projectedGraph,
+      Math.max(0, Math.floor(scrubberFloor)),
+      { preserveDeletions: true },
+    );
+  }, [state.projectedGraph, scrubberFloor]);
 
   if (state.memoryTab === 'atlas') {
     return (
@@ -73,7 +83,8 @@ export function MemoryDomainView({
         {selection && (
           <NodeInspector
             selection={selection}
-            graph={state.projectedGraph}
+            graph={inspectorGraph}
+            branchGraph={state.projectedGraph}
             projectedCovenants={state.projectedCovenants}
             continuityAlerts={state.continuityAlerts}
             controller={controller}
