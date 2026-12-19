@@ -242,7 +242,11 @@ export function ChronicleView({
     [sortedChapters],
   );
 
-  const alwaysKeepFloor0 = controller.getState().settings.truncation.alwaysKeepFloor0;
+  const runtimeState = controller.getState();
+  const alwaysKeepFloor0 =
+    runtimeState.truncationPlan?.alwaysKeptFloor0 ??
+    (runtimeState.settings.truncation.alwaysKeepFloor0 &&
+      !runtimeState.settings.truncation.archiveFloor0AfterInit);
 
   const suggestedChapterRange = useMemo(() => {
     if (chronicle.length === 0) return { start: 0, end: 0 };
@@ -257,7 +261,7 @@ export function ChronicleView({
         ? Math.max(minFloor, 1)
         : minFloor;
     const maxCoveredEnd = chapters.reduce(
-      (acc, ch) => Math.max(acc, ch.floorEnd),
+      (acc, ch) => (ch.status === 'ok' ? Math.max(acc, ch.floorEnd) : acc),
       defaultMinStart - 1,
     );
     const start = Math.min(maxFloor, Math.max(defaultMinStart, maxCoveredEnd + 1));
@@ -1193,6 +1197,9 @@ export function ChronicleView({
                           MVU
                         </span>
                       )}
+                      {item.mvuChangedSinceExtract && (
+                        <span class="mg-badge mg-badge--loop mg-mono">MVU 已变</span>
+                      )}
                       {(item.entityCount > 0 || item.eventCount > 0 || item.edgeCount > 0) && (
                         <span class="mg-hint mg-mono mg-floor-counts">
                           实体 {item.entityCount} · 事件 {item.eventCount} · 边 {item.edgeCount}
@@ -1652,6 +1659,9 @@ export function ChronicleView({
               {renderClockBadge(activeDetailItem)}
               {activeDetailItem.hasMvuData && (
                 <span class="mg-badge mg-mono">MVU 快照</span>
+              )}
+              {activeDetailItem.mvuChangedSinceExtract && (
+                <span class="mg-badge mg-badge--loop mg-mono">MVU 已变</span>
               )}
               {(activeDetailItem.entityCount > 0 ||
                 activeDetailItem.eventCount > 0 ||

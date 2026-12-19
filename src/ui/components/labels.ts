@@ -106,7 +106,6 @@ export const THINKING_EFFORT_LABELS: Record<ThinkingEffort, string> = {
 
 export const JOB_STAGE_LABELS: Record<string, string> = {
   queued: '排队中',
-  waiting_mvu: '等待 MVU',
   cleaning: '清洗标签',
   calling_llm: '副模型抽取中',
   embedding: '计算向量',

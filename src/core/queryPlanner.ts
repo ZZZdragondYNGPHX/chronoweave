@@ -1,3 +1,4 @@
+import { maxBy } from './maxBy';
 import { isPendingLoop } from '../types/graph';
 import type { FloorDelta, ProjectedGraph } from '../types/graph';
 import type { RecallIntent, RecallIntentKind, RecallIntentTimeConstraint, TruncationPlan } from '../types/recall';
@@ -466,7 +467,7 @@ export function buildLocalRecallContext(input: LocalRecallContextInput): {
   const { graph, truncationPlan: plan } = input;
   const sent = new Set(plan.sentFloorIds);
   const activeSwipes = new Map(graph.activeFloorSwipes.map(path => [path.floorId, path.swipeId]));
-  const latestFloor = Math.max(-1, ...sent);
+  const latestFloor = maxBy(sent, id => id, -1);
   const deltas = input.deltas.filter(delta => sent.has(delta.floorId)
     && activeSwipes.get(delta.floorId) === delta.swipeId
     && isFloorDeltaValid(delta)

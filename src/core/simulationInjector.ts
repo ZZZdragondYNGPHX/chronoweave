@@ -1,3 +1,4 @@
+import { maxBy } from './maxBy';
 import type { ProjectedGraph } from '../types/graph';
 import type { RecallPerspective } from '../types/recall';
 import { collectSimulationEntityIds, isSimulationEnabledForChat, type CausalBeat, type ProjectedSimulation, type SimulationInjectionSnapshot, type SimulationItem, type SimulationSettings } from '../types/simulation';
@@ -42,7 +43,7 @@ export function encodeSimulationInjection({ chatId, simulation, settings, active
     ...(settings.modules.factionDynamics ? [...simulation.factionStates.values()].map(item => ({ item, kind: '势力表征' })) : []),
   ];
   snapshot.suppressedLatentCount = all.filter(({ item }) => isSimulationSuppressed(item)).length;
-  const currentFloor = graph ? Math.max(-1, ...graph.activeFloorSwipes.map(path => path.floorId)) : -1;
+  const currentFloor = graph ? maxBy(graph.activeFloorSwipes, path => path.floorId, -1) : -1;
   const active = new Set(activeEntityIds ?? [...(graph?.events.values() ?? [])].filter(event => event.floorId === currentFloor).flatMap(event => [...event.actorIds, ...event.targetIds]));
   const related = (item: SimulationItem) => collectSimulationEntityIds(item).some(id => active.has(id));
   const candidates = all.flatMap(({ item, kind }) => {

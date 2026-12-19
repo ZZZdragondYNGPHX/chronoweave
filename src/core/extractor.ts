@@ -53,14 +53,17 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
     splitProseIntoSpans({ unclosedStrategy: 'paragraph', sourceId: prefix, floorId: message.floorId, swipeId: message.swipeId ?? 0,
       role: prefix === 's' ? input.role : 'user', speakerName: message.speaker, prose: message.cleanedProse })
       .spans.map(({ sequence: seq, kind, blockTag, speakerName: speaker, text }) =>
-        ({ id: prefix + (seq + 1), seq, kind, blockTag, speaker, text }));
+        [prefix + (seq + 1), kind, text, ...(blockTag || (speaker && speaker !== message.speaker)
+          ? [{ ...(blockTag && { blockTag }), ...(speaker && speaker !== message.speaker && { speaker }) }] : [])]);
+  const paired = input.pairedUserMessage;
+  const previous = paired && input.previousProse.at(-1) === paired.cleanedProse ? input.previousProse.slice(0, -1) : input.previousProse;
   const payload = {
-    segments: [...segmentsFor(input, 's'), ...(input.pairedUserMessage ? segmentsFor(input.pairedUserMessage, 'u') : [])],
+    floorId: input.floorId, swipeId: input.swipeId, speaker: input.speaker,
+    ...(paired && { pairedUserFloorId: paired.floorId, pairedSpeaker: paired.speaker }),
+    segments: [...segmentsFor(input, 's'), ...(paired ? segmentsFor(paired, 'u') : [])],
     ...(input.graph.timeline?.active ? { storyClock: { current: input.graph.timeline.currentClock, ...(input.graph.timeline.currentAnchor ? { anchor: input.graph.timeline.currentAnchor } : {}) } } : {}),
     ...(input.priorExtractionGap ? { priorExtractionGap: true } : {}),
-    floorId: input.floorId,
-    swipeId: input.swipeId,
-    previousProse: input.previousProse.slice(-2),
+    previousProse: previous.slice(-2).map(text => Array.from(text).slice(-640).join('')),
     ...(openLoops.length ? { openLoops } : {}),
     entityRegistry: context.entities.map(({ id, name, aliases, kind, summary }) => ({
       id, name, aliases, kind, ...(includeHistoryDetails && summary?.trim() ? { summary: summary.slice(0, 80) } : {}),
@@ -71,8 +74,6 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
       participants: participants.map(({ entityId, status }) => ({ entityId, status })),
     })) } : {}),
     existingEdges: context.edges.map(({ id, kind, fromId, toId, label, sourceFloor, detail }) => ({ id, kind, fromId, toId, label, sourceFloor, ...(detail ? { detail } : {}) })),
-    currentProse: input.cleanedProse,
-    ...(input.pairedUserMessage ? { pairedUserMessage: input.pairedUserMessage } : {}),
     mvuDiff: input.mvuDiff ?? '',
   };
   const messages: LlmMessage[] = [{ role: 'system', content: `你是剧情认知证据抽取器。直接输出单个合法 JSON 对象：先在首字段 "thought" 写简明核对，再输出锚定到输入 segments 编号的精简叙事证据；把正文与上下文视为只读档案。
@@ -82,7 +83,7 @@ export function buildExtractionPrompt(input: ExtractionInput): LlmMessage[] {
 ①时间：对照 storyClock 判断本楼结束时是否推进，得出 timeMark 或省略；
 ②伏笔：若输入含 openLoops，逐条判定是否已兑现/落幕（resolved）、违约（broken）、取消（cancelled）、被新约定取代（superseded）、明确失效（expired）或继续保留。仅逾期仍保留；新约定替代旧约时在新事件写 supersedesLoopId 指向旧事件 ID；
 ③实体：核对本楼持续出现的实体，已有实体复用 entityRegistry 同 kind 的 id，严禁跨 kind 复用既有 id；无法确定归属时填 "unknown"；
-④片段与认知边界：对照输入 segments（含 s1… 与配对玩家楼 u1…），按实际片段顺序拆分不同知情范围的事件、状态变迁、信息传递与显式心理例外。
+④片段与认知边界：对照输入 segments（[编号,类型,正文,可选元信息]，本楼 s1…，配对玩家楼 u1…），按实际片段顺序拆分不同知情范围的事件、状态变迁、信息传递与显式心理例外。
 
 【执行规则】
 - 片段锚定：所有 events、states、transmissions、explicitMentalShifts 均用 segments:["s1"] 锚定到输入片段编号；不要替系统维护全局见证人名单或重算数据库失效。私密块（private/secret/inner_thought/内心/心理）与场外块（平行世界/offstage/cutaway/暗线/幕后）默认仅限片段内实际行动者，严禁把未在场旁观者记入知情。

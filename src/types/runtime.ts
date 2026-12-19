@@ -73,7 +73,7 @@ export interface FloorChronicleItem {
 export interface ExtractionJobInfo {
   floorId: number;
   swipeId: number;
-  stage: 'queued' | 'waiting_mvu' | 'cleaning' | 'calling_llm' | 'embedding' | 'saving';
+  stage: 'queued' | 'cleaning' | 'calling_llm' | 'embedding' | 'saving';
   startedAt: number;
 }
 

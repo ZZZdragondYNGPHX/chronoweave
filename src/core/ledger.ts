@@ -1,3 +1,4 @@
+import { maxBy } from './maxBy';
 import { compileDeltaToRevision, projectWorld, projectGraphFromWorld, isKnowledgeQualifier, requiredKnowledgeClaims, RevisionWriter, type ClaimId, type Revision, type WorldSnapshot } from './cognitive';
 import type { ContinuityAlert } from '../types/covenant';
 import { hashJson } from './hash';
@@ -340,7 +341,7 @@ export function projectGraph(chatId: string, activeFloorSwipes: ProjectedGraph['
       Object.assign(assertion, { edgeInfo });
     }
   }
-  const frontier = Math.max(0, ...activeFloorSwipes.map(p => p.floorId));
+  const frontier = maxBy(activeFloorSwipes, p => p.floorId, 0);
   revisions.push(...[...manualOverrides.revisions].sort((a,b) => a.createdAt - b.createdAt)
     .map(r => r.effectiveFloor === undefined ? { ...r, effectiveFloor: frontier } : r));
   const world = projectWorld(chatId, activeFloorSwipes, revisions, { ...options, floorStatuses, erasedContentHashes });

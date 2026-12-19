@@ -92,7 +92,7 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
               <input
                 type="range"
                 class="mg-range"
-                min={2}
+                min={1}
                 max={40}
                 step={1}
                 value={settings.truncation.keepRecentFloors}
@@ -129,25 +129,89 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
             </div>
           </div>
 
-          <div class="mg-row-between">
-            <div class="mg-label">始终保留第 0 楼开场白</div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.truncation.alwaysKeepFloor0}
-              class={`mg-switch ${settings.truncation.alwaysKeepFloor0 ? 'mg-switch--on' : ''}`}
-              onClick={() =>
+          <div class="mg-field mg-form-span-2">
+            <label class="mg-label">
+              <span>活跃窗 Token 软上限</span>
+              <span class="mg-mono" style={{ fontWeight: 700 }}>
+                {settings.truncation.maxSentTokens > 0
+                  ? `${settings.truncation.maxSentTokens} tokens`
+                  : '不限'}
+              </span>
+            </label>
+            <div class="mg-row">
+              <input
+                type="range"
+                class="mg-range"
+                min={0}
+                max={40000}
+                step={1000}
+                value={settings.truncation.maxSentTokens}
+                onInput={(e) => {
+                  const parsed = Number((e.target as HTMLInputElement).value);
+                  const next = Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 0;
+                  controller.updateSettings((prev) => ({
+                    ...prev,
+                    truncation: {
+                      ...prev.truncation,
+                      maxSentTokens: next,
+                    },
+                  }));
+                }}
+              />
+              <input
+                type="number"
+                class="mg-input mg-mono"
+                style={{ width: '92px' }}
+                min={0}
+                max={200000}
+                step={1000}
+                value={settings.truncation.maxSentTokens}
+                onInput={(e) => {
+                  const raw = (e.target as HTMLInputElement).value.trim();
+                  const parsed = raw === '' ? 0 : Number(raw);
+                  const next = Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 0;
+                  controller.updateSettings((prev) => ({
+                    ...prev,
+                    truncation: {
+                      ...prev.truncation,
+                      maxSentTokens: next,
+                    },
+                  }));
+                }}
+              />
+            </div>
+          </div>
+
+          <div class="mg-field">
+            <label class="mg-label">开场白（第 0 楼）</label>
+            <select
+              class="mg-select"
+              value={
+                !settings.truncation.alwaysKeepFloor0
+                  ? 'truncate'
+                  : settings.truncation.archiveFloor0AfterInit
+                    ? 'archive_after_init'
+                    : 'always'
+              }
+              onChange={(e) => {
+                const mode = (e.target as HTMLSelectElement).value;
                 controller.updateSettings((prev) => ({
                   ...prev,
                   truncation: {
                     ...prev.truncation,
-                    alwaysKeepFloor0: !prev.truncation.alwaysKeepFloor0,
+                    ...(mode === 'archive_after_init'
+                      ? { alwaysKeepFloor0: true, archiveFloor0AfterInit: true }
+                      : mode === 'always'
+                        ? { alwaysKeepFloor0: true, archiveFloor0AfterInit: false }
+                        : { alwaysKeepFloor0: false, archiveFloor0AfterInit: false }),
                   },
-                }))
-              }
+                }));
+              }}
             >
-              <span class="mg-switch-thumb" />
-            </button>
+              <option value="archive_after_init">入图后归档</option>
+              <option value="always">始终保留</option>
+              <option value="truncate">随窗口截断</option>
+            </select>
           </div>
 
           <div class="mg-row-between">

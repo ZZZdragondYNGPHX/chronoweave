@@ -20,7 +20,6 @@ import { ChronoWeaveApiError, type ApiGraph, type ApiPlayerItem, type ApiSnapsho
   type ApiValue, type ApiViewOptions, type ChronoWeaveAPI, type ChronoWeaveEvent, type ChronoWeaveEventName } from '../types/openApi';
 import { isPendingLoop, type ProjectedGraph } from '../types/graph';
 import type { RecallPerspective } from '../types/recall';
-import { truncationPlanThrough } from '../st/truncator';
 import type { MemoGraphRuntimeState } from '../types/runtime';
 import { isCovenantStageEnabledForChat } from '../types/settings';
 import { collectSimulationEntityIds, isSimulationEnabledForChat, type CausalBeat } from '../types/simulation';
@@ -189,7 +188,7 @@ export function createChronoWeaveAPI(controller: MemoGraphRuntimeController): Ch
       throw new ChronoWeaveApiError('NOT_READY', '严格群聊模式下尚未确定发言人');
     }
   }
-  const planThrough = (end?: number) => truncationPlanThrough(required(state.truncationPlan), state.settings, end, reader.regexActive());
+  const planThrough = (end?: number) => required(reader.planThrough(end));
   function turn(options: ApiTurnOptions = {}) {
     const graph = active();
     validateTurn(options);

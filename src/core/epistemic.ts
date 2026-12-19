@@ -1,3 +1,4 @@
+import { maxBy } from './maxBy';
 import { hashJson } from './hash';
 import type { WorldSnapshot } from './cognitive';
 import { pendingLoopSnapshot } from '../types/graph';
@@ -53,8 +54,8 @@ export function containsSecretText(terms: ReadonlySet<string>, text: string): bo
   for (const term of terms) if (isSecretTerm(term) && normalized.includes(term)) return true;
   return false;
 }
-const currentFloor = (graph: ProjectedGraph) => Math.max(0, ...graph.activeFloorSwipes.map(path => path.floorId),
-  ...[...graph.events.values()].map(event => event.floorId), ...[...graph.edges.values()].map(edge => edge.sourceFloor));
+const currentFloor = (graph: ProjectedGraph) => Math.max(0, maxBy(graph.activeFloorSwipes, path => path.floorId),
+  maxBy(graph.events.values(), event => event.floorId), maxBy(graph.edges.values(), edge => edge.sourceFloor));
 const active = (edge: GraphEdge, floor = Infinity) => edge.sourceFloor <= floor && edge.validFromFloor <= floor
   && (edge.invalidAtFloor === undefined || floor < edge.invalidAtFloor);
 
@@ -150,7 +151,7 @@ function actorKnowledge(graph: ProjectedGraph, actorId: string, targetId: string
   };
   return { status, evidenceEdgeIds: evidence.map(edge => edge.id).sort(),
     evidenceEventIds: eligibleEvent && (evidence.length || status === 'KNOWN' || status === 'BELIEVED') ? [eligibleEvent.id] : [],
-    ...(acquired.length ? { acquiredAtFloor: Math.min(...acquired) } : {}), rationale: explanations[status] };
+    ...(acquired.length ? { acquiredAtFloor: acquired.reduce((min, floor) => Math.min(min, floor)) } : {}), rationale: explanations[status] };
 }
 
 // Legacy event vectors included causal notes, which actor projections redact.

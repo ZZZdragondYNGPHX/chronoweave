@@ -1,3 +1,4 @@
+import { maxBy } from './maxBy';
 import type { EventNode, GraphEdge, ProjectedGraph } from '../types/graph';
 import { cosineSimilarity } from './bm25';
 import { normalizeForIndex, tokenizeText } from './tokenizer';
@@ -152,7 +153,7 @@ export function selectDiverseEventsMMR(
     }
   }
 
-  const peak = Math.max(0, ...items.map(item => Number.isFinite(item.score) ? item.score : 0));
+  const peak = maxBy(items, item => Number.isFinite(item.score) ? item.score : 0, 0);
   const relevance = items.map(item => peak > 0 && Number.isFinite(item.score) ? Math.max(0, item.score) / peak : 0);
   const maxSimilarity = new Float64Array(n);
   const remaining = new Set(items.map((_, i) => i));

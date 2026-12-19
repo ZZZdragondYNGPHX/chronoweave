@@ -1,3 +1,4 @@
+import { maxBy } from './maxBy';
 import { actorMemoryFuzzinessIndex, computeRecencySalienceFactor } from './forgetting';
 import { isPendingLoop, pendingLoopSnapshot } from '../types/graph';
 import { chapterInFarRange } from './chapterCompactor';
@@ -80,7 +81,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     for (const id of allowed) if (id < fromFloor || (asOfFloor !== undefined && fromFloor > asOfFloor)) allowed.delete(id);
   }
   const sent = new Set(request.truncationPlan.sentFloorIds);
-  const currentFloor = asOfFloor ?? Math.max(-1, ...allowed, ...sent);
+  const lastAllowed = maxBy(allowed, id => id, -1);
+  const currentFloor = asOfFloor ?? maxBy(sent, id => id, lastAllowed);
   const farFloors = new Set(request.truncationPlan.farTruncatedFloorIds.filter(id => allowed.has(id) && !request.truncationPlan.bridgeFloorIds.includes(id)));
   let events = new Map([...graph.events].filter(([, e]) => allowed.has(e.floorId)).map(([id, e]) => {
     if (e.openLoop?.resolvedAtFloor !== undefined && sent.has(e.openLoop.resolvedAtFloor)) {
@@ -125,7 +127,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   if (effectivePerspective?.mode !== 'character') {
     for (const chapter of chapters) for (const id of chapter.keyEntityIds) entityIds.add(id);
   }
-  let entities = new Map([...graph.entities].filter(([id, entity]) => entityIds.has(id) && entity.firstFloor <= Math.max(-1, ...allowed)));
+  let entities = new Map([...graph.entities].filter(([id, entity]) => entityIds.has(id) && entity.firstFloor <= lastAllowed));
   const exists = (id: string) => entities.has(id) || events.has(id);
   // Keep full epistemic evidence up to asOfFloor (including sent-floor edges) for access control,
   // while floor cropping (`allowed`) only determines which records may be recalled/emitted.
@@ -255,7 +257,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   // A newly arrived participant may have no document in the cropped index.
   // Only supplement a scene that lacks any distinctive in-scope anchors.
   if (effectivePerspective?.mode !== 'character' && sent.size && [...sceneIds].every(id => retrievalIndex.entityStats.get(id)?.isHub)) {
-    const latest = Math.max(...sent);
+    const latest = maxBy(sent, id => id);
     for (const event of authorityGraph.events.values()) {
       if (!sent.has(event.floorId) || event.floorId < latest - 2) continue;
       for (const id of [...event.actorIds, ...event.targetIds]) sceneIds.add(id);
@@ -579,7 +581,7 @@ export function rankFarEvents(pool: PreparedRecallCandidates, request: RecallReq
   const candidates = [...events.values()].filter(event => far.has(event.floorId) && !bridgeIds.has(event.id) && !evidence?.conflicts.has(event.id)
     && !request.truncationPlan.bridgeFloorIds.includes(event.floorId)
     && (protectedEvents.has(event.id) || localScore(event.id) > 0 || sparseDecision || (forDecision && evidence?.scores.has(event.id))));
-  const peak = Math.max(Number.EPSILON, ...candidates.map(event => localScore(event.id)));
+  const peak = maxBy(candidates, event => localScore(event.id), Number.EPSILON);
   const score = (id: string) => forDecision && request.rerankScores
     ? 0.7 * (request.rerankScores.get(id) ?? 0) + 0.3 * localScore(id) / peak
     : localScore(id);
@@ -663,8 +665,8 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   });
   const threshold = request.rerankThreshold ?? 0.15;
   const passesRerank = (id: string, floorId: number) => !request.rerankScores || !farFloors.has(floorId) || protectedEvents.has(id) || (request.rerankScores.get(id) ?? 0) >= threshold;
-  const maxPpr = Math.max(Number.EPSILON, ...ppr.values());
-  const maxFusion = Math.max(Number.EPSILON, ...fusionResult.candidates.map(c => c.fusionScore));
+  const maxPpr = maxBy(ppr.values(), score => score, Number.EPSILON);
+  const maxFusion = maxBy(fusionResult.candidates, c => c.fusionScore, Number.EPSILON);
   const audience = resolvedPrepared.effectivePerspective;
   const fuzzy = audience?.mode === 'character' && authorityGraph.world
     ? (audience.entityIds ?? []).map(actor => actorMemoryFuzzinessIndex(authorityGraph.world!, actor,
@@ -681,7 +683,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
       const decay = computeRecencySalienceFactor(event, far, protectedEvent);
       const fuzziness = far && !protectedEvent && fuzzy.length && !strongHits.has(id) && !decisionEventSet.has(id)
         && (evidence?.content.get(id) ?? 0) < STRONG_CONTENT_EVIDENCE && !request.queryText.includes(event.atom)
-        ? Math.max(...fuzzy.map(measure => measure(id))) : 0;
+        ? maxBy(fuzzy, measure => measure(id)) : 0;
       return score * decay * (fuzziness > 0.5 ? 1 - (fuzziness - 0.5) * 0.3 : 1);
     }
     const score = request.rerankScores && farFloors.has(floorId) ? 0.7 * (request.rerankScores.get(id) ?? 0) + 0.3 * (ppr.get(id) ?? 0) / maxPpr : (ppr.get(id) ?? 0);
@@ -885,10 +887,10 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
       for (const [id, owners] of knownBy ?? []) if (partial(owners)) map.set(id, owners);
     }
   }
-  const eventPeak = Math.max(Number.EPSILON, ...view.recalledEvents!.map(event => rank(event.id, event.floorId)));
-  const chapterPeak = Math.max(Number.EPSILON, ...(view.chapters ?? []).map(chapter =>
-    chapterDirectScores.get(chapter.id) ?? ppr.get(chapter.id) ?? 0));
-  const spanPeak = Math.max(Number.EPSILON, ...(view.spans ?? []).map(span => spanDirectScores.get(span.id) ?? ppr.get(span.id) ?? 0));
+  const eventPeak = maxBy(view.recalledEvents!, event => rank(event.id, event.floorId), Number.EPSILON);
+  const chapterPeak = maxBy(view.chapters ?? [], chapter =>
+    chapterDirectScores.get(chapter.id) ?? ppr.get(chapter.id) ?? 0, Number.EPSILON);
+  const spanPeak = maxBy(view.spans ?? [], span => spanDirectScores.get(span.id) ?? ppr.get(span.id) ?? 0, Number.EPSILON);
   for (const score of seedScores) if (bridgeIds.has(score.nodeId)) candidateScores.set(score.nodeId, score.fusedSeedScore);
   for (const event of view.recalledEvents!) candidateScores.set(event.id, Math.max(
     decisionEventSet.has(event.id) ? 1 + 1 / decisionRanks.get(event.id)! : 0,

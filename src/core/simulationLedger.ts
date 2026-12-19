@@ -1,3 +1,4 @@
+import { maxBy } from './maxBy';
 import type { EntityNode, FloorClockInfo, FloorDelta, FloorTimeMark, GraphEdge, ProjectedGraph } from '../types/graph';
 import type { Observation, RevisionId, RevisionOp, SourceId } from '../types/cognitive';
 import {
@@ -283,7 +284,7 @@ const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'
 
 /** 提案、投影与 Pulse 共用的客观可行性校验器。 */
 export function createObjectiveSimulationRules(graph: ProjectedGraph, floorId = Infinity) {
-  const effectiveFloor = Number.isFinite(floorId) ? floorId : Math.max(0, ...graph.activeFloorSwipes.map(p => p.floorId));
+  const effectiveFloor = Number.isFinite(floorId) ? floorId : maxBy(graph.activeFloorSwipes, p => p.floorId, 0);
   const characters = characterNames(graph.entities.values());
   const dead = new Set<string>();
   const isDeadText = (value?: string) => !!value && /^(?:死亡|已死|dead)$/i.test(value.trim());

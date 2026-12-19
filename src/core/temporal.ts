@@ -1,3 +1,4 @@
+import { maxBy } from './maxBy';
 import { createEmptyManualOverrides, pendingLoopSnapshot } from '../types/graph';
 import type { EntityNode, EventNode, FloorDelta, GraphEdge, ManualGraphOverrides, ProjectedGraph } from '../types/graph';
 import { deriveGraph, getProjectionSource, projectGraph, type ProjectionOptions } from './ledger';
@@ -136,7 +137,7 @@ export function buildStateSlotIndex(graph: ProjectedGraph, includeHistory = true
   const getStateHistory = (subjectId: string, slot?: string) => history.filter(state => state.subjectId === subjectId && (!slot || state.slotPredicate === slot));
   const getStatesAtFloor = (subjectId: string, floorId: number, slot?: string) => getStateHistory(subjectId, slot)
     .filter(state => state.validFromFloor <= floorId && (state.invalidAtFloor === undefined || floorId < state.invalidAtFloor));
-  const currentFloor = Math.max(0, ...graph.activeFloorSwipes.map(path => path.floorId), ...history.map(state => state.validFromFloor));
+  const currentFloor = Math.max(0, maxBy(graph.activeFloorSwipes, path => path.floorId), maxBy(history, state => state.validFromFloor));
   const getCurrentStates = (subjectId: string, slot?: string) => getStatesAtFloor(subjectId, currentFloor, slot)
     .filter(state => !world || active.has(state.edge.id));
   return { getConflicts: () => conflicts, getStateHistory, getStatesAtFloor, getCurrentStates };
@@ -150,6 +151,6 @@ export function describeEventTemporalMeta(event: EventNode, graph: ProjectedGrap
     recordedAtFloor: event.floorId,
     knowledgeAcquisitions: [...edges].filter(edge => edge.kind === 'KNOWS' && edge.toId === event.id)
       .map(edge => ({ actorId: edge.fromId, acquiredAtFloor: edge.validFromFloor, evidenceEdgeId: edge.id })),
-    ...(writes.length ? { extractedAt: Math.max(...writes.map(delta => delta.extractedAt)) } : {}),
+    ...(writes.length ? { extractedAt: maxBy(writes, delta => delta.extractedAt) } : {}),
   };
 }

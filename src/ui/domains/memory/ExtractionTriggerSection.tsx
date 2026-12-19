@@ -1,5 +1,3 @@
-import { ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-preact';
-import { useState } from 'preact/hooks';
 import type { MemoGraphController, MemoGraphSettings, TriggerMode } from '../../../types';
 
 interface ExtractionTriggerSectionProps {
@@ -16,20 +14,14 @@ const TRIGGER_MODE_CARDS: ReadonlyArray<{
   {
     mode: 'manual_qr',
     title: '手动抽取',
-    tag: '默认零干扰',
+    tag: '手动',
     desc: '仅手动触发',
-  },
-  {
-    mode: 'auto_async',
-    title: '自动抽取本楼层',
-    tag: '实时同步',
-    desc: '生成后立即后台抽取',
   },
   {
     mode: 'auto_previous',
     title: '自动抽取上楼层',
-    tag: '省额防重抽',
-    desc: '发下条时抽取上一楼',
+    tag: '推荐',
+    desc: '发下条时异步抽取上一楼',
   },
 ];
 
@@ -37,8 +29,6 @@ export function ExtractionTriggerSection({
   settings,
   controller,
 }: ExtractionTriggerSectionProps) {
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-
   return (
     <div class="mg-col" style={{ gap: '16px' }}>
       {/* Mode Cards */}
@@ -47,7 +37,12 @@ export function ExtractionTriggerSection({
           触发方式
         </h3>
 
-        <div class="mg-mode-cards mg-mode-cards--3col" role="group" aria-label="记忆抽取触发方式">
+        <div
+          class="mg-mode-cards"
+          style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}
+          role="group"
+          aria-label="记忆抽取触发方式"
+        >
           {TRIGGER_MODE_CARDS.map((item) => {
             const isSelected = settings.trigger.mode === item.mode;
             return (
@@ -81,105 +76,30 @@ export function ExtractionTriggerSection({
         </div>
       </div>
 
-      {/* Floor Scope & MVU Coordination */}
+      {/* Floor Scope */}
       <div class="mg-card mg-section-card">
-        <div class="mg-col" style={{ gap: '14px' }}>
-          <div class="mg-row-between" style={{ gap: '12px' }}>
-            <div style={{ minWidth: 0 }}>
-              <div class="mg-label">单独抽取用户消息楼层</div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-label="单独抽取用户消息楼层"
-              aria-checked={settings.trigger.extractUserFloors}
-              class={`mg-switch ${settings.trigger.extractUserFloors ? 'mg-switch--on' : ''}`}
-              onClick={() =>
-                void controller.updateSettings((prev) => ({
-                  ...prev,
-                  trigger: {
-                    ...prev.trigger,
-                    extractUserFloors: !prev.trigger.extractUserFloors,
-                  },
-                }))
-              }
-            >
-              <span class="mg-switch-thumb" />
-            </button>
+        <div class="mg-row-between" style={{ gap: '12px' }}>
+          <div style={{ minWidth: 0 }}>
+            <div class="mg-label">单独抽取用户消息楼层</div>
           </div>
-
-          <hr class="mg-divider" />
-
-          <div class="mg-row-between" style={{ gap: '12px' }}>
-            <div style={{ minWidth: 0 }}>
-              <div class="mg-label">自动等待 MVU 写入完成</div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-label="自动等待 MVU 写入完成"
-              aria-checked={settings.trigger.autoWaitMvu}
-              class={`mg-switch ${settings.trigger.autoWaitMvu ? 'mg-switch--on' : ''}`}
-              onClick={() =>
-                void controller.updateSettings((prev) => ({
-                  ...prev,
-                  trigger: {
-                    ...prev.trigger,
-                    autoWaitMvu: !prev.trigger.autoWaitMvu,
-                  },
-                }))
-              }
-            >
-              <span class="mg-switch-thumb" />
-            </button>
-          </div>
-
-          {/* Collapsible Advanced MVU Timeout */}
-          <div class="mg-guard-collapse">
-            <button
-              type="button"
-              class="mg-guard-collapse-head"
-              aria-expanded={advancedOpen}
-              onClick={() => setAdvancedOpen((v) => !v)}
-            >
-              <div class="mg-row" style={{ gap: '8px' }}>
-                {advancedOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                <SlidersHorizontal size={14} style={{ color: 'var(--mg-event)' }} />
-                <span class="mg-guard-collapse-title">进阶 MVU 等待超时</span>
-              </div>
-              <span class="mg-badge mg-mono">{settings.trigger.mvuWaitTimeoutMs}ms</span>
-            </button>
-
-            {advancedOpen && (
-              <div class="mg-guard-collapse-body">
-                <div class="mg-form-grid">
-                  <div class="mg-field">
-                    <label class="mg-label">MVU 等待上限（ms）</label>
-                    <input
-                      type="number"
-                      min={1000}
-                      max={30000}
-                      step={500}
-                      class="mg-input mg-mono"
-                      value={settings.trigger.mvuWaitTimeoutMs}
-                      onInput={(e) =>
-                        void controller.updateSettings((prev) => ({
-                          ...prev,
-                          trigger: {
-                            ...prev.trigger,
-                            mvuWaitTimeoutMs: Math.min(
-                              30000,
-                              Math.max(1000, Number((e.target as HTMLInputElement).value) || 8000),
-                            ),
-                          },
-                        }))
-                      }
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-label="单独抽取用户消息楼层"
+            aria-checked={settings.trigger.extractUserFloors}
+            class={`mg-switch ${settings.trigger.extractUserFloors ? 'mg-switch--on' : ''}`}
+            onClick={() =>
+              void controller.updateSettings((prev) => ({
+                ...prev,
+                trigger: {
+                  ...prev.trigger,
+                  extractUserFloors: !prev.trigger.extractUserFloors,
+                },
+              }))
+            }
+          >
+            <span class="mg-switch-thumb" />
+          </button>
         </div>
       </div>
     </div>

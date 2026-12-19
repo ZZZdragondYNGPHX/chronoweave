@@ -29,8 +29,8 @@ function swipeEventIndex(value: unknown): number | undefined {
 }
 
 function isFloorAutoExtractable(floorId: number, message: ChatMessage | undefined, settings: MemoGraphSettings): boolean {
-  if (!message || (floorId === 0 && !settings.truncation.includeFloor0InGraph)) return false;
-  return !message.is_user || (settings.trigger.extractUserFloors && !message.is_system);
+  if (!message || message.is_system || (floorId === 0 && !settings.truncation.includeFloor0InGraph)) return false;
+  return !message.is_user || settings.trigger.extractUserFloors;
 }
 
 function resolveAutoPreviousTargetFloor(eventFloorId: number, chat: ReadonlyArray<ChatMessage | undefined>, settings: MemoGraphSettings): number | null {
@@ -54,28 +54,43 @@ export class ExtractionService {
   ) {}
 
   reload(event: string, args: unknown[]): void {
-    this.actions.cancelChapterCompaction();
-    this.actions.cancelSimulationJob();
     let floorId = args.find(arg => typeof arg === 'number') as number | undefined;
     const swipeDeleted = event === 'MESSAGE_SWIPE_DELETED';
     let deletedSwipeId: number | undefined;
     const deleted = swipeDeleted || event === 'MESSAGE_DELETED';
+    if (swipeDeleted) {
+      const data = args[0] && typeof args[0] === 'object' ? args[0] as Record<string, unknown> : undefined;
+      floorId = swipeEventIndex(data ? data.messageId ?? data.message_id ?? data.floorId ?? data.mesId ?? data.id : args[0]);
+      deletedSwipeId = swipeEventIndex(data?.deletedSwipeId ?? data?.swipeId ?? data?.swipe_id) ?? swipeEventIndex(args[1]);
+    }
+    if (event === 'CHAT_CHANGED' || event === 'CHAT_DELETED') {
+      this.session.clearGenerationSession();
+    } else if (event === 'MESSAGE_DELETED') {
+      const { chat, chatId } = this.session.host;
+      const actualFloorId = this.session.trackedChatMessages.findIndex((message, index) => message !== chat[index]);
+      if (actualFloorId >= 0) floorId = actualFloorId;
+      const gs = this.session.generationSession;
+      const isExpectedRegenerateDelete = !!gs && gs.chatId === chatId && gs.type === 'regenerate'
+        && !gs.regenerationRemoved && !!gs.expectedRemovePrefix
+        && chat.length === gs.expectedRemovePrefix.length
+        && gs.expectedRemovePrefix.every((msg, idx) => chat[idx] === msg);
+      if (isExpectedRegenerateDelete) {
+        gs.regenerationRemoved = true;
+        this.session.lockedGenerationTruncation = undefined;
+      } else this.session.clearGenerationSession();
+    } else this.session.lockedGenerationTruncation = undefined;
+
+    this.actions.cancelChapterCompaction();
+    this.actions.cancelSimulationJob();
     if (deleted) {
       this.actions.invalidateOverrideQueues();
       this.session.graphRevision++;
       this.session.historicalGraphCache.clear();
       this.session.setState({ lastRecall: null });
     }
-    if (swipeDeleted) {
-      const data = args[0] && typeof args[0] === 'object' ? args[0] as Record<string, unknown> : undefined;
-      floorId = swipeEventIndex(data ? data.messageId ?? data.message_id ?? data.floorId ?? data.mesId ?? data.id : args[0]);
-      deletedSwipeId = swipeEventIndex(data?.deletedSwipeId ?? data?.swipeId ?? data?.swipe_id) ?? swipeEventIndex(args[1]);
-      this.session.setState({ lastTensionPreview: null });
-    }
+    if (swipeDeleted) this.session.setState({ lastTensionPreview: null });
     let preDeleteProseHashes: Map<string, string> | undefined;
     if (event === 'MESSAGE_DELETED') {
-      const actualFloorId = this.session.trackedChatMessages.findIndex((message, index) => message !== this.session.host.chat[index]);
-      if (actualFloorId >= 0) floorId = actualFloorId;
       if (floorId !== undefined) {
         preDeleteProseHashes = new Map<string, string>();
         const rules = this.session.getEffectiveTagRules(), rulesKey = this.session.proseRulesKey(rules);
@@ -97,7 +112,7 @@ export class ExtractionService {
       this.cancelFloorWork(floors);
     } else if (event === 'MESSAGE_EDITED') {
       if (floorId !== undefined) this.cancelFloorWork(new Set([floorId]));
-    } else { this.actions.cancelActiveJobs(); this.session.observer.reset(); }
+    } else this.actions.cancelActiveJobs();
     this.actions.cancelAllRecalls();
     this.session.logger.log('info', 'runtime', '宿主聊天事件', { event, floorId, chatId: this.session.host.chatId });
     if (event === 'CHAT_DELETED') {
@@ -105,10 +120,9 @@ export class ExtractionService {
       if (deletedChatId) this.clearSwipeDeletes(deletedChatId);
     }
     if (event === 'CHAT_CHANGED' || event === 'CHAT_DELETED') this.actions.clearLoadedChat();
-    if (event === 'MESSAGE_DELETED' && this.session.generationType === 'regenerate') this.session.regenerationRemoved = true;
     this.session.clearStagePrompt();
     this.session.host.setMemoryPrompt('', this.session.state.settings);
-    this.actions.syncTruncationRegex({ generationType: this.session.regenerationRemoved ? undefined : this.session.generationType });
+    this.actions.syncTruncationRegex();
     if (deleted && floorId !== undefined && chatId) {
       const floor = floorId;
       const key = `${chatId}::${floor}`, deletion = { first: deletedSwipeId ?? 0 };
@@ -173,20 +187,19 @@ export class ExtractionService {
       const state = this.session.recallLanes[lane];
       if (state.abort && state.chat && this.session.hasChatMessagesChanged(state.chat)) this.actions.cancelRecallLane(lane);
     }
-    this.actions.syncTruncationRegex({ generationType: this.session.regenerationRemoved ? undefined : this.session.generationType });
+    this.actions.syncTruncationRegex();
     const settings = this.session.state.settings;
     const eventFloorId = args.find(arg => typeof arg === 'number') as number | undefined ?? this.session.host.chat.length - 1;
     const chatId = this.session.host.chatId, mode = settings.trigger.mode;
-    if (!settings.enabled || !isAutoTriggerMode(mode) || !chatId
-      || (mode === 'auto_async' && event === 'MESSAGE_SENT' && !settings.trigger.extractUserFloors)) { await this.actions.refresh(); return; }
+    if (!settings.enabled || !isAutoTriggerMode(mode) || !chatId) { await this.actions.refresh(); return; }
     // Bind cancellation to the target before settling. Never retarget an old event after an edit or deletion.
-    const floorId = mode === 'auto_previous' ? resolveAutoPreviousTargetFloor(eventFloorId, this.session.host.chat, settings) : eventFloorId;
+    const floorId = resolveAutoPreviousTargetFloor(eventFloorId, this.session.host.chat, settings);
     const message = floorId === null ? undefined : this.session.host.chat[floorId];
     if (floorId === null || !message) { await this.actions.refresh(); return; }
     const swipeId = message.swipe_id ?? 0, text = message.mes;
     const isTargetCurrent = () => !this.session.disposed && chatId === this.session.host.chatId && this.session.host.chat[floorId] === message
       && (message.swipe_id ?? 0) === swipeId && this.session.state.settings.enabled && this.session.state.settings.trigger.mode === mode
-      && (mode !== 'auto_previous' || (message.mes === text && isFloorAutoExtractable(floorId, message, this.session.state.settings)));
+      && message.mes === text && isFloorAutoExtractable(floorId, message, this.session.state.settings);
     let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined, release: (() => void) | undefined;
     const pending = { chatId, floorId, cancel: () => { cancelled = true; clearTimeout(timer); release?.(); } };
     this.session.settleTimers.add(pending);
@@ -199,23 +212,20 @@ export class ExtractionService {
       if (cancelled || !isTargetCurrent()) return;
       this.session.settleTimers.delete(pending);
       const currentSettings = this.session.state.settings;
-      if (!isFloorAutoExtractable(floorId, message, currentSettings)) return;
-      if (mode === 'auto_previous' && resolveAutoPreviousTargetFloor(eventFloorId, this.session.host.chat, currentSettings) !== floorId) return;
+      if (resolveAutoPreviousTargetFloor(eventFloorId, this.session.host.chat, currentSettings) !== floorId) return;
       const id = `${chatId}::${floorId}::${swipeId}`;
       if (isFloorDeltaValid(this.deltaForMessage(id, message))) return;
       let sameTurn = false;
-      if (mode === 'auto_previous') {
-        // Receipt may advance to the user floor, but send already reserved this turn's retries.
-        const sent = this.session.host.chat[event === 'MESSAGE_SENT' ? eventFloorId : eventFloorId - 1];
-        if (event === 'MESSAGE_RECEIVED' && sent) {
-          const prior = this.previousSends.get(sent);
-          if (prior?.isCurrent()) {
-            if (prior.target === message) return;
-            sameTurn = true;
-          }
+      // Receipt may advance to the user floor, but send already reserved this turn's retries.
+      const sent = this.session.host.chat[event === 'MESSAGE_SENT' ? eventFloorId : eventFloorId - 1];
+      if (event === 'MESSAGE_RECEIVED' && sent) {
+        const prior = this.previousSends.get(sent);
+        if (prior?.isCurrent()) {
+          if (prior.target === message) return;
+          sameTurn = true;
         }
-        if (sent && event === 'MESSAGE_SENT') this.previousSends.set(sent, { target: message, isCurrent: isTargetCurrent });
       }
+      if (sent && event === 'MESSAGE_SENT') this.previousSends.set(sent, { target: message, isCurrent: isTargetCurrent });
       // Reserve both the retries and the independent target before yielding to a second event.
       if (!sameTurn) this.enqueueFailedFloors(chatId, floorId, currentSettings);
       const existing = this.session.jobs.get(id);
@@ -225,9 +235,7 @@ export class ExtractionService {
         this.publishJobs();
         return;
       }
-      const task = mode === 'auto_previous'
-        ? this.actions.extractFloor(floorId, { isPreviousTargetCurrent: isTargetCurrent })
-        : this.actions.extractFloor(floorId);
+      const task = this.actions.extractFloor(floorId, { isPreviousTargetCurrent: isTargetCurrent });
       try { await task; }
       catch (error) {
         if (this.reportedJobs.has(task)) onReported?.();
@@ -334,7 +342,6 @@ export class ExtractionService {
       job.reject(new DOMException('正文已编辑', 'AbortError'));
     }
     this.session.queue = this.session.queue.filter(job => !matches(job));
-    if (this.session.host.chatId) this.session.observer.cancelFloors(this.session.host.chatId, floors);
     this.publishJobs();
   }
   extractFloor(floorId: number, options: { force?: boolean; isPreviousTargetCurrent?: () => boolean } = {}): Promise<void> {
@@ -361,7 +368,6 @@ export class ExtractionService {
       if (this.session.currentJob === previous) this.session.currentAbort?.abort(reason);
       this.session.queue = this.session.queue.filter(job => job !== previous);
       this.session.jobs.delete(previous.id); previous.reject(reason);
-      this.session.observer.cancelFloors(previous.chatId, new Set([floorId]), previous.message);
     }
     let resolve!: () => void, reject!: (error: unknown) => void;
     const promise = new Promise<void>((success, failure) => { resolve = success; reject = failure; });
@@ -475,20 +481,6 @@ export class ExtractionService {
     const embedding = settings.embeddingPresets.find(item => item.id === settings.activeEmbeddingPresetId);
     const message = job.message;
     if (this.session.host.chat[job.floorId] !== message || (message.swipe_id ?? 0) !== job.swipeId) throw new DOMException('楼层消息已替换', 'AbortError');
-    // A replacement can be queued before the deletion event's refresh publishes.
-    if (!job.force && isFloorDeltaValid(this.deltaForMessage(job.id, message))) return;
-    // Historical retries read the saved MVU snapshot. Only the live floor expects an update.
-    if (job.floorId === this.session.host.chat.length - 1 && !job.force && !job.batches.size && !job.isPreviousTargetCurrent
-      && settings.trigger.mode === 'auto_async' && settings.trigger.autoWaitMvu) {
-      const initial = await readMvuSnapshot(job.floorId, message, this.session.logger);
-      const previousMessage = this.session.host.chat[job.floorId - 1];
-      const previousSnapshot = !initial.detected && !this.session.state.mvuDetected && job.floorId > 0 && previousMessage ? await readMvuSnapshot(job.floorId - 1, previousMessage, this.session.logger) : null;
-      if (initial.detected || previousSnapshot?.detected || this.session.state.mvuDetected) {
-        const completed = this.session.observer.hasCompletedUpdate(job.chatId, job.floorId, job.swipeId, message);
-        if (!completed) { this.stage(job, 'waiting_mvu'); await this.session.observer.waitForUpdate(job.chatId, job.floorId, job.swipeId, settings.trigger.mvuWaitTimeoutMs, signal); }
-      }
-    }
-    if (this.session.host.chat[job.floorId] !== job.message || (job.message.swipe_id ?? 0) !== job.swipeId) throw new DOMException('楼层消息已替换', 'AbortError');
     const previous = this.deltaForMessage(job.id, message);
     if (!job.force && isFloorDeltaValid(previous)) return;
     this.stage(job, 'cleaning');
@@ -506,7 +498,6 @@ export class ExtractionService {
       if (!snapshot.warningLogged) this.session.logger.log('warn', 'mvu', snapshot.warning, { chatId: job.chatId, floorId: job.floorId, swipeId: job.swipeId });
       this.session.toast('warning', snapshot.warning);
     }
-    await this.session.observer.track(job.chatId, job.floorId, job.swipeId, snapshot, job.message);
     if (job.isPreviousTargetCurrent && !isCurrent()) throw new DOMException('上楼层抽取已取消', 'AbortError');
     if (message.is_user && message.is_system) return;
     const previousMessage = job.floorId > 0 ? this.session.host.chat[job.floorId - 1] : undefined;

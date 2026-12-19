@@ -1,3 +1,4 @@
+import { maxBy } from './maxBy';
 import type { EntityNode, EventNode, GraphEdge } from '../types/graph';
 import type { WireEncodeInput, WireEncodeOutput } from '../types/recall';
 import { classifyKnowsEdge, collectEpistemicGapTargetIds, EPISTEMIC_GAP_KINDS, isRoutineKnowsSignal } from './epistemic';
@@ -217,15 +218,17 @@ export function encodeWire(input: WireEncodeInput): WireEncodeOutput {
   };
   const scores = input.candidateScores;
   const hierarchy = input.hierarchyPlan;
-  const maxEventScore = Math.max(Number.EPSILON, ...[...allEvents.keys()].map(id => scores?.get(id) ?? 0));
+  const maxEventScore = maxBy(allEvents.keys(), id => scores?.get(id) ?? 0, Number.EPSILON);
   const normalizedScore = (id: string, fallback: number) => scores?.has(id) ? Math.max(0, scores.get(id)!) : fallback;
   // A bridge dependency closes over its chronological suffix: no holes or partial groups.
   const closeDependencies = (lines: RecordLine[]) => {
     const closed = new Map(lines.map(line => [line.key, line]));
     let earliest = Infinity;
     for (;;) {
-      const nextEarliest = Math.min(earliest, ...[...closed.values()]
-        .filter(line => line.section === '@BRIDGE' && line.type === 'event').map(line => line.sortFloor!));
+      let nextEarliest = earliest;
+      for (const line of closed.values()) {
+        if (line.section === '@BRIDGE' && line.type === 'event') nextEarliest = Math.min(nextEarliest, line.sortFloor!);
+      }
       if (nextEarliest === earliest) break;
       earliest = nextEarliest;
       for (const candidate of candidates.bridge) {

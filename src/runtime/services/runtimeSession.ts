@@ -22,8 +22,7 @@ import { EmbeddingClient, LlmClient, RerankClient } from '../../core/llmClient';
 import { estimateTokens } from '../../core/wireEncoder';
 import { DevLogger, redact, redactText } from '../../core/devLogger';
 import { HostBridge, type ChatMessage } from '../../st/hostBridge';
-import { computeTruncationPlan } from '../../st/truncator';
-import { MvuObserver } from '../../st/mvuObserver';
+import { computeTruncationPlan, coreChatLength } from '../../st/truncator';
 import { SentinelService } from './sentinelService';
 import { type SettingsService, loadSettings, registerPresetSecrets } from './settingsService';
 import { type SnapshotService } from './snapshotService';
@@ -123,9 +122,14 @@ export class RuntimeSession {
   loadedChatId: string | null = null;
   readonly settleTimers = new Set<{ chatId: string; floorId: number; cancel: () => void }>();
   sentinelEpoch = 0;
-  generationType?: string;
+  generationSession?: {
+    chatId: string;
+    type: string;
+    expectedRemovePrefix?: ChatMessage[];
+    regenerationRemoved: boolean;
+  };
+  lockedGenerationTruncation?: { chatId: string; generationType?: string; effectiveKeep: number; preserveOpening: boolean; coreLength: number };
   unresolvedGroupDraft = false;
-  regenerationRemoved = false;
   disposed = false;
   unloading = false;
   overrides: ManualGraphOverrides = createEmptyManualOverrides();
@@ -173,7 +177,6 @@ export class RuntimeSession {
   refreshFailure?: { revision: number; error: unknown };
   readonly unsubscribe: Array<() => void> = [];
   readonly storage: GraphStorage;
-  readonly observer: MvuObserver;
   readonly llm: LlmClient;
   readonly embeddings: EmbeddingClient;
   readonly extractor: Extractor;
@@ -207,7 +210,6 @@ export class RuntimeSession {
     this.rerank = dependencies.rerank ?? new RerankClient(undefined, this.logger, fetchCompatibility);
     this.simulationRunner = new SimulationRunner(this.llm, this.logger);
     this.extractor = dependencies.extractor ?? new Extractor(this.llm, this.embeddings, this.logger);
-    this.observer = new MvuObserver(host, undefined, error => this.actions.reportError(error), this.logger);
   }
   clearMemoryPrompt(): void {
     this.clearSimulationPrompt();
@@ -230,8 +232,83 @@ export class RuntimeSession {
     this.setState({ lastSimulationInjection: null });
   }
   get regexActive() { return this.host.isManagedRegexActive(MANAGED_TRUNCATION_REGEX_ID); }
-  truncationPlan(generationType?: string, chatCopy?: ReadonlyArray<ChatMessage>): TruncationPlan {
-    return computeTruncationPlan(this.host.chat, this.state.settings, { generationType, chatCopy, toolsSupported: this.host.toolCallingSupported, regexActive: this.regexActive });
+  get generationType() {
+    const gs = this.generationSession;
+    return gs?.chatId === this.host.chatId ? gs?.type : undefined;
+  }
+  get regenerationRemoved() {
+    return this.generationType === 'regenerate' && !!this.generationSession?.regenerationRemoved;
+  }
+  startGenerationSession(type: string): void {
+    this.clearGenerationSession();
+    const { chatId } = this.host;
+    if (!chatId) return;
+    this.generationSession = { chatId, type, regenerationRemoved: false };
+    if (type !== 'regenerate') return;
+    const { chat } = this.host;
+    const last = chat.length - 1, tail = chat[last];
+    if (!tail || tail.is_user || tail.is_system) return;
+    this.generationSession.expectedRemovePrefix = chat.slice(0, last);
+  }
+  clearGenerationSession(): void {
+    this.generationSession = undefined;
+    this.lockedGenerationTruncation = undefined;
+  }
+  effectiveGenerationType(chatId = this.host.chatId) {
+    const gs = this.generationSession;
+    return gs && gs.chatId === chatId && !gs.regenerationRemoved ? gs.type : undefined;
+  }
+  matchingGenerationLock(chat: ReadonlyArray<ChatMessage>, generationType?: string) {
+    const lock = this.lockedGenerationTruncation;
+    return this.state.settings.truncation.mode === 'regex' && lock && lock.chatId === this.host.chatId
+      && lock.generationType === generationType && lock.coreLength === coreChatLength(chat, this.host.toolCallingSupported)
+      ? lock : undefined;
+  }
+  extractedFloorIds(chat = this.host.chat): Set<number> {
+    const chatId = this.host.chatId, context = this.covenantContext(chat);
+    const latest = new Map<number, FloorDelta>();
+    for (const delta of this.deltas) {
+      const { floorId, swipeId } = delta;
+      if (delta.chatId !== chatId || !chat[floorId] || (chat[floorId].swipe_id ?? 0) !== swipeId) continue;
+      if ((latest.get(floorId)?.extractedAt ?? -Infinity) <= delta.extractedAt) latest.set(floorId, delta);
+    }
+    const ids = new Set<number>();
+    const rules = this.getEffectiveTagRules(), rulesKey = this.proseRulesKey(rules);
+    for (const [id, delta] of latest) {
+      if (isFloorDeltaValid(delta) && this.matchesSwipeProse(chat[id], delta, this.cachedProse(chat[id], rules, rulesKey).proseHash, context)) ids.add(id);
+    }
+    return ids;
+  }
+  baseTruncationOptions(chat: ChatMessage[], extractedFloorIds?: ReadonlySet<number>) {
+    return {
+      toolsSupported: this.host.toolCallingSupported,
+      extractedFloorIds: extractedFloorIds ?? this.extractedFloorIds(chat),
+      preserveUnextractedTail: this.state.settings.trigger.mode === 'auto_previous',
+    };
+  }
+  truncationOptions(chat: ChatMessage[], options: {
+    generationType?: string; extractedFloorIds?: ReadonlySet<number>; hasChatCopy?: boolean;
+  } = {}) {
+    const generationType = options.generationType ?? this.effectiveGenerationType();
+    const gs = this.generationSession;
+    const excludeTrailingRegenerate = !options.hasChatCopy && generationType === 'regenerate'
+      && !!gs && gs.chatId === this.host.chatId && !gs.regenerationRemoved && !!gs.expectedRemovePrefix
+      && chat.length === gs.expectedRemovePrefix.length + 1 && gs.expectedRemovePrefix.every((msg, idx) => chat[idx] === msg);
+    const lock = this.matchingGenerationLock(chat, generationType);
+    return lock ? {
+      generationType, toolsSupported: this.host.toolCallingSupported,
+      lockedKeepCount: lock.effectiveKeep, lockedPreserveOpening: lock.preserveOpening,
+      ...(excludeTrailingRegenerate ? { excludeTrailingRegenerate: true } : {}),
+    } : {
+      generationType, ...this.baseTruncationOptions(chat, options.extractedFloorIds),
+      ...(excludeTrailingRegenerate ? { excludeTrailingRegenerate: true } : {}),
+    };
+  }
+  truncationPlan(generationType?: string, chatCopy?: ReadonlyArray<ChatMessage>, extractedFloorIds?: ReadonlySet<number>): TruncationPlan {
+    const chat = this.host.chat;
+    return computeTruncationPlan(chat, this.state.settings, {
+      ...this.truncationOptions(chat, { generationType, extractedFloorIds, hasChatCopy: !!chatCopy }), chatCopy, regexActive: this.regexActive,
+    });
   }
   getState(): MemoGraphRuntimeState { return this.state; }
   rememberSnapshot(snapshot: TurnSnapshot, turn: PreparedTurn) {
@@ -359,9 +436,12 @@ export class RuntimeSession {
     const currentProse = new Map<number, string>();
     const currentRawProse = new Map<number, string>();
     const activeDeltas = new Map<number, FloorDelta>();
+    const originalDeltas = new Map<number, FloorDelta>();
     const checkedDeltas = deltas.map(delta => {
       const { floorId, swipeId } = delta;
       const active = liveBranchPath[floorId]?.swipeId === swipeId;
+      const latest = active && (activeDeltas.get(floorId)?.extractedAt ?? -Infinity) <= delta.extractedAt;
+      if (latest) originalDeltas.set(floorId, delta);
       if (active && delta.proseHash !== liveProseHashes.get(floorId)) {
         currentProse.set(floorId, this.cachedProse(chat[floorId]).cleanedProse);
         currentRawProse.set(floorId, chat[floorId].mes);
@@ -372,7 +452,7 @@ export class RuntimeSession {
         const status = effectiveFloorDeltaStatus(delta) as FloorDelta['status'];
         if (status !== delta.status) delta = { ...delta, status };
       }
-      if (active && (activeDeltas.get(floorId)?.extractedAt ?? -Infinity) <= delta.extractedAt) activeDeltas.set(floorId, delta);
+      if (latest) activeDeltas.set(floorId, delta);
       return delta;
     });
     // Only the floor being extracted adopts its edited text before the new Delta is committed.
@@ -398,7 +478,7 @@ export class RuntimeSession {
       branchProseHashes.set(source.floorId, proseHash);
       return proseHash === source.proseHash ? source : { ...source, proseHash };
     });
-    return { checkedDeltas, activeDeltas, currentProse, currentRawProse, liveProseHashes, branchProseHashes, liveBranchPath, branchPath };
+    return { checkedDeltas, activeDeltas, originalDeltas, currentProse, currentRawProse, liveProseHashes, branchProseHashes, liveBranchPath, branchPath };
   }
   /** 现场正文相同也可能发生并发重抽。写入前比较真实落盘的来源，避免将旧决策套到新来源。 */
   matchesPublishedSources(deltas: FloorDelta[], path: readonly SimulationSource[]) {
@@ -645,9 +725,13 @@ export class RuntimeSession {
   getOrBuildHistoricalGraph(projected: ProjectedGraph, plan: TruncationPlan, cache = true): { graph: ProjectedGraph; authorityGraph: ProjectedGraph } {
     const hidden = new Set(plan.hiddenFloorIds);
     const historical = new Set(plan.truncatedFloorIds.filter(id => !hidden.has(id)));
-    const firstTruncatedFloor = Math.min(Infinity, ...historical);
+    let firstTruncatedFloor = Infinity, maxFloor = -1;
+    for (const id of historical) {
+      firstTruncatedFloor = Math.min(firstTruncatedFloor, id);
+      maxFloor = Math.max(maxFloor, id);
+    }
+    for (const id of plan.sentFloorIds) maxFloor = Math.max(maxFloor, id);
     const entityOnlyFloors = new Set(plan.sentFloorIds.filter(floorId => historical.size > 0 && floorId < firstTruncatedFloor));
-    const maxFloor = Math.max(-1, ...plan.sentFloorIds, ...historical);
     // Later Swipes identify the branch of a revocation even when its floor is outside the recall window.
     const fullBranchFloorSwipes = projected.activeFloorSwipes;
     const fullPaths = fullBranchFloorSwipes.filter(path => path.floorId <= maxFloor && !hidden.has(path.floorId));

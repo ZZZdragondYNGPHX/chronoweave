@@ -1,3 +1,4 @@
+import { maxBy } from './maxBy';
 import type { EventNode, FloorDelta, ProjectedGraph } from '../types/graph';
 import { getProjectionSource } from './ledger';
 import { collectSimulationEntityIds, type FactionStateRecord, type WorldEventClock, type ProjectedSimulation, type SimulationItem, type SimulationSettings, type TensionReason, type TensionState } from '../types/simulation';
@@ -25,9 +26,8 @@ export function resolveSimulationStage(graph: ProjectedGraph, floorId: number, a
     : (delta?.floorId === floorId && !floorEventsSkipped
       ? delta.upsertEvents.filter(event => !seenFloorEventIds?.has(event.id) && !deletedEventIds.has(event.id))
       : []);
-  const prevEventFloor = Math.max(-1, ...events.filter(event => event.floorId < floorId).map(event => event.floorId));
-  const prevHookFloor = Math.max(-1, ...[...(graph.floorActiveEntityIds?.entries() ?? [])]
-    .filter(([f, ids]) => f < floorId && ids.length > 0).map(([f]) => f));
+  const prevEventFloor = maxBy(events, event => event.floorId < floorId ? event.floorId : -1, -1);
+  const prevHookFloor = maxBy(graph.floorActiveEntityIds?.entries() ?? [], ([f, ids]) => f < floorId && ids.length > 0 ? f : -1, -1);
   const prevStageFloor = Math.max(prevEventFloor, prevHookFloor);
   const prevOnstageIds = new Set(prevStageFloor >= 0 ? [
     ...eventParticipants(events.filter(event => event.floorId === prevStageFloor)),

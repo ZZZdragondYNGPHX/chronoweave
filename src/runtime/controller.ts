@@ -103,7 +103,6 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     };
     getTagCleanBridge(true)!.chronoweave = this.session.tagCleanBridgePlugin;
     registerCommands(this.session.host, this, error => this.reportError(error));
-    this.session.observer.start();
     for (const event of ['CHAT_CHANGED', 'MESSAGE_EDITED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED', 'CHAT_DELETED']) this.session.unsubscribe.push(this.session.host.on(event, (...args) => {
       this.session.sentinel.onBranchEvent(event, args);
       this.extraction.reload(event, args);
@@ -127,16 +126,16 @@ export class MemoGraphRuntimeController implements MemoGraphController {
       }
     }));
     this.session.unsubscribe.push(this.session.host.on('GENERATION_AFTER_COMMANDS', type => {
-      this.session.generationType = typeof type === 'string' ? type : undefined;
-      this.session.sentinel.startGeneration(this.session.generationType);
-      this.session.regenerationRemoved = false;
-      this.settings.syncTruncationRegex({ generationType: this.session.generationType });
+      const generationType = typeof type === 'string' ? type : 'normal';
+      this.session.startGenerationSession(generationType);
+      this.session.sentinel.startGeneration(generationType);
+      this.settings.syncTruncationRegex();
     }));
     for (const event of ['GENERATION_ENDED', 'GENERATION_STOPPED']) this.session.unsubscribe.push(this.session.host.on(event, () => {
       this.session.sentinel.disarm();
       if (event === 'GENERATION_STOPPED') this.session.sentinel.cancelDirectedReroll();
       this.cancelRecallLane('generation');
-      this.session.generationType = undefined; this.session.regenerationRemoved = false;
+      this.session.clearGenerationSession();
       if (this.session.state.draftedSpeakerName !== null || this.session.unresolvedGroupDraft) {
         this.cancelRecallLane('preview');
         this.session.stagePreviewRevision++;
@@ -145,6 +144,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
         this.setState({ draftedSpeakerName: null });
       }
       this.settings.syncTruncationRegex();
+      this.snapshot.restoreTruncationPlan();
     }));
     if (typeof window !== 'undefined') {
       const disable = () => { this.session.unloading = true; this.session.sentinel.reset(); this.cancelSimulationJob(); this.session.host.clearAllPrompts(this.session.state.settings); disableManagedTruncationRegex(this.session.host); };
@@ -292,7 +292,6 @@ export class MemoGraphRuntimeController implements MemoGraphController {
   private get extractor() { return this.session.extractor; }
   private get storage() { return this.session.storage; }
   private get simulationRunner() { return this.session.simulationRunner; }
-  private get observer() { return this.session.observer; }
   private get historicalGraphCache() { return this.session.historicalGraphCache; }
   private get chapterEmbeddingHashes() { return this.session.chapterEmbeddingHashes; }
   private get recallLanes() { return this.session.recallLanes; }
@@ -333,7 +332,7 @@ export class MemoGraphRuntimeController implements MemoGraphController {
     this.revision.cancelOverrideWrites();
     this.clearMemoryPrompt();
     disableManagedTruncationRegex(this.session.host);
-    this.consolidation.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelSimulationJob(); this.session.observer.stop();
+    this.consolidation.cancelChapterCompaction(); this.cancelActiveJobs(); this.cancelSimulationJob();
     this.session.llm.dispose(); this.session.embeddings.dispose(); this.session.rerank.dispose();
     void this.session.storage.close().catch(() => {});
     for (const unsubscribe of this.session.unsubscribe) unsubscribe();

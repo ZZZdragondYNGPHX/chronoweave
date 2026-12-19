@@ -1,3 +1,4 @@
+import { MEMORY_PROFILE_SPECS } from '../core/memoryProfile';
 import { createDefaultSimulationSettings, type SimulationSettings } from './simulation';
 
 export type ThinkingEffort =
@@ -147,21 +148,39 @@ export interface CleanResult {
 }
 
 export type TruncationMode = 'regex' | 'interceptor' | 'disabled';
-export type TriggerMode = 'manual_qr' | 'auto_async' | 'auto_previous';
+export type MemoryProfile = 'economy' | 'balanced' | 'epic';
+export type TriggerMode = 'manual_qr' | 'auto_previous';
+
+export function normalizeMemoryProfile(raw: unknown): MemoryProfile {
+  return raw === 'economy' || raw === 'epic' ? raw : 'balanced';
+}
+
+export function normalizeTruncationSettings(raw: unknown): MemoGraphSettings['truncation'] {
+  const value = raw && typeof raw === 'object' ? raw as Partial<MemoGraphSettings['truncation']> : {};
+  const defaults = MEMORY_PROFILE_SPECS.balanced.truncation;
+  const { keepRecentFloors, maxSentTokens, mode } = value;
+  return {
+    mode: mode === 'disabled' || mode === 'interceptor' ? mode : 'regex',
+    keepRecentFloors: typeof keepRecentFloors === 'number' && Number.isFinite(keepRecentFloors) && keepRecentFloors >= 0
+      ? Math.floor(keepRecentFloors) : defaults.keepRecentFloors,
+    maxSentTokens: typeof maxSentTokens === 'number' && Number.isFinite(maxSentTokens) && maxSentTokens >= 0
+      ? Math.floor(maxSentTokens) : defaults.maxSentTokens,
+    alwaysKeepFloor0: typeof value.alwaysKeepFloor0 === 'boolean' ? value.alwaysKeepFloor0 : defaults.alwaysKeepFloor0,
+    archiveFloor0AfterInit: typeof value.archiveFloor0AfterInit === 'boolean' ? value.archiveFloor0AfterInit : defaults.archiveFloor0AfterInit,
+    includeFloor0InGraph: value.includeFloor0InGraph !== false,
+    managedRegexId: MANAGED_TRUNCATION_REGEX_ID,
+  };
+}
 
 export function isAutoTriggerMode(mode: TriggerMode): boolean {
-  return mode === 'auto_async' || mode === 'auto_previous';
+  return mode === 'auto_previous';
 }
 
 export function normalizeTriggerSettings(raw: unknown): MemoGraphSettings['trigger'] {
-  const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-  const { mode, autoWaitMvu, mvuWaitTimeoutMs, extractUserFloors } = value;
+  const { mode, extractUserFloors } = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
   return {
-    mode: mode === 'auto_async' || mode === 'auto_previous' ? mode : 'manual_qr',
-    autoWaitMvu: typeof autoWaitMvu === 'boolean' ? autoWaitMvu : true,
-    mvuWaitTimeoutMs: typeof mvuWaitTimeoutMs === 'number' && Number.isInteger(mvuWaitTimeoutMs)
-      ? Math.min(30_000, Math.max(1000, mvuWaitTimeoutMs)) : 8000,
-    extractUserFloors: typeof extractUserFloors === 'boolean' ? extractUserFloors : false,
+    mode: mode === 'auto_async' || mode === 'auto_previous' ? 'auto_previous' : 'manual_qr',
+    extractUserFloors: extractUserFloors === true,
   };
 }
 
@@ -265,6 +284,7 @@ export function isRestrictedCovenantChat(settings: CovenantStageSettings, chatId
 export type RollRecallMode = 'rerun' | 'reuse' | 'ask';
 
 export interface MemoGraphSettings {
+  memoryProfile: MemoryProfile;
   simulation: SimulationSettings;
   covenant: CovenantStageSettings;
   sentinel: SentinelSettings;
@@ -304,7 +324,9 @@ export interface MemoGraphSettings {
   truncation: {
     mode: TruncationMode;
     keepRecentFloors: number; // minDepth = X（0-indexed，保留最近 X 条消息）
+    maxSentTokens: number; // 原文软上限，0 表示不限
     alwaysKeepFloor0: boolean;
+    archiveFloor0AfterInit: boolean;
     includeFloor0InGraph: boolean;
     managedRegexId: string;
   };
@@ -322,8 +344,6 @@ export interface MemoGraphSettings {
 
   trigger: {
     mode: TriggerMode;
-    autoWaitMvu: boolean;
-    mvuWaitTimeoutMs: number;
     extractUserFloors: boolean;
   };
 
@@ -530,6 +550,7 @@ export function createDefaultRerankPreset(id = 'preset-default-rerank'): RerankA
 
 export function createDefaultSettings(): MemoGraphSettings {
   return {
+    memoryProfile: 'balanced',
     simulation: createDefaultSimulationSettings(),
     covenant: createDefaultCovenantStageSettings(),
     sentinel: createDefaultSentinelSettings(),
@@ -540,7 +561,7 @@ export function createDefaultSettings(): MemoGraphSettings {
     llmGuard: createDefaultLlmGuardConfig(),
     embeddingPresets: [],
     rerankPresets: [],
-    compaction: { autoChapterEnabled: false, autoChapterInterval: 40, spanVectorKeepRecentFloors: 100 },
+    compaction: { ...MEMORY_PROFILE_SPECS.balanced.compaction, autoChapterInterval: 40, spanVectorKeepRecentFloors: 100 },
     retrieval: { rollRecallMode: 'rerun', queryRewriteEnabled: false, queryRewritePresetId: null, decisionEnabled: false, decisionPresetId: null, decisionMaxCandidates: 30, decisionAllowSkipRecall: false },
     activeExtractPresetId: null,
     activeEmbeddingPresetId: null,
@@ -548,19 +569,12 @@ export function createDefaultSettings(): MemoGraphSettings {
     tagRules: DEFAULT_TAG_RULES.map((r) => ({ ...r })),
     tagCleanPresets: [],
     characterRuleOverrides: {},
-    truncation: {
-      mode: 'regex',
-      keepRecentFloors: 8,
-      alwaysKeepFloor0: true,
-      includeFloor0InGraph: true,
-      managedRegexId: MANAGED_TRUNCATION_REGEX_ID,
-    },
+    truncation: normalizeTruncationSettings(undefined),
     budget: {
-      totalTokens: 3200,
+      ...MEMORY_PROFILE_SPECS.balanced.budget,
       bridgeRatio: 0.35,
       graphRatio: 0.45,
       quoteRatio: 0.2,
-      bridgeMaxFloors: 10,
       injectPosition: 'in_chat',
       injectDepth: 1,
       injectRole: 'system',

@@ -8,10 +8,12 @@ import {
 } from 'lucide-preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { detectMemoryMode, getMemoryModeLabel } from '../../../core/memoryMode';
+import { applyMemoryProfile } from '../../../core/memoryProfile';
 import type {
   FloorChronicleItem,
   MemoGraphController,
   MemoGraphSettings,
+  MemoryProfile,
   ProjectedGraph,
   TriggerMode,
   TruncationMode,
@@ -40,9 +42,34 @@ interface MemoryRulesViewProps {
 
 const TRIGGER_LABELS: Record<TriggerMode, { label: string; badge: string; tone: string }> = {
   manual_qr: { label: '手动抽取', badge: '手动', tone: 'mg-badge--muted' },
-  auto_async: { label: '自动抽取本楼层', badge: '自动·本楼', tone: 'mg-badge--entity' },
   auto_previous: { label: '自动抽取上楼层', badge: '自动·上楼', tone: 'mg-badge--success' },
 };
+
+const MEMORY_PROFILE_CARDS: ReadonlyArray<{
+  profile: MemoryProfile;
+  title: string;
+  tag: string;
+  desc: string;
+}> = [
+  {
+    profile: 'economy',
+    title: '轻量',
+    tag: '极速省流',
+    desc: '近 2 楼 · 8k 上限',
+  },
+  {
+    profile: 'balanced',
+    title: '均衡',
+    tag: '默认',
+    desc: '近 3 楼 · 12k 上限',
+  },
+  {
+    profile: 'epic',
+    title: '史诗',
+    tag: '千楼精研',
+    desc: '近 4 楼 · 16k 上限 · 自动分章',
+  },
+];
 
 const TRUNCATION_LABELS: Record<TruncationMode, string> = {
   regex: '受管正则',
@@ -144,7 +171,11 @@ export function MemoryRulesView({
         title="截断与预算"
         badge={
           <span class="mg-badge mg-badge--entity mg-mono">
-            近 {settings.truncation.keepRecentFloors} 楼 · {settings.budget.totalTokens}t
+            近 {settings.truncation.keepRecentFloors} 楼
+            {settings.truncation.maxSentTokens > 0
+              ? ` / ${Math.round(settings.truncation.maxSentTokens / 1000)}k`
+              : ''}{' '}
+            · {settings.budget.totalTokens}t
           </span>
         }
         onBack={() => setActiveSubView(null)}
@@ -238,7 +269,7 @@ export function MemoryRulesView({
       title: '抽取与触发',
       summary: `${triggerMeta.label} · ${
         settings.trigger.extractUserFloors ? '单抽用户楼' : '合抽用户楼'
-      } · MVU 等待${settings.trigger.autoWaitMvu ? '开启' : '关闭'}`,
+      }`,
       badgeLabel: triggerMeta.badge,
       badgeCls: triggerMeta.tone,
       icon: <Sparkles size={18} />,
@@ -247,7 +278,11 @@ export function MemoryRulesView({
     {
       id: 'budget',
       title: '截断与预算',
-      summary: `活跃窗保留近 ${settings.truncation.keepRecentFloors} 楼 · 总预算 ${settings.budget.totalTokens} tokens · ${
+      summary: `近 ${settings.truncation.keepRecentFloors} 楼${
+        settings.truncation.maxSentTokens > 0
+          ? ` / ${Math.round(settings.truncation.maxSentTokens / 1000)}k`
+          : ''
+      } · 预算 ${settings.budget.totalTokens}t · ${
         INJECT_POS_LABELS[settings.budget.injectPosition]
       }`,
       badgeLabel: TRUNCATION_LABELS[settings.truncation.mode],
@@ -311,6 +346,39 @@ export function MemoryRulesView({
         <h2 class="mg-section-heading" style={{ margin: 0 }}>
           记忆规则中枢
         </h2>
+      </div>
+
+      <div class="mg-card mg-section-card" style={{ marginBottom: '16px' }}>
+        <h3 class="mg-section-heading" style={{ marginBottom: '12px' }}>
+          记忆档位
+        </h3>
+
+        <div class="mg-mode-cards mg-mode-cards--3col" role="group" aria-label="记忆档位">
+          {MEMORY_PROFILE_CARDS.map((item) => {
+            const isSelected = settings.memoryProfile === item.profile;
+            return (
+              <button
+                key={item.profile}
+                type="button"
+                aria-pressed={isSelected}
+                class={`mg-mode-card ${isSelected ? 'mg-mode-card--active' : ''}`}
+                onClick={() =>
+                  void controller.updateSettings((prev) => applyMemoryProfile(prev, item.profile))
+                }
+              >
+                <div class="mg-mode-card-head">
+                  <span class="mg-mode-card-title">{item.title}</span>
+                  <span
+                    class={`mg-badge ${isSelected ? 'mg-badge--success' : 'mg-mode-card-tag'}`}
+                  >
+                    {item.tag}
+                  </span>
+                </div>
+                <div class="mg-mode-card-desc">{item.desc}</div>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <div class="mg-hub-grid" role="list" aria-label="记忆规则模块">

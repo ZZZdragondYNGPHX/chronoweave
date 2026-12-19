@@ -1,6 +1,6 @@
 import { resolveRetrievalNetworkPolicy } from '../../core/memoryMode';
 import type { EmbeddingApiPreset, LlmApiPreset, MemoGraphSettings, RerankApiPreset, TagCleanPreset } from '../../types/settings';
-import { createDefaultSettings, MANAGED_TRUNCATION_REGEX_ID, normalizeCovenantStageSettings, normalizeSentinelSettings, normalizeQuickButtons, normalizeSimulationSettings, normalizeTriggerSettings } from '../../types/settings';
+import { createDefaultSettings, normalizeMemoryProfile, normalizeTruncationSettings, normalizeCovenantStageSettings, normalizeSentinelSettings, normalizeQuickButtons, normalizeSimulationSettings, normalizeTriggerSettings } from '../../types/settings';
 import {
   detectInkframePeer, fromSharedTagCleanRules, isTagCleanSyncSource, readInkframeFallbackRules,
   resolveSceneWeavePeer, toSharedTagCleanRules, writeInkframeFallbackRules,
@@ -10,7 +10,7 @@ import { canonicalJson } from '../../core/hash';
 import { normalizeLlmGuardConfig } from '../../core/llmGuard';
 import { registerSecrets } from '../../core/devLogger';
 import { HostBridge } from '../../st/hostBridge';
-import { hasActiveLegacyTruncationRegex, syncManagedTruncationRegex, disableManagedTruncationRegex } from '../../st/truncator';
+import { coreChatLength, hasActiveLegacyTruncationRegex, syncManagedTruncationRegex, disableManagedTruncationRegex } from '../../st/truncator';
 import { type RuntimeSession, type RuntimeActions } from './runtimeSession';
 
 function runtimeSettingsKey(settings: MemoGraphSettings) {
@@ -39,7 +39,24 @@ function normalizeRetrieval(value?: Partial<MemoGraphSettings['retrieval']>): Me
 export function loadSettings(host: HostBridge): MemoGraphSettings {
   const defaults = createDefaultSettings();
   const saved = host.extensionSettings.chronoweave as Partial<MemoGraphSettings> | undefined;
-  const settings = { ...defaults, ...saved, sentinel: normalizeSentinelSettings(saved?.sentinel), covenant: normalizeCovenantStageSettings(saved?.covenant), simulation: normalizeSimulationSettings(saved?.simulation), quickButtons: normalizeQuickButtons(saved?.quickButtons), llmGuard: normalizeLlmGuardConfig(saved?.llmGuard), compaction: normalizeCompaction(saved?.compaction), rerankPresets: saved?.rerankPresets ?? [], tagCleanPresets: Array.isArray(saved?.tagCleanPresets) ? saved.tagCleanPresets : [], activeRerankPresetId: (saved?.retrieval as { rerankEnabled?: unknown } | undefined)?.rerankEnabled === false ? null : saved?.activeRerankPresetId ?? null, retrieval: normalizeRetrieval(saved?.retrieval), truncation: { ...defaults.truncation, ...saved?.truncation, managedRegexId: MANAGED_TRUNCATION_REGEX_ID }, budget: { ...defaults.budget, ...saved?.budget }, trigger: normalizeTriggerSettings(saved?.trigger), developer: { ...defaults.developer, ...saved?.developer }, compatibility: { ...defaults.compatibility, ...saved?.compatibility } };
+  const settings = { ...defaults, ...saved,
+    sentinel: normalizeSentinelSettings(saved?.sentinel),
+    covenant: normalizeCovenantStageSettings(saved?.covenant),
+    simulation: normalizeSimulationSettings(saved?.simulation),
+    quickButtons: normalizeQuickButtons(saved?.quickButtons),
+    llmGuard: normalizeLlmGuardConfig(saved?.llmGuard),
+    compaction: normalizeCompaction(saved?.compaction),
+    rerankPresets: saved?.rerankPresets ?? [],
+    tagCleanPresets: Array.isArray(saved?.tagCleanPresets) ? saved.tagCleanPresets : [],
+    activeRerankPresetId: (saved?.retrieval as { rerankEnabled?: unknown } | undefined)?.rerankEnabled === false ? null : saved?.activeRerankPresetId ?? null,
+    retrieval: normalizeRetrieval(saved?.retrieval),
+    memoryProfile: normalizeMemoryProfile(saved?.memoryProfile),
+    truncation: normalizeTruncationSettings(saved?.truncation),
+    budget: { ...defaults.budget, ...saved?.budget },
+    trigger: normalizeTriggerSettings(saved?.trigger),
+    developer: { ...defaults.developer, ...saved?.developer },
+    compatibility: { ...defaults.compatibility, ...saved?.compatibility },
+  };
   return settings;
 }
 
@@ -67,19 +84,38 @@ export class SettingsService {
   async updateSettings(updater: (prev: MemoGraphSettings) => MemoGraphSettings): Promise<void> {
     const updated = updater(structuredClone(this.session.state.settings));
     const defaults = createDefaultSettings();
-    const settings = { ...updated, sentinel: normalizeSentinelSettings(updated.sentinel), truncation: { ...updated.truncation, managedRegexId: MANAGED_TRUNCATION_REGEX_ID }, covenant: normalizeCovenantStageSettings(updated.covenant), simulation: normalizeSimulationSettings(updated.simulation), quickButtons: normalizeQuickButtons(updated.quickButtons), llmGuard: normalizeLlmGuardConfig(updated.llmGuard), compaction: normalizeCompaction(updated.compaction), rerankPresets: updated.rerankPresets ?? [], tagCleanPresets: Array.isArray(updated.tagCleanPresets) ? updated.tagCleanPresets : [], retrieval: normalizeRetrieval(updated.retrieval), trigger: normalizeTriggerSettings(updated.trigger), developer: { ...defaults.developer, ...updated.developer }, compatibility: { ...defaults.compatibility, ...updated.compatibility } };
+    const settings = { ...updated,
+      sentinel: normalizeSentinelSettings(updated.sentinel),
+      memoryProfile: normalizeMemoryProfile(updated.memoryProfile),
+      truncation: normalizeTruncationSettings(updated.truncation),
+      covenant: normalizeCovenantStageSettings(updated.covenant),
+      simulation: normalizeSimulationSettings(updated.simulation),
+      quickButtons: normalizeQuickButtons(updated.quickButtons),
+      llmGuard: normalizeLlmGuardConfig(updated.llmGuard),
+      compaction: normalizeCompaction(updated.compaction),
+      rerankPresets: updated.rerankPresets ?? [],
+      tagCleanPresets: Array.isArray(updated.tagCleanPresets) ? updated.tagCleanPresets : [],
+      retrieval: normalizeRetrieval(updated.retrieval),
+      trigger: normalizeTriggerSettings(updated.trigger),
+      developer: { ...defaults.developer, ...updated.developer },
+      compatibility: { ...defaults.compatibility, ...updated.compatibility },
+    };
     registerPresetSecrets(settings);
-    if (!Number.isFinite(settings.budget.totalTokens) || settings.budget.totalTokens < 0 || !Number.isFinite(settings.truncation.keepRecentFloors) || settings.truncation.keepRecentFloors < 0) throw new Error('Token 预算和保留楼层必须为非负数');
+    const { keepRecentFloors, maxSentTokens = defaults.truncation.maxSentTokens } = updated.truncation;
+    for (const value of [updated.budget.totalTokens, keepRecentFloors, maxSentTokens]) {
+      if (!Number.isFinite(value) || value < 0) throw new Error('Token 预算和保留楼层必须为非负数');
+    }
     for (const preset of settings.rerankPresets) if (!Number.isFinite(preset.topN) || preset.topN < 1 || !Number.isFinite(preset.scoreThreshold) || preset.scoreThreshold < 0 || preset.scoreThreshold > 1) throw new Error('Rerank topN 必须 >= 1，scoreThreshold 必须在 0..1 之间');
+    const runtimeChanged = runtimeSettingsKey(settings) !== runtimeSettingsKey(this.session.state.settings);
     // An unchanged update also serves as an explicit host refresh.
-    if (runtimeSettingsKey(settings) === runtimeSettingsKey(this.session.state.settings)
-      && canonicalJson(settings) !== canonicalJson(this.session.state.settings)) {
+    if (!runtimeChanged && canonicalJson(settings) !== canonicalJson(this.session.state.settings)) {
       const startDebugging = settings.developer.debugLogging && !this.session.state.settings.developer.debugLogging;
       this.session.persistLightSettings(settings);
       // Surface current storage errors in newly enabled logs without interrupting a generation.
       if (startDebugging && !this.session.activeGeneration) await this.actions.refresh();
       return;
     }
+    if (runtimeChanged) this.session.lockedGenerationTruncation = undefined;
     this.actions.cancelChapterCompaction(); this.actions.cancelActiveJobs(); this.actions.cancelSimulationJob(); this.actions.cancelAllRecalls(); this.session.historicalGraphCache.clear();
     if (!settings.compaction.autoChapterEnabled) this.session.pendingAutoChapterCheck = false;
     this.session.sentinel.settingsChanged(settings);
@@ -212,11 +248,25 @@ export class SettingsService {
     this.session.logger.log('warn', 'truncator', message);
     this.session.toast('warning', message);
   }
-  syncTruncationRegex(options: { generationType?: string; enable?: boolean } = {}): void {
+  syncTruncationRegex(options: { generationType?: string; enable?: boolean; extractedFloorIds?: ReadonlySet<number> } = {}): void {
     this.warnIfLegacyRegexActive();
-    syncManagedTruncationRegex(this.session.host, this.session.state.settings, this.session.host.chat, {
-      ...options, logger: this.session.logger, toolsSupported: this.session.host.toolCallingSupported,
+    const { chat, chatId } = this.session.host;
+    const { settings } = this.session.state;
+    const inActiveGeneration = !!chatId && this.session.generationSession?.chatId === chatId;
+    const generationType = inActiveGeneration ? this.session.effectiveGenerationType(chatId) : options.generationType;
+    const lock = inActiveGeneration ? this.session.matchingGenerationLock(chat, generationType) : undefined;
+    const truncation = lock ? {
+      generationType: lock.generationType, toolsSupported: this.session.host.toolCallingSupported,
+      lockedKeepCount: lock.effectiveKeep, lockedPreserveOpening: lock.preserveOpening,
+    } : { generationType, ...this.session.baseTruncationOptions(chat, options.extractedFloorIds) };
+    const { effectiveKeep, preserveOpening } = syncManagedTruncationRegex(this.session.host, settings, chat, {
+      ...truncation, enable: options.enable, logger: this.session.logger,
     });
+    if (!lock && inActiveGeneration && settings.truncation.mode === 'regex') {
+      this.session.lockedGenerationTruncation = {
+        chatId, generationType, effectiveKeep, preserveOpening, coreLength: coreChatLength(chat, truncation.toolsSupported),
+      };
+    }
   }
   async syncTruncationRegexNow(): Promise<void> {
     if (this.session.disposed) { disableManagedTruncationRegex(this.session.host); return; }

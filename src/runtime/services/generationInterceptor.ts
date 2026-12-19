@@ -265,9 +265,11 @@ export class GenerationInterceptor {
       this.session.setState({ lastStageBriefing: null, lastSimulationInjection: null, lastRecall: null });
       this.maskExplicit(chatCopy);
     };
+    const planForCopy = () => this.session.truncationPlan(
+      generationType === 'regenerate' && this.session.regenerationRemoved ? undefined : generationType, chatCopy);
     let generationPlan: TruncationPlan | undefined;
     try {
-      generationPlan = this.session.truncationPlan(generationType === 'regenerate' && this.session.regenerationRemoved ? undefined : generationType, chatCopy);
+      generationPlan = planForCopy();
       await Promise.all([refreshPromise, this.session.host.ensurePromptHelpersLoaded()]);
       let writes, covenantWrites;
       do {
@@ -282,7 +284,7 @@ export class GenerationInterceptor {
         || speaker !== this.session.state.draftedSpeakerName;
       for (let attempt = 0; attempt < 3; attempt++) {
         if (cancelled()) return;
-        const plan = this.session.truncationPlan(generationType === 'regenerate' && this.session.regenerationRemoved ? undefined : generationType, chatCopy);
+        const plan = planForCopy();
         generationPlan = plan;
         this.session.logger.log('info', 'truncator', '生成拦截计划', { generationType, sent: plan.sentFloorIds, truncated: plan.truncatedFloorIds, bridge: plan.bridgeFloorIds, far: plan.farTruncatedFloorIds });
         this.session.setState({ truncationPlan: plan });

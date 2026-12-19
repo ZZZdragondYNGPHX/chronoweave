@@ -534,10 +534,14 @@ export class ConsolidationService {
     if (this.session.disposed || !chatId || chatId !== this.session.state.chatId || !compaction.autoChapterEnabled) return;
     if (this.session.autoChapterPending || this.session.state.compactingChapter) { this.session.pendingAutoChapterCheck = true; return; }
     this.session.pendingAutoChapterCheck = false;
-    const minStart = truncation.alwaysKeepFloor0 || !truncation.includeFloor0InGraph ? 1 : 0;
+    const preserveOpening = this.session.state.truncationPlan?.alwaysKeptFloor0
+      ?? (truncation.alwaysKeepFloor0 && !truncation.archiveFloor0AfterInit);
+    const minStart = preserveOpening || !truncation.includeFloor0InGraph ? 1 : 0;
     const scope = isRestrictedCovenantChat(this.session.state.settings.covenant, chatId) ? 'shared' : 'omniscient';
-    const baseStart = Math.max(minStart - 1, ...this.session.state.chapters.filter(chapter => chapter.status === 'ok'
-      && (chapter.perspectiveScope ?? 'omniscient') === scope).map(chapter => chapter.floorEnd)) + 1;
+    let baseStart = minStart;
+    for (const chapter of this.session.state.chapters) {
+      if (chapter.status === 'ok' && (chapter.perspectiveScope ?? 'omniscient') === scope) baseStart = Math.max(baseStart, chapter.floorEnd + 1);
+    }
     const { chronicle, projectedGraph: graph, settings } = this.session.state;
     if (!graph) return;
     const extracted: number[] = [], coveredFloors = new Set<number>();

@@ -1,3 +1,4 @@
+import { maxBy } from './maxBy';
 import type { Attitude, CommitmentRecord } from '../types/cognitive';
 import type { ProjectedCovenantState } from '../types/covenant';
 import type { ProjectedGraph } from '../types/graph';
@@ -110,7 +111,7 @@ export function consolidateL2ForAudience(graph: ProjectedGraph, covenants: Proje
     const signal = (row: RelationshipTrajectory, text: string) => {
       if (!row.trustSignals.includes(text)) row.trustSignals.push(text);
     };
-    let updatedAt = Math.max(0, ...styleExemplars.map(s => s.floorId));
+    let updatedAt = maxBy(styleExemplars, s => s.floorId, 0);
     for (const event of events) {
       const participants = new Set([...event.actorIds, ...event.targetIds]);
       if (!participants.delete(actorId)) continue;

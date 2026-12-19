@@ -3,8 +3,8 @@ import { compareWorldVsActorBeliefs } from '../../core/cognitive';
 import { consolidateL2ForAudience } from '../../core/l2Consolidator';
 import { actorMemoryFuzzinessIndex } from '../../core/forgetting';
 import { sliceProjectedGraphAsOfFloor } from '../../core/temporal';
-import type { ActorPerspectiveInspection } from '../../types/runtime';
-import { hasActiveLegacyTruncationRegex } from '../../st/truncator';
+import type { ActorPerspectiveInspection, FloorZone } from '../../types/runtime';
+import { computeTruncationPlan, hasActiveLegacyTruncationRegex } from '../../st/truncator';
 import { activeEmbeddingFingerprint, compatibleEmbedding } from '../../core/llmClient';
 import { canonicalJson, hashJson } from '../../core/hash';
 import type { ProjectedGraph } from '../../types/graph';
@@ -15,7 +15,7 @@ import { projectCovenants } from '../../core/covenantEngine';
 import { computeSwipeBranchDiff } from '../../core/swipeDiff';
 import type { RecallPerspective, TruncationPlan } from '../../types/recall';
 import { chapterInFarRange, refreshChapterStatuses } from '../../core/chapterCompactor';
-import { effectiveFloorDeltaStatus, getProjectionSource, projectGraph } from '../../core/ledger';
+import { effectiveFloorDeltaStatus, getProjectionSource, isFloorDeltaValid, projectGraph } from '../../core/ledger';
 import { findDuplicateEntitySuggestions } from '../../core/entityDedupe';
 import { type ChatMessage } from '../../st/hostBridge';
 import { readMvuSnapshot } from '../../st/mvuObserver';
@@ -24,6 +24,14 @@ import { type PreparedTurn } from './turnAssembler';
 
 function userFloors(chat: readonly ChatMessage[]) {
   return new Set(chat.flatMap((message, id) => message.is_user ? [id] : []));
+}
+
+function chronicleZones(plan: TruncationPlan) {
+  const hiddenFloorIds = new Set(plan.hiddenFloorIds);
+  const active = new Set(plan.sentFloorIds), bridge = new Set(plan.bridgeFloorIds);
+  const zoneFor = (id: number): FloorZone => hiddenFloorIds.has(id) ? 'hidden'
+    : active.has(id) ? 'active' : bridge.has(id) ? 'bridge' : 'far';
+  return { hiddenFloorIds, zoneFor };
 }
 
 function swipeTexts(message: ChatMessage) {
@@ -37,7 +45,8 @@ export class SnapshotService {
     private readonly actions: Pick<RuntimeActions,
       'branchPath' | 'branchSnapshot' | 'cancelAllRecalls' | 'cancelChapterCompaction' | 'cancelOverrideWrites'
       | 'cancelSimulationJob' | 'closeWorkbench' | 'computeDeltaOverrideContentKey' | 'encodeWorld' | 'prepareTurn'
-      | 'previewTagCleaning' | 'projectWorld' | 'reportError' | 'retrySwipeDeletes' | 'scheduleL2Consolidation'>,
+      | 'previewTagCleaning' | 'projectWorld' | 'reportError' | 'retrySwipeDeletes' | 'scheduleL2Consolidation'
+      | 'syncTruncationRegex'>,
   ) {}
 
   clearLoadedChat(): void {
@@ -126,7 +135,14 @@ export class SnapshotService {
       l2Summary: () => this.session.l2Summary?.snapshotRevision === this.session.projectionVersion ? this.session.l2Summary : undefined,
       disposed: () => this.session.disposed,
       strictDraftUnavailable: () => this.session.strictDraftUnavailable(),
-      regexActive: () => this.session.regexActive,
+      planThrough: (end?: number) => {
+        const { truncationPlan, settings } = this.session.state;
+        if (!truncationPlan || end === undefined || end >= truncationPlan.totalFloors - 1) return truncationPlan;
+        const chat = this.session.host.chat.slice(0, end + 1);
+        return computeTruncationPlan(chat, settings, {
+          ...this.session.baseTruncationOptions(chat), regexActive: this.session.regexActive,
+        });
+      },
       branchSignature: () => this.session.branchSignature,
       lastRecall: (turn?: PreparedTurn) => this.session.currentSnapshot(this.session.state.lastRecall, turn),
       lastStage: () => this.session.currentSnapshot(this.session.state.lastStageBriefing),
@@ -171,6 +187,21 @@ export class SnapshotService {
       },
     };
   }
+  restoreTruncationPlan(): void {
+    const { chatId, truncationPlan, chronicle } = this.session.state;
+    if (!truncationPlan || chatId !== this.session.host.chatId) return;
+    const nextPlan = this.session.truncationPlan();
+    if (canonicalJson(truncationPlan) === canonicalJson(nextPlan)) return;
+    const { zoneFor } = chronicleZones(nextPlan);
+    this.session.setState({
+      truncationPlan: nextPlan,
+      chronicle: chronicle.map(item => {
+        const zone = zoneFor(item.floorId);
+        return zone === item.zone ? item : { ...item, zone };
+      }),
+    });
+  }
+
   async refresh(): Promise<void> {
     if (this.session.disposed) return;
     const legacyRegexConflict = hasActiveLegacyTruncationRegex(this.session.host);
@@ -216,10 +247,19 @@ export class SnapshotService {
         }
       }
       if (revision !== this.session.refreshRevision || chatId !== this.session.host.chatId || this.session.disposed) return;
+      // Resolve the generation lock only after the last await so a late refresh cannot restore an expired window.
+      let lastRecall = this.session.state.chatId === chatId ? this.session.state.lastRecall : await this.session.storage.getLatestRecall(chatId);
+      const generationRecall = this.session.lastGenerationRecall?.chatId === chatId ? this.session.lastGenerationRecall
+        : await this.session.storage.getLatestGenerationRecall(chatId);
+      if (revision !== this.session.refreshRevision || chatId !== this.session.host.chatId || this.session.disposed) return;
       const rules = this.session.getEffectiveTagRules(), rulesKey = this.session.proseRulesKey(rules);
-      const { checkedDeltas, activeDeltas, currentProse, currentRawProse, liveProseHashes, branchProseHashes } = this.actions.branchSnapshot({ deltas, chat });
-      const plan = this.session.truncationPlan();
-      const hiddenFloorIds = new Set(plan.hiddenFloorIds);
+      const { checkedDeltas, activeDeltas, originalDeltas, currentProse, currentRawProse, liveProseHashes, branchProseHashes } = this.actions.branchSnapshot({ deltas, chat });
+      const extracted = new Set<number>();
+      for (const [id, delta] of activeDeltas) if (isFloorDeltaValid(delta)) extracted.add(id);
+      this.session.deltas = deltas;
+      this.actions.syncTruncationRegex({ extractedFloorIds: extracted });
+      const plan = this.session.truncationPlan(undefined, undefined, extracted);
+      const { hiddenFloorIds, zoneFor } = chronicleZones(plan);
       const activeFloorSwipes = chat.map((message, floorId) => ({ floorId, swipeId: message.swipe_id ?? 0 }));
       const context = this.session.covenantContext(chat, deltas);
       const projection = { currentProse, currentRawProse, currentProseHashes: liveProseHashes, branchProseHashes, hiddenFloorIds, userFloorIds: userFloors(chat),
@@ -234,21 +274,17 @@ export class SnapshotService {
         const erased = erasedFloors.has(floorId);
         if (erased) erasedSignatures.set(floorId, hashJson([message.mes, message.name]));
         const delta = activeDeltas.get(floorId);
+        const originalDelta = originalDeltas.get(floorId);
+        const withinLiveMvuWindow = chat.length - 1 - floorId < 6;
+        const mvuChangedSinceExtract = withinLiveMvuWindow && !erased && !hiddenFloorIds.has(floorId)
+          && originalDelta?.status === 'ok' && isFloorDeltaValid(delta) && snapshots[floorId].valid
+          && !!delta.mvuHash && delta.mvuHash !== hashJson(null) && snapshots[floorId].hash !== delta.mvuHash;
         const clock = projectedGraph.timeline?.floorClocks.get(floorId);
-        return { storyClock: clock?.spanLabel ?? clock?.label, timeMark: clock?.mark, extractedTimeMark: erased ? undefined : delta?.timeMark, timeMarkOverridden: projectedGraph.world!.manualTimeMarks.has(floorId), floorId, swipeId: message.swipe_id ?? 0, role: message.is_user ? 'user' as const : 'assistant' as const, speaker: erased ? '' : message.name ?? '', previewText: erased ? '' : this.session.cachedProse(message, rules, rulesKey).cleanedProse.slice(0, 150), rawText: erased ? '' : message.mes, isHidden: !!message.is_system, zone: hiddenFloorIds.has(floorId) ? 'hidden' as const : plan.sentFloorIds.includes(floorId) ? 'active' as const : plan.bridgeFloorIds.includes(floorId) ? 'bridge' as const : 'far' as const, status: delta ? projectedGraph.floorDeltaStatus.get(floorId) ?? effectiveFloorDeltaStatus(delta) : 'unextracted' as const, errorMessage: erased ? undefined : delta?.errorMessage, entityCount: delta?.upsertEntities.length ?? 0, eventCount: delta?.upsertEvents.length ?? 0, edgeCount: delta?.upsertEdges.length ?? 0, hasMvuData: snapshots[floorId].valid, mvuChangedSinceExtract: false };
+        return { storyClock: clock?.spanLabel ?? clock?.label, timeMark: clock?.mark, extractedTimeMark: erased ? undefined : delta?.timeMark, timeMarkOverridden: projectedGraph.world!.manualTimeMarks.has(floorId), floorId, swipeId: message.swipe_id ?? 0, role: message.is_user ? 'user' as const : 'assistant' as const, speaker: erased ? '' : message.name ?? '', previewText: erased ? '' : this.session.cachedProse(message, rules, rulesKey).cleanedProse.slice(0, 150), rawText: erased ? '' : message.mes, isHidden: !!message.is_system, zone: zoneFor(floorId), status: delta ? projectedGraph.floorDeltaStatus.get(floorId) ?? effectiveFloorDeltaStatus(delta) : 'unextracted' as const, errorMessage: erased ? undefined : delta?.errorMessage, entityCount: delta?.upsertEntities.length ?? 0, eventCount: delta?.upsertEvents.length ?? 0, edgeCount: delta?.upsertEdges.length ?? 0, hasMvuData: snapshots[floorId].valid, mvuChangedSinceExtract };
       });
-      let lastRecall = this.session.state.chatId === chatId ? this.session.state.lastRecall : await this.session.storage.getLatestRecall(chatId);
-      const generationRecall = this.session.lastGenerationRecall?.chatId === chatId ? this.session.lastGenerationRecall
-        : await this.session.storage.getLatestGenerationRecall(chatId);
-      if (revision !== this.session.refreshRevision || chatId !== this.session.host.chatId || this.session.disposed) return;
-      const trackedFloors = new Set(Array.from({ length: Math.min(12, chat.length) }, (_, index) => Math.max(0, chat.length - 12) + index));
-      const firstMvuFloor = snapshots.findIndex(snapshot => snapshot.valid);
-      if (firstMvuFloor >= 0) this.session.observer.trackHistoricalBaseline(chatId, firstMvuFloor, snapshots[firstMvuFloor], chat[firstMvuFloor]);
-      for (const job of this.session.jobs.values()) if (job.chatId === chatId) trackedFloors.add(job.floorId);
-      for (const floorId of trackedFloors) if (chat[floorId]) await this.session.observer.track(chatId, floorId, chat[floorId].swipe_id ?? 0, snapshots[floorId], chat[floorId], floorId < chat.length - 12);
       if (revision !== this.session.refreshRevision || chatId !== this.session.host.chatId || this.session.disposed) return;
       if (this.session.loadedChatId !== chatId) this.session.logger.log('info', 'runtime', '聊天已加载', { chatId, floors: chat.length, deltas: checkedDeltas.length });
-      this.session.deltas = deltas; this.session.overrides = overrides;
+      this.session.overrides = overrides;
       const refreshedChapters = refreshChapterStatuses(chapters, activeFloorSwipes, checkedDeltas, overrides, projection, projectedGraph);
       if (lastRecall?.activatedChapterIds?.some(id => !refreshedChapters.some(chapter => chapter.status === 'ok' && chapter.id === id))
         || lastRecall?.seedScores.some(score => score.nodeType === 'chapter' && !refreshedChapters.some(chapter => chapter.status === 'ok' && chapter.id === score.nodeId))) lastRecall = null;
