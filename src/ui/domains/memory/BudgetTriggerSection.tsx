@@ -136,7 +136,7 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
         <div class="mg-form-grid">
           <div class="mg-field mg-form-span-2">
             <label class="mg-label">
-              <span>保留最近楼层数（活跃发送窗）</span>
+              <span>保留最近楼层数（活跃窗）</span>
               <span class="mg-mono" style={{ fontWeight: 700 }}>
                 最近 {settings.truncation.keepRecentFloors} 楼
               </span>
@@ -173,7 +173,7 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
                       ...prev.truncation,
                       keepRecentFloors: Math.max(
                         1,
-                        Number((e.target as HTMLInputElement).value) || 8,
+                        Number((e.target as HTMLInputElement).value) || 3,
                       ),
                     },
                   }))
@@ -347,7 +347,7 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
                       ...prev.budget,
                       totalTokens: Math.max(
                         300,
-                        Number((e.target as HTMLInputElement).value) || 3200,
+                        Number((e.target as HTMLInputElement).value) || 3600,
                       ),
                     },
                   }))
@@ -432,7 +432,7 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
             <div class="mg-row" style={{ gap: '8px' }}>
               {advancedBudgetOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
               <SlidersHorizontal size={14} style={{ color: 'var(--mg-entity)' }} />
-              <span class="mg-guard-collapse-title">分桶占比与连续桥上限</span>
+              <span class="mg-guard-collapse-title">分桶占比与热桥接上限</span>
             </div>
             <span class="mg-badge mg-mono">
               桥 {Math.round(settings.budget.bridgeRatio * 100)}% · 图{' '}
@@ -446,7 +446,7 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
               <div class="mg-form-grid">
                 <div class="mg-field">
                   <label class="mg-label">
-                    <span>截断连续桥占比</span>
+                    <span>热桥接占比</span>
                     <span class="mg-mono">
                       {Math.round(settings.budget.bridgeRatio * 100)}% (≈
                       {Math.round(settings.budget.totalTokens * settings.budget.bridgeRatio)}t)
@@ -500,7 +500,7 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
 
                 <div class="mg-field">
                   <label class="mg-label">
-                    <span>关键原句占比</span>
+                    <span>原文摘录占比</span>
                     <span class="mg-mono">
                       {Math.round(settings.budget.quoteRatio * 100)}% (≈
                       {Math.round(settings.budget.totalTokens * settings.budget.quoteRatio)}t)
@@ -526,7 +526,7 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
                 </div>
 
                 <div class="mg-field">
-                  <label class="mg-label">连续桥最大回溯楼层</label>
+                  <label class="mg-label">热桥接最大回溯楼层</label>
                   <input
                     type="number"
                     min={1}
@@ -540,7 +540,7 @@ export function BudgetTriggerSection({ settings, controller }: BudgetTriggerSect
                           ...prev.budget,
                           bridgeMaxFloors: Math.max(
                             1,
-                            Number((e.target as HTMLInputElement).value) || 10,
+                            Number((e.target as HTMLInputElement).value) || 6,
                           ),
                         },
                       }))

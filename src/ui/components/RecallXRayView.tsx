@@ -18,6 +18,7 @@ import {
 } from 'lucide-preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { detectMemoryMode, getMemoryModeLabel } from '../../core/memoryMode';
+import { HOT_BRIDGE_FLOORS } from '../../core/memoryProfile';
 import { computeTokenSavingsSummary, truncationPlanSignature } from '../../core/tokenLedger';
 import type {
   Attitude,
@@ -406,6 +407,17 @@ export function RecallXRayView({
   const sentRange = useMemo(() => formatFloorRanges(sentFloorIds), [sentFloorIds]);
   const bridgeRange = useMemo(() => formatFloorRanges(bridgeFloorIds), [bridgeFloorIds]);
   const farRange = useMemo(() => formatFloorRanges(farTruncatedFloorIds), [farTruncatedFloorIds]);
+  const hotBridgeMax = HOT_BRIDGE_FLOORS[effectiveSettings.memoryProfile];
+  const actualHotBridgeFloors = useMemo(() => {
+    if (!lastRecall || !graph || bridgeFloorIds.length === 0) return 0;
+    const bridgeSet = new Set(bridgeFloorIds);
+    const floors = new Set<number>();
+    for (const spanId of lastRecall.activatedSpanIds) {
+      const span = graph.spans.get(spanId);
+      if (span && bridgeSet.has(span.floorId)) floors.add(span.floorId);
+    }
+    return floors.size;
+  }, [lastRecall, graph, bridgeFloorIds]);
   const bridgeEventIds = lastRecall?.bridgeEventIds ?? [];
   const visibleBridgeEventIds = bridgeEventsExpanded
     ? bridgeEventIds
@@ -676,7 +688,7 @@ export function RecallXRayView({
                 <div
                   class="mg-seg--bridge"
                   style={{ width: `${Math.min(100, bridgePct)}%` }}
-                  title={`截断连续桥 Bridge: ${usage.bridgeUsed} tokens`}
+                  title={`热桥接 Bridge: ${usage.bridgeUsed} tokens`}
                 />
                 <div
                   class="mg-seg--graph"
@@ -686,7 +698,7 @@ export function RecallXRayView({
                 <div
                   class="mg-seg--quote"
                   style={{ width: `${Math.min(100, quotePct)}%` }}
-                  title={`原句锚点 Quotes: ${usage.quoteUsed} tokens`}
+                  title={`原文摘录 Quotes: ${usage.quoteUsed} tokens`}
                 />
               </div>
 
@@ -697,7 +709,7 @@ export function RecallXRayView({
                 </span>
                 <span class="mg-legend-item">
                   <span class="mg-legend-dot" style={{ background: 'var(--mg-loop)' }} />
-                  截断桥 <strong class="mg-mono">{usage.bridgeUsed}</strong>
+                  热桥接 <strong class="mg-mono">{usage.bridgeUsed}</strong>
                 </span>
                 <span class="mg-legend-item">
                   <span class="mg-legend-dot" style={{ background: 'var(--mg-entity)' }} />
@@ -705,7 +717,7 @@ export function RecallXRayView({
                 </span>
                 <span class="mg-legend-item">
                   <span class="mg-legend-dot" style={{ background: 'var(--mg-event)' }} />
-                  原句锚点 <strong class="mg-mono">{usage.quoteUsed}</strong>
+                  原文摘录 <strong class="mg-mono">{usage.quoteUsed}</strong>
                 </span>
                 <span class="mg-legend-item" style={{ color: 'var(--mg-ink-muted)' }}>
                   剩余可用 <strong class="mg-mono">{remainingTokens}</strong>
@@ -728,7 +740,13 @@ export function RecallXRayView({
                         class="mg-badge mg-badge--loop mg-mono"
                         style={{ whiteSpace: 'normal', maxWidth: '100%' }}
                       >
-                        连续桥 {bridgeRange}（{bridgeFloorIds.length}楼）
+                        {actualHotBridgeFloors > 0
+                          ? `热桥接 ${bridgeRange}（${bridgeFloorIds.length}楼 · 实注${actualHotBridgeFloors}楼${
+                              effectiveSettings.memoryProfile === 'economy' ? '尾韵' : '原文'
+                            }）`
+                          : `热桥接 ${bridgeRange}（${bridgeFloorIds.length}楼 · 上限${hotBridgeMax}楼${
+                              effectiveSettings.memoryProfile === 'economy' ? '尾韵' : '原文'
+                            }）`}
                       </span>
                     )}
                     {farRange && (
@@ -736,7 +754,7 @@ export function RecallXRayView({
                         class="mg-badge mg-badge--entity mg-mono"
                         style={{ whiteSpace: 'normal', maxWidth: '100%' }}
                       >
-                        远期检索 {farRange}（{farTruncatedFloorIds.length}楼）
+                        远期图谱 {farRange}（{farTruncatedFloorIds.length}楼）
                       </span>
                     )}
                   </div>
@@ -793,7 +811,7 @@ export function RecallXRayView({
                     size={15}
                     style={{ flexShrink: 0, marginTop: '2px', color: 'var(--mg-entity)' }}
                   />
-                  <div>已截断楼层均在连续桥范围内，跳过远期增强。</div>
+                  <div>已截断楼层均在热桥接范围内，跳过远期增强。</div>
                 </div>
               )}
 
@@ -938,8 +956,8 @@ export function RecallXRayView({
                       <div>
                         {lastRecall.decisionSkippedFar
                           ? decisionRationaleText
-                            ? `模型判定本轮无需远期记忆，已仅保留连续桥（${decisionRationaleText}）`
-                            : '模型判定本轮无需远期记忆，已仅保留连续桥'
+                            ? `模型判定本轮无需远期记忆，已仅保留热桥接（${decisionRationaleText}）`
+                            : '模型判定本轮无需远期记忆，已仅保留热桥接'
                           : decisionRationaleText}
                       </div>
                     </div>
@@ -1032,7 +1050,7 @@ export function RecallXRayView({
                     class="mg-label"
                     style={{ marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}
                   >
-                    <span>连续桥已注入事件（{bridgeEventIds.length}）</span>
+                    <span>热桥接已注入事件（{bridgeEventIds.length}）</span>
                     <div class="mg-row" style={{ gap: '6px' }}>
                       <span class="mg-hint mg-mono">
                         @BRIDGE{bridgeRange ? ` · ${bridgeRange}` : ''}
@@ -1104,7 +1122,7 @@ export function RecallXRayView({
                   {lastRecall.seedScores.length === 0 ? (
                     <div class="mg-hint">
                       {isBridgeOnly
-                        ? '已截断楼层均由连续桥覆盖，未触发远期检索'
+                        ? '已截断楼层均由热桥接覆盖，未触发远期检索'
                         : '暂无高于阈值的候选节点'}
                     </div>
                   ) : (

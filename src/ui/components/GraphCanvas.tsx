@@ -223,9 +223,10 @@ interface GraphCanvasProps {
   onToggleXray: () => void;
   hasExtractPreset: boolean;
   hasChronicleFloors: boolean;
+  canExtractPrevious: boolean;
   onGoConfigure: () => void;
   onGoRules?: () => void;
-  onExtractLatest: () => void;
+  onExtractPrevious: () => void;
   isExtracting: boolean;
 }
 
@@ -1180,9 +1181,10 @@ export function GraphCanvas({
   onToggleXray,
   hasExtractPreset,
   hasChronicleFloors,
+  canExtractPrevious,
   onGoConfigure,
   onGoRules,
-  onExtractLatest,
+  onExtractPrevious,
   isExtracting,
 }: GraphCanvasProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -5302,9 +5304,11 @@ export function GraphCanvas({
             <p class="mg-empty-desc">
               {!hasExtractPreset
                 ? '请先配置模型渠道'
-                : hasChronicleFloors
-                  ? '点击下方开始抽取'
-                  : '请先打开对话'}
+                : !hasChronicleFloors
+                  ? '请先打开对话'
+                  : canExtractPrevious
+                    ? '点击下方开始抽取'
+                    : '暂无可抽取的上楼层'}
             </p>
             <div class="mg-empty-actions">
               {!hasExtractPreset ? (
@@ -5320,8 +5324,8 @@ export function GraphCanvas({
                 <button
                   type="button"
                   class="mg-btn mg-btn--accent"
-                  disabled={!hasChronicleFloors || isExtracting}
-                  onClick={onExtractLatest}
+                  disabled={!canExtractPrevious || isExtracting}
+                  onClick={onExtractPrevious}
                 >
                   <Sparkles size={14} />
                   {isExtracting ? '抽取中…' : '开始抽取'}

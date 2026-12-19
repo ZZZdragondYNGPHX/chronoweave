@@ -1,3 +1,4 @@
+import { type ExtractableFloorCandidate, isExtractableFloor, resolvePreviousExtractableFloor } from '../../core/memoryProfile';
 import { normalizeFloorTimeMark } from '../../core/timeline';
 import type { FloorDelta, FloorTimeMark, ManualGraphOverrides } from '../../types/graph';
 import type { MemoGraphSettings } from '../../types/settings';
@@ -28,16 +29,16 @@ function swipeEventIndex(value: unknown): number | undefined {
   if (typeof floor === 'number' && Number.isSafeInteger(floor) && floor >= 0) return floor;
 }
 
+function toFloorCandidate(message: ChatMessage | undefined, floorId: number): ExtractableFloorCandidate | undefined {
+  return message && { floorId, role: message.is_user ? 'user' : 'assistant', isHidden: message.is_system };
+}
+
 function isFloorAutoExtractable(floorId: number, message: ChatMessage | undefined, settings: MemoGraphSettings): boolean {
-  if (!message || message.is_system || (floorId === 0 && !settings.truncation.includeFloor0InGraph)) return false;
-  return !message.is_user || settings.trigger.extractUserFloors;
+  return isExtractableFloor(toFloorCandidate(message, floorId), settings);
 }
 
 function resolveAutoPreviousTargetFloor(eventFloorId: number, chat: ReadonlyArray<ChatMessage | undefined>, settings: MemoGraphSettings): number | null {
-  for (let floorId = Math.min(eventFloorId - 1, chat.length - 1); floorId >= 0; floorId--) {
-    if (isFloorAutoExtractable(floorId, chat[floorId], settings)) return floorId;
-  }
-  return null;
+  return resolvePreviousExtractableFloor(chat.map(toFloorCandidate), settings, eventFloorId);
 }
 
 export class ExtractionService {

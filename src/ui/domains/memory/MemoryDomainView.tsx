@@ -19,7 +19,8 @@ interface MemoryDomainViewProps {
   onToggleXrayOverlay: () => void;
   onInspectRecallInAtlas: () => void;
   hasExtractPreset: boolean;
-  onExtractLatest: () => void;
+  canExtractPrevious: boolean;
+  onExtractPrevious: () => void;
   pendingRuleSegment?: MemoryRuleSegment | null;
   onConsumePendingRuleSegment?: () => void;
 }
@@ -35,7 +36,8 @@ export function MemoryDomainView({
   onToggleXrayOverlay,
   onInspectRecallInAtlas,
   hasExtractPreset,
-  onExtractLatest,
+  canExtractPrevious,
+  onExtractPrevious,
   pendingRuleSegment,
   onConsumePendingRuleSegment,
 }: MemoryDomainViewProps) {
@@ -65,9 +67,10 @@ export function MemoryDomainView({
           onToggleXray={onToggleXrayOverlay}
           hasExtractPreset={hasExtractPreset}
           hasChronicleFloors={state.chronicle.length > 0}
+          canExtractPrevious={canExtractPrevious}
           onGoConfigure={() => controller.setGeneralTab('models')}
           onGoRules={() => controller.setMemoryTab('rules')}
-          onExtractLatest={onExtractLatest}
+          onExtractPrevious={onExtractPrevious}
           isExtracting={isExtracting}
         />
 

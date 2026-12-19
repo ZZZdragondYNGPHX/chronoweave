@@ -45,10 +45,10 @@ import { AstrolabeLogo } from './AstrolabeLogo';
 interface WorkbenchShellProps {
   state: MemoGraphRuntimeState;
   controller: MemoGraphController;
-  latestExtractableFloor: number | null;
+  previousExtractableFloor: number | null;
   searchOpen: boolean;
   devLogAlerts: { errors: number; warns: number; total: number };
-  onExtractLatest: () => void;
+  onExtractPrevious: () => void;
   onRunSimulationStep: () => void;
   onToggleSearch: () => void;
   onToggleTheme: () => void;
@@ -116,10 +116,10 @@ function renderSubTabIcon(domain: WorkbenchDomain, tabId: string, size = 14) {
 export function WorkbenchShell({
   state,
   controller,
-  latestExtractableFloor,
+  previousExtractableFloor,
   searchOpen,
   devLogAlerts,
-  onExtractLatest,
+  onExtractPrevious,
   onRunSimulationStep,
   onToggleSearch,
   onToggleTheme,
@@ -212,18 +212,18 @@ export function WorkbenchShell({
           <button
             type="button"
             class="mg-btn mg-btn--sm mg-btn--accent mg-primary-cta"
-            disabled={!state.settings.enabled || latestExtractableFloor === null || isExtracting}
+            disabled={!state.settings.enabled || previousExtractableFloor === null || isExtracting}
             title={
               !state.settings.enabled
                 ? 'ChronoWeave 插件总开关已停用'
-                : latestExtractableFloor !== null
-                  ? `抽取最新楼层 #${latestExtractableFloor}`
-                  : '当前没有可抽取楼层'
+                : previousExtractableFloor !== null
+                  ? `抽取上一楼层 #${previousExtractableFloor}`
+                  : '暂无可抽取的上楼层'
             }
-            onClick={onExtractLatest}
+            onClick={onExtractPrevious}
           >
             {isExtracting ? <Loader2 size={13} class="mg-spin" /> : <Sparkles size={13} />}
-            <span class="mg-cta-label-full">抽取本楼</span>
+            <span class="mg-cta-label-full">抽取上楼</span>
             <span class="mg-cta-label-short">抽取</span>
           </button>
         </div>

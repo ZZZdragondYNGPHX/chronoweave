@@ -199,20 +199,20 @@ export function TimeScrubber({
           <div class="mg-row mg-scrubber-legends" style={{ gap: '10px', fontSize: '11px' }}>
             <span class="mg-legend-item">
               <span class="mg-legend-dot" style={{ background: 'var(--mg-event)' }} />
-              远期图谱区
+              远期图谱
             </span>
             <span class="mg-legend-item">
               <span class="mg-legend-dot" style={{ background: 'var(--mg-loop)' }} />
-              截断桥接区
+              热桥接
             </span>
             <span class="mg-legend-item">
               <span class="mg-legend-dot" style={{ background: 'var(--mg-entity)' }} />
-              活跃发送窗
+              活跃窗
             </span>
           </div>
         </div>
 
-        <div class="mg-scrubber-zones" title="三色楼层分区：远期图谱 | 截断桥接 | 活跃发送窗">
+        <div class="mg-scrubber-zones" title="三色楼层分区：远期图谱 | 热桥接 | 活跃窗">
           <div class="mg-zone-bar--far" style={{ width: `${zonePercents.far}%` }} />
           <div class="mg-zone-bar--bridge" style={{ width: `${zonePercents.bridge}%` }} />
           <div class="mg-zone-bar--active" style={{ width: `${zonePercents.active}%` }} />

@@ -73,10 +73,10 @@ export const TOM_GAP_EDGE_KINDS: ReadonlySet<EdgeKind> = new Set<EdgeKind>([
 ]);
 
 export const FLOOR_ZONE_LABELS: Record<FloorZone, string> = {
-  active: '活跃发送窗',
-  bridge: '截断桥接区',
-  far: '远期图谱区',
-  hidden: '已隐藏楼层',
+  active: '活跃窗',
+  bridge: '热桥接',
+  far: '远期图谱',
+  hidden: '已隐藏',
 };
 
 export const DELTA_STATUS_LABELS: Record<FloorDeltaStatus, string> = {

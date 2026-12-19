@@ -98,7 +98,7 @@ export function RollRecallModal({ prompt, controller }: RollRecallModalProps) {
             <span aria-hidden="true">·</span>
             <span>事件 {prompt.previousEventCount}</span>
             <span aria-hidden="true">·</span>
-            <span>连续桥 {prompt.previousBridgeCount}</span>
+            <span>热桥接 {prompt.previousBridgeCount}</span>
           </div>
           {summaryText && (
             <div class="mg-roll-modal-summary-text" title={summaryText}>

@@ -8,7 +8,7 @@ import {
 } from 'lucide-preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { detectMemoryMode, getMemoryModeLabel } from '../../../core/memoryMode';
-import { applyMemoryProfile } from '../../../core/memoryProfile';
+import { applyMemoryProfile, matchesMemoryProfile } from '../../../core/memoryProfile';
 import type {
   FloorChronicleItem,
   MemoGraphController,
@@ -55,19 +55,19 @@ const MEMORY_PROFILE_CARDS: ReadonlyArray<{
     profile: 'economy',
     title: '轻量',
     tag: '极速省流',
-    desc: '近 2 楼 · 8k 上限',
+    desc: '近 2 楼 · 8k · 1 楼尾韵',
   },
   {
     profile: 'balanced',
     title: '均衡',
     tag: '默认',
-    desc: '近 3 楼 · 12k 上限',
+    desc: '近 3 楼 · 12k · 3 楼热桥接',
   },
   {
     profile: 'epic',
     title: '史诗',
     tag: '千楼精研',
-    desc: '近 4 楼 · 16k 上限 · 自动分章',
+    desc: '近 4 楼 · 16k · 4 楼热桥接 · 自动分章',
   },
 ];
 
@@ -108,6 +108,7 @@ export function MemoryRulesView({
 
   const currentMemoryMode = useMemo(() => detectMemoryMode(settings), [settings]);
   const memoryModeLabel = getMemoryModeLabel(currentMemoryMode);
+  const profileCustomized = !matchesMemoryProfile(settings, settings.memoryProfile);
 
   const activeExtractPreset = useMemo(
     () => settings.llmPresets.find((p) => p.id === settings.activeExtractPresetId) ?? null,
@@ -349,9 +350,14 @@ export function MemoryRulesView({
       </div>
 
       <div class="mg-card mg-section-card" style={{ marginBottom: '16px' }}>
-        <h3 class="mg-section-heading" style={{ marginBottom: '12px' }}>
-          记忆档位
-        </h3>
+        <div class="mg-row-between" style={{ marginBottom: '12px' }}>
+          <h3 class="mg-section-heading" style={{ margin: 0 }}>
+            记忆档位
+          </h3>
+          {profileCustomized && (
+            <span class="mg-badge mg-badge--loop">已自定义 · 点档位重置</span>
+          )}
+        </div>
 
         <div class="mg-mode-cards mg-mode-cards--3col" role="group" aria-label="记忆档位">
           {MEMORY_PROFILE_CARDS.map((item) => {
@@ -369,9 +375,15 @@ export function MemoryRulesView({
                 <div class="mg-mode-card-head">
                   <span class="mg-mode-card-title">{item.title}</span>
                   <span
-                    class={`mg-badge ${isSelected ? 'mg-badge--success' : 'mg-mode-card-tag'}`}
+                    class={`mg-badge ${
+                      isSelected
+                        ? profileCustomized
+                          ? 'mg-badge--loop'
+                          : 'mg-badge--success'
+                        : 'mg-mode-card-tag'
+                    }`}
                   >
-                    {item.tag}
+                    {isSelected && profileCustomized ? '已偏离' : item.tag}
                   </span>
                 </div>
                 <div class="mg-mode-card-desc">{item.desc}</div>

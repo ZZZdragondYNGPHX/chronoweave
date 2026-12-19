@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
+import { resolvePreviousExtractableFloor } from '../core/memoryProfile';
 import type { MemoGraphController, MemoGraphRuntimeState } from '../types';
 import { hasOpenFocusDrawer } from './components/FocusDrawer';
 import type { GraphSelection } from './components/GraphCanvas';
@@ -122,22 +123,14 @@ export function App({ controller }: AppProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [state.workbenchOpen, state.pendingRollRecallPrompt, searchOpen, selection, controller]);
 
-  const latestExtractableFloor = useMemo(() => {
-    for (let i = state.chronicle.length - 1; i >= 0; i -= 1) {
-      const item = state.chronicle[i];
-      if (
-        (item.role !== 'user' || state.settings.trigger.extractUserFloors) &&
-        (item.floorId !== 0 || state.settings.truncation.includeFloor0InGraph)
-      ) {
-        return item.floorId;
-      }
-    }
-    return null;
-  }, [
-    state.chronicle,
-    state.settings.trigger.extractUserFloors,
-    state.settings.truncation.includeFloor0InGraph,
-  ]);
+  const previousExtractableFloor = useMemo(
+    () => resolvePreviousExtractableFloor(state.chronicle, state.settings),
+    [
+      state.chronicle,
+      state.settings.trigger.extractUserFloors,
+      state.settings.truncation.includeFloor0InGraph,
+    ],
+  );
 
   const hasExtractPreset = Boolean(
     state.settings.activeExtractPresetId &&
@@ -154,9 +147,9 @@ export function App({ controller }: AppProps) {
     return { errors, warns, total: errors + warns };
   }, [state.devLogs]);
 
-  const handleExtractLatest = () => {
-    if (!state.settings.enabled || latestExtractableFloor === null) return;
-    void controller.extractFloor(latestExtractableFloor).catch((err) => {
+  const handleExtractPrevious = () => {
+    if (!state.settings.enabled || previousExtractableFloor === null) return;
+    void controller.extractFloor(previousExtractableFloor).catch((err) => {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       reportControllerError(controller, err);
     });
@@ -235,10 +228,10 @@ export function App({ controller }: AppProps) {
         <WorkbenchShell
           state={state}
           controller={controller}
-          latestExtractableFloor={latestExtractableFloor}
+          previousExtractableFloor={previousExtractableFloor}
           searchOpen={searchOpen}
           devLogAlerts={devLogAlerts}
-          onExtractLatest={handleExtractLatest}
+          onExtractPrevious={handleExtractPrevious}
           onRunSimulationStep={handleRunSimulationStep}
           onToggleSearch={() => setSearchOpen((prev) => !prev)}
           onToggleTheme={handleToggleTheme}
@@ -256,7 +249,8 @@ export function App({ controller }: AppProps) {
               onToggleXrayOverlay={() => setXrayOverlay((v) => !v)}
               onInspectRecallInAtlas={handleInspectRecallInAtlas}
               hasExtractPreset={hasExtractPreset}
-              onExtractLatest={handleExtractLatest}
+              canExtractPrevious={state.settings.enabled && previousExtractableFloor !== null}
+              onExtractPrevious={handleExtractPrevious}
               pendingRuleSegment={pendingMemoryRuleSegment}
               onConsumePendingRuleSegment={handleConsumePendingMemoryRuleSegment}
             />

@@ -979,7 +979,7 @@ export function ChronicleView({
           </div>
           <div class="mg-stat-item">
             <span class="mg-stat-label" style={{ color: 'var(--mg-loop)' }}>
-              连续桥
+              热桥接
             </span>
             <strong class="mg-stat-val mg-mono" style={{ color: 'var(--mg-loop)' }}>
               {metrics.bridge}

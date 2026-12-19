@@ -1,3 +1,4 @@
+import { HOT_BRIDGE_FLOORS } from './memoryProfile';
 import { maxBy } from './maxBy';
 import { actorMemoryFuzzinessIndex, computeRecencySalienceFactor } from './forgetting';
 import { isPendingLoop, pendingLoopSnapshot } from '../types/graph';
@@ -763,7 +764,7 @@ function selectHotBridge(pool: PreparedRecallCandidates, profile: RecallRequest[
   const floors = [...byFloor.values()].reverse().filter(rows => rows.length);
   const economy = profile === 'economy';
   const first = economy ? Math.max(0, floors.findIndex(rows => rows.some(s => s.role !== 'user'))) : 0;
-  const count = economy ? 1 : profile === 'epic' ? 4 : 3;
+  const count = HOT_BRIDGE_FLOORS[profile ?? 'balanced'];
   const world = pool.perspectiveGraph.world;
   const sequence = (s: EvidenceSpan) => world?.spans.get(s.id)?.sequence ?? s.sequence;
   const permission = (s: EvidenceSpan) => {
