@@ -195,6 +195,9 @@ export function selectEffectiveQueries(
 }
 
 export interface ExpandEntityChannelOptions {
+  multiTimepoint?: boolean;
+  turningPointFloors?: ReadonlySet<number>;
+  milestoneEventIds?: ReadonlySet<string>;
   entityStats?: ReadonlyMap<string, EntityFloorStats>;
   explicitEntityIds?: ReadonlySet<string>;
   openLoopIds?: ReadonlySet<string>;
@@ -202,6 +205,30 @@ export interface ExpandEntityChannelOptions {
   perEntityLimit?: number;
   /** Minimum entity match confidence to trigger expansion (default 0.25). */
   minEntityConfidence?: number;
+}
+
+/** Keep endpoints and one representative per floor band, then fill in ordinary rank order. */
+function evolutionEvents(ranked: EventNode[], limit: number, options: ExpandEntityChannelOptions) {
+  const chronological = [...ranked].sort((a, b) => a.floorId - b.floorId || b.salience - a.salience || a.id.localeCompare(b.id));
+  const first = chronological[0], maxFloor = chronological.at(-1)!.floorId;
+  const last = ranked.find(e => e.floorId === maxFloor)!;
+  const selected = new Set([first, last]);
+  const width = (last.floorId - first.floorId + 1) / 4;
+  const priority = (event: EventNode) => options.milestoneEventIds?.has(event.id) ? 2
+    : options.turningPointFloors?.has(event.floorId) ? 1 : 0;
+  for (let band = 0; band < 4; band++) {
+    const start = first.floorId + band * width;
+    const distance = (event: EventNode) => Math.abs(event.floorId - start - width / 2);
+    const best = chronological.filter(e => !selected.has(e) && e.floorId >= start && e.floorId < start + width)
+      .sort((a, b) => priority(b) - priority(a) || b.salience - a.salience || distance(a) - distance(b))[0];
+    if (best) selected.add(best);
+  }
+  selected.add(chronological[1]);
+  for (const event of ranked) {
+    if (selected.size >= limit) break;
+    selected.add(event);
+  }
+  return [...selected].slice(0, limit);
 }
 
 /**
@@ -258,7 +285,7 @@ export function expandEntityChannel(
     if (!participating?.length) continue;
     const hubFactor = weight(entityId);
 
-    const ranked = [...participating]
+    const ordered = [...participating]
       .sort((a, b) => {
         const ovDiff = overlap.get(b.id)! - overlap.get(a.id)!;
         if (ovDiff !== 0) return ovDiff;
@@ -268,8 +295,9 @@ export function expandEntityChannel(
         if (Math.abs(salDiff) > 1e-6) return salDiff;
         if (b.floorId !== a.floorId) return b.floorId - a.floorId;
         return a.id.localeCompare(b.id);
-      })
-      .slice(0, perEntityLimit);
+      });
+    const ranked = options.multiTimepoint && options.explicitEntityIds?.has(entityId) && ordered.length > perEntityLimit
+      ? evolutionEvents(ordered, perEntityLimit, options) : ordered.slice(0, perEntityLimit);
 
     for (let i = 0; i < ranked.length; i++) {
       const event = ranked[i];
@@ -484,6 +512,8 @@ export interface DirectChannelBundle {
 }
 
 export interface CollectDirectChannelsInput {
+  multiTimepoint?: boolean;
+  turningPointFloors?: ReadonlySet<number>;
   retrievalIndex: RetrievalIndex;
   selection?: EffectiveQuerySelection;
   openLoopIds?: ReadonlySet<string>;
@@ -571,11 +601,19 @@ export function collectDirectChannelScores(input: CollectDirectChannelsInput): D
         }
       }
     }
+    if (input.multiTimepoint) {
+      // A rewrite can omit the name from the original question.
+      for (const id of intent.explicitEntityIds) {
+        if (retrievalIndex.docTypes.get(id) === 'entity') entityConfById.set(id, 1);
+      }
+    }
     // A secondary query or planner rewrite may mention an explicitly omitted entity again.
     for (const id of intent.excludedEntityIds ?? []) entityConfById.delete(id);
   }
   const entityEvents = entityChannelEnabled
     ? expandEntityChannel(entityConfById, events, {
+      multiTimepoint: input.multiTimepoint, turningPointFloors: input.turningPointFloors,
+      milestoneEventIds: input.multiTimepoint ? new Set(chapters.flatMap(c => c.milestoneEventIds)) : undefined,
       entityStats: retrievalIndex.entityStats, explicitEntityIds: new Set(intent.explicitEntityIds), openLoopIds: input.openLoopIds,
     })
     : new Map<string, number>();
@@ -718,6 +756,9 @@ function standoutVectorThreshold(
 }
 
 export function scoreEventEvidence(input: {
+  multiTimepoint?: boolean;
+  chapters?: readonly ChapterSummaryNode[];
+  drillDown?: boolean;
   index: RetrievalIndex;
   selection: EffectiveQuerySelection;
   queryText: string;
@@ -799,6 +840,20 @@ export function scoreEventEvidence(input: {
     const support = content.get(span.id);
     if (support) for (const id of span.eventIds) content.set(id, Math.max(content.get(id) ?? 0, support));
   }
+  // Apply the same admission rule to both the displayed chapter and its event support.
+  const { chapterDirectScores } = direct;
+  if (!small && !overview && chapterDirectScores.size) {
+    for (const chapter of input.chapters ?? []) {
+      if ((content.get(chapter.id) ?? 0) < 0.5 && !chapter.keyEntityIds.some(id => explicit.has(id))) {
+        chapterDirectScores.delete(chapter.id);
+      }
+    }
+  }
+  const chapterScore = (chapter: ChapterSummaryNode) => chapterDirectScores.get(chapter.id) ?? 0;
+  const drills = !input.drillDown ? [] : (input.chapters ?? [])
+    .filter(c => !conflicts.has(c.id) && chapterScore(c) >= direct.dynamicThresholds.chapter)
+    .sort((a, b) => chapterScore(b) - chapterScore(a) || a.id.localeCompare(b.id)).slice(0, 2)
+    .map(chapter => ({ chapter, milestones: new Set(chapter.milestoneEventIds), candidates: [] as EventNode[] }));
   const scores = new Map<string, number>();
   for (const event of events.values()) {
     if (!farFloors.has(event.floorId)) continue;
@@ -832,6 +887,9 @@ export function scoreEventEvidence(input: {
     // real cause or an actor's knowledge gap. Explicit exclusions are absolute.
     if (conflicts.has(id) || (!small && castConflict)) continue;
 
+    for (const { chapter, candidates } of drills) {
+      if (event.floorId >= chapter.floorStart && event.floorId <= chapter.floorEnd) candidates.push(event);
+    }
     let contextual = 0;
     for (const pid of participants) {
       if (!focus.has(pid) || explicit.has(pid)) continue;
@@ -846,7 +904,8 @@ export function scoreEventEvidence(input: {
       : trigger >= CHANNEL_MIN_SIGNIFICANCE.openLoop && (lexical >= 0.25 || input.prospective.has(id))
       ? Math.min(1, trigger / 3) : 0;
     const anchor = small && participants.some(pid => sceneIds.has(pid)) ? 0.5 : 0;
-    const directHit = Math.max(lexical, 0.65 * named, 0.75 * contextual, anchor, loop,
+    const evolution = input.multiTimepoint && direct.entityEvents.has(id) && participants.some(pid => explicit.has(pid));
+    const directHit = Math.max(evolution ? 0.85 : 0, lexical, 0.65 * named, 0.75 * contextual, anchor, loop,
       requestedLoop ? 1 : 0, overview ? 0.6 : 0,
       small ? Math.min(1, Math.max(bm25, concept)) : 0);
     // A standout can stand alone. Never count it twice as corroboration.
@@ -854,7 +913,20 @@ export function scoreEventEvidence(input: {
     const score = Math.max(semantic, directHit + 0.25 * vector + 0.2 * named * lexical);
     if (score >= 0.5) scores.set(id, score);
   }
-  return { scores, conflicts, content };
+  // Only candidates that passed the far-floor, conflict and cast checks above can inherit
+  // support. Keep chapter drill-down isolated from raw BM25F so it never distorts channel peaks.
+  const chapterDrillScores = new Map<string, number>();
+  for (const { chapter, milestones, candidates } of drills) {
+    const alignment = (id: string) => Math.max(content.get(id) ?? 0, direct.vectorEvents.get(id) ?? 0);
+    candidates.sort((a, b) => Number(milestones.has(b.id)) - Number(milestones.has(a.id))
+      || alignment(b.id) - alignment(a.id) || b.salience - a.salience || a.id.localeCompare(b.id));
+    const chapterRank = chapterScore(chapter);
+    for (const { id } of candidates.slice(0, 6)) {
+      const support = milestones.has(id) ? 0.75 : 0.5;
+      chapterDrillScores.set(id, Math.max(chapterDrillScores.get(id) ?? 0, support * (1 + Math.min(0.25, chapterRank / 100))));
+    }
+  }
+  return { scores, conflicts, content, chapterDrillScores };
 }
 
 export interface FusedEventCandidate {
@@ -869,6 +941,8 @@ export interface FuseEventCandidatesInput {
   intent: RecallIntent;
   /** Qualified far roots and their absolute evidence, before any top-K or RRF. */
   evidence?: ReadonlyMap<string, number>;
+  /** Auxiliary Epic chapter drill-down scores isolated from raw lexical channel gating. */
+  chapterDrillEvents?: ReadonlyMap<string, number>;
   events: ReadonlyMap<string, EventNode>;
   channels: {
     bm25f: ReadonlyMap<string, number>;
@@ -1086,6 +1160,32 @@ export function fuseEventCandidates(input: FuseEventCandidatesInput): EventFusio
           entry.fusionReasons.push(`strong_direct:${ch}`);
         }
       }
+    }
+  }
+
+  if (!suppressFarRecall && input.chapterDrillEvents?.size) {
+    const drilled = [...input.chapterDrillEvents.entries()]
+      .filter(([eventId, score]) => events.has(eventId) && score > 0)
+      .sort((a, b) => b[1] - a[1]
+        || (events.get(b[0])!.salience - events.get(a[0])!.salience)
+        || a[0].localeCompare(b[0]));
+    for (let i = 0; i < drilled.length; i++) {
+      const [eventId, rawSupport] = drilled[i];
+      const rank = i + 1;
+      let entry = unionMap.get(eventId);
+      if (!entry) {
+        entry = {
+          eventId,
+          fusionScore: 0,
+          channelRanks: {},
+          fusionReasons: [],
+          isStrongDirectHit: false,
+          channelCount: 0,
+        };
+        unionMap.set(eventId, entry);
+      }
+      entry.fusionScore += 0.15 * Math.min(1, rawSupport) / (rrfK + rank);
+      entry.fusionReasons.push(`chapter_drill#${rank}`);
     }
   }
 

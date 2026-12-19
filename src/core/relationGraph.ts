@@ -24,6 +24,7 @@ export interface DirectedTransitionGraph {
 export interface RelationGraphOptions {
   queryText?: string;
   hubDegreeThreshold?: number;
+  includeSpans?: boolean | ReadonlySet<string>;
 }
 
 /** Build a disposable retrieval projection without changing authoritative GraphEdges. */
@@ -34,8 +35,11 @@ export function buildRelationGraph(
   options: RelationGraphOptions = {},
 ): DirectedTransitionGraph {
   const validChapters = chapters.filter(c => c.chatId === graph.chatId && c.status === 'ok');
+  const include = options.includeSpans ?? true;
+  const spanIds = include === true ? [...graph.spans.keys()]
+    : include === false ? [] : [...include].filter(id => graph.spans.has(id));
   const nodeIds = [...new Set([
-    ...graph.entities.keys(), ...graph.events.keys(), ...graph.spans.keys(),
+    ...graph.entities.keys(), ...graph.events.keys(), ...spanIds,
     ...validChapters.map(c => c.id),
   ])].sort();
   const adjacency = new Map(nodeIds.map(id => [id, new Map<string, DirectedTransition>()]));
@@ -79,7 +83,8 @@ export function buildRelationGraph(
   for (const event of [...graph.events.values()].sort((a, b) => a.id.localeCompare(b.id))) {
     for (const id of [...new Set([...event.actorIds, ...event.targetIds])].sort()) link(event.id, id, 1);
   }
-  for (const span of [...graph.spans.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+  for (const spanId of spanIds.sort((a, b) => a.localeCompare(b))) {
+    const span = graph.spans.get(spanId)!;
     for (const id of [...new Set([...span.entityIds, ...span.eventIds])].sort()) link(span.id, id, 0.6);
   }
   for (const chapter of validChapters.sort((a, b) => a.id.localeCompare(b.id))) {

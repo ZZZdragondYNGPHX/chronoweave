@@ -151,6 +151,79 @@ export function resolveBm25fOptions(
   };
 }
 
+interface FieldTerms {
+  tokenCount: number;
+  tokens: string[];
+  counts: Uint32Array;
+  serialPrefixes?: Set<string>;
+}
+
+function fieldTerms(text: string, trie: EntityTrie | undefined, emitEntityTokens: boolean): FieldTerms {
+  const { tokens: rawTokens } = tokenizeText(text, trie, { emitEntityTokens });
+  const tf = new Map<string, number>();
+  let serialPrefixes: Set<string> | undefined;
+  for (const token of rawTokens) {
+    tf.set(token, (tf.get(token) ?? 0) + 1);
+    const prefix = SERIAL_TOKEN_RE.exec(token)?.[1];
+    if (prefix) (serialPrefixes ??= new Set()).add(prefix);
+  }
+  const tokens = new Array<string>(tf.size);
+  const counts = new Uint32Array(tf.size);
+  let i = 0;
+  for (const [token, count] of tf) {
+    tokens[i] = token;
+    counts[i] = count;
+    i++;
+  }
+  return { tokenCount: rawTokens.length, tokens, counts, serialPrefixes };
+}
+
+interface FieldBucket {
+  fields: Map<string, FieldTerms>;
+  termCount: number;
+}
+
+// Buckets never hold a trie, document IDs, postings or corpus-dependent statistics.
+const fieldBuckets = new Map<string, FieldBucket>();
+const MAX_CACHED_FIELDS = 60_000;
+const MAX_CACHED_TERMS = 1_500_000;
+
+export function clearBm25fFieldCache(): void {
+  fieldBuckets.clear();
+}
+
+function fieldCache(fingerprint: string, emit: boolean) {
+  const key = JSON.stringify([fingerprint, emit]);
+  const bucket = fieldBuckets.get(key) ?? { fields: new Map<string, FieldTerms>(), termCount: 0 };
+  fieldBuckets.delete(key);
+  if (fieldBuckets.size === 2) fieldBuckets.delete(fieldBuckets.keys().next().value!);
+  const olderKey = fieldBuckets.keys().next().value;
+  fieldBuckets.set(key, bucket);
+  const totalFields = () => bucket.fields.size + (olderKey !== undefined ? (fieldBuckets.get(olderKey)?.fields.size ?? 0) : 0);
+  const totalTerms = () => bucket.termCount + (olderKey !== undefined ? (fieldBuckets.get(olderKey)?.termCount ?? 0) : 0);
+  return {
+    get: (text: string) => bucket.fields.get(text),
+    set(text: string, terms: FieldTerms) {
+      const addTerms = terms.tokens.length;
+      if (addTerms > MAX_CACHED_TERMS) return;
+      if (olderKey !== undefined && (totalFields() >= MAX_CACHED_FIELDS || totalTerms() + addTerms > MAX_CACHED_TERMS)) {
+        fieldBuckets.delete(olderKey);
+      }
+      while (bucket.fields.size >= MAX_CACHED_FIELDS || bucket.termCount + addTerms > MAX_CACHED_TERMS) {
+        const oldestKey = bucket.fields.keys().next().value;
+        if (oldestKey === undefined) break;
+        const evicted = bucket.fields.get(oldestKey)!;
+        bucket.fields.delete(oldestKey);
+        bucket.termCount -= evicted.tokens.length;
+      }
+      const prev = bucket.fields.get(text);
+      if (prev) bucket.termCount -= prev.tokens.length;
+      bucket.fields.set(text, terms);
+      bucket.termCount += addTerms;
+    },
+  };
+}
+
 export class BM25FIndex {
   private readonly docIds: string[] = [];
   private readonly postings = new Map<string, Bm25fPosting[]>();
@@ -165,6 +238,7 @@ export class BM25FIndex {
     options?: Bm25fPartialOptions,
     entityTrie?: EntityTrie,
     useUniformWeights = false,
+    entityTrieFingerprint?: string,
   ) {
     this.options = resolveBm25fOptions(options, useUniformWeights);
     this.entityTrie = entityTrie;
@@ -195,7 +269,8 @@ export class BM25FIndex {
       verbatim: 0,
     };
 
-    const tokenizeOpts = { emitEntityTokens: this.options.emitEntityTokens };
+    const emit = this.options.emitEntityTokens ?? true;
+    const cache = docCount && entityTrieFingerprint !== undefined ? fieldCache(entityTrieFingerprint, emit) : undefined;
 
     for (let docIdx = 0; docIdx < docCount; docIdx++) {
       const doc = documents[docIdx];
@@ -205,22 +280,21 @@ export class BM25FIndex {
       for (const field of BM25F_FIELDS) {
         const text = doc.fields[field];
         if (!text) continue;
-        const { tokens } = tokenizeText(text, this.entityTrie, tokenizeOpts);
-        if (tokens.length === 0) continue;
+        let terms = cache?.get(text);
+        if (!terms) {
+          terms = fieldTerms(text, this.entityTrie, emit);
+          cache?.set(text, terms);
+        }
+        const { tokenCount, tokens, counts, serialPrefixes } = terms;
+        if (!tokenCount) continue;
 
-        rawLengths[field][docIdx] = tokens.length;
-        totalLen[field] += tokens.length;
+        rawLengths[field][docIdx] = tokenCount;
+        totalLen[field] += tokenCount;
         nonEmptyCount[field]++;
 
-        const tfMap = new Map<string, number>();
-        let serialPrefixes: Set<string> | undefined;
-        for (const token of tokens) {
-          tfMap.set(token, (tfMap.get(token) ?? 0) + 1);
-          const prefix = SERIAL_TOKEN_RE.exec(token)?.[1];
-          if (prefix) (serialPrefixes ??= new Set()).add(prefix);
-        }
-
-        for (const [token, tf] of tfMap) {
+        for (let i = 0; i < tokens.length; i++) {
+          const token = tokens[i];
+          const tf = counts[i];
           let list = this.postings.get(token);
           if (!list) {
             list = [];

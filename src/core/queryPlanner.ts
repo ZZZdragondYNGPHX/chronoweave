@@ -138,7 +138,7 @@ const INTENT_RULES: readonly IntentRule[] = [
   },
   {
     kind: 'history',
-    strong: /以前|曾经|当初|当年|最初|原本|早先|从前|过去|那时候|最早|往事|历史|起初|第一次|第\s*\d+\s*楼|\bf\d+\b|\b(?:before|previously|originally|earlier|used to|back then|history|as of)\b/i,
+    strong: /以前|曾经|当初|当年|最初|原本|早先|从前|过去|那时候|最早|往事|历史|起初|第一次|演变|如何变化|怎么变化|第\s*\d+\s*楼|\bf\d+\b|\b(?:before|previously|originally|earlier|used to|back then|history|as of)\b/i,
     moderate: /之前|那时|回忆|回顾|昔日|旧事/,
   },
   {

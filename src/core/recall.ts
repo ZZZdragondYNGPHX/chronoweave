@@ -36,6 +36,8 @@ import { buildProspectiveIndex, scoreProspectiveTriggers } from './prospective';
 import { coordinateHierarchy } from './hierarchy';
 import { getProjectionSource } from './ledger';
 
+const PPR_SPAN_LIMIT = 256;
+
 type ContextualRecallRequest = RecallRequest & Pick<ClassifyRecallIntentInput, 'latestAssistantText' | 'hasAwaitingCovenant'>;
 
 function recallAudienceKey(options: RecallRequest['nextOptions']) {
@@ -291,12 +293,31 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     if (mode === 'none') return new Map<string, number>();
     const damping = nextOpts?.pprDamping ?? DEFAULT_PPR_DAMPING;
     if (!Number.isFinite(damping) || damping < 0 || damping > 1) throw new RangeError('pprDamping must be in [0, 1]');
+    // Only bound the diffusion graph. Passage search and hot bridge use all authorized spans.
+    let includeSpans: true | Set<string> = true;
+    if (spans.size > PPR_SPAN_LIMIT) {
+      const active = [...spans.values()].filter(s => !farFloors.has(s.floorId)
+        || spanDirectScores.has(s.id) || strongIndependentSpans.has(s.id) || restart.has(s.id));
+      if (active.length > PPR_SPAN_LIMIT) {
+        const score = (id: string) => Math.max(spanDirectScores.get(id) ?? 0, restart.get(id) ?? 0);
+        active.sort((a, b) => Number(restart.has(b.id)) - Number(restart.has(a.id))
+          || score(b.id) - score(a.id) || b.floorId - a.floorId || a.id.localeCompare(b.id));
+      }
+      includeSpans = new Set(active.slice(0, PPR_SPAN_LIMIT).map(s => s.id));
+    }
     return directedPersonalizedPageRank(buildRelationGraph(filtered, resolvedIntent, chapters, {
-      queryText: request.queryText,
+      queryText: request.queryText, includeSpans,
     }), restart, { damping });
   };
 
+  const epic = request.memoryProfile === 'epic' && resolvedIntent.primary !== 'continue' && resolvedIntent.primary !== 'low_info';
+  const multiTimepoint = epic && explicit.size > 0
+    && resolvedIntent.kinds.some(kind => kind === 'history' || kind === 'state' || kind === 'epistemic');
   const direct = collectDirectChannelScores({
+    multiTimepoint,
+    turningPointFloors: multiTimepoint ? new Set([...filtered.edges.values()]
+      .filter(edge => ['STATE', 'CONTRADICTS', 'FULFILLS', 'CAUSES'].includes(edge.kind))
+      .map(edge => edge.sourceFloor)) : undefined,
     retrievalIndex,
     selection,
     openLoopIds: authoritativeOpenLoopIds,
@@ -321,8 +342,10 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   }
   const spanDirectScores = direct.spanDirectScores;
   const chapterDirectScores = direct.chapterDirectScores;
-  if (nextOpts?.enableEmptyGating !== false) {
+  const drillDown = epic && !small && !resolvedIntent.kinds.includes('overview') && chapterDirectScores.size > 0;
+  if (nextOpts?.enableEmptyGating !== false || drillDown || multiTimepoint) {
     evidence = scoreEventEvidence({
+      multiTimepoint, chapters, drillDown,
       index: retrievalIndex, selection, queryText: request.queryText, intent: resolvedIntent, direct, events, spans, entities: restricted ? entities : authorityGraph.entities,
       sceneIds, farFloors, plannerEntityIds: request.plannerEntityIds, plannerLoopIds: request.plannerLoopIds,
       prospective: prospectiveScores,
@@ -330,12 +353,6 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
     for (const id of evidence.conflicts) {
       spanDirectScores.delete(id);
       chapterDirectScores.delete(id);
-    }
-    if (!small && !resolvedIntent.kinds.includes('overview')) {
-      for (const id of chapterDirectScores.keys()) {
-        if ((evidence.content.get(id) ?? 0) < 0.5 && !chapters.find(c => c.id === id)?.keyEntityIds
-          .some(entityId => resolvedIntent.explicitEntityIds.includes(entityId))) chapterDirectScores.delete(id);
-      }
     }
   }
 
@@ -389,7 +406,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   const contextualAnchors = new Set<string>();
   const passageDocs = passages.filter(p => p.spanIds.length > 1 || p.contextHeader)
     .map(p => ({ id: p.id, fields: { verbatim: p.text, cues: p.contextHeader } }));
-  const passageIndex = new BM25FIndex(passageDocs, nextOpts?.bm25f, retrievalIndex.entityTrie, nextOpts?.useUniformWeights);
+  const passageIndex = new BM25FIndex(passageDocs, nextOpts?.bm25f, retrievalIndex.entityTrie,
+    nextOpts?.useUniformWeights, retrievalIndex.entityTrieFingerprint);
   const passageScores = searchQueries(queries, decaySecondary, query => passageIndex.search(query));
   // 独立段落语料的 IDF 量级可能远低于全图（例如全图只有一个可展开段落）。
   const passageThreshold = computeDynamicLexicalThresholds(passageDocs.length, queries[0] ?? '').bm25f * 1.15;
@@ -513,6 +531,7 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   const fusionResult = fuseEventCandidates({
     intent: resolvedIntent,
     evidence: evidence?.scores,
+    chapterDrillEvents: evidence?.chapterDrillScores,
     events,
     channels: {
       bm25f: direct.bm25fEvents,
@@ -630,7 +649,8 @@ export function prepareRecallCandidates(graph: ProjectedGraph, request: Contextu
   return { chapters, events, spans, entities, filtered, edgesByNode, documents, queryEmbeddings, eventVectors, seedScores, seeds, ppr, bridgeFloors, bridgeEvents, bridgeIds, activeEntities, protectedEvents, protectedEdges, intent: resolvedIntent, fusionResult, spanDirectScores, chapterDirectScores, evidence, small,
     passages, passageBySpan, strongIndependentSpans, directAnchorSpans, contextualAnchors,
     rerankMembers: undefined as ReadonlyMap<string, readonly string[]> | undefined,
-    temporalGraph: graph, perspectiveGraph, effectivePerspective, perspectiveScope, audienceKey, ...owners,
+    temporalGraph: graph, perspectiveGraph, effectivePerspective, perspectiveScope, audienceKey, memoryProfile: request.memoryProfile,
+    temporalKey: JSON.stringify([request.nextOptions?.useTemporal !== false, request.nextOptions?.asOfFloor ?? null]), ...owners,
     hasDirectLoop, authoritativeOpenLoopIds, excludedItems, asOfFloor, indexCacheHit, prepareMs, queries,
     usedEmbedding: nodeVectors.hasVector.size > 0 };
 }
@@ -639,7 +659,10 @@ export type PreparedRecallCandidates = ReturnType<typeof prepareRecallCandidates
 
 /** 重排、裁判与最终编码只复用同一受众和同一轮证据限制下的候选池。 */
 export function resolveRecallCandidates(graph: ProjectedGraph, request: ContextualRecallRequest, prepared?: PreparedRecallCandidates) {
-  return prepared && prepared.audienceKey === recallAudienceKey(request.nextOptions)
+  const temporalKey = JSON.stringify([request.nextOptions?.useTemporal !== false, request.nextOptions?.asOfFloor ?? null]);
+  return prepared && prepared.memoryProfile === request.memoryProfile
+    && prepared.temporalKey === temporalKey
+    && prepared.audienceKey === recallAudienceKey(request.nextOptions)
     ? prepared : prepareRecallCandidates(graph, request);
 }
 
@@ -692,15 +715,23 @@ export function selectRerankCandidates(graph: ProjectedGraph, request: Contextua
   pool.rerankMembers = rerankMembers;
   if (quietEconomyTurn(request, pool) || fusionResult.suppressFarRecall) return [];
   const far = new Set(request.truncationPlan.farTruncatedFloorIds);
-  const candidates = rankFarEvents(pool, request).slice(0, 32).map(event => ({
+  const farEvents = rankFarEvents(pool, request).slice(0, 32);
+  const candidates = farEvents.map(event => ({
     id: event.id, text: [event.atom, event.causalNotes ?? '', ...event.verbatimQuotes].join(' '),
   }));
+  const canExpand = request.memoryProfile !== 'economy' || pool.intent.needsVerbatim;
+  const highEventScores = new Map(farEvents.slice(0, pool.intent.needsVerbatim ? 6 : 3)
+    .map(event => [event.id, fusionResult.candidateMap.get(event.id)?.fusionScore ?? 0]));
+  const eventSupport = (span: EvidenceSpan) => canExpand
+    ? maxBy(span.eventIds, id => highEventScores.get(id) ?? 0, 0) : 0;
   const delivered = new Set(request.deliveredSpanIds);
   const ranked = [...spans.values()]
     .filter(span => far.has(span.floorId) && !request.truncationPlan.bridgeFloorIds.includes(span.floorId)
-      && pool.passageBySpan.has(span.id) && !delivered.has(span.id) && hasSpanSupport(pool, span))
+      && pool.passageBySpan.has(span.id) && !delivered.has(span.id)
+      && (hasSpanSupport(pool, span) || (canExpand && span.eventIds.some(id => highEventScores.has(id)))))
     .sort((a, b) => (spanDirectScores.get(b.id) ?? 0) - (spanDirectScores.get(a.id) ?? 0)
-      || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0));
+      || (ppr.get(b.id) ?? 0) - (ppr.get(a.id) ?? 0)
+      || eventSupport(b) - eventSupport(a));
   const sent = new Set<string>();
   let remaining = 12_000;
   for (const span of ranked) {
@@ -1001,6 +1032,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
   const highEvents = new Set(rankedEvents.slice(0, 3).map(event => event.id));
   const highSupport = (s: EvidenceSpan) => s.eventIds.some(id => highEvents.has(id));
   const canExpand = request.memoryProfile !== 'economy' || intent.needsVerbatim;
+  const rerankedEventSpan = (s: EvidenceSpan) => Boolean(effectiveRerankScores?.has(s.id) && s.eventIds.some(id => eventIds.has(id)));
   const ranked = [...spans.values()].filter(s => {
     if (hotFloors.has(s.floorId)) return hot.has(s.id);
     if (!eligible(s)) return false;
@@ -1010,7 +1042,7 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     if (decisionSkipFar) return directAllowed(s.id);
     if (skipFar) return false;
     if (hasSelection) return directAllowed(s.id) || (alignedSpan(s) && (s.eventIds.length > 0 || directAnchorSpans.has(s.id)));
-    return (hasSpanSupport(resolvedPrepared, s) || (canExpand && highSupport(s)))
+    return (hasSpanSupport(resolvedPrepared, s) || (canExpand && highSupport(s)) || rerankedEventSpan(s))
       && passesRerank(s.id, s.floorId);
   }).sort((a, b) => {
     if (!effectiveRerankScores) {
@@ -1032,7 +1064,8 @@ export function recall(graph: ProjectedGraph, request: ContextualRecallRequest, 
     const passage = passageBySpan.get(anchor.id);
     let group = [anchor];
     if (passage && expanded.has(passage.id) && contextualAnchors.has(anchor.id)) continue;
-    const extra = passage && !hasSelection && !hasSpanSupport(resolvedPrepared, anchor);
+    const extra = passage && !hasSelection && !hasSpanSupport(resolvedPrepared, anchor)
+      && !effectiveRerankScores?.has(anchor.id);
     const expand = passage && !expanded.has(passage.id) && (directAllowed(anchor.id)
       || (canExpand && extraWindows < 3 && (intent.needsVerbatim || highSupport(anchor))));
     if (extra && !expand) continue;

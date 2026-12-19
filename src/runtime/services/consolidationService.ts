@@ -26,6 +26,38 @@ function floorDeltaContentKey(delta: FloorDelta): string {
 }
 type SimulationBranch = Pick<ProjectedGraph, 'chatId' | 'activeFloorSwipes' | 'floorProseHashes' | 'floorDeltaStatus'>;
 
+function* readyChapterSegments(
+  chronicle: MemoGraphRuntimeState['chronicle'],
+  minStart: number,
+  extractUsers: boolean,
+  coveredByChapter: ReadonlySet<number>,
+) {
+  let segmentStart = minStart;
+  let extracted: number[] = [], coveredFloors = new Set<number>();
+  for (const item of chronicle) {
+    if (item.floorId < minStart) continue;
+    if (coveredByChapter.has(item.floorId)) {
+      if (extracted.length) yield { segmentStart, extracted, coveredFloors };
+      segmentStart = item.floorId + 1;
+      extracted = [];
+      coveredFloors = new Set();
+      continue;
+    }
+    const visible = !item.isHidden && item.zone !== 'hidden';
+    if (visible && item.status !== 'ok' && (item.role !== 'user' || extractUsers)) {
+      if (extracted.length) yield { segmentStart, extracted, coveredFloors };
+      if (item.status === 'pending') return;
+      segmentStart = item.floorId + 1;
+      extracted = [];
+      coveredFloors = new Set();
+      continue;
+    }
+    if (visible && item.status === 'ok') extracted.push(item.floorId);
+    coveredFloors.add(item.floorId);
+  }
+  if (extracted.length) yield { segmentStart, extracted, coveredFloors };
+}
+
 export class ConsolidationService {
   constructor(
     private readonly session: RuntimeSession,
@@ -540,50 +572,46 @@ export class ConsolidationService {
       ?? (truncation.alwaysKeepFloor0 && !truncation.archiveFloor0AfterInit);
     const minStart = preserveOpening || !truncation.includeFloor0InGraph ? 1 : 0;
     const scope = isRestrictedCovenantChat(this.session.state.settings.covenant, chatId) ? 'shared' : 'omniscient';
-    let baseStart = minStart;
+    const coveredByChapter = new Set<number>();
     for (const chapter of this.session.state.chapters) {
-      if (chapter.status === 'ok' && (chapter.perspectiveScope ?? 'omniscient') === scope) baseStart = Math.max(baseStart, chapter.floorEnd + 1);
+      if (chapter.status !== 'ok' || (chapter.perspectiveScope ?? 'omniscient') !== scope) continue;
+      for (let floor = chapter.floorStart; floor <= chapter.floorEnd; floor++) coveredByChapter.add(floor);
     }
     const { chronicle, projectedGraph: graph, settings } = this.session.state;
     if (!graph) return;
-    const extracted: number[] = [], coveredFloors = new Set<number>();
-    for (const item of chronicle.slice(baseStart)) {
-      if (!item.isHidden && item.zone !== 'hidden') {
-        if (item.status === 'ok') extracted.push(item.floorId);
-        else if (item.role !== 'user' || settings.trigger.extractUserFloors) break;
-      }
-      coveredFloors.add(item.floorId);
-    }
     const interval = compaction.autoChapterInterval;
-    if (coveredFloors.size < Math.min(5, interval) || !extracted.length) return;
-    let start = Math.max(baseStart, extracted[0] - interval + 1);
     let boundary: ReturnType<typeof detectNaturalChapterBoundary> = null;
     let audienceEntityIds: string[] | undefined;
-    while (start <= extracted.at(-1)!) {
-      let narrative = graph;
-      let stateHistory: NonNullable<ProjectedGraph['world']>['stateSlotHistory'] | undefined;
-      if (scope === 'shared') {
-        const end = Math.min(extracted.at(-1)!, start + interval - 1);
-        audienceEntityIds = chapterAudience(graph, start, end, { perspectiveScope: scope }, true);
-        if (!audienceEntityIds.length) return;
-        const view = filterByPerspective(graph, { mode: 'character', entityIds: audienceEntityIds },
-          { events: [...graph.events.values()], edges: [...graph.edges.values()], entities: [...graph.entities.values()] });
-        const claims = view.actorView?.claims;
-        stateHistory = new Map([...graph.world?.stateSlotHistory ?? []].map(([id, slots]) =>
-          [id, slots.filter(slot => claims?.has(slot.claim))]));
-        const timeline = view.timeline && { ...view.timeline,
-          floorClocks: new Map([...view.timeline.floorClocks].filter(([id]) => !view.secretFloors.has(id))) };
-        narrative = { ...graph, world: undefined, timeline,
-          events: new Map(view.events!.map(e => [e.id, e])), entities: new Map(view.entities!.map(e => [e.id, e])),
-          edges: new Map(view.edges!.filter(e => claims?.has(graph.world?.assertionHistory.get(e.id)?.claim ?? ''))
-            .map(e => [e.id, e])) };
+    for (const { segmentStart, extracted, coveredFloors } of readyChapterSegments(chronicle, minStart, settings.trigger.extractUserFloors, coveredByChapter)) {
+      if (coveredFloors.size < Math.min(5, interval)) continue;
+      let start = Math.max(segmentStart, extracted[0] - interval + 1);
+      while (start <= extracted.at(-1)!) {
+        let narrative = graph;
+        let stateHistory: NonNullable<ProjectedGraph['world']>['stateSlotHistory'] | undefined;
+        if (scope === 'shared') {
+          const end = Math.min(extracted.at(-1)!, start + interval - 1);
+          audienceEntityIds = chapterAudience(graph, start, end, { perspectiveScope: scope }, true);
+          if (!audienceEntityIds.length) break;
+          const view = filterByPerspective(graph, { mode: 'character', entityIds: audienceEntityIds },
+            { events: [...graph.events.values()], edges: [...graph.edges.values()], entities: [...graph.entities.values()] });
+          const claims = view.actorView?.claims;
+          stateHistory = new Map([...graph.world?.stateSlotHistory ?? []].map(([id, slots]) =>
+            [id, slots.filter(slot => claims?.has(slot.claim))]));
+          const timeline = view.timeline && { ...view.timeline,
+            floorClocks: new Map([...view.timeline.floorClocks].filter(([id]) => !view.secretFloors.has(id))) };
+          narrative = { ...graph, world: undefined, timeline,
+            events: new Map(view.events!.map(e => [e.id, e])), entities: new Map(view.entities!.map(e => [e.id, e])),
+            edges: new Map(view.edges!.filter(e => claims?.has(graph.world?.assertionHistory.get(e.id)?.claim ?? ''))
+              .map(e => [e.id, e])) };
+        }
+        boundary = detectNaturalChapterBoundary(narrative, extracted, start, { maxFloors: interval, coveredFloors, stateHistory });
+        if (!boundary) break;
+        const end = boundary.floorEnd;
+        if ([...narrative.events.values()].some(e => e.floorId >= start && e.floorId <= end)) break;
+        start = end + 1;
+        boundary = null;
       }
-      boundary = detectNaturalChapterBoundary(narrative, extracted, start, { maxFloors: interval, coveredFloors, stateHistory });
-      if (!boundary) return;
-      const end = boundary.floorEnd;
-      if ([...narrative.events.values()].some(e => e.floorId >= start && e.floorId <= end)) break;
-      start = end + 1;
-      boundary = null;
+      if (boundary) break;
     }
     if (!boundary) return;
     const { floorStart, floorEnd, reason } = boundary;

@@ -23,6 +23,7 @@ import type { RetrievalCueMode } from '../types/recall';
 import {
   BM25FIndex,
   BM25F_FIELDS,
+  clearBm25fFieldCache,
   resolveBm25fOptions,
   type Bm25fDocument,
   type Bm25fOptions,
@@ -127,6 +128,7 @@ export interface RetrievalIndex {
   readonly fingerprint: string;
   readonly cueMode: RetrievalCueMode;
   readonly entityTrie: EntityTrie;
+  readonly entityTrieFingerprint: string;
   readonly bm25f: BM25FIndex;
   readonly docTypes: ReadonlyMap<string, RetrievalDocType>;
   readonly totalEventFloors: number;
@@ -681,6 +683,14 @@ function buildRetrievalIndexFromScope(
   scope: ResolvedScope,
 ): RetrievalIndex {
   const entityTrie = new EntityTrie(scope.entities.values());
+  // Match the exact authorized trie inputs, including insertion order for ambiguous aliases.
+  const trieHash = new StreamHasher();
+  for (const entity of scope.entities.values()) {
+    trieHash.str(entity.id);
+    trieHash.str(entity.name);
+    trieHash.strList(entity.aliases);
+  }
+  const entityTrieFingerprint = trieHash.digest();
   const floorStats = measureEntityFloors(scope.events.values(), scope.entities.keys());
   const docTypes = new Map<string, RetrievalDocType>();
   const documents: Bm25fDocument[] = [];
@@ -824,6 +834,7 @@ function buildRetrievalIndexFromScope(
     scope.bm25fOptions,
     entityTrie,
     scope.useUniformWeights,
+    entityTrieFingerprint,
   );
 
   const conceptIndex = new BM25FIndex(
@@ -839,6 +850,8 @@ function buildRetrievalIndexFromScope(
       emitEntityTokens: false,
     },
     entityTrie,
+    false,
+    entityTrieFingerprint,
   );
 
   const openLoopIndex = new BM25FIndex(
@@ -854,6 +867,8 @@ function buildRetrievalIndexFromScope(
       emitEntityTokens: true,
     },
     entityTrie,
+    false,
+    entityTrieFingerprint,
   );
 
   const matchEntities = (query: string): Map<string, number> => entityTrie.scoreEntities(query);
@@ -911,6 +926,7 @@ function buildRetrievalIndexFromScope(
     fingerprint,
     cueMode: scope.cueMode,
     entityTrie,
+    entityTrieFingerprint,
     ...floorStats,
     bm25f,
     docTypes,
@@ -979,4 +995,5 @@ export function getOrBuildRetrievalIndex(
 /** Reset the in-memory WeakMap cache (intended for tests and cold-start benchmarks). */
 export function clearRetrievalIndexCache(): void {
   indexCache = new WeakMap();
+  clearBm25fFieldCache();
 }
