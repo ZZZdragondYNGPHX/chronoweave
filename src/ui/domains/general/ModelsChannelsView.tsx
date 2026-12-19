@@ -640,7 +640,7 @@ export function ModelsChannelsView({
               <div class="mg-quickbtn-tile">
                 <div>
                   <div class="mg-label">📝 抽取记忆</div>
-                  <div class="mg-hint">补抽未处理楼层</div>
+                  <div class="mg-hint">补抽截至上一楼层的未处理楼层</div>
                 </div>
                 <button
                   type="button"
@@ -657,7 +657,7 @@ export function ModelsChannelsView({
               <div class="mg-quickbtn-tile">
                 <div>
                   <div class="mg-label">🔄 同步重抽</div>
-                  <div class="mg-hint">重新抽取最新一楼</div>
+                  <div class="mg-hint">重新抽取上一楼层</div>
                 </div>
                 <button
                   type="button"

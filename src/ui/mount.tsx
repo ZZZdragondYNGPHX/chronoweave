@@ -1,4 +1,5 @@
 import { render } from 'preact';
+import { resolvePreviousExtractableFloor } from '../core/memoryProfile';
 import { getHostContext } from '../st/hostBridge';
 import {
   isSimulationEnabledForChat,
@@ -149,16 +150,21 @@ export function mountScriptButtons(controller: MemoGraphController): () => void 
       id: 'extract',
       label: '📝 抽取记忆',
       onActivate: () => {
-        void controller.extractPendingFloors().catch(reportError);
+        const { chronicle, settings } = controller.getState();
+        const targetFloor = resolvePreviousExtractableFloor(chronicle, settings);
+        if (targetFloor !== null) {
+          void controller.extractPendingFloors({ floorEnd: targetFloor }).catch(reportError);
+        }
       },
     },
     {
       id: 'reextract',
       label: '🔄 同步重抽',
       onActivate: () => {
-        const lastFloor = controller.getState().chronicle.length - 1;
-        if (lastFloor >= 0) {
-          void controller.reextractFloor(lastFloor).catch(reportError);
+        const { chronicle, settings } = controller.getState();
+        const targetFloor = resolvePreviousExtractableFloor(chronicle, settings);
+        if (targetFloor !== null) {
+          void controller.reextractFloor(targetFloor).catch(reportError);
         }
       },
     },

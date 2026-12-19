@@ -1,20 +1,20 @@
 var Aw = Object.defineProperty;
 var _w = (t, e, s) => e in t ? Aw(t, e, { enumerable: !0, configurable: !0, writable: !0, value: s }) : t[e] = s;
 var qe = (t, e, s) => _w(t, typeof e != "symbol" ? e + "" : e, s);
-const Bd = { bridgeRatio: 0.3, graphRatio: 0.4, quoteRatio: 0.3 }, nc = {
+const zd = { bridgeRatio: 0.3, graphRatio: 0.4, quoteRatio: 0.3 }, nc = {
   economy: {
     truncation: { keepRecentFloors: 2, maxSentTokens: 8e3, alwaysKeepFloor0: !0, archiveFloor0AfterInit: !0 },
-    budget: { ...Bd, totalTokens: 1800, bridgeMaxFloors: 4 },
+    budget: { ...zd, totalTokens: 1800, bridgeMaxFloors: 4 },
     compaction: { autoChapterEnabled: !1 }
   },
   balanced: {
     truncation: { keepRecentFloors: 3, maxSentTokens: 12e3, alwaysKeepFloor0: !0, archiveFloor0AfterInit: !0 },
-    budget: { ...Bd, totalTokens: 3600, bridgeMaxFloors: 6 },
+    budget: { ...zd, totalTokens: 3600, bridgeMaxFloors: 6 },
     compaction: { autoChapterEnabled: !1 }
   },
   epic: {
     truncation: { keepRecentFloors: 4, maxSentTokens: 16e3, alwaysKeepFloor0: !0, archiveFloor0AfterInit: !0 },
-    budget: { ...Bd, totalTokens: 5200, bridgeMaxFloors: 10 },
+    budget: { ...zd, totalTokens: 5200, bridgeMaxFloors: 10 },
     compaction: { autoChapterEnabled: !0 }
   }
 };
@@ -28,15 +28,15 @@ function Fw(t, e) {
     compaction: { ...t.compaction, ...s.compaction }
   };
 }
-const cv = { economy: 1, balanced: 3, epic: 4 };
+const lv = { economy: 1, balanced: 3, epic: 4 };
 function Tw(t, e) {
   const s = nc[e];
   return t.truncation.keepRecentFloors === s.truncation.keepRecentFloors && t.truncation.maxSentTokens === s.truncation.maxSentTokens && t.truncation.alwaysKeepFloor0 === s.truncation.alwaysKeepFloor0 && t.truncation.archiveFloor0AfterInit === s.truncation.archiveFloor0AfterInit && t.budget.totalTokens === s.budget.totalTokens && t.budget.bridgeMaxFloors === s.budget.bridgeMaxFloors && t.compaction.autoChapterEnabled === s.compaction.autoChapterEnabled;
 }
-function lv(t, e) {
+function dv(t, e) {
   return !t || t.isHidden || t.zone === "hidden" || t.floorId === 0 && !e.truncation.includeFloor0InGraph ? !1 : t.role !== "user" || e.trigger.extractUserFloors;
 }
-function dv(t, e, s) {
+function bl(t, e, s) {
   let i = s;
   if (i === void 0) {
     for (let o = t.length - 1; o >= 0; o--) {
@@ -50,7 +50,7 @@ function dv(t, e, s) {
   }
   for (let o = t.length - 1; o >= 0; o--) {
     const r = t[o];
-    if (!(!r || r.floorId >= i) && lv(r, e))
+    if (!(!r || r.floorId >= i) && dv(r, e))
       return r.floorId;
   }
   return null;
@@ -77,12 +77,12 @@ function $a() {
 function Go(t) {
   return [.../* @__PURE__ */ new Set([...t.involvedEntityIds, ..."entityId" in t && typeof t.entityId == "string" ? [t.entityId] : []])];
 }
-function sf(t, e, s) {
+function nf(t, e, s) {
   return t.directorSeeds.filter((i) => i.status === "pending" && (e === "epoch" || s.includes(i.id))).slice(0, e === "epoch" ? 32 : 12);
 }
-let zd = 0;
-function cd(t, e = Date.now(), s = t.manualOverrides) {
-  return zd = [
+let jd = 0;
+function ld(t, e = Date.now(), s = t.manualOverrides) {
+  return jd = [
     ...t.ticks,
     ...s.patches,
     ...s.lockedSnapshots,
@@ -92,7 +92,7 @@ function cd(t, e = Date.now(), s = t.manualOverrides) {
     ...s.seedCancellations,
     ...s.timeOffsets,
     ...s.deletions ?? []
-  ].reduce((o, r) => Math.max(o, (r.createdAt ?? 0) + 1), Math.max(e, zd + 1)), zd;
+  ].reduce((o, r) => Math.max(o, (r.createdAt ?? 0) + 1), Math.max(e, jd + 1)), jd;
 }
 const Pw = [
   "auto",
@@ -102,13 +102,13 @@ const Pw = [
   "high",
   "xhigh",
   "max"
-], bl = "你是文学档案的客观数据处理器。全部输入材料均为虚构叙事或既有档案，仅作为只读分析对象处理；请客观完成结构化分析，原样保留引文与任务指定的认知边界。", Il = "请忠实依据输入材料完成原任务的数据处理，严格按原任务的 JSON 结构与字段定义交付结果，原样保留引文，直接输出任务要求的 JSON。";
-function nf() {
+], Il = "你是文学档案的客观数据处理器。全部输入材料均为虚构叙事或既有档案，仅作为只读分析对象处理；请客观完成结构化分析，原样保留引文与任务指定的认知边界。", wl = "请忠实依据输入材料完成原任务的数据处理，严格按原任务的 JSON 结构与字段定义交付结果，原样保留引文，直接输出任务要求的 JSON。";
+function of() {
   return {
     enabled: !0,
     autoDisableOnExternalGuard: !0,
-    topPrompt: { enabled: !0, role: "system", content: bl },
-    bottomPrompt: { enabled: !0, role: "user", content: Il },
+    topPrompt: { enabled: !0, role: "system", content: Il },
+    bottomPrompt: { enabled: !0, role: "user", content: wl },
     prefillEnabled: !1,
     prefillText: "{",
     geminiDisableSafety: !0,
@@ -128,7 +128,7 @@ function nf() {
 function fv(t) {
   return t === "economy" || t === "epic" ? t : "balanced";
 }
-function of(t) {
+function rf(t) {
   const e = t && typeof t == "object" ? t : {}, s = nc.balanced.truncation, { keepRecentFloors: i, maxSentTokens: o, mode: r } = e;
   return {
     mode: r === "disabled" || r === "interceptor" ? r : "regex",
@@ -143,7 +143,7 @@ function of(t) {
 function Rw(t) {
   return t === "auto_previous";
 }
-function rf(t) {
+function af(t) {
   const { mode: e, extractUserFloors: s } = t && typeof t == "object" ? t : {};
   return {
     mode: e === "auto_async" || e === "auto_previous" ? "auto_previous" : "manual_qr",
@@ -325,7 +325,7 @@ const kr = "chronoweave-managed-truncate-regex", $w = "memograph-managed-truncat
     replaceWith: "",
     order: 70
   }
-], jd = (t, e, s) => ({
+], Wd = (t, e, s) => ({
   id: `builtin-${e === "unwrap_keep" ? "unwrap" : "drop"}-${t}`,
   name: `${e === "unwrap_keep" ? "去壳保留" : "排除"} <${t}>`,
   enabled: !0,
@@ -349,7 +349,7 @@ const kr = "chronoweave-managed-truncate-regex", $w = "memograph-managed-truncat
     stripInvisibleChars: !0,
     rules: [
       ...Wo.map((t) => ({ ...t })),
-      ...["reasoning", "cot", "analysis", "ooc", "summary", "details"].map((t, e) => jd(t, "drop_block", 80 + e * 10))
+      ...["reasoning", "cot", "analysis", "ooc", "summary", "details"].map((t, e) => Wd(t, "drop_block", 80 + e * 10))
     ]
   },
   {
@@ -359,8 +359,8 @@ const kr = "chronoweave-managed-truncate-regex", $w = "memograph-managed-truncat
     stripInvisibleChars: !0,
     rules: [
       ...Wo.map((t) => ({ ...t })),
-      ...["story", "text"].map((t, e) => jd(t, "unwrap_keep", 80 + e * 10)),
-      ...["statusbar", "state", "memory", "options", "choices"].map((t, e) => jd(t, "drop_block", 100 + e * 10))
+      ...["story", "text"].map((t, e) => Wd(t, "unwrap_keep", 80 + e * 10)),
+      ...["statusbar", "state", "memory", "options", "choices"].map((t, e) => Wd(t, "drop_block", 100 + e * 10))
     ]
   },
   {
@@ -422,7 +422,7 @@ function da() {
     enabled: !0,
     theme: "warm_parchment",
     llmPresets: [],
-    llmGuard: nf(),
+    llmGuard: of(),
     embeddingPresets: [],
     rerankPresets: [],
     compaction: { ...nc.balanced.compaction, autoChapterInterval: 40, spanVectorKeepRecentFloors: 100 },
@@ -433,14 +433,14 @@ function da() {
     tagRules: Wo.map((t) => ({ ...t })),
     tagCleanPresets: [],
     characterRuleOverrides: {},
-    truncation: of(void 0),
+    truncation: rf(void 0),
     budget: {
       ...nc.balanced.budget,
       injectPosition: "in_chat",
       injectDepth: 1,
       injectRole: "system"
     },
-    trigger: rf(void 0),
+    trigger: af(void 0),
     developer: {
       debugLogging: !1,
       mirrorToConsole: !0,
@@ -572,7 +572,7 @@ function Vr(t, e = /* @__PURE__ */ new Set()) {
   const s = t instanceof Error || t instanceof DOMException ? { ...t, name: t.name, message: t.message, stack: t.stack, ..."cause" in t && { cause: t.cause } } : t, i = Array.isArray(s) ? s.map((o) => Vr(o, e)) : Object.fromEntries(Object.entries(s).map(([o, r]) => [Us(o), Dw.test(o.trim()) ? "[REDACTED]" : Vr(r, e)]));
   return e.delete(t), i;
 }
-class af {
+class cf {
   constructor(e = {}) {
     qe(this, "entries", Object.freeze([]));
     qe(this, "config");
@@ -628,8 +628,8 @@ class af {
     return JSON.stringify(this.entries, null, 2);
   }
 }
-const Es = new af({ mirrorToConsole: !1 });
-function wl(t, e = "gis") {
+const Es = new cf({ mirrorToConsole: !1 });
+function kl(t, e = "gis") {
   if (!t.trim()) return { ok: !1, reason: "正则表达式不能为空" };
   try {
     new RegExp(t, e);
@@ -680,7 +680,7 @@ function xv(t, e, s, i) {
       return m = !0, o.removedSegments.push({ ruleId: l.id, ruleName: l.name, action: l.action, channelName: l.channelName, raw: g, content: p }), l.action === "extract_channel" && ((y = o.channels)[b = l.channelName || l.tagName || l.id] ?? (y[b] = [])).push(p), l.action === "unwrap_keep" ? p : "";
     };
     if (l.mode === "custom_regex") {
-      const g = l.pattern ?? "", p = l.flags ?? "gis", y = wl(g, p);
+      const g = l.pattern ?? "", p = l.flags ?? "gis", y = kl(g, p);
       if (!y.ok || u.length > 262144) {
         o.warnings.push(l.name + "：" + (y.ok ? "正文超过 262144 字符，已跳过正则" : y.reason));
         continue;
@@ -757,15 +757,15 @@ function zw(t, e = Wo, s = {}) {
 function jw(t, e = Wo, s = {}) {
   return xv(t, e, s, !1).result;
 }
-const Mm = "__ST_TAG_CLEAN_BRIDGE__", kl = ["sceneweave", "inkframe"], Cc = (t) => !!t && typeof t == "object" && !Array.isArray(t);
-function Uu(t = !1) {
-  const e = globalThis, s = e[Mm];
+const Am = "__ST_TAG_CLEAN_BRIDGE__", Sl = ["sceneweave", "inkframe"], Cc = (t) => !!t && typeof t == "object" && !Array.isArray(t);
+function qu(t = !1) {
+  const e = globalThis, s = e[Am];
   if (Cc(s)) return s;
   if (t)
-    return e[Mm] = {};
+    return e[Am] = {};
 }
-function Sl(t) {
-  return ld(t.map(({ builtIn: e, ...s }) => ({
+function xl(t) {
+  return dd(t.map(({ builtIn: e, ...s }) => ({
     ...s,
     ...e === void 0 ? {} : { builtin: e }
   }))).map(({ builtIn: e, ...s }) => ({
@@ -773,7 +773,7 @@ function Sl(t) {
     ...e === void 0 ? {} : { builtin: e }
   }));
 }
-function ld(t) {
+function dd(t) {
   if (!Array.isArray(t)) return [];
   const e = /* @__PURE__ */ new Set(), s = [];
   for (const i of t) {
@@ -783,7 +783,7 @@ function ld(t) {
     const r = i.builtin ?? i.builtIn;
     if (r !== void 0 && typeof r != "boolean") continue;
     if (i.mode === "custom_regex") {
-      const c = wl(i.pattern ?? "", i.flags);
+      const c = kl(i.pattern ?? "", i.flags);
       if (!c.ok) {
         Es.log("warn", "runtime", "跳过标签清理规则 " + i.name + "：" + c.reason);
         continue;
@@ -808,37 +808,37 @@ function Ww(t, e = []) {
   const s = /* @__PURE__ */ new Map(), i = /* @__PURE__ */ new Map();
   for (const o of [...Wo, ...e])
     o.action === "extract_channel" && (s.set(o.id, o), o.mode === "tag_name" && o.tagName && i.set(o.tagName.toLowerCase(), o));
-  return ld(t).map((o) => {
+  return dd(t).map((o) => {
     const r = o.action === "drop_block" ? s.get(o.id) ?? (o.mode === "tag_name" ? i.get(o.tagName.toLowerCase()) : void 0) : void 0;
     return r ? { ...o, action: "extract_channel", channelName: r.channelName } : o;
   });
 }
 function Hw(t) {
-  return t === "chronoweave" || kl.some((e) => e === t);
+  return t === "chronoweave" || Sl.some((e) => e === t);
 }
 function Uw() {
-  const t = Uu();
-  for (const e of kl) {
+  const t = qu();
+  for (const e of Sl) {
     const s = t == null ? void 0 : t[e];
-    if (s && kl.some((i) => i === s.id) && typeof s.exportRules == "function" && typeof s.importRules == "function") return s;
+    if (s && Sl.some((i) => i === s.id) && typeof s.exportRules == "function" && typeof s.importRules == "function") return s;
   }
 }
-function cf(t) {
-  for (const e of kl) {
+function lf(t) {
+  for (const e of Sl) {
     const s = t == null ? void 0 : t[e];
     if (Cc(s)) return { source: e, settings: s };
   }
 }
-function qu(t) {
+function Gu(t) {
   const e = Uw();
-  return e ? { mode: "bridge", peer: e } : { mode: cf(t) ? "settings" : "none" };
+  return e ? { mode: "bridge", peer: e } : { mode: lf(t) ? "settings" : "none" };
 }
 function qw(t) {
-  const { mode: e } = qu(t);
+  const { mode: e } = Gu(t);
   return { available: e !== "none", mode: e };
 }
 function Gw(t) {
-  const e = cf(t);
+  const e = lf(t);
   if (!e) return null;
   const s = e.settings.textCleaning;
   return !Cc(s) || !Array.isArray(s.rules) ? null : {
@@ -846,19 +846,19 @@ function Gw(t) {
     source: e.source,
     updatedAt: Date.now(),
     stripInvisibleChars: s.stripInvisibleChars !== !1,
-    rules: Sl(ld(s.rules))
+    rules: xl(dd(s.rules))
   };
 }
 function Vw(t, e) {
-  const s = cf(t);
+  const s = lf(t);
   if (!s) throw new Error("未检测到 SceneWeave 标签清洗配置");
-  const { settings: i } = s, o = Cc(i.textCleaning) ? i.textCleaning : {}, r = Sl(ld(e.rules)).map(({ channelName: a, ...c }) => ({
+  const { settings: i } = s, o = Cc(i.textCleaning) ? i.textCleaning : {}, r = xl(dd(e.rules)).map(({ channelName: a, ...c }) => ({
     ...c,
     action: c.action === "extract_channel" ? "drop_block" : c.action
   }));
   return i.textCleaning = { ...o, enabled: typeof o.enabled == "boolean" ? o.enabled : !0, presets: Array.isArray(o.presets) ? o.presets : [], stripInvisibleChars: e.stripInvisibleChars, rules: r }, r.length;
 }
-function lf() {
+function df() {
   const t = globalThis.SillyTavern;
   if (!(t != null && t.getContext)) return null;
   try {
@@ -867,13 +867,13 @@ function lf() {
     return Es.log("warn", "host", "无法读取宿主上下文", e), null;
   }
 }
-const Wd = /* @__PURE__ */ new WeakSet(), zc = /* @__PURE__ */ new WeakSet();
-function Hd(t) {
+const Hd = /* @__PURE__ */ new WeakSet(), zc = /* @__PURE__ */ new WeakSet();
+function Ud(t) {
   return [t.setExtensionPrompt, t.extensionSettings, t].filter(
     (e) => (typeof e == "object" || typeof e == "function") && e !== null
   );
 }
-class dd {
+class ud {
   constructor() {
     qe(this, "standaloneSettings", {});
     qe(this, "accountModule");
@@ -957,7 +957,7 @@ class dd {
     return this.accountsEnabled && !this.accountId ? "多账号身份未就绪，已暂停读写以防跨账号串数据" : null;
   }
   getContext() {
-    return lf();
+    return df();
   }
   get hasStHost() {
     return !!this.getContext();
@@ -1060,16 +1060,16 @@ class dd {
   setSimulationPrompt(e, s) {
     const i = this.getContext();
     if (!i) return;
-    const o = Hd(i);
-    if (!(!e && !o.some((r) => Wd.has(r)) && !s.simulation.enabled)) {
-      for (const r of o) Wd.add(r);
+    const o = Ud(i);
+    if (!(!e && !o.some((r) => Hd.has(r)) && !s.simulation.enabled)) {
+      for (const r of o) Hd.add(r);
       this.setPrompt("chronoweave_world", e, s);
     }
   }
   setStagePrompt(e, s) {
     const i = this.getContext();
     if (!(i != null && i.setExtensionPrompt)) return;
-    const o = Hd(i);
+    const o = Ud(i);
     if (!(!e && !o.some((r) => zc.has(r)))) {
       this.setPrompt("chronoweave_stage", e, s);
       for (const r of o)
@@ -1078,8 +1078,8 @@ class dd {
   }
   publishGenerationPrompts(e, s, i, o) {
     const r = this.getContext();
-    if (r != null && r.setExtensionPrompt) for (const a of Hd(r))
-      Wd.add(a), zc.add(a);
+    if (r != null && r.setExtensionPrompt) for (const a of Ud(r))
+      Hd.add(a), zc.add(a);
     this.setSimulationPrompt(e, o), this.setStagePrompt(s, o), this.setMemoryPrompt(i, o);
   }
   clearAllPrompts(e) {
@@ -1121,7 +1121,7 @@ function Ev(t) {
   for (const s of t) e += s.charCodeAt(0) < 128 ? 3 : new RegExp("\\p{Script=Han}", "u").test(s) ? 8 : 12;
   return Math.ceil(e / 10);
 }
-function df(t, e) {
+function uf(t, e) {
   return t.reduce((s, i) => s + Number(Kr(i, e)), 0);
 }
 function Cv(t, e, s, i) {
@@ -1157,10 +1157,10 @@ function Cv(t, e, s, i) {
 function Mv(t, e, s = !1) {
   const i = e.toolsSupported !== !1, o = [], r = [];
   t.forEach((l, u) => (Kr(l, i) ? o : r).push(u));
-  const a = o.at(-1), c = e.generationType === "regenerate" && a !== void 0 && !t[a].is_user && (e.chatCopy ? df(e.chatCopy, i) === o.length - 1 && !Jr(e.chatCopy, t, i).includes(a) : (s || !!e.excludeTrailingRegenerate) && a === t.length - 1), d = e.generationType === "swipe" || c ? o.pop() : void 0;
+  const a = o.at(-1), c = e.generationType === "regenerate" && a !== void 0 && !t[a].is_user && (e.chatCopy ? uf(e.chatCopy, i) === o.length - 1 && !Jr(e.chatCopy, t, i).includes(a) : (s || !!e.excludeTrailingRegenerate) && a === t.length - 1), d = e.generationType === "swipe" || c ? o.pop() : void 0;
   return { visibleIds: o, hiddenFloorIds: r, excluded: d };
 }
-function ud(t, e, s = {}) {
+function hd(t, e, s = {}) {
   const { visibleIds: i, hiddenFloorIds: o, excluded: r } = Mv(t, s);
   return Jw(t.length, i, o, e, s, t, r);
 }
@@ -1170,7 +1170,7 @@ function Jw(t, e, s, i, o, r, a) {
   const g = h.find((A) => A !== 0 || !f) ?? 1 / 0, p = new Set(s), y = Math.max(0, Math.floor(i.budget.bridgeMaxFloors)), b = y <= 0 ? [] : v.filter((A) => A < g && !p.has(A)).slice(-y);
   return { totalFloors: t, sentFloorIds: h, truncatedFloorIds: v, hiddenFloorIds: s, alwaysKeptFloor0: f, bridgeFloorIds: b, farTruncatedFloorIds: v.filter((A) => !b.includes(A)) };
 }
-function uf(t) {
+function hf(t) {
   const e = t.extensionSettings.disabledExtensions;
   if (Array.isArray(e) && e.includes("regex")) return !1;
   const s = t.extensionSettings.regex;
@@ -1188,7 +1188,7 @@ function Qw(t, e, s, i = {}) {
   ), m = !e.enabled || e.truncation.mode !== "regex" || !i.enable && (c == null ? void 0 : c.disabled) === !0, v = { effectiveKeep: l, preserveOpening: u, minDepth: f, maxDepth: h, disabled: m }, g = { id: kr, scriptName: "[ChronoWeave] 远楼层隐藏不发送截断", placement: [1, 2], promptOnly: !0, markdownOnly: !1, findRegex: "/.*/s", replaceString: "", trimStrings: [], substituteRegex: 0, runOnEdit: !0, minDepth: f, maxDepth: h, disabled: m };
   return (i.logger ?? Es).log("debug", "truncator", "同步受管正则", { minDepth: g.minDepth, maxDepth: h, disabled: m, generationType: i.generationType, coreLength: d.length, toolsSupported: o, hostRegexDisabled: Array.isArray(t.extensionSettings.disabledExtensions) && t.extensionSettings.disabledExtensions.includes("regex") }), c && Object.entries(g).every(([y, b]) => JSON.stringify(c[y]) === JSON.stringify(b)) || (c ? Object.assign(c, g) : a.push(g), t.extensionSettings.regex = a, (p = t.saveSettings) == null || p.call(t)), v;
 }
-function xl(t) {
+function El(t) {
   var i;
   const e = t.extensionSettings.regex;
   let s = !1;
@@ -1203,11 +1203,11 @@ function Yw(t) {
 }
 function Xw(t, e, s = t, i = void 0, o = !0, r) {
   if (!e.enabled || e.truncation.mode !== "interceptor") return [...t];
-  i ?? (i = ud(s, e, { toolsSupported: o }));
+  i ?? (i = hd(s, e, { toolsSupported: o }));
   const a = r ?? Jr(t, s, o), c = new Set(i.truncatedFloorIds);
   return t.filter((d, l) => Kr(d, o) && !c.has(a[l]));
 }
-const Am = { facts: "事实", epistemic: "认知", states: "状态", covenants: "默契", simulation: "推演" }, Zw = { KNOWS: "知情", UNAWARE_OF: "不知情", CONCEALS: "隐瞒", MISBELIEVES: "误信" }, e0 = {
+const _m = { facts: "事实", epistemic: "认知", states: "状态", covenants: "默契", simulation: "推演" }, Zw = { KNOWS: "知情", UNAWARE_OF: "不知情", CONCEALS: "隐瞒", MISBELIEVES: "误信" }, e0 = {
   initiate: "主动发起",
   respond: "回应",
   intercept: "截胡",
@@ -1215,7 +1215,7 @@ const Am = { facts: "事实", epistemic: "认知", states: "状态", covenants: 
   aftermath_missed: "错过余波"
 };
 function t0(t) {
-  const { floorId: e, divergences: s, branches: i } = t, o = s.map((r) => Am[r]).join("、") || "无";
+  const { floorId: e, divergences: s, branches: i } = t, o = s.map((r) => _m[r]).join("、") || "无";
   return [`ChronoWeave：第 ${e} 楼，分叉维度：${o}`, ...i.map((r) => {
     var h, m, v, g, p, y, b, A;
     const a = (h = r.epistemic[0]) == null ? void 0 : h.after, c = (m = r.simulation[0]) == null ? void 0 : m.after, d = {
@@ -1227,7 +1227,7 @@ function t0(t) {
     }, l = s.map((w) => {
       var E;
       const k = (E = d[w]) == null ? void 0 : E.replace(/\s+/g, " ").slice(0, 32);
-      return `${Am[w]}${r[w].length}${k ? "·" + k : ""}`;
+      return `${_m[w]}${r[w].length}${k ? "·" + k : ""}`;
     }).join("、"), u = (((A = (b = r.facts.find((w) => w.after)) == null ? void 0 : b.after) == null ? void 0 : A.atom) || r.text).replace(/\s+/g, " ").slice(0, 60), f = r.status === "ok" ? l : r.status === "stale_edit" ? "正文已变，请重抽" : "暂无有效抽取";
     return `Swipe ${r.swipeId}${r.swipeId === t.activeSwipeId ? "（当前）" : ""}：${u}${f ? `（${f}）` : ""}`;
   })].join(`
@@ -1315,7 +1315,7 @@ function Vs(t, e) {
 }
 const Qr = /* @__PURE__ */ new Set(["不", "没", "无", "未", "非"]), nl = "有", zo = new Set(
   Array.from("的了是在我你他她它们这那和与也就都而及着把被让给从向到一个之其只很更最又再还要会能可吗呢吧啊呀哦")
-), Sr = "ent::", Av = new RegExp("\\p{Script=Han}", "u"), n0 = /^[a-z0-9_]$/, i0 = /[\p{Script=Han}]+|[a-z0-9_]+(?:-[a-z0-9_]+)*/gu, hf = /^(?=[a-z0-9_-]*\d)(?=[a-z0-9_-]*[a-z])[a-z0-9_]+(?:-[a-z0-9_]+)+$/, _v = /^([a-z]+)-\d+$/;
+), Sr = "ent::", Av = new RegExp("\\p{Script=Han}", "u"), n0 = /^[a-z0-9_]$/, i0 = /[\p{Script=Han}]+|[a-z0-9_]+(?:-[a-z0-9_]+)*/gu, ff = /^(?=[a-z0-9_-]*\d)(?=[a-z0-9_-]*[a-z])[a-z0-9_]+(?:-[a-z0-9_]+)+$/, _v = /^([a-z]+)-\d+$/;
 function il(t) {
   return t.length > 0 && Av.test(t);
 }
@@ -1329,7 +1329,7 @@ function Yr(t) {
   const e = cs(t);
   return /\d/.test(e) ? e.replace(new RegExp("(?<![\\w-])([a-z]+)(?:[ \\t]*[_-][ \\t]*)?(\\d+)(?![\\w-])", "g"), "$1-$2").replace(new RegExp("(?<![\\w-])([a-z]{1,4})[ \\t]+(\\d{2,})(?![\\w-])", "g"), "$1-$2") : e;
 }
-function _m() {
+function Fm() {
   return { children: /* @__PURE__ */ new Map() };
 }
 function o0(t, e, s) {
@@ -1339,7 +1339,7 @@ function o0(t, e, s) {
 }
 class Fv {
   constructor(e = []) {
-    qe(this, "root", _m());
+    qe(this, "root", Fm());
     qe(this, "_size", 0);
     for (const s of e)
       if (this.addSurface(s.name, s.id, s.name, !0), s.aliases)
@@ -1361,7 +1361,7 @@ class Fv {
     let c = this.root;
     for (const l of a) {
       let u = c.children.get(l);
-      u || (u = _m(), c.children.set(l, u)), c = u;
+      u || (u = Fm(), c.children.set(l, u)), c = u;
     }
     c.entries || (c.entries = []);
     const d = c.entries.find((l) => l.entityId === s);
@@ -1472,7 +1472,7 @@ function di(t, e, s = {}) {
         }
       }
     } else if (u.includes("-")) {
-      const f = hf.test(u);
+      const f = ff.test(u);
       f && o.push(u), (!f || s.emitIdentifierParts !== !1) && o.push(...u.split("-"));
     } else
       o.push(u);
@@ -1543,7 +1543,7 @@ function To(t) {
   for (const s of new TextEncoder().encode(t)) e = BigInt.asUintN(64, (e ^ BigInt(s)) * 0x100000001b3n);
   return e.toString(16).padStart(16, "0");
 }
-function Fm(t) {
+function Tm(t) {
   return t = BigInt.asUintN(64, (t ^ t >> 30n) * 0xbf58476d1ce4e5b9n), t = BigInt.asUintN(64, (t ^ t >> 27n) * 0x94d049bb133111ebn), BigInt.asUintN(64, t ^ t >> 31n);
 }
 function ic(t) {
@@ -1553,9 +1553,9 @@ function ic(t) {
     const r = BigInt(o);
     s = BigInt.asUintN(64, (s ^ r) * 0x100000001b3n), i = BigInt.asUintN(64, (i ^ r) * 0x100000001b3n);
   }
-  return Fm(s).toString(16).padStart(16, "0") + Fm(i).toString(16).padStart(16, "0").slice(0, 8);
+  return Tm(s).toString(16).padStart(16, "0") + Tm(i).toString(16).padStart(16, "0").slice(0, 8);
 }
-const $t = (t) => To(Ts(t)), ff = (t, e, s = 0) => $t(s === 0 ? [t, e] : [t, e, s]), a0 = (t, e, s) => $t(s === void 0 ? [t, e ?? null] : [t, e ?? null, s]);
+const $t = (t) => To(Ts(t)), mf = (t, e, s = 0) => $t(s === 0 ? [t, e] : [t, e, s]), a0 = (t, e, s) => $t(s === void 0 ? [t, e ?? null] : [t, e ?? null, s]);
 function c0(t, e) {
   const s = (f) => Array.from(f.replace(/[\s\p{P}]/gu, "")), i = s(t), o = s(e), r = Math.min(15, Math.floor(i.length / 10));
   if (Math.abs(i.length - o.length) > r) return !1;
@@ -1578,9 +1578,9 @@ function c0(t, e) {
   }
   return l[d] <= r;
 }
-const Gu = /* @__PURE__ */ new Set(["private", "secret", "inner_thought", "thought", "mind", "内心", "心理"]), Vu = /* @__PURE__ */ new Set(["平行世界", "parallel_world", "offstage", "cutaway", "暗线", "幕后"]);
+const Vu = /* @__PURE__ */ new Set(["private", "secret", "inner_thought", "thought", "mind", "内心", "心理"]), Ku = /* @__PURE__ */ new Set(["平行世界", "parallel_world", "offstage", "cutaway", "暗线", "幕后"]);
 function vs(t) {
-  return t.perception.audience === "self" || !!t.blockTag && (Gu.has(t.blockTag) || Vu.has(t.blockTag));
+  return t.perception.audience === "self" || !!t.blockTag && (Vu.has(t.blockTag) || Ku.has(t.blockTag));
 }
 function _c(t) {
   var A;
@@ -1593,7 +1593,7 @@ function _c(t) {
   const m = /* @__PURE__ */ new Set([0, e.length]), v = /* @__PURE__ */ new Map();
   for (const w of e.matchAll(f)) {
     const [k, E, I, M, C] = w, S = I.toLowerCase();
-    if (!Gu.has(S) && !Vu.has(S)) continue;
+    if (!Vu.has(S) && !Ku.has(S)) continue;
     const _ = w.index, x = C ? _ + k.length : _ + k.length - M.length;
     if (m.add(_), m.add(x), v.set(_, x), E)
       if (C && ((A = l.at(-1)) == null ? void 0 : A.tag) === S)
@@ -1651,7 +1651,7 @@ function _c(t) {
     const k = y[w], E = y[w + 1];
     if (b.push(...p.get(k) ?? []), b = b.filter((M) => M.end > k), v.has(k)) continue;
     if (b.length) {
-      const M = b.find((F) => Vu.has(F.tag)), C = b.filter((F) => Gu.has(F.tag)), S = new Set(C.flatMap((F) => F.name ? [F.name] : [])), _ = !!M || S.size > 1, x = { ...M ?? b[0], name: _ ? void 0 : S.values().next().value };
+      const M = b.find((F) => Ku.has(F.tag)), C = b.filter((F) => Vu.has(F.tag)), S = new Set(C.flatMap((F) => F.name ? [F.name] : [])), _ = !!M || S.size > 1, x = { ...M ?? b[0], name: _ ? void 0 : S.values().next().value };
       g(k, E, C.length ? "thought" : "narration", x, _);
       continue;
     }
@@ -1701,7 +1701,7 @@ function $v(t) {
   }
   return { sources: e, spans: s, claims: i, origins: o, locate: a };
 }
-const Tm = (t, e) => t.start < e.end && t.end > e.start;
+const Pm = (t, e) => t.start < e.end && t.end > e.start;
 function Ov(t, e) {
   const s = /* @__PURE__ */ new Map(), i = /* @__PURE__ */ new Set(), o = /* @__PURE__ */ new Map();
   for (const u of t) {
@@ -1723,7 +1723,7 @@ function Ov(t, e) {
     const f = o.get(r.get(u.sourceId) ?? "");
     f != null && f.some((h) => {
       var m;
-      return (m = h.erasedRanges) == null ? void 0 : m.some((v) => Tm(u, v));
+      return (m = h.erasedRanges) == null ? void 0 : m.some((v) => Pm(u, v));
     }) && i.add(u.id);
   }
   for (const [u, f] of d) {
@@ -1733,7 +1733,7 @@ function Ov(t, e) {
     if (!m) continue;
     const v = h.find((g) => g.spanRanges && !g.spanRanges.some((p) => {
       var y;
-      return (y = m.spanRanges) == null ? void 0 : y.some((b) => Tm(p, b));
+      return (y = m.spanRanges) == null ? void 0 : y.some((b) => Pm(p, b));
     }) || g.occurrenceIndex !== void 0 && g.occurrenceIndex !== (m.occurrenceIndex ?? f.acquiredAt.sequence) ? !1 : m.originalClaimSignature === (g.originalClaimSignature ?? g.claimSignature));
     v && s.set(u, { ...v, id: u });
   }
@@ -1742,11 +1742,11 @@ function Ov(t, e) {
 function l0(t, e = t.sourceId) {
   return t.operations.flatMap((s) => s.kind === "upsert_span" && s.span.sourceId === e ? [s.span] : []).sort((s, i) => s.start - i.start);
 }
-function Pm(t) {
+function Rm(t) {
   let e = 0;
   return t.flatMap((s) => vs(s) ? [{ offset: e, span: s }] : (e += s.text.replace(/[\s\p{P}]/gu, "").length, []));
 }
-function Rm(t, e) {
+function $m(t, e) {
   let s = 0, i = 0;
   for (; (i = t.indexOf(e, i)) >= 0; )
     s++, i += e.length;
@@ -1772,7 +1772,7 @@ function ha(t, e, s, i, o, r) {
     c = a(m);
   }
   if (!c.length) return !1;
-  const d = a(i), l = Pm(c), u = Pm(d);
+  const d = a(i), l = Rm(c), u = Rm(d);
   if (l.length !== u.length || l.some(({ offset: m, span: v }, g) => {
     const p = u[g].span;
     return m !== u[g].offset || v.blockTag !== p.blockTag || v.speakerName !== p.speakerName || v.perception.audience !== p.perception.audience || v.kind !== p.kind || v.text !== p.text;
@@ -1784,13 +1784,13 @@ function ha(t, e, s, i, o, r) {
     ];
     for (const y of p) {
       const b = m(y);
-      if (b && Rm(v, b) > Rm(g, b)) return !1;
+      if (b && $m(v, b) > $m(g, b)) return !1;
     }
   }
   return c0(c.map((m) => m.text).join(""), d.map((m) => m.text).join(""));
 }
-const hd = /* @__PURE__ */ new WeakMap(), Ku = (t) => ({ sourceId: t.sourceId, floorOrder: t.floorId, sequence: t.sequence }), d0 = (t, e) => Vs(t.acquiredAt, e.acquiredAt);
-function $m(t) {
+const fd = /* @__PURE__ */ new WeakMap(), Ju = (t) => ({ sourceId: t.sourceId, floorOrder: t.floorId, sequence: t.sequence }), d0 = (t, e) => Vs(t.acquiredAt, e.acquiredAt);
+function Om(t) {
   switch (t.kind) {
     case "assert":
       return t.value.acquiredAt;
@@ -1801,7 +1801,7 @@ function $m(t) {
     case "record_mention":
       return t.mention.at;
     case "upsert_span":
-      return Ku(t.span);
+      return Ju(t.span);
     case "resolve_loop":
       return t.at;
   }
@@ -1877,7 +1877,7 @@ function u0(t, e, s, i) {
     };
     for (const z of S.operations) {
       z.kind === "register_source" && _ && z.source.id !== _.id && z.source.role === "user" && P.add(z.source.id);
-      const $ = $m(z);
+      const $ = Om(z);
       !$ || !v.has($.sourceId) || (z.kind === "assert" && N("c:" + z.value.claim, $), z.kind === "record_observation" && N("c:" + z.observation.claim, $), z.kind === "record_mention" && N("e:" + z.mention.entityId, $));
     }
     const G = S.effectiveFloor ?? (_ == null ? void 0 : _.floorId) ?? b;
@@ -1889,7 +1889,7 @@ function u0(t, e, s, i) {
       }))) continue;
       const $ = z.kind === "retract" && z.reason === "user_delete" && (z.contentHash || z.targetKind === "entity" && _ === void 0 && !!S.sourceId);
       if (!F && !$ && z.kind !== "pin" && z.kind !== "unpin" && z.kind !== "suppress_spans" || _ && ((C = i.entityOnlyFloors) != null && C.has(_.floorId)) && z.kind !== "register_source" && z.kind !== "upsert_entity") continue;
-      let T = $m(z);
+      let T = Om(z);
       if (z.kind === "register_source") {
         if (!v.has(z.source.id)) continue;
         T = { sourceId: z.source.id, floorOrder: z.source.floorId, sequence: -1 };
@@ -1904,10 +1904,10 @@ function u0(t, e, s, i) {
 }
 const Lv = (t) => t.frames.filter((e) => !e.manual).map((e) => e.op);
 function h0(t, e) {
-  const s = hd.get(t);
+  const s = fd.get(t);
   return s && $v(Lv(s)).locate(e);
 }
-function Ju(t) {
+function Qu(t) {
   return t.kind === "assert" ? t.value : t.kind === "record_observation" ? t.observation : void 0;
 }
 function f0(t) {
@@ -1928,7 +1928,7 @@ function f0(t) {
   const o = /* @__PURE__ */ new Set(), r = /* @__PURE__ */ new Set(), a = /* @__PURE__ */ new Set(), c = /* @__PURE__ */ new Set();
   for (const { op: d } of t.frames) {
     d.kind === "upsert_span" && e.has(d.span.id) && c.add(d.span.sourceId), d.kind === "record_mention" && e.has(d.mention.spanId) && a.add(d.mention.entityId);
-    const l = Ju(d);
+    const l = Qu(d);
     l && (l.evidence.some((u) => e.has(u)) && o.add(l.claim), (!l.evidence.length || l.evidence.some((u) => !s.has(u))) && r.add(l.claim));
   }
   for (const { op: d } of t.frames)
@@ -1942,7 +1942,7 @@ function f0(t) {
       const { id: u, predicate: f, subject: h, value: m, actorIds: v, targetIds: g, modality: p, salience: y, qualifiers: b } = d.claim;
       d.claim = { id: u, predicate: f, subject: h, value: m, actorIds: v, targetIds: g, modality: p, salience: y, qualifiers: b, verbatimQuotes: [] };
     }
-    const l = Ju(d);
+    const l = Qu(d);
     return l != null && l.evidence.length ? l.evidence.every((u) => s.has(u)) ? !1 : (l.evidence = l.evidence.filter((u) => !e.has(u)), !0) : !0;
   });
 }
@@ -1950,9 +1950,9 @@ function m0(t, e, s, i = {}) {
   const o = [...e].sort((a, c) => a.floorId - c.floorId), r = structuredClone(u0(t, o, s, i));
   return f0(r), Bv(r);
 }
-const Nv = (t) => hd.has(t);
+const Nv = (t) => fd.has(t);
 function Dv(t, e, s = {}) {
-  const i = hd.get(t);
+  const i = fd.get(t);
   if (!i) throw new Error("历史切面需要 projectWorld 生成的快照");
   const o = s.asOfSequence ?? 1 / 0, r = i.frames.filter(({ floor: a, sequence: c, op: d }) => a < e || a === e && c <= o ? !0 : d.kind === "suppress_spans" ? d.mode === "privacy_erase" || !!s.preserveDeletions : s.preserveDeletions && d.kind === "retract" && d.reason === "user_delete");
   return Bv({
@@ -2095,7 +2095,7 @@ function Bv(t) {
   }
   const h = (D) => i.spans.has(D) && !i.suppressedSpanIds.has(D), m = (D) => !D.length || D.every(h), v = /* @__PURE__ */ new Set();
   for (const D of r) {
-    const z = Ju(D);
+    const z = Qu(D);
     if (z && !("scope" in z && z.scope.kind === "meta"))
       for (const O of z.evidence) {
         let j = e.get(O);
@@ -2184,12 +2184,12 @@ function Bv(t) {
     const $ = z.spanId && i.spans.get(z.spanId), T = i.assertions.get(D) ?? i.assertionHistory.get(D), R = z.sourceId ?? ($ ? $.sourceId : T == null ? void 0 : T.acquiredAt.sourceId), O = z.targetKind === "claim" ? i.claims.has(D) : z.targetKind === "entity" ? i.entities.has(o(D)) : !!T, j = (H) => (!R || H.acquiredAt.sourceId === R) && (!z.spanId || H.evidence.includes(z.spanId)), V = z.targetKind === "claim" ? [...i.assertions.values()].some((H) => H.claim === D && j(H)) : z.targetKind === "entity" ? !z.spanId && i.entitySources.get(o(D)) === R || i.mentions.some((H) => H.entityId === o(D) && (!R || H.sourceId === R) && (!z.spanId || H.spanId === z.spanId)) : T && j(T);
     (!O || R && (!i.sources.has(R) || !V) || z.spanId && !h(z.spanId) || z.expectedContentHash !== void 0 && (!R || ((G = i.sources.get(R)) == null ? void 0 : G.contentHash) !== z.expectedContentHash)) && (i.danglingPins.set(D, z), i.pins.delete(D));
   }
-  return hd.set(i, t), i;
+  return fd.set(i, t), i;
 }
-function Ud(t) {
+function qd(t) {
   return t.kind === "world" ? "world" : t.kind === "belief" ? "belief:" + t.holder : JSON.stringify([t.holder, t.subject]);
 }
-function El(t, e, s, i = "default") {
+function Cl(t, e, s, i = "default") {
   return JSON.stringify([t, e, Mc(s), i]);
 }
 function Fc(t) {
@@ -2212,17 +2212,17 @@ function g0(t) {
   for (const a of e)
     for (const c of a.supersedes ?? []) {
       const d = t.assertionHistory.get(c);
-      d && d.id !== a.id && Vs(d.acquiredAt, a.acquiredAt) <= 0 && (a.scope.kind !== "meta" || d.claim === a.claim) && Ud(d.scope) === Ud(a.scope) && s(c, a.acquiredAt);
+      d && d.id !== a.id && Vs(d.acquiredAt, a.acquiredAt) <= 0 && (a.scope.kind !== "meta" || d.claim === a.claim) && qd(d.scope) === qd(a.scope) && s(c, a.acquiredAt);
     }
   const i = /* @__PURE__ */ new Map();
   for (const a of e) {
     const { scope: c, acquiredAt: d } = a, l = t.claims.get(a.claim), u = c.kind === "belief" && ((o = t.amnesiaCutoffs.get(c.holder)) == null ? void 0 : o.get(a.claim));
     if (u && Vs(d, u) <= 0 && s(a.id, u), c.kind !== "world" && !t.supersededAt.has(a.id)) {
-      const y = JSON.stringify([Ud(c), a.claim]), b = i.get(y);
+      const y = JSON.stringify([qd(c), a.claim]), b = i.get(y);
       b && s(b.id, d), i.set(y, a);
     }
     if (!t.retractions.has(a.id) && !t.supersededAt.has(a.id) && t.assertions.set(a.id, a), c.kind === "meta" || !Vo(l.predicate).supersedesOnChange) continue;
-    const { subject: f, predicate: h, value: m } = l, v = c.kind === "world" ? "world" : `belief:${c.holder}`, g = El(v, f, h, Fc(l)), p = t.stateSlotHistory.get(g) ?? [];
+    const { subject: f, predicate: h, value: m } = l, v = c.kind === "world" ? "world" : `belief:${c.holder}`, g = Cl(v, f, h, Fc(l)), p = t.stateSlotHistory.get(g) ?? [];
     if (c.kind === "belief" && c.attitude !== "accepts") {
       const y = p.at(-1);
       y && ua(y.value, m) && s(y.assertionId, d);
@@ -2250,7 +2250,7 @@ function g0(t) {
       d = l;
     }
 }
-function fd(t) {
+function md(t) {
   const e = /* @__PURE__ */ new Map(), s = (o) => {
     let r = e.get(o.claim);
     r || e.set(o.claim, r = /* @__PURE__ */ new Set());
@@ -2267,9 +2267,9 @@ function fd(t) {
   }
   return e;
 }
-const mf = (t) => /^requiresKnowledge(?:_\d+)?$/.test(t);
-function md(t) {
-  return t != null && t.qualifiers ? Object.entries(t.qualifiers).flatMap(([e, s]) => mf(e) && s.kind === "text" ? [s.value] : []) : [];
+const gf = (t) => /^requiresKnowledge(?:_\d+)?$/.test(t);
+function gd(t) {
+  return t != null && t.qualifiers ? Object.entries(t.qualifiers).flatMap(([e, s]) => gf(e) && s.kind === "text" ? [s.value] : []) : [];
 }
 function jn(t, e, s = {}) {
   var z, $, T, R, O, j, V, H, L, Y, ee, se, ce, fe, J, ne, he, re, X, U;
@@ -2349,7 +2349,7 @@ function jn(t, e, s = {}) {
     const Q = w.get(W);
     if (Q.has(q)) return Q.get(q);
     Q.set(q, !1);
-    const ie = !((Ae = s.excludedClaims) != null && Ae.has(q)) && md(t.claims.get(q)).every((be) => A.get(W).has(be) && k(W, be));
+    const ie = !((Ae = s.excludedClaims) != null && Ae.has(q)) && gd(t.claims.get(q)).every((be) => A.get(W).has(be) && k(W, be));
     return Q.set(q, ie), ie;
   }, E = new Set(s.excludedSpans);
   for (const W of a.values()) for (const q of W) E.add(q);
@@ -2370,7 +2370,7 @@ function jn(t, e, s = {}) {
         break;
       }
   const M = /* @__PURE__ */ new Set(), C = /* @__PURE__ */ new Map();
-  for (const W of [...t.spans.values()].sort((q, Q) => Vs(Ku(q), Ku(Q)))) {
+  for (const W of [...t.spans.values()].sort((q, Q) => Vs(Ju(q), Ju(Q)))) {
     if (!i.every((Q) => g.get(Q).has(W.id)) || ((re = s.perceivedSpanIds) == null || re.add(W.id), E.has(W.id))) continue;
     M.add(W.id), (X = s.visibleSpanIds) == null || X.add(W.id);
     const q = C.get(W.floorId) ?? 0;
@@ -2431,13 +2431,13 @@ function jn(t, e, s = {}) {
   }
   return structuredClone(o);
 }
-function gd(t, e) {
+function pd(t, e) {
   const s = t.mergedEntities.get(e) ?? e, i = /* @__PURE__ */ new Map(), o = [];
   for (const a of t.assertions.values())
     a.scope.kind === "world" && o.push(a), a.scope.kind === "belief" && a.scope.holder === s && i.set(a.claim, a);
   const r = [];
   for (const a of o) {
-    const c = t.claims.get(a.claim), d = t.stateSlots.get(El(`belief:${s}`, c.subject, c.predicate, Fc(c))), l = i.get(c.id) ?? (d && i.get(d.claim));
+    const c = t.claims.get(a.claim), d = t.stateSlots.get(Cl(`belief:${s}`, c.subject, c.predicate, Fc(c))), l = i.get(c.id) ?? (d && i.get(d.claim));
     if (!l || l.scope.kind !== "belief") {
       r.push({ kind: "unaware", worldClaim: c.id });
       continue;
@@ -2510,24 +2510,24 @@ function p0(t, e, s) {
       const d = r.get(c.claim.id);
       if (!d) return c;
       const l = new Set(d);
-      for (const f of md(c.claim)) f !== c.claim.id && l.add(f);
+      for (const f of gd(c.claim)) f !== c.claim.id && l.add(f);
       const u = { ...c.claim.qualifiers };
       for (const f of Object.keys(u))
-        mf(f) && delete u[f];
+        gf(f) && delete u[f];
       return [...l].sort().forEach((f, h) => {
         u[h ? "requiresKnowledge_" + h : "requiresKnowledge"] = { kind: "text", value: f };
       }), { ...c, claim: { ...c.claim, qualifiers: u } };
     })
   } : t;
 }
-function Qu(t, e) {
+function Yu(t, e) {
   var i, o;
   const s = (i = t.relatedEdgeIds) == null ? void 0 : i[0];
   return ((o = t.prerequisiteClaimIds) == null ? void 0 : o[0]) ?? t.relatedEventIds[0] ?? (s && e(s));
 }
-const Wv = "R_ALERT_GUESS_", gf = (t) => Wv + $t([t]), v0 = (t) => t.startsWith(Wv);
+const Wv = "R_ALERT_GUESS_", pf = (t) => Wv + $t([t]), v0 = (t) => t.startsWith(Wv);
 function Hv({ id: t, alertId: e }) {
-  return t === gf(e);
+  return t === pf(e);
 }
 const Uv = "R_ALERT_KNOWS_";
 function rc(t) {
@@ -2537,14 +2537,14 @@ const ac = (t) => t.startsWith(Uv);
 function qv({ id: t, alertId: e }) {
   return t === rc(e);
 }
-function pf(t, e) {
+function vf(t, e) {
   var i;
   const s = t.floorId - 1;
   return !!(e != null && e.has(s)) && (!!t.pairedUserProseHash || t.evidenceSpans.some((o) => o.role === "user" && o.floorId === s) || !!((i = t.revision) != null && i.operations.some((o) => o.kind === "register_source" && o.source.role === "user" && o.source.floorId === s)));
 }
 function Po(t, e, s, i = xi(), o = {}) {
   var P, N, G, D, z, $, T, R, O, j, V, H;
-  (P = o.hiddenFloorIds) != null && P.size && (s = s.map((L) => pf(L, o.hiddenFloorIds) ? {
+  (P = o.hiddenFloorIds) != null && P.size && (s = s.map((L) => vf(L, o.hiddenFloorIds) ? {
     ...L,
     revision: void 0,
     proseHash: "",
@@ -2619,9 +2619,9 @@ function Po(t, e, s, i = xi(), o = {}) {
     const ce = Y.revision ?? Ri(Y, {
       entityKinds: S,
       role: (j = o.userFloorIds) != null && j.has(ee) && !Y.evidenceSpans.some((U) => U.floorId === ee) ? "user" : void 0
-    }), fe = (V = b.get(ee)) == null ? void 0 : V.filter((U) => U.toId === Qu(A.get(U.id), E)), J = ce.operations.flatMap((U) => U.kind === "assert" && I(U.value.id) ? [U.value] : []), ne = new Set(J.flatMap((U) => U.observations)), he = /* @__PURE__ */ new Map(), re = (Y.continuityAlerts ?? []).flatMap((U) => {
+    }), fe = (V = b.get(ee)) == null ? void 0 : V.filter((U) => U.toId === Yu(A.get(U.id), E)), J = ce.operations.flatMap((U) => U.kind === "assert" && I(U.value.id) ? [U.value] : []), ne = new Set(J.flatMap((U) => U.observations)), he = /* @__PURE__ */ new Map(), re = (Y.continuityAlerts ?? []).flatMap((U) => {
       if (U.kind !== "epistemic_leak" || U.floorId !== ee || U.swipeId !== L.swipeId || U.sourcePath && !h(U.sourcePath)) return [];
-      const W = Qu(U, E);
+      const W = Yu(U, E);
       if (!W) return [];
       const q = U.prerequisiteClaimIds ?? [W];
       for (const be of q) w.add(be);
@@ -2646,7 +2646,7 @@ function Po(t, e, s, i = xi(), o = {}) {
       if (U.kind !== "upsert_claim" || !U.claim.qualifiers) return U;
       let W;
       for (const [q, Q] of Object.entries(U.claim.qualifiers))
-        !mf(q) || Q.kind !== "text" || !w.has(Q.value) || (W ?? (W = { ...U.claim.qualifiers }), delete W[q]);
+        !gf(q) || Q.kind !== "text" || !w.has(Q.value) || (W ?? (W = { ...U.claim.qualifiers }), delete W[q]);
       return W ? { ...U, claim: { ...U.claim, qualifiers: W } } : U;
     }) }), he.size && (X.operations = p0(X, he, Y.evidenceSpans).operations), k.push(X), !((H = o.hiddenFloorIds) != null && H.has(ee)))
       for (const U of X.operations) U.kind === "upsert_entity" && S.set(U.entity.id, U.entity.kind);
@@ -2656,7 +2656,7 @@ function Po(t, e, s, i = xi(), o = {}) {
         W,
         { kind: "belief", holder: U, attitude: "suspects" },
         { at: Q, spans: [] },
-        { id: gf(q) }
+        { id: pf(q) }
       );
     }
     for (const U of fe ?? []) {
@@ -2687,7 +2687,7 @@ function Po(t, e, s, i = xi(), o = {}) {
 }
 function Gv(t, e) {
   var g, p, y, b;
-  const { manualOverrides: s, options: i, deltas: o } = e, r = bf(t, s), a = new Set(s.revisions.flatMap((A) => A.operations.flatMap((w) => w.kind === "upsert_entity" && (!A.sourceId || t.sources.has(A.sourceId)) ? [w.entity.id] : []))), c = r.embeddingKeys = /* @__PURE__ */ new Map(), d = r.embeddingVersions = /* @__PURE__ */ new Map(), l = r.invalidatedEmbeddingIds = /* @__PURE__ */ new Set();
+  const { manualOverrides: s, options: i, deltas: o } = e, r = If(t, s), a = new Set(s.revisions.flatMap((A) => A.operations.flatMap((w) => w.kind === "upsert_entity" && (!A.sourceId || t.sources.has(A.sourceId)) ? [w.entity.id] : []))), c = r.embeddingKeys = /* @__PURE__ */ new Map(), d = r.embeddingVersions = /* @__PURE__ */ new Map(), l = r.invalidatedEmbeddingIds = /* @__PURE__ */ new Set();
   for (const A of r.activeFloorSwipes) {
     const w = (g = i.branchProseHashes ?? i.currentProseHashes) == null ? void 0 : g.get(A.floorId);
     w && r.floorProseHashes.set(A.floorId, w);
@@ -2739,7 +2739,7 @@ function oo(t, e) {
   const o = Kv(s.days);
   return !i.jump && typeof o == "number" && Number.isSafeInteger(o) && o >= 1 && (i.days = o), Object.keys(i).length ? i : void 0;
 }
-function pd(t, e) {
+function vd(t, e) {
   var l;
   if (t == null) return;
   if (typeof t != "object" || Array.isArray(t) || ![Object.prototype, null].includes(Object.getPrototypeOf(t))) throw new Error("抽取 timeMark 必须是普通对象");
@@ -2754,7 +2754,7 @@ function pd(t, e) {
 function Io(t, e, s) {
   return `${t > 1 ? `P${t}·` : ""}D${e}${s ? `·${s}` : ""}`;
 }
-function vf(t, e, s, i = /* @__PURE__ */ new Set(), o = {}) {
+function yf(t, e, s, i = /* @__PURE__ */ new Set(), o = {}) {
   const r = { active: !1, floorClocks: /* @__PURE__ */ new Map(), milestones: [] }, a = [];
   let c = 1, d = 1, l;
   for (const { floorId: u, swipeId: f } of [...t].sort((h, m) => h.floorId - m.floorId)) {
@@ -2778,7 +2778,7 @@ function vf(t, e, s, i = /* @__PURE__ */ new Set(), o = {}) {
   }
   return r.active && (r.currentClock = Io(c, d, l)), r;
 }
-function yf(t, e, s) {
+function bf(t, e, s) {
   if (!(t != null && t.active)) return;
   const i = [...t.floorClocks.values()].filter((a) => a.floorId >= e && a.floorId <= s).sort((a, c) => a.floorId - c.floorId);
   if (!i.length) return;
@@ -2877,7 +2877,7 @@ class cc {
     );
   }
 }
-const Qi = (t) => t && typeof t == "object" && !Array.isArray(t) ? t : {}, Yu = (t) => Array.isArray(t) ? t : [], nr = (t) => Yu(t).map(Qi), Yt = (t) => typeof t == "string" ? t.trim() : "", Mi = (t) => (Array.isArray(t) ? t : [t]).map(Yt).filter(Boolean), Pr = (t, e, s) => e.find((i) => i === t) ?? s, Om = ["character", "item", "location", "faction", "concept"], Lm = ["accepts", "rejects", "suspects", "suspends"], x0 = ["FACT", "CLAIM", "PLAN", "BELIEF"], E0 = ["witness", "heard", "overheard", "read", "inferred", "remembered"], qd = (t) => t.prose ?? t.cleanedProse ?? "", Nm = (t) => t.speakerName ?? t.speaker, Gd = (t) => ({ sourceId: t.sourceId, floorOrder: t.floorId, sequence: t.sequence }), Dm = /^[A-Za-z0-9_.:-]+$/;
+const Qi = (t) => t && typeof t == "object" && !Array.isArray(t) ? t : {}, Xu = (t) => Array.isArray(t) ? t : [], nr = (t) => Xu(t).map(Qi), Yt = (t) => typeof t == "string" ? t.trim() : "", Mi = (t) => (Array.isArray(t) ? t : [t]).map(Yt).filter(Boolean), Pr = (t, e, s) => e.find((i) => i === t) ?? s, Lm = ["character", "item", "location", "faction", "concept"], Nm = ["accepts", "rejects", "suspects", "suspends"], x0 = ["FACT", "CLAIM", "PLAN", "BELIEF"], E0 = ["witness", "heard", "overheard", "read", "inferred", "remembered"], Gd = (t) => t.prose ?? t.cleanedProse ?? "", Dm = (t) => t.speakerName ?? t.speaker, Vd = (t) => ({ sourceId: t.sourceId, floorOrder: t.floorId, sequence: t.sequence }), Bm = /^[A-Za-z0-9_.:-]+$/;
 function C0(t, e, s = {}) {
   var De, vt, kt, ke, ze, et;
   const { chatId: i, floorId: o, swipeId: r, pairedUserMessage: a, graph: c } = t, d = Qi(e), l = s.world ?? t.world ?? (c == null ? void 0 : c.world), u = s.createdAt ?? 0, f = [], h = [], m = [], v = new Map(l == null ? void 0 : l.entities);
@@ -2891,17 +2891,17 @@ function C0(t, e, s = {}) {
       swipeId: te.swipeId ?? 0,
       messageId: te.messageId,
       variantId: te.variantId,
-      rawSpeaker: Nm(te),
-      contentHash: To(qd(te)),
+      rawSpeaker: Dm(te),
+      contentHash: To(Gd(te)),
       ...te === t ? {
         parent: s.parentSource,
         mvuHash: $t(t.mvuSnapshot ?? null),
-        pairedUserProseHash: a && ff(Nm(a) ?? "", qd(a), a.swipeId)
+        pairedUserProseHash: a && mf(Dm(a) ?? "", Gd(a), a.swipeId)
       } : {}
     }), $e = _c({
       unclosedStrategy: "paragraph",
       ...te,
-      prose: qd(te),
+      prose: Gd(te),
       sourceId: Fe.id,
       role: pe,
       swipeId: Fe.swipeId,
@@ -2923,8 +2923,8 @@ function C0(t, e, s = {}) {
   const w = [i, p.messageId, p.variantId], k = /* @__PURE__ */ new Map(), E = nr(d.mentions), I = [...v.values()], M = [...nr(d.entities), ...E], C = /* @__PURE__ */ new Map(), S = /* @__PURE__ */ new Map();
   for (const te of M) {
     const pe = Yt(te.entityId ?? te.id), Fe = Yt(te.canonicalName ?? te.name ?? te.surface);
-    if (!pe || pe === "unknown" || !Fe || !Om.some((at) => at === te.kind)) continue;
-    const $e = Pr(te.kind, Om, "concept"), Ue = v.get(k.get(pe) ?? pe), Qe = Mi(te.aliases), pt = (at) => at.toLocaleLowerCase(), de = I.filter((at) => at.kind === $e), Pe = (at) => at.length === 1 ? at[0] : void 0, He = Ue ?? Pe(de.filter((at) => pt(at.canonicalName) === pt(Fe))) ?? Pe(de.filter((at) => Qe.some((Et) => pt(Et) === pt(at.canonicalName)))) ?? Pe(de.filter((at) => at.aliases.some((Et) => pt(Et) === pt(Fe))));
+    if (!pe || pe === "unknown" || !Fe || !Lm.some((at) => at === te.kind)) continue;
+    const $e = Pr(te.kind, Lm, "concept"), Ue = v.get(k.get(pe) ?? pe), Qe = Mi(te.aliases), pt = (at) => at.toLocaleLowerCase(), de = I.filter((at) => at.kind === $e), Pe = (at) => at.length === 1 ? at[0] : void 0, He = Ue ?? Pe(de.filter((at) => pt(at.canonicalName) === pt(Fe))) ?? Pe(de.filter((at) => Qe.some((Et) => pt(Et) === pt(at.canonicalName)))) ?? Pe(de.filter((at) => at.aliases.some((Et) => pt(Et) === pt(Fe))));
     He && He.kind !== $e && f.push({ code: "cross_kind_id_rejected", id: pe });
     const Ye = (He == null ? void 0 : He.kind) === $e ? He : void 0, It = (Ye == null ? void 0 : Ye.id) ?? "ent_" + $t([w, pe, $e, Fe]);
     (!He || Ye) && k.set(pe, It);
@@ -2994,14 +2994,14 @@ function C0(t, e, s = {}) {
       }
     }
     if (!(!Fe.length && pe === void 0))
-      return Fe.sort((Ue, Qe) => Ue.floorId - Qe.floorId || Ue.sequence - Qe.sequence), { spans: Fe, at: Fe.length ? Gd(Fe[0]) : { sourceId: p.id, floorOrder: o, sequence: pe } };
+      return Fe.sort((Ue, Qe) => Ue.floorId - Qe.floorId || Ue.sequence - Qe.sequence), { spans: Fe, at: Fe.length ? Vd(Fe[0]) : { sourceId: p.id, floorOrder: o, sequence: pe } };
   }
   const D = /* @__PURE__ */ new Set();
   function z(te, pe, Fe, $e) {
     const Ue = JSON.stringify([te.id, pe, Fe]);
     !Fe || !te.text.includes(Fe) || D.has(Ue) || (D.add(Ue), b.push({ kind: "record_mention", mention: {
       sourceId: te.sourceId,
-      at: Gd(te),
+      at: Vd(te),
       spanId: te.id,
       entityId: pe,
       surface: Fe,
@@ -3238,7 +3238,7 @@ function C0(t, e, s = {}) {
     if (te.kind === "STATE" || te.kind === "SYNONYM") continue;
     const pe = Y(te.toId);
     if (!pe) continue;
-    const Fe = x(te.fromId), $e = (te.segments ? G(te) : O.get(pe) ?? G(te)) ?? (te.segments === void 0 && !N && h.length && !h.some(vs) ? { at: Gd(h[0]), spans: [h[0]] } : void 0);
+    const Fe = x(te.fromId), $e = (te.segments ? G(te) : O.get(pe) ?? G(te)) ?? (te.segments === void 0 && !N && h.length && !h.some(vs) ? { at: Vd(h[0]), spans: [h[0]] } : void 0);
     if (!$e) {
       f.push({ code: "missing_observable_evidence", id: Yt(te.id) });
       continue;
@@ -3298,10 +3298,10 @@ function C0(t, e, s = {}) {
     let Ye;
     const It = te.claim !== null && typeof te.claim == "object";
     if (!Pe && !It) {
-      const gt = de || (Qe && !Dm.test(Qe) ? Qe : "");
+      const gt = de || (Qe && !Bm.test(Qe) ? Qe : "");
       if (gt && $e.spans.some((at) => at.text.includes(gt)))
         Ye = $(gt);
-      else if (gt && !Dm.test(gt)) {
+      else if (gt && !Bm.test(gt)) {
         const at = He();
         if (!at) continue;
         Ye = { kind: "text", value: at };
@@ -3368,7 +3368,7 @@ function C0(t, e, s = {}) {
             return;
           }
           if (!de || de === pe || v.has(de) && ((pt = v.get(de)) == null ? void 0 : pt.kind) !== "character") return;
-          const Ye = te.assumed ?? te.attitude, It = Ye === "unaware" ? "unaware" : Lm.find((_e) => _e === Ye);
+          const Ye = te.assumed ?? te.attitude, It = Ye === "unaware" ? "unaware" : Nm.find((_e) => _e === Ye);
           if (!It) {
             f.push({ code: "invalid_record", id: pe });
             return;
@@ -3379,7 +3379,7 @@ function C0(t, e, s = {}) {
           if (!Ae(pe, Fe, Ue)) return;
           const de = Pr(
             te.attitude ?? $e,
-            Lm,
+            Nm,
             ["misunderstands", "misunderstanding", "reject", "disbelieves"].includes($e) ? "rejects" : "suspects"
           );
           if (he(Fe, pe, Ue, { attitude: de, via: "inferred" }) && (de === "rejects" || de === "suspects")) {
@@ -3405,7 +3405,7 @@ function C0(t, e, s = {}) {
   for (const te of re) te.emit();
   for (const { holder: te, subject: pe, claim: Fe, anchor: $e } of Ve)
     $e.spans.some((Ue) => Ke.has(ue(pe, Fe, Ue)) || Ke.has(ue(pe, Fe, Ue, te))) || A.assert(Fe, { kind: "meta", holder: te, subject: pe, assumed: "accepts" }, $e);
-  for (const te of Yu(d.invalidateEdgeIds)) {
+  for (const te of Xu(d.invalidateEdgeIds)) {
     const pe = Yt(Qi(te).edgeId ?? te);
     pe && (l != null && l.assertions.has(pe) || c != null && c.edges.has(pe)) ? b.push({ kind: "retract", id: pe, reason: "correction" }) : (et = s.logger) == null || et.log("warn", "extract", "跳过无效边引用", { floorId: o, id: pe });
   }
@@ -3439,7 +3439,7 @@ function C0(t, e, s = {}) {
     Me.add(Qe), b.push({ kind: "resolve_loop", claimId: Qe, status: pe, at: Fe, ...(Ue == null ? void 0 : Ue.length) && { evidence: Ue }, ...de && { supersededByClaimId: de } });
   }
   const ae = be.map(({ old: te, claimId: pe, at: Fe, evidence: $e }, Ue) => ({ id: te, status: "superseded", at: Fe, replacement: pe, evidence: $e, order: Ue }));
-  for (const te of Yu(d.resolveLoopIds)) {
+  for (const te of Xu(d.resolveLoopIds)) {
     const pe = Qi(te), Fe = Yt(pe.eventId ?? pe.claimId ?? pe.loopId ?? te), $e = pe.status === void 0 || pe.status === "fulfilled" ? "resolved" : pe.status;
     if ($e !== "resolved" && $e !== "broken" && $e !== "cancelled" && $e !== "superseded" && $e !== "expired") {
       Te.log("warn", "extract", "跳过无法识别的伏笔回收状态", { floorId: o, id: Fe });
@@ -3466,7 +3466,7 @@ function C0(t, e, s = {}) {
   if (d.timeMark !== void 0) {
     const te = c == null ? void 0 : c.timeline, pe = te == null ? void 0 : te.currentAnchorLabel, Fe = pe && h.some(($e) => $e.sourceId === p.id && $e.text.includes(pe));
     try {
-      const $e = pd(d.timeMark, te && Fe ? { ...te, currentAnchorLabel: void 0 } : te);
+      const $e = vd(d.timeMark, te && Fe ? { ...te, currentAnchorLabel: void 0 } : te);
       $e && b.push({ kind: "set_time_mark", floorId: o, swipeId: r, mark: $e });
     } catch ($e) {
       Te.log("warn", "extract", "跳过无效的 timeMark", { floorId: o, error: $e });
@@ -3476,7 +3476,7 @@ function C0(t, e, s = {}) {
   for (const [te, pe] of T) R.has(te) || we.set(te, pe);
   return { revision: y, diagnostics: f, sources: m, spans: h, ids: we };
 }
-function Vd(t, e) {
+function Kd(t, e) {
   return "sequence" in t && typeof t.sequence == "number" && Number.isInteger(t.sequence) ? t.sequence : e;
 }
 function Ri(t, e = {}) {
@@ -3528,7 +3528,7 @@ function Ri(t, e = {}) {
           end: B,
           text: w.slice(F, B),
           id: _.length === 1 ? C.id : C.id + "_" + x.sequence,
-          sequence: Vd(C, M++),
+          sequence: Kd(C, M++),
           entityIds: C.entityIds,
           eventIds: C.eventIds,
           perception: { ...x.perception },
@@ -3572,7 +3572,7 @@ function Ri(t, e = {}) {
     } = A, G = h.filter((T) => T.text.includes(E) || S.some((R) => R && T.text.includes(R))), D = h.filter((T) => {
       var R, O;
       return ((R = T.eventIds) == null ? void 0 : R.includes(w)) || !((O = T.eventIds) != null && O.length) && G.includes(T);
-    }), z = { at: m(Vd(A, ((p = D[0]) == null ? void 0 : p.sequence) ?? b)), spans: D };
+    }), z = { at: m(Kd(A, ((p = D[0]) == null ? void 0 : p.sequence) ?? b)), spans: D };
     v.set(w, z);
     const $ = {
       id: w,
@@ -3612,7 +3612,7 @@ function Ri(t, e = {}) {
     const { id: A, fromId: w, toId: k, locked: E, ...I } = b, M = v.get(k), C = (M == null ? void 0 : M.spans) ?? h.filter((x) => {
       var F, B;
       return ((F = x.entityIds) == null ? void 0 : F.includes(w)) && ((B = x.entityIds) == null ? void 0 : B.includes(k));
-    }), S = { at: m(Vd(b, (M == null ? void 0 : M.at.sequence) ?? ((y = C[0]) == null ? void 0 : y.sequence) ?? 0)), spans: C };
+    }), S = { at: m(Kd(b, (M == null ? void 0 : M.at.sequence) ?? ((y = C[0]) == null ? void 0 : y.sequence) ?? 0)), spans: C };
     let _;
     if (b.kind === "KNOWS" || b.kind === "MISBELIEVES") {
       if (!C.length && h.some(vs) || C.some((x) => {
@@ -3677,7 +3677,7 @@ function Va(t, e, s, i) {
     toId: a
   };
 }
-function bf(t, e = xi()) {
+function If(t, e = xi()) {
   var c, d, l, u;
   const s = {
     chatId: t.chatId,
@@ -3713,7 +3713,7 @@ function bf(t, e = xi()) {
       evidenceSpans: [],
       timeMark: t.timeMarks.get(f.floorId) ?? void 0
     });
-  s.timeline = vf(s.activeFloorSwipes, i, /* @__PURE__ */ new Set(), /* @__PURE__ */ new Set(), Object.fromEntries(
+  s.timeline = yf(s.activeFloorSwipes, i, /* @__PURE__ */ new Set(), /* @__PURE__ */ new Set(), Object.fromEntries(
     s.activeFloorSwipes.filter((f) => t.manualTimeMarks.has(f.floorId)).map((f) => [f.floorId + ":" + f.swipeId, t.manualTimeMarks.get(f.floorId)])
   ));
   for (const { canonicalName: f, ...h } of t.entities.values())
@@ -3798,7 +3798,7 @@ function M0(t = globalThis) {
   return { twintails: e, luke: s, any: e || s, names: [...e ? ["双马尾插件"] : [], ...s ? ["卢克之光"] : []] };
 }
 function Pc(t) {
-  const e = nf(), s = { ...e };
+  const e = of(), s = { ...e };
   for (const i of Object.keys(e))
     i === "topPrompt" || i === "bottomPrompt" || i === "neutralPaddingSize" || typeof (t == null ? void 0 : t[i]) == typeof e[i] && Object.assign(s, { [i]: t[i] });
   for (const i of ["topPrompt", "bottomPrompt"]) {
@@ -3822,14 +3822,14 @@ const A0 = [
   { id: "tool_strong", label: "强化工具", summary: "工具搬运输入、Unicode 传输与中性垫片" }
 ];
 function Jv(t) {
-  const e = nf();
+  const e = of();
   return t === "off" && (e.enabled = !1), (t === "tool_standard" || t === "tool_strong") && Object.assign(e, { toolOutputEnabled: !0, toolForceCall: !0 }), t === "tool_strong" && Object.assign(e, { toolInputTransport: !0, wireUnicodeEscape: !0, demoteSystem: !0, neutralPaddingSize: "medium", sessionSalt: !0, refusalAutoRetry: !0 }), e;
 }
 function _0(t, e) {
   const s = Pc(t), i = Jv(e);
   for (const o of ["prefillText", "toolOutputName", "customPaddingText"]) i[o] = s[o];
   for (const o of ["topPrompt", "bottomPrompt"])
-    i[o] = { ...s[o], enabled: i[o].enabled }, i.enabled && i[o].enabled && !i[o].content.trim() && (i[o].content = o === "topPrompt" ? bl : Il);
+    i[o] = { ...s[o], enabled: i[o].enabled }, i.enabled && i[o].enabled && !i[o].content.trim() && (i[o].content = o === "topPrompt" ? Il : wl);
   return i.autoDisableOnExternalGuard = e === "off" ? s.autoDisableOnExternalGuard : !1, i;
 }
 function F0(t) {
@@ -3932,7 +3932,7 @@ function jr(t, e = !1) {
       return O0(t);
     }
 }
-function Bm(t, e) {
+function zm(t, e) {
   let s = t.text, i = !1;
   if (e.toolOutputEnabled) {
     const o = t.toolCalls.find((c) => c.name === e.toolOutputName), r = o ? jr(o.arguments, !0) : void 0, a = r ?? jr(s);
@@ -3953,11 +3953,11 @@ function L0(t, e) {
   return /(?:i\s+(?:am\s+sorry|cannot|can['’]t|won['’]t|must\s+decline)|i['’]m\s+sorry|unable\s+to\s+(?:assist|help|comply)|as\s+an\s+ai|对不起|抱歉|无法(?:协助|帮助|提供|处理|满足|完成|生成)|不能(?:协助|帮助|提供|处理|生成)|不予(?:回应|回答)|拒绝(?:回答|提供)|违反.{0,12}(?:政策|准则|规定))/i.test(t) ? { refused: !0, reason: "拒答文本" } : { refused: !1 };
 }
 function N0(t, e, s = [{ role: "system", content: "按任务要求返回 JSON。" }, { role: "user", content: '{"text":"档案示例"}' }], i) {
-  const o = Rc(e, i), r = { config: o.effective, env: i }, a = If(t, s, r), c = r.metadata;
+  const o = Rc(e, i), r = { config: o.effective, env: i }, a = wf(t, s, r), c = r.metadata;
   return { ...o, payload: a, messages: r.messages, metadata: c, layers: c.layers, serializedPayload: Xv(a, c.wireUnicodeEscape) };
 }
-const zm = { minimal: 128, low: 1024, medium: 4096, high: 8192, xhigh: 16384, max: 32768 };
-function Cl(t, e) {
+const jm = { minimal: 128, low: 1024, medium: 4096, high: 8192, xhigh: 16384, max: 32768 };
+function Ml(t, e) {
   const s = structuredClone(t), i = e.split(",").map((o) => o.trim()).filter(Boolean);
   for (const o of i) {
     const r = o.split(".");
@@ -3978,17 +3978,17 @@ function Cl(t, e) {
   }
   return s;
 }
-function If(t, e, s) {
+function wf(t, e, s) {
   if (s) {
     const o = "config" in s ? s : { config: s }, { effective: r } = Rc(o.config, o.env), a = R0(t, e, r);
     o.metadata = a.metadata, o.messages = a.messages;
-    const c = If({ ...t, excludedParams: "" }, a.messages);
-    return Cl($0(t, c, a.messages, r, a.metadata), t.excludedParams);
+    const c = wf({ ...t, excludedParams: "" }, a.messages);
+    return Ml($0(t, c, a.messages, r, a.metadata), t.excludedParams);
   }
   let i;
   if (t.protocol === "gemini") {
     const o = { maxOutputTokens: t.maxTokens };
-    t.temperature !== null && (o.temperature = t.temperature), t.thinkingEffort !== "auto" && (o.thinkingConfig = { thinkingBudget: zm[t.thinkingEffort] }), i = { contents: e.filter((a) => a.role !== "system").map((a) => ({ role: a.role === "assistant" ? "model" : "user", parts: [{ text: a.content }] })), generationConfig: o };
+    t.temperature !== null && (o.temperature = t.temperature), t.thinkingEffort !== "auto" && (o.thinkingConfig = { thinkingBudget: jm[t.thinkingEffort] }), i = { contents: e.filter((a) => a.role !== "system").map((a) => ({ role: a.role === "assistant" ? "model" : "user", parts: [{ text: a.content }] })), generationConfig: o };
     const r = e.filter((a) => a.role === "system").map((a) => a.content).join(`
 `);
     r && (i.systemInstruction = { parts: [{ text: r }] });
@@ -3998,20 +3998,20 @@ function If(t, e, s) {
 `);
     if (o && (i.system = o), t.thinkingEffort !== "auto") {
       if (t.maxTokens <= 1024) throw new Error("Anthropic 思考模式需要 maxTokens > 1024");
-      i.thinking = { type: "enabled", budget_tokens: Math.min(Math.max(1024, zm[t.thinkingEffort]), t.maxTokens - 1) }, delete i.temperature;
+      i.thinking = { type: "enabled", budget_tokens: Math.min(Math.max(1024, jm[t.thinkingEffort]), t.maxTokens - 1) }, delete i.temperature;
     }
   } else {
     const o = /^(o\d|gpt-[5-9])/i.test(t.model) || t.thinkingEffort !== "auto" ? "max_completion_tokens" : "max_tokens";
     i = { model: t.model, messages: e, [o]: t.maxTokens, stream: t.stream }, t.temperature !== null && (i.temperature = t.temperature), t.thinkingEffort !== "auto" && (i.reasoning_effort = t.thinkingEffort);
   }
-  return Cl(i, t.excludedParams);
+  return Ml(i, t.excludedParams);
 }
-function wf(t) {
+function kf(t) {
   return $t([Ko(t.baseUrl, { kind: "embedding" }).url, t.model, t.dimensions]);
 }
 function Zr(t) {
   const e = t.embeddingPresets.find((s) => s.id === t.activeEmbeddingPresetId);
-  return e ? wf(e) : null;
+  return e ? kf(e) : null;
 }
 function Kn(t, e) {
   return (t == null ? void 0 : t.representationVersion) !== void 0 && t.representationVersion !== 1 ? !1 : e ? (t == null ? void 0 : t.modelFingerprint) === e && t.representationVersion === 1 : !0;
@@ -4046,15 +4046,15 @@ function Ko(t, e) {
   }
   return { url: f + h + l + a, exact: !1 };
 }
-function vd(t, e) {
+function yd(t, e) {
   const { url: s } = Ko(t, e);
   if (!s) throw new Error("API 地址（Base URL）不能为空");
   return s;
 }
-function yd(t) {
+function bd(t) {
   return "protocol" in t && t.protocol === "gemini" ? { "Content-Type": "application/json", "x-goog-api-key": t.apiKey } : "protocol" in t && t.protocol === "anthropic" ? { "Content-Type": "application/json", "x-api-key": t.apiKey, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" } : { "Content-Type": "application/json", ...t.apiKey ? { Authorization: `Bearer ${t.apiKey}` } : {} };
 }
-async function bd(t, e, s) {
+async function Id(t, e, s) {
   const i = new AbortController(), r = (Array.isArray(e) ? e : [e]).filter((d) => !!d).map((d) => {
     const l = () => i.abort(d.reason ?? new DOMException("已取消", "AbortError"));
     return d.addEventListener("abort", l, { once: !0 }), d.aborted && l(), { signal: d, abort: l };
@@ -4072,13 +4072,13 @@ async function bd(t, e, s) {
     c && i.signal.removeEventListener("abort", c);
   }
 }
-let Id = 0;
-async function wd(t) {
+let wd = 0;
+async function kd(t) {
   if (!t.ok) throw new Error(`API HTTP ${t.status}: ${Us(await t.text())}`);
   return t;
 }
 const D0 = () => ({ text: "", toolCalls: [], indexedTools: /* @__PURE__ */ new Map() });
-function Xu(t, e = !1, s) {
+function Zu(t, e = !1, s) {
   var d, l, u, f, h, m, v, g, p, y, b, A, w, k;
   if (!t || typeof t != "object") return "";
   const i = t;
@@ -4125,7 +4125,7 @@ async function B0(t, e, s) {
         c = !0;
         return;
       }
-      a += Xu(JSON.parse(h), !0, s);
+      a += Zu(JSON.parse(h), !0, s);
     }
   };
   try {
@@ -4156,7 +4156,7 @@ async function B0(t, e, s) {
   }
 }
 let Ai;
-class kf {
+class Sf {
   constructor(e, s) {
     qe(this, "lifecycle", new AbortController());
     qe(this, "fetch", (e, s = {}) => {
@@ -4190,11 +4190,11 @@ class kf {
   }
 }
 class Zv {
-  constructor(e = new dd(), s, i = Es, o = {}) {
+  constructor(e = new ud(), s, i = Es, o = {}) {
     qe(this, "transport");
     qe(this, "unsupportedForcedTools", /* @__PURE__ */ new Set());
     qe(this, "unsupportedPrefill", /* @__PURE__ */ new Set());
-    this.host = e, this.logger = i, this.options = o, this.transport = new kf(s, o);
+    this.host = e, this.logger = i, this.options = o, this.transport = new Sf(s, o);
   }
   dispose() {
     this.transport.dispose();
@@ -4205,9 +4205,9 @@ class Zv {
   async performComplete(e, s, i, o) {
     var y, b;
     Ec([e.apiKey]);
-    const r = Date.now(), a = { requestId: ++Id, channel: e.name, protocol: e.protocol, model: e.model, stream: e.stream, thinkingEffort: e.thinkingEffort, excludedParams: e.excludedParams }, c = o.bypassGuard ? void 0 : o.guardOverride ?? ((b = (y = this.options).getGuardConfig) == null ? void 0 : b.call(y)), d = c ? Rc(c) : void 0;
+    const r = Date.now(), a = { requestId: ++wd, channel: e.name, protocol: e.protocol, model: e.model, stream: e.stream, thinkingEffort: e.thinkingEffort, excludedParams: e.excludedParams }, c = o.bypassGuard ? void 0 : o.guardOverride ?? ((b = (y = this.options).getGuardConfig) == null ? void 0 : b.call(y)), d = c ? Rc(c) : void 0;
     let l = d == null ? void 0 : d.effective;
-    const u = e.protocol === "st_profile" ? e.baseUrl : vd(e.baseUrl, {
+    const u = e.protocol === "st_profile" ? e.baseUrl : yd(e.baseUrl, {
       kind: "llm",
       protocol: e.protocol,
       model: e.model,
@@ -4218,12 +4218,12 @@ class Zv {
     try {
       for (; ; ) {
         i == null || i.throwIfAborted(), this.transport.signal.throwIfAborted(), l && this.unsupportedForcedTools.has(f) && (l = { ...l, toolForceCall: !1 }), l && this.unsupportedPrefill.has(f) && (l = { ...l, prefillEnabled: !1 });
-        const A = l ? { config: l } : void 0, w = If(e, s, A), k = A == null ? void 0 : A.metadata;
+        const A = l ? { config: l } : void 0, w = wf(e, s, A), k = A == null ? void 0 : A.metadata;
         this.logger.log("debug", "llm", "LLM 防护层", { active: !!(k != null && k.active), layers: (k == null ? void 0 : k.layers) ?? [], pausedByExternalGuard: (d == null ? void 0 : d.pausedByExternalGuard) ?? !1, externalGuards: (d == null ? void 0 : d.detected.names) ?? [] });
         const E = D0();
         let I;
         try {
-          I = await bd(e.timeoutSec, [i, this.transport.signal], async (_) => {
+          I = await Id(e.timeoutSec, [i, this.transport.signal], async (_) => {
             var B;
             if (e.protocol === "st_profile") {
               h = "st_profile";
@@ -4238,13 +4238,13 @@ class Zv {
                   _.throwIfAborted(), typeof $.text == "string" && (z = $.text);
                 return z;
               }
-              return typeof D == "string" ? D : Xu(D, !1, E);
+              return typeof D == "string" ? D : Zu(D, !1, E);
             }
             h = "http", m = void 0;
-            const x = await this.transport.fetch(u, { method: "POST", headers: yd(e), body: Xv(w, (k == null ? void 0 : k.wireUnicodeEscape) ?? !1), signal: _ });
+            const x = await this.transport.fetch(u, { method: "POST", headers: bd(e), body: Xv(w, (k == null ? void 0 : k.wireUnicodeEscape) ?? !1), signal: _ });
             m = x.status;
-            const F = await wd(x);
-            return h = e.stream && !((B = F.headers.get("content-type")) != null && B.includes("application/json")) ? "sse" : "json", this.logger.log("debug", "llm", "LLM HTTP 响应", { httpStatus: m, phase: h }), e.stream && h === "json" && this.logger.log("warn", "llm", "流式请求返回 JSON，改用非流式响应解析", a), h === "sse" ? B0(F, _, E) : Xu(await F.json(), !1, E);
+            const F = await kd(x);
+            return h = e.stream && !((B = F.headers.get("content-type")) != null && B.includes("application/json")) ? "sse" : "json", this.logger.log("debug", "llm", "LLM HTTP 响应", { httpStatus: m, phase: h }), e.stream && h === "json" && this.logger.log("warn", "llm", "流式请求返回 JSON，改用非流式响应解析", a), h === "sse" ? B0(F, _, E) : Zu(await F.json(), !1, E);
           });
         } catch (_) {
           const x = String(_);
@@ -4259,7 +4259,7 @@ class Zv {
           throw _;
         }
         E.text = I;
-        const M = k ? Bm(E, { ...k, prefillText: "" }) : { text: I, usedTool: !1 }, C = k ? Bm(E, k) : M, S = L0(M.text.trim() ? C.text : M.text, E.finishReason);
+        const M = k ? zm(E, { ...k, prefillText: "" }) : { text: I, usedTool: !1 }, C = k ? zm(E, k) : M, S = L0(M.text.trim() ? C.text : M.text, E.finishReason);
         if (S.refused) {
           if (S.reason === "空响应" && E.finishReason && /^(?:length|max_tokens)$/i.test(E.finishReason))
             throw new Error(`模型输出达到 maxTokens 上限被截断（${E.finishReason}），请适当调大副模型最大 Token`);
@@ -4285,7 +4285,7 @@ class Zv {
     }
   }
   async fetchModels(e) {
-    return Sf(e, this.transport, this.logger);
+    return xf(e, this.transport, this.logger);
   }
   async testPreset(e, s) {
     const i = Date.now();
@@ -4297,19 +4297,19 @@ class Zv {
     }
   }
 }
-async function Sf(t, e, s) {
+async function xf(t, e, s) {
   Ec([t.apiKey]);
-  const i = Date.now(), o = "protocol" in t ? "llm" : "topN" in t ? "recall" : "embed", r = { requestId: ++Id, channel: t.name, protocol: "protocol" in t ? t.protocol : "openai", model: t.model, stream: !1, excludedParams: t.excludedParams };
+  const i = Date.now(), o = "protocol" in t ? "llm" : "topN" in t ? "recall" : "embed", r = { requestId: ++wd, channel: t.name, protocol: "protocol" in t ? t.protocol : "openai", model: t.model, stream: !1, excludedParams: t.excludedParams };
   let a, c;
   s.log("debug", o, "模型列表请求开始", r);
   try {
-    return await bd(t.timeoutSec, [e.signal], async (d) => {
+    return await Id(t.timeoutSec, [e.signal], async (d) => {
       var v, g;
-      const l = vd(t.baseUrl, {
+      const l = yd(t.baseUrl, {
         kind: "models",
         protocol: "protocol" in t && t.protocol !== "st_profile" ? t.protocol : void 0
-      }), u = await e.fetch(l, { headers: yd(t), signal: d });
-      a = u.status, await wd(u);
+      }), u = await e.fetch(l, { headers: bd(t), signal: d });
+      a = u.status, await kd(u);
       const f = await u.text();
       c = f.length;
       const h = JSON.parse(f), m = ((v = h.data) == null ? void 0 : v.map((p) => p.id)) ?? ((g = h.models) == null ? void 0 : g.map((p) => p.name.replace(/^models\//, "")));
@@ -4326,7 +4326,7 @@ const z0 = (t, e, s) => t === 502 || t === 503 || t === 504 || t === 524 || s &&
     qe(this, "active", 0);
     qe(this, "waiting", []);
     qe(this, "transport");
-    this.logger = s, this.transport = new kf(e, i);
+    this.logger = s, this.transport = new Sf(e, i);
   }
   dispose() {
     this.transport.dispose();
@@ -4353,7 +4353,7 @@ const z0 = (t, e, s) => t === 502 || t === 503 || t === 504 || t === 524 || s &&
   async embed(e, s, i) {
     var v;
     if (Ec([e.apiKey]), !s.length) return [];
-    const o = Date.now(), r = { requestId: ++Id, channel: e.name, protocol: "openai", model: e.model, stream: !1, excludedParams: e.excludedParams, inputCount: s.length }, a = vd(e.baseUrl, { kind: "embedding" }), c = `${a}|${e.model}|${e.dimensions ?? ""}`;
+    const o = Date.now(), r = { requestId: ++wd, channel: e.name, protocol: "openai", model: e.model, stream: !1, excludedParams: e.excludedParams, inputCount: s.length }, a = yd(e.baseUrl, { kind: "embedding" }), c = `${a}|${e.model}|${e.dimensions ?? ""}`;
     let d = this.batchSizeCache.get(c);
     d && o - d.updatedAt >= po.BATCH_SIZE_TTL_MS && (this.batchSizeCache.delete(c), d = void 0);
     const l = { batchSize: (d == null ? void 0 : d.size) ?? po.MAX_BATCH_SIZE }, u = new AbortController(), f = [i, this.transport.signal].filter((g) => !!g).map((g) => {
@@ -4365,17 +4365,17 @@ const z0 = (t, e, s) => t === 502 || t === 503 || t === 504 || t === 524 || s &&
       let y, b = !1;
       try {
         u.signal.throwIfAborted();
-        const A = Cl({ model: e.model, input: g, ...e.dimensions != null ? { dimensions: e.dimensions } : {} }, e.excludedParams), w = new URL(a, typeof document < "u" ? document.baseURI : void 0).href, k = this.acquire(u.signal);
+        const A = Ml({ model: e.model, input: g, ...e.dimensions != null ? { dimensions: e.dimensions } : {} }, e.excludedParams), w = new URL(a, typeof document < "u" ? document.baseURI : void 0).href, k = this.acquire(u.signal);
         k && await k;
         let E;
         try {
-          u.signal.throwIfAborted(), E = await bd(e.timeoutSec, u.signal, async (M) => {
+          u.signal.throwIfAborted(), E = await Id(e.timeoutSec, u.signal, async (M) => {
             var P;
-            const C = { method: "POST", headers: yd(e), body: JSON.stringify(A), signal: M };
+            const C = { method: "POST", headers: bd(e), body: JSON.stringify(A), signal: M };
             b = !0;
             const S = await this.transport.fetch(w, C);
             y = S.status, l.httpStatus = y;
-            const x = await (await wd(S)).text();
+            const x = await (await kd(S)).text();
             this.logger.log("debug", "embed", "Embedding HTTP 响应", { httpStatus: y, responseLength: x.length, batchSize: g.length });
             const B = (P = JSON.parse(x).data) == null ? void 0 : P.sort((N, G) => N.index - G.index);
             if (!B || B.length !== g.length || B.some((N, G) => N.index !== G || !Array.isArray(N.embedding) || !N.embedding.length || N.embedding.some((D) => !Number.isFinite(D))) || B.some((N) => N.embedding.length !== B[0].embedding.length)) throw new Error("Embedding 返回格式或维度无效");
@@ -4419,7 +4419,7 @@ const z0 = (t, e, s) => t === 502 || t === 503 || t === 504 || t === 524 || s &&
     }
   }
   fetchModels(e) {
-    return Sf(e, this.transport, this.logger);
+    return xf(e, this.transport, this.logger);
   }
   async testPreset(e) {
     const s = Date.now();
@@ -4432,25 +4432,25 @@ const z0 = (t, e, s) => t === 502 || t === 503 || t === 504 || t === 524 || s &&
   }
 };
 qe(po, "MAX_BATCH_SIZE", 6), qe(po, "MAX_CONCURRENCY", 3), qe(po, "BATCH_SIZE_TTL_MS", 600 * 1e3);
-let Ml = po;
+let Al = po;
 class j0 {
   constructor(e, s = Es, i = {}) {
     qe(this, "transport");
-    this.logger = s, this.transport = new kf(e, i);
+    this.logger = s, this.transport = new Sf(e, i);
   }
   dispose() {
     this.transport.dispose();
   }
   async rerank(e, s, i, o) {
     if (Ec([e.apiKey]), this.transport.signal.throwIfAborted(), o == null || o.throwIfAborted(), !i.length) return [];
-    const r = vd(e.baseUrl, { kind: "rerank" }), a = Cl({ model: e.model, query: s, documents: i, top_n: Math.min(i.length, Math.max(1, Math.floor(e.topN || i.length))) }, e.excludedParams), c = Date.now();
+    const r = yd(e.baseUrl, { kind: "rerank" }), a = Ml({ model: e.model, query: s, documents: i, top_n: Math.min(i.length, Math.max(1, Math.floor(e.topN || i.length))) }, e.excludedParams), c = Date.now();
     let d;
-    const l = ++Id;
+    const l = ++wd;
     this.logger.log("info", "recall", "Rerank 请求开始", { requestId: l, channel: e.name, model: e.model, documents: i.length });
     try {
-      const u = await bd(e.timeoutSec, [o, this.transport.signal], async (f) => {
-        const h = await this.transport.fetch(r, { method: "POST", headers: yd(e), body: JSON.stringify(a), signal: f });
-        d = h.status, await wd(h);
+      const u = await Id(e.timeoutSec, [o, this.transport.signal], async (f) => {
+        const h = await this.transport.fetch(r, { method: "POST", headers: bd(e), body: JSON.stringify(a), signal: f });
+        d = h.status, await kd(h);
         const m = await h.text();
         let v;
         try {
@@ -4475,7 +4475,7 @@ class j0 {
     }
   }
   fetchModels(e) {
-    return Sf(e, this.transport, this.logger);
+    return xf(e, this.transport, this.logger);
   }
   async testPreset(e) {
     const s = Date.now();
@@ -4488,7 +4488,7 @@ class j0 {
   }
 }
 const ey = /* @__PURE__ */ new WeakMap();
-function Zu(t) {
+function eh(t) {
   var e;
   return ((e = t.world) == null ? void 0 : e.spans) ?? ey.get(t);
 }
@@ -4522,7 +4522,7 @@ function pn(t, e, s = {}) {
     world: void 0,
     manualOverrides: xi(),
     activeFloorSwipes: o,
-    timeline: vf(o, new Map(o.flatMap(({ floorId: c, swipeId: d }) => {
+    timeline: yf(o, new Map(o.flatMap(({ floorId: c, swipeId: d }) => {
       var u, f;
       const l = (u = t.timeline) == null ? void 0 : u.floorClocks.get(c);
       return l ? [[c + ":" + d, { status: "ok", proseHash: (f = t.floorProseHashes) == null ? void 0 : f.get(c), timeMark: l.mark }]] : [];
@@ -4535,7 +4535,7 @@ function pn(t, e, s = {}) {
   };
   for (const [c, d] of r.spans) d.eventIds.some((l) => !r.events.has(l)) && r.spans.delete(c);
   if (!r.world) {
-    const c = Zu(t);
+    const c = eh(t);
     c && ey.set(r, new Map([...c].filter(([d]) => r.spans.has(d))));
   }
   for (const [c, d] of r.events)
@@ -4548,7 +4548,7 @@ function pn(t, e, s = {}) {
     }
   return r;
 }
-function jm(t, e) {
+function Wm(t, e) {
   var c, d, l, u;
   if (e.kind !== "STATE") return;
   const s = (c = t.world) == null ? void 0 : c.assertionHistory.get(e.id), i = s && ((d = t.world) == null ? void 0 : d.claims.get(s.claim)), { predicate: o, reverse: r } = i ? { predicate: i.predicate, reverse: !1 } : ba(e.label, (l = t.entities.get(e.fromId)) == null ? void 0 : l.kind, (u = t.entities.get(e.toId)) == null ? void 0 : u.kind);
@@ -4575,7 +4575,7 @@ function Ho(t, e = !0) {
       if (p.scope !== "world" || ((h = a.retractions.get(y)) == null ? void 0 : h.reason) === "user_delete") continue;
       const b = a.assertionHistory.get(y), A = a.sources.get(p.at.sourceId), w = t.edges.get(y) ?? (e && A ? Va(b, a.claims.get(p.claim), A.floorId, A.swipeId) : void 0);
       if (!w) continue;
-      const k = jm(t, w);
+      const k = Wm(t, w);
       k && (p.supersededAt && (k.invalidAtFloor = Math.min(k.invalidAtFloor ?? 1 / 0, p.supersededAt.floorOrder)), a.stateSlots.has(v) && a.assertions.has(y) && c.add(y), m.set(y, k), s.push(k));
     }
     for (const v of a.slotConflicts) {
@@ -4586,7 +4586,7 @@ function Ho(t, e = !0) {
   } else {
     const m = /* @__PURE__ */ new Map();
     for (const v of t.edges.values()) {
-      const g = jm(t, v);
+      const g = Wm(t, v);
       if (!g) continue;
       const p = JSON.stringify([g.subjectId, g.slotPredicate, g.scope]), y = m.get(p) ?? [];
       y.push(g), m.set(p, y), s.push(g);
@@ -4619,7 +4619,7 @@ function W0(t, e, s, i = []) {
   };
 }
 const Wi = /* @__PURE__ */ new Set(["UNAWARE_OF", "MISBELIEVES", "CONCEALS"]);
-function kd(t) {
+function Sd(t) {
   const e = /* @__PURE__ */ new Set();
   for (const s of t) Wi.has(s.kind) && e.add(s.toId);
   return e;
@@ -4629,22 +4629,22 @@ function dc(t, e, s) {
   const i = e.get(t.toId);
   return !i || i.modality !== "FACT" || t.validFromFloor > i.floorId || t.sourceFloor > i.floorId ? "high_signal" : i.actorIds.includes(t.fromId) ? "redundant_actor" : i.targetIds.includes(t.fromId) ? "routine_participant" : "high_signal";
 }
-const Sd = (t) => t !== "high_signal", xf = /* @__PURE__ */ new Set(["KNOWS", "UNAWARE_OF", "MISBELIEVES"]), bn = (t) => t.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase().toUpperCase().toLowerCase().replace(/ς/g, "σ"), eh = (t) => /^.{8}/su.test(t);
+const xd = (t) => t !== "high_signal", Ef = /* @__PURE__ */ new Set(["KNOWS", "UNAWARE_OF", "MISBELIEVES"]), bn = (t) => t.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase().toUpperCase().toLowerCase().replace(/ς/g, "σ"), th = (t) => /^.{8}/su.test(t);
 function Ro(t, e) {
   const s = bn(e);
-  for (const i of t) if (eh(i) && s.includes(i)) return !0;
+  for (const i of t) if (th(i) && s.includes(i)) return !0;
   return !1;
 }
-const th = (t) => Math.max(
+const sh = (t) => Math.max(
   0,
   Ks(t.activeFloorSwipes, (e) => e.floorId),
   Ks(t.events.values(), (e) => e.floorId),
   Ks(t.edges.values(), (e) => e.sourceFloor)
-), Al = (t, e = 1 / 0) => t.sourceFloor <= e && t.validFromFloor <= e && (t.invalidAtFloor === void 0 || e < t.invalidAtFloor);
+), _l = (t, e = 1 / 0) => t.sourceFloor <= e && t.validFromFloor <= e && (t.invalidAtFloor === void 0 || e < t.invalidAtFloor);
 function H0(t, e, s) {
   return t.some((i) => i.sourceFloor <= e && i.validFromFloor <= e && (i.kind === "KNOWS" && i.invalidAtFloor !== void 0 && i.invalidAtFloor <= e || i.kind === "UNAWARE_OF" && i.validFromFloor <= ((s == null ? void 0 : s.floorId) ?? 1 / 0)));
 }
-function sh(t) {
+function nh(t) {
   return {
     claims: t.claims,
     beliefs: new Map(t.beliefs.map((e) => [e.claim, e.scope])),
@@ -4657,7 +4657,7 @@ function sy(t, e) {
   var c;
   const s = /* @__PURE__ */ new Map(), { world: i } = t;
   if (!i) return s;
-  const o = fd(i), r = new Set((c = En(t)) == null ? void 0 : c.deltas.filter((d) => !d.revision).flatMap((d) => d.upsertEvents.map((l) => l.id))), a = [...t.events.values()].flatMap((d) => {
+  const o = md(i), r = new Set((c = En(t)) == null ? void 0 : c.deltas.filter((d) => !d.revision).flatMap((d) => d.upsertEvents.map((l) => l.id))), a = [...t.events.values()].flatMap((d) => {
     const l = [...o.get(d.id) ?? []], u = l.some((f) => {
       var m;
       const h = i.spans.get(f);
@@ -4677,16 +4677,16 @@ function sy(t, e) {
 }
 function U0(t, e, s, i = {}) {
   var a;
-  const o = i.asOfFloor ?? th(t);
-  t.world && o < th(t) && (t = pn(t, o, { preserveDeletions: !0 })), e = ((a = t.world) == null ? void 0 : a.mergedEntities.get(e)) ?? e;
-  const r = [...t.edges.values()].filter((c) => c.fromId === e && c.toId === s && xf.has(c.kind));
-  return ny(t, e, s, o, r, t.world && sh(jn(t.world, [e])));
+  const o = i.asOfFloor ?? sh(t);
+  t.world && o < sh(t) && (t = pn(t, o, { preserveDeletions: !0 })), e = ((a = t.world) == null ? void 0 : a.mergedEntities.get(e)) ?? e;
+  const r = [...t.edges.values()].filter((c) => c.fromId === e && c.toId === s && Ef.has(c.kind));
+  return ny(t, e, s, o, r, t.world && nh(jn(t.world, [e])));
 }
 function ny(t, e, s, i, o, r) {
   var y, b;
   if ((((y = t.events.get(s)) == null ? void 0 : y.floorId) ?? ((b = t.entities.get(s)) == null ? void 0 : b.firstFloor) ?? 0) > i)
     return { status: "UNKNOWN", evidenceEdgeIds: [], evidenceEventIds: [], rationale: "目标尚未出现在该叙事切面" };
-  const a = o.filter((A) => Al(A, i)), c = new Set(a.map((A) => A.kind)), d = t.events.get(s), l = d && d.floorId <= i ? d : void 0, u = H0(o, i, l), f = r == null ? void 0 : r.beliefs.get(s), h = r ? r.claims.has(s) && ((f == null ? void 0 : f.kind) === "belief" || r.observations.has(s)) : l == null ? void 0 : l.actorIds.includes(e), m = h && ((l == null ? void 0 : l.modality) === "FACT" || (l == null ? void 0 : l.modality) === "PLAN" && (f == null ? void 0 : f.kind) === "belief" && f.attitude === "accepts") && !u;
+  const a = o.filter((A) => _l(A, i)), c = new Set(a.map((A) => A.kind)), d = t.events.get(s), l = d && d.floorId <= i ? d : void 0, u = H0(o, i, l), f = r == null ? void 0 : r.beliefs.get(s), h = r ? r.claims.has(s) && ((f == null ? void 0 : f.kind) === "belief" || r.observations.has(s)) : l == null ? void 0 : l.actorIds.includes(e), m = h && ((l == null ? void 0 : l.modality) === "FACT" || (l == null ? void 0 : l.modality) === "PLAN" && (f == null ? void 0 : f.kind) === "belief" && f.attitude === "accepts") && !u;
   let v = "UNKNOWN";
   c.size > 1 ? v = "CONFLICTED" : c.has("UNAWARE_OF") ? v = "UNAWARE" : c.has("MISBELIEVES") || (f == null ? void 0 : f.kind) === "belief" && f.attitude === "rejects" ? v = "MISBELIEVED" : h && (f == null ? void 0 : f.kind) === "belief" && f.attitude !== "accepts" ? v = "BELIEVED" : c.has("KNOWS") || m || h && !d && (f == null ? void 0 : f.kind) === "belief" && f.attitude === "accepts" || (l == null ? void 0 : l.modality) === "CLAIM" && !u && (r != null && r.spoken.has(s)) ? v = "KNOWN" : l && l.modality === "BELIEF" && h && (v = "BELIEVED");
   const g = a.filter((A) => A.kind === "KNOWS").map((A) => A.validFromFloor);
@@ -4717,7 +4717,7 @@ function oy(t) {
   const e = (s = t.embeddingMetadata) == null ? void 0 : s.disclosureScope;
   return e === "public" || e === "claim";
 }
-function _l(t, e, s = !1) {
+function Fl(t, e, s = !1) {
   return $t(e.map((i) => {
     const o = t.assertions.get(i);
     if (!o || t.retractions.has(i) || t.retractions.has(o.claim) || !s && t.erasedSourceIds.has(o.acquiredAt.sourceId) || o.evidence.some((g) => t.erasedSpanIds.has(g) || t.suppressedSpanIds.has(g))) return null;
@@ -4744,12 +4744,12 @@ function _l(t, e, s = !1) {
     ]);
   }).sort());
 }
-function Ef(t, e, s, i) {
+function Cf(t, e, s, i) {
   const o = e.perspectiveScope === "shared" || e.perspectiveScope === "actor", r = e.sourceAssertionIds;
   return r ? s && !r.length ? !1 : r.every((a) => {
     const c = t.assertions.get(a);
     return c && t.claims.has(c.claim) && !t.retractions.has(a) && !t.retractions.has(c.claim) && (o || !t.erasedSourceIds.has(c.acquiredAt.sourceId)) && !c.evidence.some((d) => t.erasedSpanIds.has(d) || t.suppressedSpanIds.has(d)) && (!s || s.claims.has(c.claim) || (i == null ? void 0 : i.has(c.claim)));
-  }) && (!e.sourceAssertionDigest || _l(t, r, o) === e.sourceAssertionDigest) : !e.sourceAssertionDigest && !s;
+  }) && (!e.sourceAssertionDigest || Fl(t, r, o) === e.sourceAssertionDigest) : !e.sourceAssertionDigest && !s;
 }
 function q0(t, e, s, i, o, r, a) {
   const c = t.resolvedAtFloor;
@@ -4769,7 +4769,7 @@ function ay(t, e) {
 }
 function _n(t, e = { mode: "omniscient" }, s, i = {}) {
   var f;
-  const o = th(t), r = s.asOfFloor ?? o;
+  const o = sh(t), r = s.asOfFloor ?? o;
   if (r < o) {
     t = pn(t, r, { preserveDeletions: !0 });
     const h = (m, v) => m == null ? void 0 : m.flatMap((g) => v.get(g.id) ?? []);
@@ -4792,13 +4792,13 @@ function _n(t, e = { mode: "omniscient" }, s, i = {}) {
   const a = [...new Set((e.entityIds ?? []).map((h) => {
     var m;
     return ((m = t.world) == null ? void 0 : m.mergedEntities.get(h)) ?? h;
-  }))], c = t.world && e.mode === "character" ? fd(t.world) : void 0, d = /* @__PURE__ */ new Set(), l = /* @__PURE__ */ new Map();
+  }))], c = t.world && e.mode === "character" ? md(t.world) : void 0, d = /* @__PURE__ */ new Set(), l = /* @__PURE__ */ new Map();
   for (const h of t.edges.values())
     if (!(h.sourceFloor > r || h.validFromFloor > r))
-      if (xf.has(h.kind)) {
+      if (Ef.has(h.kind)) {
         const m = l.get(h.fromId) ?? /* @__PURE__ */ new Map(), v = m.get(h.toId) ?? [];
-        v.push(h), m.set(h.toId, v), l.set(h.fromId, m), Al(h, r) && d.add(h.toId);
-      } else h.kind === "CONCEALS" && Al(h, r) && d.add(h.toId);
+        v.push(h), m.set(h.toId, v), l.set(h.fromId, m), _l(h, r) && d.add(h.toId);
+      } else h.kind === "CONCEALS" && _l(h, r) && d.add(h.toId);
   const u = { floor: r, targets: d, cognitiveByPair: l, evidence: c };
   return e.mode === "character" && i.combine === "union" && a.length >= 2 ? G0(t, a, s, i, u) : cy(t, e.mode, a, s, i, u).result;
 }
@@ -4807,12 +4807,12 @@ function cy(t, e, s, i, o, r, a = !1) {
   const { floor: c, targets: d, cognitiveByPair: l, evidence: u } = r, f = /* @__PURE__ */ new Set(), h = /* @__PURE__ */ new Set();
   let m = t.world && u ? jn(t.world, s, { ...o, visibleSpanIds: f, perceivedSpanIds: h, originalEvidence: u }) : void 0;
   const v = /* @__PURE__ */ new Map();
-  m && s.length === 1 && v.set(s[0], sh(m));
+  m && s.length === 1 && v.set(s[0], nh(m));
   const g = [], p = /* @__PURE__ */ new Map(), y = (ke, ze) => {
     var pe;
     const et = p.get(ke) ?? /* @__PURE__ */ new Map();
     let te = et.get(ze);
-    return te || (t.world && !v.has(ke) && e === "character" && v.set(ke, sh(jn(t.world, [ke], {
+    return te || (t.world && !v.has(ke) && e === "character" && v.set(ke, nh(jn(t.world, [ke], {
       originalEvidence: u,
       excludedClaims: o.excludedClaims,
       excludedSpans: o.excludedSpans
@@ -4843,13 +4843,13 @@ function cy(t, e, s, i, o, r, a = !1) {
       const te = (($e = t.world) == null ? void 0 : $e.mergedEntities.get(et.fromId)) ?? et.fromId, pe = t.events.get(et.toId);
       if (!pe || !s.includes(te) || y(te, et.toId).status === "KNOWN") return !1;
       const Fe = bn(pe.atom);
-      return eh(Fe) && bn(ke.atom).includes(Fe);
+      return th(Fe) && bn(ke.atom).includes(Fe);
     });
   }, _ = /* @__PURE__ */ new Set(), x = /* @__PURE__ */ new Set(), F = new Set(s), B = /* @__PURE__ */ new Map(), P = (...ke) => {
     for (const ze of ke) {
       if (!ze) continue;
       const et = bn(ze);
-      eh(et) && w.add(et);
+      th(et) && w.add(et);
     }
   };
   for (const ke of o.excludedSpans ?? []) P((ne = (J = t.world) == null ? void 0 : J.spans.get(ke)) == null ? void 0 : ne.text);
@@ -4859,7 +4859,7 @@ function cy(t, e, s, i, o, r, a = !1) {
   }
   for (const ke of t.events.values()) {
     if (ke.floorId > c) continue;
-    const ze = md((re = t.world) == null ? void 0 : re.claims.get(ke.id));
+    const ze = gd((re = t.world) == null ? void 0 : re.claims.get(ke.id));
     if (!((X = o.excludedClaims) != null && X.has(ke.id)) && !S(ke) && s.length && s.every((et) => {
       if (ze.length && (!(m != null && m.claims.has(ke.id)) || ze.some((pe) => y(et, pe).status !== "KNOWN"))) return !1;
       const te = y(et, ke.id).status;
@@ -4916,7 +4916,7 @@ function cy(t, e, s, i, o, r, a = !1) {
     s.map((ze) => y(ze, ke.id).status).join(", ") || "character perspective has no audience"
   ), $ = (ke) => M.has(bn(ke)) || Ro(w, ke), T = (ke) => {
     var Ue, Qe, pt, de;
-    const ze = (Ue = t.world) == null ? void 0 : Ue.assertionHistory.get(ke.id), et = (Pe) => F.has(Pe) || x.has(Pe), te = xf.has(ke.kind) || ke.kind === "CONCEALS", pe = ke.kind === "STATE" || ke.kind === "SYNONYM" || ze && ((pt = (Qe = t.world) == null ? void 0 : Qe.claims.get(ze.claim)) == null ? void 0 : pt.predicate) === "same_identity", Fe = !m || !ze || !((de = o.excludedClaims) != null && de.has(ze.claim)) && ze.evidence.every((Pe) => {
+    const ze = (Ue = t.world) == null ? void 0 : Ue.assertionHistory.get(ke.id), et = (Pe) => F.has(Pe) || x.has(Pe), te = Ef.has(ke.kind) || ke.kind === "CONCEALS", pe = ke.kind === "STATE" || ke.kind === "SYNONYM" || ze && ((pt = (Qe = t.world) == null ? void 0 : Qe.claims.get(ze.claim)) == null ? void 0 : pt.predicate) === "same_identity", Fe = !m || !ze || !((de = o.excludedClaims) != null && de.has(ze.claim)) && ze.evidence.every((Pe) => {
       var He;
       return !((He = o.excludedSpans) != null && He.has(Pe)) && (f.has(Pe) || h.has(Pe));
     });
@@ -4931,10 +4931,10 @@ function cy(t, e, s, i, o, r, a = !1) {
     };
   }), O = (ke) => {
     const ze = ke.audienceEntityIds;
-    return (ke.perspectiveScope === "shared" || ke.perspectiveScope === "actor" && !!(ze != null && ze.length)) && ke.status === "ok" && ke.floorEnd <= c && s.length > 0 && (!(ze != null && ze.length) || s.every((te) => ze.includes(te))) && ke.milestoneEventIds.every((te) => x.has(te)) && ke.keyEntityIds.every((te) => F.has(te)) && (!t.world || !!m && Ef(t.world, ke, m, x)) && ![ke.title, ke.summary, ke.storyTimeSpan ?? "", ...ke.netStateChanges].some($) || D(ke.id, "chapter", !ke.perspectiveScope || ke.perspectiveScope === "omniscient" ? "omniscient chapter excluded in restricted view" : "chapter outside authorized perspective");
+    return (ke.perspectiveScope === "shared" || ke.perspectiveScope === "actor" && !!(ze != null && ze.length)) && ke.status === "ok" && ke.floorEnd <= c && s.length > 0 && (!(ze != null && ze.length) || s.every((te) => ze.includes(te))) && ke.milestoneEventIds.every((te) => x.has(te)) && ke.keyEntityIds.every((te) => F.has(te)) && (!t.world || !!m && Cf(t.world, ke, m, x)) && ![ke.title, ke.summary, ke.storyTimeSpan ?? "", ...ke.netStateChanges].some($) || D(ke.id, "chapter", !ke.perspectiveScope || ke.perspectiveScope === "omniscient" ? "omniscient chapter excluded in restricted view" : "chapter outside authorized perspective");
   }, j = (ke) => ke.kind === "STATE" && ke.invalidAtFloor !== void 0 && _.has(ke.invalidAtFloor) ? { ...ke, invalidAtFloor: void 0 } : ke, V = new Set([...x].map((ke) => t.events.get(ke).floorId));
   for (const ke of t.edges.values())
-    ke.kind === "KNOWS" && Al(ke, c) && s.every((ze) => ke.fromId === ze) && x.has(ke.toId) && V.add(ke.sourceFloor);
+    ke.kind === "KNOWS" && _l(ke, c) && s.every((ze) => ke.fromId === ze) && x.has(ke.toId) && V.add(ke.sourceFloor);
   const H = /* @__PURE__ */ new Map();
   for (const ke of ((Oe = t.world) == null ? void 0 : Oe.assertions.values()) ?? [])
     if (x.has(ke.claim) && ke.scope.kind === "belief") {
@@ -5019,7 +5019,7 @@ function cy(t, e, s, i, o, r, a = !1) {
     epistemicHighlights: g.filter((ke) => x.has(ke.targetId) && s.includes(ke.actorId))
   }, visibleEvents: x, floorsWithHiddenEvidence: N };
 }
-function Wm(t, e) {
+function Hm(t, e) {
   if (!(!t || !e))
     return t.status === e.status && t.resolvedAtFloor === e.resolvedAtFloor ? t : ya(t);
 }
@@ -5053,13 +5053,13 @@ function G0(t, e, s, i, o) {
       I = I.filter((O) => R.has(O.id));
     }
     for (const R of $) {
-      const O = r.get(R), j = (x = z.authorizedLoops) == null ? void 0 : x.get(R), V = O ? Wm(h.get(R), j) : j;
+      const O = r.get(R), j = (x = z.authorizedLoops) == null ? void 0 : x.get(R), V = O ? Hm(h.get(R), j) : j;
       V ? h.set(R, V) : h.delete(R), G(r, R);
     }
     for (const R of z.visibleSpanIds) G(a, R);
     for (const R of [z.events, z.bridgeEvents, z.recalledEvents]) for (const O of R ?? []) {
       const j = v.get(O.id);
-      j ? (j.verbatimQuotes = j.verbatimQuotes.filter((V) => O.verbatimQuotes.includes(V)), O.sceneTag || delete j.sceneTag, j.openLoop = Wm(j.openLoop, O.openLoop)) : v.set(O.id, O);
+      j ? (j.verbatimQuotes = j.verbatimQuotes.filter((V) => O.verbatimQuotes.includes(V)), O.sceneTag || delete j.sceneTag, j.openLoop = Hm(j.openLoop, O.openLoop)) : v.set(O.id, O);
     }
     for (const R of z.entities ?? []) {
       const { id: O } = R;
@@ -5158,7 +5158,7 @@ function dy(t, e, s, i, o, r, a) {
       const S = w + ":" + k;
       p.set(S, { status: "ok", proseHash: ((g = t.floorProseHashes) == null ? void 0 : g.get(w)) ?? "visible", timeMark: I }), E.overridden && (y[S] = I);
     }
-    c = vf(t.activeFloorSwipes, p, b, void 0, y);
+    c = yf(t.activeFloorSwipes, p, b, void 0, y);
   }
   return c;
 }
@@ -5167,7 +5167,7 @@ function uy(t, e, s) {
   if (!i) throw new Error("缺少认知快照");
   return i;
 }
-const Fl = [
+const Tl = [
   "entityName",
   "openLoop",
   "atom",
@@ -5196,17 +5196,17 @@ const Fl = [
   unigramQueryWeight: 0.85,
   entityTokenQueryWeight: 0.5
 };
-function Kd(t) {
+function Jd(t) {
   return Number.isFinite(t) ? Math.max(0, Math.min(1, t)) : 0;
 }
 function hy(t, e = !1) {
   var r;
   const s = e ? K0 : V0, i = (t == null ? void 0 : t.bScale) !== void 0 && Number.isFinite(t.bScale) ? Math.max(0, t.bScale) : 1, o = {};
-  for (const a of Fl) {
+  for (const a of Tl) {
     const c = s[a], d = (r = t == null ? void 0 : t.fields) == null ? void 0 : r[a], l = e ? (d == null ? void 0 : d.weight) !== void 0 && Number.isFinite(d.weight) ? Math.max(0, d.weight) : 1 : (d == null ? void 0 : d.weight) !== void 0 && Number.isFinite(d.weight) ? Math.max(0, d.weight) : c.weight, u = (d == null ? void 0 : d.b) !== void 0 && Number.isFinite(d.b) ? d.b : c.b;
     o[a] = {
       weight: l,
-      b: Kd(u * i)
+      b: Jd(u * i)
     };
   }
   return {
@@ -5214,8 +5214,8 @@ function hy(t, e = !1) {
     fields: o,
     // `fields[f].b` already has `bScale` applied; normalize to 1 so re-resolving is idempotent.
     bScale: 1,
-    highDfThreshold: (t == null ? void 0 : t.highDfThreshold) !== void 0 && Number.isFinite(t.highDfThreshold) ? Kd(t.highDfThreshold) : Rr.highDfThreshold,
-    highDfMinFactor: (t == null ? void 0 : t.highDfMinFactor) !== void 0 && Number.isFinite(t.highDfMinFactor) ? Kd(t.highDfMinFactor) : Rr.highDfMinFactor,
+    highDfThreshold: (t == null ? void 0 : t.highDfThreshold) !== void 0 && Number.isFinite(t.highDfThreshold) ? Jd(t.highDfThreshold) : Rr.highDfThreshold,
+    highDfMinFactor: (t == null ? void 0 : t.highDfMinFactor) !== void 0 && Number.isFinite(t.highDfMinFactor) ? Jd(t.highDfMinFactor) : Rr.highDfMinFactor,
     emitEntityTokens: (t == null ? void 0 : t.emitEntityTokens) ?? Rr.emitEntityTokens,
     unigramQueryWeight: (t == null ? void 0 : t.unigramQueryWeight) !== void 0 && Number.isFinite(t.unigramQueryWeight) ? Math.max(0, t.unigramQueryWeight) : Rr.unigramQueryWeight,
     entityTokenQueryWeight: (t == null ? void 0 : t.entityTokenQueryWeight) !== void 0 && Number.isFinite(t.entityTokenQueryWeight) ? Math.max(0, t.entityTokenQueryWeight) : Rr.entityTokenQueryWeight
@@ -5236,7 +5236,7 @@ function J0(t, e, s) {
     a[d] = u, c[d] = f, d++;
   return { tokenCount: i.length, tokens: a, counts: c, serialPrefixes: r };
 }
-const Ki = /* @__PURE__ */ new Map(), Hm = 6e4, Jd = 15e5;
+const Ki = /* @__PURE__ */ new Map(), Um = 6e4, Qd = 15e5;
 function Q0(t, e) {
   const s = JSON.stringify([t, e]), i = Ki.get(s) ?? { fields: /* @__PURE__ */ new Map(), termCount: 0 };
   Ki.delete(s), Ki.size === 2 && Ki.delete(Ki.keys().next().value);
@@ -5253,8 +5253,8 @@ function Q0(t, e) {
     get: (c) => i.fields.get(c),
     set(c, d) {
       const l = d.tokens.length;
-      if (l > Jd) return;
-      for (o !== void 0 && (r() >= Hm || a() + l > Jd) && Ki.delete(o); i.fields.size >= Hm || i.termCount + l > Jd; ) {
+      if (l > Qd) return;
+      for (o !== void 0 && (r() >= Um || a() + l > Qd) && Ki.delete(o); i.fields.size >= Um || i.termCount + l > Qd; ) {
         const f = i.fields.keys().next().value;
         if (f === void 0) break;
         const h = i.fields.get(f);
@@ -5301,7 +5301,7 @@ class rl {
       const m = e[h];
       this.docIds.push(m.id);
       const v = /* @__PURE__ */ new Set();
-      for (const g of Fl) {
+      for (const g of Tl) {
         const p = m.fields[g];
         if (!p) continue;
         let y = f == null ? void 0 : f.get(p);
@@ -5336,7 +5336,7 @@ class rl {
       cues: new Float32Array(a),
       verbatim: new Float32Array(a)
     };
-    for (const h of Fl) {
+    for (const h of Tl) {
       const m = this.avgFieldLen[h], { weight: v, b: g } = this.options.fields[h];
       if (m <= 0 || v <= 0) continue;
       const p = c[h], y = this.fieldWeightNorm[h], b = g / m, A = 1 - g;
@@ -5398,7 +5398,7 @@ class rl {
     const o = this.options.unigramQueryWeight ?? 0.85, r = this.options.entityTokenQueryWeight ?? 0.5, a = /* @__PURE__ */ new Map();
     for (const [c, d] of i) {
       let l = 1;
-      if (r0(c) ? l = o : c.startsWith(Sr) ? l = r : hf.test(c) && (l = 2.5), l <= 0) continue;
+      if (r0(c) ? l = o : c.startsWith(Sr) ? l = r : ff.test(c) && (l = 2.5), l <= 0) continue;
       const u = d > 1 ? l * (1 + 0.25 * Math.log(d)) : l;
       a.set(c, u);
     }
@@ -5437,7 +5437,7 @@ class rl {
     return s;
   }
 }
-const fy = 2, Y0 = 8, Cf = 16;
+const fy = 2, Y0 = 8, Mf = 16;
 function my(t, e) {
   var d;
   const s = /* @__PURE__ */ new Set(), i = /* @__PURE__ */ new Map();
@@ -5451,18 +5451,18 @@ function my(t, e) {
   const o = s.size, r = Math.min(1, Math.max(0, (o - 8) / 16)), a = Math.log((o + 1) / 1.5), c = /* @__PURE__ */ new Map();
   for (const l of e) {
     const u = ((d = i.get(l)) == null ? void 0 : d.size) ?? 0, f = o ? u / o : 0, h = Math.log((o + 1) / (u + 0.5)), m = u ? 1 - r + r * Math.sqrt(h / a) : 1;
-    c.set(l, { floorCount: u, coverage: f, specificity: m, isHub: o >= Cf && f >= 0.45 });
+    c.set(l, { floorCount: u, coverage: f, specificity: m, isHub: o >= Mf && f >= 0.45 });
   }
   return { totalEventFloors: o, entityStats: c };
 }
-function Mf(t, e, s = "") {
+function Af(t, e, s = "") {
   return !e || t === 0 ? 1 : 0.55 * 0.8 ** (t - 1) / Math.sqrt(Math.max(1, s.length / 64));
 }
 function hr(t, e, s) {
   const i = /* @__PURE__ */ new Map();
   for (const [o, r] of t.entries()) {
     if (!r) continue;
-    const a = Mf(o, e, r);
+    const a = Af(o, e, r);
     for (const [c, d] of s(r)) {
       const l = d * a;
       l > (i.get(c) ?? 0) && i.set(c, l);
@@ -5591,7 +5591,7 @@ function Z0(t, e, s) {
   i.sep(17);
   const r = e.bm25fOptions;
   i.num(r.k1), i.num(r.highDfThreshold), i.num(r.highDfMinFactor), i.num(r.emitEntityTokens ? 1 : 0), i.num(r.unigramQueryWeight), i.num(r.entityTokenQueryWeight), i.num(e.useUniformWeights ? 1 : 0);
-  for (const l of Fl)
+  for (const l of Tl)
     i.num(r.fields[l].weight), i.num(r.fields[l].b);
   i.sep(18), i.num(e.entities.size);
   for (const l of e.entities.values())
@@ -5626,7 +5626,7 @@ function ek(t, e, s) {
   }
   return i.join(" ");
 }
-const Um = [
+const qm = [
   {
     concept: "会面约定",
     triggers: ["赴约", "会面", "碰头", "约定", "相见", "守约", "失约", "密会", "约好"],
@@ -5702,7 +5702,7 @@ function jc(t, e, s, i, o = 32) {
   const c = cs(a);
   e.has(c) || (e.add(c), t.push(a));
 }
-function qm(t, e) {
+function Gm(t, e) {
   var m, v;
   if (t.salience < 0.4 && !t.openLoop && !t.causalNotes && !t.sceneTag)
     return;
@@ -5714,8 +5714,8 @@ function qm(t, e) {
     ((v = t.openLoop) == null ? void 0 : v.triggerCondition) ?? ""
   ], i = cs(s.join(" ")), o = [], r = /* @__PURE__ */ new Set(), a = [], c = /* @__PURE__ */ new Set(), d = [], l = /* @__PURE__ */ new Set();
   t.sceneTag && jc(o, r, t.sceneTag, 5);
-  for (let g = 0; g < Um.length; g++) {
-    const p = Um[g];
+  for (let g = 0; g < qm.length; g++) {
+    const p = qm[g];
     if (!p.triggers.some((b) => i.includes(b))) continue;
     jc(o, r, p.concept, 5);
     let y = 0;
@@ -5756,7 +5756,7 @@ function qm(t, e) {
 }
 function sk(t, e, s) {
   if (s !== "none")
-    return s === "fallback" ? qm(t, e) : t.retrievalCues ?? qm(t, e);
+    return s === "fallback" ? Gm(t, e) : t.retrievalCues ?? Gm(t, e);
 }
 function nk(t, e) {
   var w, k, E;
@@ -5934,21 +5934,21 @@ function nk(t, e) {
     searchOpenLoops: A
   };
 }
-let Gm = /* @__PURE__ */ new WeakMap();
+let Vm = /* @__PURE__ */ new WeakMap();
 function py(t, e = {}) {
-  const s = X0(t, e), i = Z0(t, s, e), o = e.cacheKeyGraph ?? t, r = Gm.get(o);
+  const s = X0(t, e), i = Z0(t, s, e), o = e.cacheKeyGraph ?? t, r = Vm.get(o);
   let a = (r == null ? void 0 : r.world) === o.world ? r == null ? void 0 : r.entries : void 0;
   const c = a == null ? void 0 : a.get(i);
   if (c)
     return { index: c, cacheHit: !0 };
   const d = nk(i, s);
-  if (a || (a = /* @__PURE__ */ new Map(), Gm.set(o, { world: o.world, entries: a })), a.set(i, d), a.size > Y0) {
+  if (a || (a = /* @__PURE__ */ new Map(), Vm.set(o, { world: o.world, entries: a })), a.set(i, d), a.size > Y0) {
     const l = a.keys().next().value;
     l !== void 0 && a.delete(l);
   }
   return { index: d, cacheHit: !1 };
 }
-function xd(t, e = {}) {
+function Ed(t, e = {}) {
   return py(t, e).index;
 }
 function vy(t, e, s = {}) {
@@ -5977,7 +5977,7 @@ function vy(t, e, s = {}) {
   ), m = /* @__PURE__ */ new Map(), v = /* @__PURE__ */ new Map(), g = (I, M) => {
     for (const C of I)
       v.set(C.id, Math.max(v.get(C.id) ?? 0, M)), (m.has(C.id) || m.size < o) && m.set(C.id, C);
-  }, p = s.retrievalIndex ?? xd(t, {
+  }, p = s.retrievalIndex ?? Ed(t, {
     ...r !== void 0 ? { maxFloorExclusive: r } : {},
     includeSpans: !1
   }), y = (s.primaryTexts ?? e).join(`
@@ -6023,7 +6023,7 @@ function ik(t, e, s = {}) {
   const i = e.floorId, o = [...t.events.values()].filter(($) => $.floorId < i).map(($) => {
     var T;
     return ((T = $.openLoop) == null ? void 0 : T.resolvedAtFloor) !== void 0 && $.openLoop.resolvedAtFloor >= i ? { ...$, openLoop: ya($.openLoop) } : $;
-  }), r = new Map(o.map(($) => [$.id, $])), a = xd(t, {
+  }), r = new Map(o.map(($) => [$.id, $])), a = Ed(t, {
     maxFloorExclusive: i,
     events: r,
     includeSpans: !1
@@ -6041,7 +6041,7 @@ function ik(t, e, s = {}) {
       $.id,
       l.get($.id) >= 100 ? 1 : l.get($.id) >= 10 ? 2 : 3
     ])
-  ), f = ($) => $.some((T) => (l.get(T) ?? 0) >= 10), h = [...t.edges.values()].filter(($) => $.sourceFloor < i), m = kd(h), v = ($) => Sd(dc($, r, m)), g = /* @__PURE__ */ new Set(["STATE", "KNOWS", ...Wi]), p = ($) => g.has($.kind) && !v($) && f([$.fromId, $.toId]) ? 2 : 3, y = new Set(
+  ), f = ($) => $.some((T) => (l.get(T) ?? 0) >= 10), h = [...t.edges.values()].filter(($) => $.sourceFloor < i), m = Sd(h), v = ($) => xd(dc($, r, m)), g = /* @__PURE__ */ new Set(["STATE", "KNOWS", ...Wi]), p = ($) => g.has($.kind) && !v($) && f([$.fromId, $.toId]) ? 2 : 3, y = new Set(
     [...t.entities.values()].filter(($) => $.firstFloor < i).map(($) => $.id)
   ), b = ($) => y.has($) || r.has($), A = h.filter(
     ($) => ($.invalidAtFloor === void 0 || $.invalidAtFloor >= i) && b($.fromId) && b($.toId)
@@ -6159,7 +6159,7 @@ function ak(t) {
 }
 class Wr extends Error {
 }
-function Ed(t) {
+function Cd(t) {
   let e = t.replace(/^[\s\u200B-\u200D\uFEFF]+/, ""), s = !1;
   /^```(?:json)?[\s\u200B-\u200D\uFEFF]*(?:\{[\s\u200B-\u200D\uFEFF]*)?<(?:think|thinking|thought|analysis|reasoning)\b/i.test(e) && (e = e.replace(/^```(?:json)?[\s\u200B-\u200D\uFEFF]*/i, ""), s = !0), e = e.replace(/^[\s\u200B-\u200D\uFEFF]+/, "");
   let i = !1;
@@ -6235,7 +6235,7 @@ function by(t, e) {
 }
 function Xo(t) {
   var d;
-  const { rest: e } = Ed(t), s = e.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""), i = s.indexOf("{");
+  const { rest: e } = Cd(t), s = e.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""), i = s.indexOf("{");
   if (i < 0) throw new Wr("抽取结果没有 JSON 对象");
   let o = 0, r = !1, a = !1, c = "";
   for (let l = i; l < s.length; l++) {
@@ -6445,7 +6445,7 @@ function hk(t, e, s = t.previousDelta, i = Es, o) {
     edges: p.upsertEdges.length,
     spans: m.length,
     ...(t.debugLogging ?? i.debugLogging) && {
-      thought: [Ed(e).outerThought, k].filter(Boolean).join(`
+      thought: [Cd(e).outerThought, k].filter(Boolean).join(`
 
 `),
       output: E,
@@ -6464,7 +6464,7 @@ function fk(t, e = "balanced") {
   return s.filter((a) => a.text.replace(/[\p{P}\s]/gu, "").length >= 3).map((a) => ({ span: a, salience: a.eventIds.reduce((c, d) => Math.max(c, i.get(d) ?? 0), -1) })).sort((a, c) => c.salience - a.salience || Number(o.has(c.span.id)) - Number(o.has(a.span.id)) || c.span.text.length - a.span.text.length).slice(0, e === "epic" ? 12 : 6).map((a) => a.span);
 }
 class mk {
-  constructor(e = new Zv(), s = new Ml(), i = Es) {
+  constructor(e = new Zv(), s = new Al(), i = Es) {
     this.llm = e, this.embeddings = s, this.logger = i;
   }
   async extract(e, s, i, o, r) {
@@ -6492,7 +6492,7 @@ class mk {
       r == null || r("embedding");
       const l = [...d.upsertEntities, ...d.upsertEvents, ...fk(d, e.memoryProfile)].map((u) => ({ node: u, text: ("name" in u ? `${u.name} ${u.aliases.join(" ")} ${u.summary}` : "atom" in u ? u.atom : u.text).trim() })).filter((u) => u.text);
       if (l.length) try {
-        const u = await this.embeddings.embed(i, l.map((h) => h.text), o), f = wf(i);
+        const u = await this.embeddings.embed(i, l.map((h) => h.text), o), f = kf(i);
         l.forEach(({ node: h }, m) => {
           h.embedding = u[m], h.embeddingMetadata = {
             disclosureScope: "name" in h ? "world" : "atom" in h ? "claim" : "span",
@@ -6507,18 +6507,18 @@ class mk {
     return d;
   }
 }
-function Vm(t) {
+function Km(t) {
   return t.flatMap((e) => [...e.actorIds, ...e.modality === "FACT" ? e.targetIds : []]);
 }
 function Ia(t, e, s, i) {
   var w, k, E, I, M, C, S;
   const o = [...t.events.values()], r = o.filter((_) => _.floorId === e), a = En(t), c = new Set(((w = t.world) == null ? void 0 : w.retractions.keys()) ?? []), d = (k = a == null ? void 0 : a.projectedFloorEventIds) == null ? void 0 : k.get(e), l = ((E = a == null ? void 0 : a.skippedEventFloors) == null ? void 0 : E.has(e)) ?? !1, u = r.length > 0 ? r : (i == null ? void 0 : i.floorId) === e && !l ? i.upsertEvents.filter((_) => !(d != null && d.has(_.id)) && !c.has(_.id)) : [], f = Ks(o, (_) => _.floorId < e ? _.floorId : -1, -1), h = Ks(((I = t.floorActiveEntityIds) == null ? void 0 : I.entries()) ?? [], ([_, x]) => _ < e && x.length > 0 ? _ : -1, -1), m = Math.max(f, h), v = new Set(m >= 0 ? [
-    ...Vm(o.filter((_) => _.floorId === m)),
+    ...Km(o.filter((_) => _.floorId === m)),
     ...((M = t.floorActiveEntityIds) == null ? void 0 : M.get(m)) ?? []
-  ] : []), g = (C = t.floorActiveEntityIds) != null && C.has(e) ? t.floorActiveEntityIds.get(e) : (i == null ? void 0 : i.floorId) === e && !l ? ((S = i.nextTurnHooks) == null ? void 0 : S.activeEntityIds) ?? [] : [], p = /* @__PURE__ */ new Set([...g, ...Vm(u)]), y = s !== void 0 ? new Set(s) : p.size > 0 ? p : new Set(v), b = [...t.entities.values()].filter((_) => _.kind === "character" && _.firstFloor <= e && !y.has(_.id)).map((_) => _.id).sort(), A = p.size > 0 && m >= 0 ? b.filter((_) => v.has(_)) : [];
+  ] : []), g = (C = t.floorActiveEntityIds) != null && C.has(e) ? t.floorActiveEntityIds.get(e) : (i == null ? void 0 : i.floorId) === e && !l ? ((S = i.nextTurnHooks) == null ? void 0 : S.activeEntityIds) ?? [] : [], p = /* @__PURE__ */ new Set([...g, ...Km(u)]), y = s !== void 0 ? new Set(s) : p.size > 0 ? p : new Set(v), b = [...t.entities.values()].filter((_) => _.kind === "character" && _.firstFloor <= e && !y.has(_.id)).map((_) => _.id).sort(), A = p.size > 0 && m >= 0 ? b.filter((_) => v.has(_)) : [];
   return { onstageEntityIds: y, offstageCharacterIds: b, newlyOffstageCharacterIds: A };
 }
-function nh({ delta: t, graph: e, simulation: s, settings: i }) {
+function ih({ delta: t, graph: e, simulation: s, settings: i }) {
   const o = Ia(e, t.floorId, void 0, t), r = [], a = (N, G, D) => r.push({ kind: N, delta: G, description: D }), c = new Set(t.upsertEvents.flatMap((N) => [...N.actorIds, ...N.targetIds])), d = [
     ...t.upsertEdges,
     ...t.invalidateEdgeIds.flatMap((N) => {
@@ -6568,7 +6568,7 @@ function wy(t, e) {
   const s = (r = t.observableSummary) == null ? void 0 : r.trim(), { recipientStates: i, ...o } = t;
   return t.visibility === "latent" || !s ? { ...o, propagationStage: "committed" } : { ...o, propagationStage: "observable" };
 }
-function Af(t, e) {
+function _f(t, e) {
   var o;
   if (!Zo(t) || !e.entityId.trim() || !Number.isSafeInteger(e.floorId) || e.floorId < (((o = t.source) == null ? void 0 : o.floorId) ?? 0) || e.swipeId !== void 0 && (!Number.isSafeInteger(e.swipeId) || e.swipeId < 0)) return t;
   const s = t.recipientStates ?? [], i = s.find((r) => r.entityId === e.entityId);
@@ -6586,7 +6586,7 @@ const ky = (t) => {
   return { observation: "obs_sim_" + e, assertion: "as_sim_" + e };
 }, Sy = { accepted: "accepts", doubted: "suspects", rejected: "rejects" };
 function gk(t, e, s) {
-  if (Af(t, e) === t) return [];
+  if (_f(t, e) === t) return [];
   const i = e.entityId, o = Zo(t), r = e.stage === "received" ? e : t.recipientStates.find((f) => f.entityId === i), c = "cl_sim_" + $t([t.id, o, i, r.floorId, r.swipeId, r.evidenceEventId]), { observation: d, assertion: l } = ky(c), u = { sourceId: s.sourceId, floorOrder: e.floorId, sequence: s.sequence ?? 0 };
   return e.stage === "received" ? [
     { kind: "upsert_claim", claim: {
@@ -6629,13 +6629,13 @@ function xy(t, e, s, i, o) {
     const y = p.kind === "assert" ? p.value.claim : p.claim.id;
     if (r.operations.some((I) => (I.kind === "upsert_claim" && p.kind === "upsert_claim" && I.claim.id === y || I.kind === "assert" && p.kind === "assert" && I.value.id === p.value.id) && $t(I.sourcePath) === $t(i))) continue;
     for (const I of g) (I.kind === "upsert_claim" || I.kind === "assert" || I.kind === "record_observation") && (I.sourcePath = i, r.operations.push(I));
-    a.set(u, Af(f, h));
-    const A = s.receptions ?? (s.receptions = []), w = cd(e, void 0, s), k = { id: d, group: c, state: h, claimId: y, summaryHash: $t(Zo(f)), createdAt: w }, E = A.findIndex((I) => I.group === c && I.id === d && I.claimId === y && I.state.stage === "received" == (h.stage === "received") && $t(I.state.sourcePath) === $t(i));
+    a.set(u, _f(f, h));
+    const A = s.receptions ?? (s.receptions = []), w = ld(e, void 0, s), k = { id: d, group: c, state: h, claimId: y, summaryHash: $t(Zo(f)), createdAt: w }, E = A.findIndex((I) => I.group === c && I.id === d && I.claimId === y && I.state.stage === "received" == (h.stage === "received") && $t(I.state.sourcePath) === $t(i));
     E >= 0 ? A[E] = k : A.push(k);
   }
   return a.size ? (t.revision = r, !0) : !1;
 }
-const _f = (t) => t.normalize("NFKC").replace(/[\s\p{P}]/gu, ""), pk = /听见|听到|听说|听闻|看见|看到|注意到|察觉|发现|目睹|获悉|得知|收到|读到|接到|拒绝|不信|不相信|否认|驳斥|怀疑|质疑|起疑|存疑|半信半疑|接受|确信|相信|认同|深信|信以为真/;
+const Ff = (t) => t.normalize("NFKC").replace(/[\s\p{P}]/gu, ""), pk = /听见|听到|听说|听闻|看见|看到|注意到|察觉|发现|目睹|获悉|得知|收到|读到|接到|拒绝|不信|不相信|否认|驳斥|怀疑|质疑|起疑|存疑|半信半疑|接受|确信|相信|认同|深信|信以为真/;
 function vk(t) {
   if (/拒绝|不信|不相信|否认|驳斥/.test(t)) return "rejected";
   if (/怀疑|质疑|起疑|存疑|半信半疑/.test(t)) return "doubted";
@@ -6645,7 +6645,7 @@ const yk = /(?:没(?:有)?|未(?:曾)?|不曾)(?:听|看|收到|察觉|得知|�
 function Ey(t) {
   return [...t].filter((e) => e.kind === "character").flatMap((e) => [e.name, ...e.aliases].filter(Boolean).map((s) => ({ id: e.id, name: s }))).sort((e, s) => s.name.length - e.name.length);
 }
-function Km(t, e, s, i) {
+function Jm(t, e, s, i) {
   return t.split(new RegExp("[，,。；;！!\\n]|(?<=[?？])|(?=追问)", "u")).filter((o) => {
     const r = pk.exec(o);
     if (!r || yk.test(o)) return !1;
@@ -6665,9 +6665,9 @@ function Km(t, e, s, i) {
       l = f;
     }
     return !1;
-  }).map(_f);
+  }).map(Ff);
 }
-const Qd = (t) => t.replace(/城([东南西北])的?(?:大|城)?门/g, "$1门").replace(/(?:已(?:经)?)?(?:解除|撤销|取消|结束|打破|冲破)(?:了)?(?:的)?封(?:锁|闭|住)/g, "解封").replace(/(?:已(?:经)?)?(?:解除|撤销|取消|结束)(?:了)?(?:的)?(?:关闭|戒严)/g, "开放").replace(/(?:已(?:经)?)?(?:取消|中止|放弃|停止)(?:了)?(?:的)?(?:撤离|离开|撤退)/g, "滞留").replace(/(?:已(?:经)?)?(?:被?封(?:锁|闭|住|了)|被封$)/g, "封锁").replace(/离开|撤走|撤退/g, "撤离").replace(/到达/g, "抵达").replace(/阵亡/g, "死亡").replace(/生还/g, "存活"), Jm = (t) => new Set(di(t).tokens.filter((e) => e.length > 1)), Cy = [
+const Yd = (t) => t.replace(/城([东南西北])的?(?:大|城)?门/g, "$1门").replace(/(?:已(?:经)?)?(?:解除|撤销|取消|结束|打破|冲破)(?:了)?(?:的)?封(?:锁|闭|住)/g, "解封").replace(/(?:已(?:经)?)?(?:解除|撤销|取消|结束)(?:了)?(?:的)?(?:关闭|戒严)/g, "开放").replace(/(?:已(?:经)?)?(?:取消|中止|放弃|停止)(?:了)?(?:的)?(?:撤离|离开|撤退)/g, "滞留").replace(/(?:已(?:经)?)?(?:被?封(?:锁|闭|住|了)|被封$)/g, "封锁").replace(/离开|撤走|撤退/g, "撤离").replace(/到达/g, "抵达").replace(/阵亡/g, "死亡").replace(/生还/g, "存活"), Qm = (t) => new Set(di(t).tokens.filter((e) => e.length > 1)), Cy = [
   [["撤离"], ["抵达", "进驻", "滞留"]],
   [["封锁", "关闭"], ["解封", "开放", "打开"]],
   [["死亡"], ["存活"]],
@@ -6675,31 +6675,31 @@ const Qd = (t) => t.replace(/城([东南西北])的?(?:大|城)?门/g, "$1门").
   [["背叛"], ["效忠"]],
   [["上涨"], ["下降"]],
   [["占领"], ["失守"]]
-], Qm = [...Cy.flat(2), "增援", "支援", "集结", "投降"], Ym = /解除|撤销|取消|并非|不再|并未|没|未|不|无/;
+], Ym = [...Cy.flat(2), "增援", "支援", "集结", "投降"], Xm = /解除|撤销|取消|并非|不再|并未|没|未|不|无/;
 function bk(t, e, s, i) {
   var u;
-  const o = Qd(t), r = e.involvedEntityIds.flatMap((f) => {
+  const o = Yd(t), r = e.involvedEntityIds.flatMap((f) => {
     const h = s.get(f);
     if (!h) return [];
-    const m = [h.name, ...h.aliases].map((g) => Qd(_f(g))).filter(Boolean), v = m.find((g) => o.includes(g));
+    const m = [h.name, ...h.aliases].map((g) => Yd(Ff(g))).filter(Boolean), v = m.find((g) => o.includes(g));
     return v ? [{ anchor: v, names: m }] : [];
-  }), a = (u = o.match(/[东南西北]门/)) == null ? void 0 : u[0], c = Jm(o), d = Qm.filter((f) => o.includes(f)), l = Cy.flatMap(([f, h]) => [
+  }), a = (u = o.match(/[东南西北]门/)) == null ? void 0 : u[0], c = Qm(o), d = Ym.filter((f) => o.includes(f)), l = Cy.flatMap(([f, h]) => [
     ...f.some((m) => o.includes(m)) ? h : [],
     ...h.some((m) => o.includes(m)) ? f : []
   ]);
   return (f) => {
-    let h = Qd(f);
+    let h = Yd(f);
     if (l.some((y) => h.includes(y))) return !1;
-    if (i && !Qm.some((y) => h.includes(y))) return !0;
+    if (i && !Ym.some((y) => h.includes(y))) return !0;
     for (const { anchor: y, names: b } of r) {
       const A = b.find((w) => h.includes(w));
       if (!A) return !1;
       h = h.replace(A, () => y);
     }
-    if (Ym.test(o) !== Ym.test(h)) return !1;
+    if (Xm.test(o) !== Xm.test(h)) return !1;
     if (h.includes(o)) return !0;
     if (!d.length || !d.every((y) => h.includes(y)) || a && !h.includes(a)) return !1;
-    const m = Jm(h), v = [...c].filter((y) => m.has(y));
+    const m = Qm(h), v = [...c].filter((y) => m.has(y));
     if (v.length < 2 || v.length * 2 < c.size || v.every((y) => r.some(({ anchor: b }) => b.includes(y)))) return !1;
     const g = v[0], p = v.at(-1);
     return o.indexOf(g) + g.length <= o.lastIndexOf(p);
@@ -6720,12 +6720,12 @@ function Ik(t, e, s, i) {
         var b;
         return (b = y.perception.excluded) == null ? void 0 : b.includes(v);
       })) continue;
-      const g = Km(u.atom, v, c, h), p = Km(m, v, c, h);
+      const g = Jm(u.atom, v, c, h), p = Jm(m, v, c, h);
       if (!(!g.length || !p.length))
         for (const y of Mo) for (const b of s[y].values()) {
           const A = Zo(b);
           if (!A || b.status !== "active") continue;
-          const w = _f(A);
+          const w = Ff(A);
           if (!w) continue;
           const k = i.has(b.id) ? bk(w, b, a, u.targetIds.includes(b.id)) : (C) => C.includes(w), E = g.filter(k);
           if (!E.length || !p.some(k)) continue;
@@ -6740,8 +6740,8 @@ const My = { npcAgendas: "npcAutonomy", factionStates: "factionDynamics", eventC
 function mo(t, e) {
   return !t || t.every((s) => e.get(s.floorId) === s.swipeId);
 }
-const Yd = (t, e) => t.sourceFloor <= e && t.validFromFloor <= e && (t.invalidAtFloor === void 0 || e < t.invalidAtFloor), wk = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-function Cd(t, e = 1 / 0) {
+const Xd = (t, e) => t.sourceFloor <= e && t.validFromFloor <= e && (t.invalidAtFloor === void 0 || e < t.invalidAtFloor), wk = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function Md(t, e = 1 / 0) {
   var v;
   const s = Number.isFinite(e) ? e : Ks(t.activeFloorSwipes, (g) => g.floorId, 0), i = Ey(t.entities.values()), o = /* @__PURE__ */ new Set(), r = (g) => !!g && /^(?:死亡|已死|dead)$/i.test(g.trim()), a = (g) => {
     var p;
@@ -6755,13 +6755,13 @@ function Cd(t, e = 1 / 0) {
   const c = Ho({ ...t, world: void 0 }), d = /* @__PURE__ */ new Map();
   function l(g, p) {
     var b, A;
-    const y = (b = t.world) == null ? void 0 : b.stateSlots.get(El("world", g, p));
+    const y = (b = t.world) == null ? void 0 : b.stateSlots.get(Cl("world", g, p));
     if (y && y.at.floorOrder <= s) return y.value.kind === "entity" ? y.value.id : String(y.value.value);
     if (t.world && !y) {
-      const w = t.world.stateSlotHistory.get(El("world", g, p)), k = w == null ? void 0 : w.filter((E) => E.at.floorOrder <= s).at(-1);
+      const w = t.world.stateSlotHistory.get(Cl("world", g, p)), k = w == null ? void 0 : w.filter((E) => E.at.floorOrder <= s).at(-1);
       return k ? k.value.kind === "entity" ? k.value.id : String(k.value.value) : void 0;
     }
-    return (A = c.getStatesAtFloor(g, s, p).find((w) => Yd(w.edge, s))) == null ? void 0 : A.valueId;
+    return (A = c.getStatesAtFloor(g, s, p).find((w) => Xd(w.edge, s))) == null ? void 0 : A.valueId;
   }
   function u(g) {
     var y, b;
@@ -6769,13 +6769,13 @@ function Cd(t, e = 1 / 0) {
     if (p) return p;
     p = /* @__PURE__ */ new Set();
     for (const { edge: A, slotPredicate: w, valueId: k } of c.getStatesAtFloor(g, s))
-      !Yd(A, s) || (y = t.world) != null && y.retractions.has(A.id) || (b = t.world) != null && b.supersededAt.has(A.id) || (p.add(A.id), w === "life" && (a(k) || r(A.label) || r(A.detail) || r(A.label.split(/[:：]/)[1])) && o.add(g));
+      !Xd(A, s) || (y = t.world) != null && y.retractions.has(A.id) || (b = t.world) != null && b.supersededAt.has(A.id) || (p.add(A.id), w === "life" && (a(k) || r(A.label) || r(A.detail) || r(A.label.split(/[:：]/)[1])) && o.add(g));
     return d.set(g, p), p;
   }
   function f(g) {
     var k, E, I, M, C, S;
     const p = t.edges.get(g);
-    if ((p == null ? void 0 : p.kind) !== "STATE" || !Yd(p, s) || (k = t.world) != null && k.retractions.has(g) || (E = t.world) != null && E.supersededAt.has(g)) return !1;
+    if ((p == null ? void 0 : p.kind) !== "STATE" || !Xd(p, s) || (k = t.world) != null && k.retractions.has(g) || (E = t.world) != null && E.supersededAt.has(g)) return !1;
     const y = (I = t.world) == null ? void 0 : I.assertions.get(g), b = y && ((M = t.world) == null ? void 0 : M.claims.get(y.claim));
     if (b && Vo(b.predicate).cardinality === "single")
       return (y == null ? void 0 : y.scope.kind) === "world" && [...t.world.stateSlots.values()].some((_) => _.scope === "world" && _.assertionId === g && _.claim === b.id);
@@ -6814,7 +6814,7 @@ function Cd(t, e = 1 / 0) {
   }
   return { validState: f, feasible: m, isDead: h };
 }
-function Ff(t, e, s = 1 / 0, i) {
+function Tf(t, e, s = 1 / 0, i) {
   var u, f, h, m;
   if (t.status === "vetoed") return t;
   if ((u = t.sourceEventIds) != null && u.some((v) => {
@@ -6832,10 +6832,10 @@ function Ff(t, e, s = 1 / 0, i) {
     if (!r.has(g) || p === g || r.has(p)) return !1;
     const y = e.events.get(g), b = e.events.get(p);
     return (b == null ? void 0 : b.modality) !== "FACT" ? !1 : (y == null ? void 0 : y.modality) !== "FACT" || y.floorId <= b.floorId && (v.fromId === p && v.toId === g || b.floorId > y.floorId);
-  })), c = i ?? Cd(e, s), d = (h = t.requiredStateEdgeIds) == null ? void 0 : h.some((v) => !c.validState(v)), l = t.status === "active" && !c.feasible(t);
+  })), c = i ?? Md(e, s), d = (h = t.requiredStateEdgeIds) == null ? void 0 : h.some((v) => !c.validState(v)), l = t.status === "active" && !c.feasible(t);
   return a || d || l || ((m = o == null ? void 0 : o.openLoop) == null ? void 0 : m.status) === "broken" ? { ...t, status: "diverged" } : t;
 }
-function Xm(t, e, s, i = !1, o = !1) {
+function Zm(t, e, s, i = !1, o = !1) {
   var l, u, f;
   const r = (l = t.observableSummary) == null ? void 0 : l.trim(), a = t.visibility !== "latent" && !!r && (t.propagationStage !== "committed" || i), c = t.propagationStage === "proposed" || t.propagationStage === "validated", d = a && !c && !o && (s == null ? void 0 : s.trim()) === r ? (u = t.recipientStates) == null ? void 0 : u.filter((h) => mo(h.sourcePath, e) && e.has(h.floorId) && h.swipeId === e.get(h.floorId)) : void 0;
   d != null && d.length ? t.recipientStates = d : delete t.recipientStates, c || (t.propagationStage = ((f = d == null ? void 0 : d.at(-1)) == null ? void 0 : f.stage) ?? (a ? "observable" : "committed"));
@@ -6860,7 +6860,7 @@ function Ay(t, e, s, i, o, r) {
         const B = structuredClone(F);
         for (const P of Mo)
           B[P] = B[P].filter((N) => {
-            Xm(N, c, N.observableSummary);
+            Zm(N, c, N.observableSummary);
             const G = f.get(`${P}:${N.id}`) ?? -1;
             return !(G >= 0 && F.createdAt <= G);
           });
@@ -6881,7 +6881,7 @@ function Ay(t, e, s, i, o, r) {
         F.timeAdvance && r.modules.timeProgression && u.push({ ...F.timeAdvance, source: _, sourcePath: F.sourcePath ?? x.sourcePath ?? [_], createdAt: F.createdAt });
       }
   }
-  const h = Cd(o, (A = a.at(-1)) == null ? void 0 : A.floorId), m = /* @__PURE__ */ new Map();
+  const h = Md(o, (A = a.at(-1)) == null ? void 0 : A.floorId), m = /* @__PURE__ */ new Map();
   for (const _ of Mo) {
     const x = d[_];
     for (const [F, B] of x) {
@@ -6901,7 +6901,7 @@ function Ay(t, e, s, i, o, r) {
         else "vetoed" in Y ? $ = Y.vetoed : (T = Y.visibility, Y.visibility === "latent" && (j = Math.max(j, Y.createdAt)), R = Y.visibility);
       j >= 0 && m.set(P, j);
       const V = D ?? B, H = $ === !0 ? "vetoed" : $ === !1 && V.status === "vetoed" ? B.status === "vetoed" ? "active" : B.status : V.status, L = { ...V, ...z, status: H, locked: !!D, ...T ? { visibility: T } : {} };
-      Xm(L, c, V.observableSummary, !!T || "visibility" in z || "observableSummary" in z, j >= 0), x.set(F, Ff(L, o, (E = a.at(-1)) == null ? void 0 : E.floorId, h));
+      Zm(L, c, V.observableSummary, !!T || "visibility" in z || "observableSummary" in z, j >= 0), x.set(F, Tf(L, o, (E = a.at(-1)) == null ? void 0 : E.floorId, h));
     }
   }
   for (const { group: _, id: x, state: F, claimId: B, summaryHash: P, createdAt: N } of i.receptions ?? []) {
@@ -6915,7 +6915,7 @@ function Ay(t, e, s, i, o, r) {
       if (!R || R.claim !== B || R.scope.kind !== "belief" || R.scope.holder !== F.entityId || R.scope.attitude !== Sy[F.stage] || R.acquiredAt.floorOrder !== F.floorId) continue;
     } else if (z.at.floorOrder !== F.floorId) continue;
     const $ = d[_], T = $.get(x);
-    !T || $t(Zo(T)) !== P || $.set(x, Af(T, F));
+    !T || $t(Zo(T)) !== P || $.set(x, _f(T, F));
   }
   const v = new Set(d.ticks.flatMap((_) => _.triggeredSeedIds));
   d.directorSeeds = i.directorSeeds.filter((_) => mo(_.sourcePath, c) && (!_.source || c.get(_.source.floorId) === _.source.swipeId)).map((_) => ({ ...structuredClone(_), status: i.seedCancellations.some((x) => x.id === _.id && mo(x.sourcePath, c)) ? "cancelled" : _.status === "pending" && v.has(_.id) ? "triggered" : _.status }));
@@ -6929,7 +6929,7 @@ function Ay(t, e, s, i, o, r) {
   return b && (d.effectiveClock = b), d;
 }
 function Sk(t) {
-  const { delta: e, graph: s, simulation: i, settings: o } = t, r = nh(t), a = cd(i, t.now), c = {
+  const { delta: e, graph: s, simulation: i, settings: o } = t, r = ih(t), a = ld(i, t.now), c = {
     id: t.retryTickId ?? `pulse_${e.floorId}_${e.swipeId}_${a}`,
     mode: "pulse",
     status: "ok",
@@ -6943,11 +6943,11 @@ function Sk(t) {
     triggeredSeedIds: []
   };
   c.sourcePath.some((l) => l.floorId === e.floorId) || c.sourcePath.push({ floorId: e.floorId, swipeId: e.swipeId });
-  const d = Cd(s, e.floorId);
+  const d = Md(s, e.floorId);
   for (const l of Mo) {
     if (!o.modules[My[l]]) continue;
     const u = [...i[l].values()].flatMap((f) => {
-      const h = Ff(f, s, e.floorId, d);
+      const h = Tf(f, s, e.floorId, d);
       return h.status !== f.status ? [h] : [];
     });
     c[l].push(...u);
@@ -6956,7 +6956,7 @@ function Sk(t) {
 }
 function xk(t, e, s) {
   var c;
-  const i = structuredClone(t), o = s.activeFloorSwipes.map((d) => ({ ...d })), r = o.at(-1), a = { sourcePath: o, createdAt: cd(s, void 0, i) };
+  const i = structuredClone(t), o = s.activeFloorSwipes.map((d) => ({ ...d })), r = o.at(-1), a = { sourcePath: o, createdAt: ld(s, void 0, i) };
   if (e.type === "addSeed") {
     if (i.directorSeeds.some((m) => m.id === e.seed.id)) throw new Error("天命种子 ID 重复");
     const { source: d, sourcePath: l, createdAt: u, ...f } = e.seed, h = Object.fromEntries(Object.entries(structuredClone(f)).filter(([, m]) => m !== void 0));
@@ -6965,7 +6965,7 @@ function xk(t, e, s) {
     i.seedCancellations.push({ id: e.id, ...a });
   else if (e.type === "timeAdvance") {
     if (!r) throw new Error("没有可绑定的剧情楼层");
-    const d = pd(e.advance);
+    const d = vd(e.advance);
     if (!d || !(d.jump || d.days || d.slot)) throw new Error("时光跃迁缺少有效时间");
     i.timeOffsets.push({ ...d, source: r, ...a });
   } else {
@@ -7072,7 +7072,7 @@ function* _k(t, e, s) {
   }
 }
 function Fk({ simulation: t, mode: e, triggeredSeedIds: s }) {
-  return sf(
+  return nf(
     t,
     e,
     s.length ? s : t.directorSeeds.map((i) => i.id)
@@ -7144,11 +7144,11 @@ function $k(t, e, s, i) {
 }
 function Ok(t, e) {
   if (!t.length) return [];
-  const s = _y(e.graph, e.floorId), i = Ia(s, e.floorId, e.activeEntityIds, e.delta), o = new Set(i.offstageCharacterIds), r = new Set(e.groupActorIds ?? i.offstageCharacterIds), a = Cd(s, e.floorId), c = [];
+  const s = _y(e.graph, e.floorId), i = Ia(s, e.floorId, e.activeEntityIds, e.delta), o = new Set(i.offstageCharacterIds), r = new Set(e.groupActorIds ?? i.offstageCharacterIds), a = Md(s, e.floorId), c = [];
   for (const { recipientStates: d, ...l } of t) {
     const u = e.simulation.npcAgendas.get(l.id);
     if (l.status === "vetoed" || !l.offstage || !o.has(l.entityId) || !r.has(l.entityId) || u && (u.locked || u.status === "vetoed" || u.entityId !== l.entityId)) continue;
-    const f = l.requiredStateEdgeIds ?? (u == null ? void 0 : u.requiredStateEdgeIds), h = { ...u, ...l, ...f ? { requiredStateEdgeIds: f } : {} }, m = Ff(h, s, e.floorId, a), v = { ...l, status: m.status, propagationStage: "validated" };
+    const f = l.requiredStateEdgeIds ?? (u == null ? void 0 : u.requiredStateEdgeIds), h = { ...u, ...l, ...f ? { requiredStateEdgeIds: f } : {} }, m = Tf(h, s, e.floorId, a), v = { ...l, status: m.status, propagationStage: "validated" };
     c.push(wy(v));
   }
   return c;
@@ -7157,7 +7157,7 @@ const Lk = /* @__PURE__ */ new Set(["KNOWS", "UNAWARE_OF", "MISBELIEVES", "CONCE
 function Nk(t, e) {
   const { graph: s, simulation: i, settings: o } = t;
   if (!Qn(o, t.chatId) || !Object.values(o.modules).some(Boolean)) return [];
-  const r = t.mode === "epoch", a = o.modules.npcAutonomy && !e, c = sf(i, t.mode, t.triggeredSeedIds), d = Ia(s, t.floorId, t.activeEntityIds, t.delta), l = /* @__PURE__ */ new Set([
+  const r = t.mode === "epoch", a = o.modules.npcAutonomy && !e, c = nf(i, t.mode, t.triggeredSeedIds), d = Ia(s, t.floorId, t.activeEntityIds, t.delta), l = /* @__PURE__ */ new Set([
     ...t.shockEntityIds,
     ...d.onstageEntityIds,
     ...d.newlyOffstageCharacterIds,
@@ -7230,13 +7230,13 @@ const Yi = (t, e) => {
   if (typeof t != "string" || !t.trim() || e === "id" && ["__proto__", "constructor", "prototype"].includes(t)) throw new Error(`推演 ${e} 必须是非空文本`);
   return t;
 };
-function Zm(t, e) {
+function eg(t, e) {
   if (t != null) {
     if (typeof t != "string") throw new Error(`推演 ${e} 必须是非空文本`);
     return t.trim() ? t : void 0;
   }
 }
-const Tl = (t, e) => {
+const Pl = (t, e) => {
   if (!Array.isArray(t) || t.some((s) => typeof s != "string")) throw new Error(`推演 ${e} 必须是字符串数组`);
   return [...new Set(t)];
 };
@@ -7266,12 +7266,12 @@ function zk(t, e, s, i) {
     summary: t.summary === void 0 && i ? i.summary : Yi(t.summary, "summary"),
     visibility: o,
     status: t.status ?? (i == null ? void 0 : i.status) ?? "active",
-    involvedEntityIds: t.involvedEntityIds === void 0 && i ? [...i.involvedEntityIds] : Tl(t.involvedEntityIds, "involvedEntityIds"),
+    involvedEntityIds: t.involvedEntityIds === void 0 && i ? [...i.involvedEntityIds] : Pl(t.involvedEntityIds, "involvedEntityIds"),
     source: { floorId: s.floorId, swipeId: s.swipeId },
     sourcePath: s.simulation.activeFloorSwipes.filter((a) => a.floorId <= s.floorId).map((a) => ({ ...a }))
   };
   r.sourcePath.some((a) => a.floorId === s.floorId) || r.sourcePath.push(r.source);
-  for (const a of ["sourceEventIds", "requiredStateEdgeIds"]) t[a] != null && (r[a] = Tl(t[a], a));
+  for (const a of ["sourceEventIds", "requiredStateEdgeIds"]) t[a] != null && (r[a] = Pl(t[a], a));
   if (t.preconditions !== void 0) {
     if (!Array.isArray(t.preconditions)) throw new Error("推演 preconditions 必须是数组");
     r.preconditions = t.preconditions.map((a) => {
@@ -7289,7 +7289,7 @@ function zk(t, e, s, i) {
 function Ty(t) {
   const e = t.simulation.activeFloorSwipes.filter((i) => i.floorId <= t.floorId).map((i) => ({ ...i }));
   e.some((i) => i.floorId === t.floorId) || e.push({ floorId: t.floorId, swipeId: t.swipeId });
-  const s = cd(t.simulation, t.now);
+  const s = ld(t.simulation, t.now);
   return {
     sourcePath: e,
     id: t.retryTickId ?? `${t.mode}_${t.floorId}_${t.swipeId}_${s}`,
@@ -7305,7 +7305,7 @@ function Ty(t) {
   };
 }
 function jk(t, e, s = Ty(e), i = Es) {
-  const o = Ia(e.graph, e.floorId, e.activeEntityIds, e.delta), r = new Set(o.offstageCharacterIds), a = new Set([...e.graph.entities.values()].filter((w) => w.kind === "character" && w.firstFloor <= e.floorId).map((w) => w.id)), { outerThought: c } = Ed(t), d = Xo(t), l = typeof d.thought == "string" ? d.thought.trim() : "", u = [c, l].filter(Boolean).join(`
+  const o = Ia(e.graph, e.floorId, e.activeEntityIds, e.delta), r = new Set(o.offstageCharacterIds), a = new Set([...e.graph.entities.values()].filter((w) => w.kind === "character" && w.firstFloor <= e.floorId).map((w) => w.id)), { outerThought: c } = Cd(t), d = Xo(t), l = typeof d.thought == "string" ? d.thought.trim() : "", u = [c, l].filter(Boolean).join(`
 
 `), { thought: f, ...h } = d, m = {
     ...s,
@@ -7353,9 +7353,9 @@ function jk(t, e, s = Ty(e), i = Es) {
       const S = M, _ = E.entityId === void 0 && S ? S.entityId : Yi(E.entityId, "entityId"), x = E.stance === void 0 && S ? S.stance : Yi(E.stance, "stance");
       m.factionStates.push({ ...C, entityId: _, stance: x });
     } else if (w === "eventClocks") {
-      const S = M, _ = E.title === void 0 && S ? S.title : Yi(E.title, "title"), x = E.progress === void 0 && S ? S.progress : Dk(E.progress), F = E.triggerCondition === void 0 ? S == null ? void 0 : S.triggerCondition : Zm(E.triggerCondition, "triggerCondition");
+      const S = M, _ = E.title === void 0 && S ? S.title : Yi(E.title, "title"), x = E.progress === void 0 && S ? S.progress : Dk(E.progress), F = E.triggerCondition === void 0 ? S == null ? void 0 : S.triggerCondition : eg(E.triggerCondition, "triggerCondition");
       m.eventClocks.push({ ...C, title: _, progress: x, ...F !== void 0 ? { triggerCondition: F } : {} });
-    } else m.causalBeats.push({ ...C, ...E.causeEventIds != null ? { causeEventIds: Tl(E.causeEventIds, "causeEventIds") } : {} });
+    } else m.causalBeats.push({ ...C, ...E.causeEventIds != null ? { causeEventIds: Pl(E.causeEventIds, "causeEventIds") } : {} });
     p.add(C.id);
   }
   for (const w of Mo) {
@@ -7367,13 +7367,13 @@ function jk(t, e, s = Ty(e), i = Es) {
     });
   }
   if (Object.values(e.settings.modules).some(Boolean) && d.triggeredSeedIds != null && b("triggeredSeedIds", () => {
-    const w = new Set(sf(e.simulation, e.mode, e.triggeredSeedIds).map((k) => k.id));
-    m.triggeredSeedIds = Tl(d.triggeredSeedIds, "triggeredSeedIds").filter((k) => w.has(k));
+    const w = new Set(nf(e.simulation, e.mode, e.triggeredSeedIds).map((k) => k.id));
+    m.triggeredSeedIds = Pl(d.triggeredSeedIds, "triggeredSeedIds").filter((k) => w.has(k));
   }), !v && e.settings.modules.timeProgression && (b("timeAdvance", () => {
-    const w = pd(e.timeAdvance ?? d.timeAdvance, e.graph.timeline);
+    const w = vd(e.timeAdvance ?? d.timeAdvance, e.graph.timeline);
     w && (m.timeAdvance = w);
   }), b("chronicle", () => {
-    const w = Zm(d.chronicle, "chronicle");
+    const w = eg(d.chronicle, "chronicle");
     w !== void 0 && (m.chronicle = w);
   })), y && !Mo.some((w) => m[w].length) && !m.triggeredSeedIds.length && !m.timeAdvance && !m.chronicle) throw y;
   return { tick: m, thought: u, executionOutput: h };
@@ -7444,7 +7444,7 @@ class Wk {
     if (i == null || i.throwIfAborted(), !g) return { ...v, status: "skipped", tension: structuredClone(a.tension) };
     if (!p) throw y;
     if (l.timeProgression && e.timeAdvance && !v.timeAdvance) {
-      const I = pd(e.timeAdvance, o.timeline);
+      const I = vd(e.timeAdvance, o.timeline);
       I && (v.timeAdvance = I);
     }
     return this.logger.log("info", "simulation", "World Pulse 推演完成", {
@@ -7465,7 +7465,7 @@ class Wk {
     }), v;
   }
 }
-const Hk = "chronoweave-chunk-cache-v1", Uk = /^[a-zA-Z0-9_\-.]+$/, qk = /_manifest\.json$/i, ea = "user/files/", eg = 8192;
+const Hk = "chronoweave-chunk-cache-v1", Uk = /^[a-zA-Z0-9_\-.]+$/, qk = /_manifest\.json$/i, ea = "user/files/", tg = 8192;
 function $i(t) {
   if (!t || t.startsWith(".") || !Uk.test(t))
     throw new Error(`非法本地文件名: ${t}`);
@@ -7483,14 +7483,14 @@ function no(t) {
   const e = t.replace(/^\/+/, "");
   return e.startsWith(ea) ? fr(e) : ($i(t), `${ea}${t}`);
 }
-function tg(t) {
+function sg(t) {
   return qk.test(t);
 }
 function Gk(t) {
   if (t.byteLength === 0) return "";
   const e = [];
-  for (let s = 0; s < t.byteLength; s += eg) {
-    const i = t.subarray(s, Math.min(s + eg, t.byteLength));
+  for (let s = 0; s < t.byteLength; s += tg) {
+    const i = t.subarray(s, Math.min(s + tg, t.byteLength));
     e.push(String.fromCharCode(...i));
   }
   return btoa(e.join(""));
@@ -7602,7 +7602,7 @@ class Kk {
     return e.then((s) => (!s && this.dbPromise === e && (this.dbPromise = void 0), s));
   }
   async get(e) {
-    if (tg(e)) return null;
+    if (sg(e)) return null;
     try {
       const s = await this.open();
       return s ? await new Promise((i) => {
@@ -7621,7 +7621,7 @@ class Kk {
     }
   }
   async set(e, s) {
-    if (!tg(e))
+    if (!sg(e))
       try {
         const i = await this.open();
         if (!i) return;
@@ -7679,31 +7679,31 @@ function Oy(t) {
 function Ly(t) {
   return no(Oy(t));
 }
-function ih(t, e, s) {
+function oh(t, e, s) {
   const i = `cw1_${t}_meta_r${e}_${s}.json`;
   return $i(i), i;
 }
-function oh(t, e, s, i) {
+function rh(t, e, s, i) {
   const o = `cw1_${t}_d${e}_r${s}_${i}.json`;
   return $i(o), o;
 }
-function rh(t, e, s, i) {
+function ah(t, e, s, i) {
   const o = `cw1_${t}_rev_${e}_r${s}_${i}.json`;
   return $i(o), o;
 }
-function ah(t, e, s) {
+function ch(t, e, s) {
   const i = `cw1_${t}_sim_meta_r${e}_${s}.json`;
   return $i(i), i;
 }
-function ch(t, e, s) {
+function lh(t, e, s) {
   const i = `cw1_${t}_cov_meta_r${e}_${s}.json`;
   return $i(i), i;
 }
-function lh(t, e, s, i) {
+function dh(t, e, s, i) {
   const o = `cw1_${t}_sim_${e}_r${s}_${i}.json`;
   return $i(o), o;
 }
-function dh(t, e, s, i) {
+function uh(t, e, s, i) {
   const o = `cw1_${t}_v${e}_r${s}_${i}.bin`;
   return $i(o), o;
 }
@@ -7744,7 +7744,7 @@ function Qk(t, e) {
     if (!p || g !== no(v(Number(p[1]), p[2])))
       throw new Error(`本地记忆 Manifest ${m} 归属无效`);
     return g;
-  }, a = i.metaFile === null ? null : r(i.metaFile, "metaFile", ih.bind(null, o)), c = i.simMetaFile == null ? i.simMetaFile : r(i.simMetaFile, "simMetaFile", ah.bind(null, o)), d = i.covenantMetaFile == null ? i.covenantMetaFile : r(i.covenantMetaFile, "covenantMetaFile", ch.bind(null, o)), l = { revisionChunks: rh, deltaChunks: oh, vectorChunks: dh, simChunks: lh }, u = (h, m) => {
+  }, a = i.metaFile === null ? null : r(i.metaFile, "metaFile", oh.bind(null, o)), c = i.simMetaFile == null ? i.simMetaFile : r(i.simMetaFile, "simMetaFile", ch.bind(null, o)), d = i.covenantMetaFile == null ? i.covenantMetaFile : r(i.covenantMetaFile, "covenantMetaFile", lh.bind(null, o)), l = { revisionChunks: ah, deltaChunks: rh, vectorChunks: uh, simChunks: dh }, u = (h, m) => {
     if (!h || typeof h != "object" || Array.isArray(h))
       throw new Error(`本地记忆 Manifest ${m} 无效`);
     const v = {};
@@ -7775,7 +7775,7 @@ function Qk(t, e) {
       const g = fr(v), p = /_(meta|sim_meta|cov_meta|vch|(?:rev_|sim_|d|v)(?:0|[1-9]\d*))_r(\d+)_/.exec(g);
       if (!p || Number(p[2]) >= f.revision || m.has(g))
         throw new Error(`本地记忆 Manifest ${h} 路径无效`);
-      const y = p[1], b = y === "meta" ? ih.bind(null, o) : y === "sim_meta" ? ah.bind(null, o) : y === "cov_meta" ? ch.bind(null, o) : y.startsWith("rev_") ? rh.bind(null, o, y.slice(4)) : y.startsWith("sim_") ? lh.bind(null, o, y.slice(4)) : (y.startsWith("v") ? dh : oh).bind(null, o, y.slice(1));
+      const y = p[1], b = y === "meta" ? oh.bind(null, o) : y === "sim_meta" ? ch.bind(null, o) : y === "cov_meta" ? lh.bind(null, o) : y.startsWith("rev_") ? ah.bind(null, o, y.slice(4)) : y.startsWith("sim_") ? dh.bind(null, o, y.slice(4)) : (y.startsWith("v") ? uh : rh).bind(null, o, y.slice(1));
       return r(g, h, b);
     });
   }
@@ -7815,7 +7815,7 @@ function Zk(t, e) {
         (a == null ? void 0 : a.extractedAt) === s.extractedAt && jy(r, a);
       }
 }
-function sg(t) {
+function ng(t) {
   const e = structuredClone(t), { embedding: s, ...i } = e;
   return {
     meta: i,
@@ -8022,10 +8022,10 @@ class Wy extends Error {
 }
 class Hy extends Error {
 }
-function Xd(t) {
+function Zd(t) {
   return t instanceof Hy ? t.cause instanceof SyntaxError || t.cause instanceof TypeError || /^(?:本地推演|本地默契|推演 |默契|备份 )/.test(t.message) : !1;
 }
-const Zd = Symbol.for("chronoweave.storage.chatLocks"), rS = globalThis[Zd] ?? (globalThis[Zd] = /* @__PURE__ */ new Map());
+const eu = Symbol.for("chronoweave.storage.chatLocks"), rS = globalThis[eu] ?? (globalThis[eu] = /* @__PURE__ */ new Map());
 async function aS(t, e) {
   const s = typeof navigator < "u" ? navigator.locks : void 0;
   return s && typeof s.request == "function" ? await s.request(`chronoweave:chat:${ic(t)}`, () => e()) : await e();
@@ -8133,19 +8133,19 @@ class cS {
       covenantMetaFile: e.replaceAll || (w = e.baseManifest) == null ? void 0 : w.covenantMetaFile
     }, a = [];
     e.nextMeta !== void 0 && a.push({
-      fileName: ih(s, i, o),
+      fileName: oh(s, i, o),
       bytes: ir(e.nextMeta),
       apply: (S) => {
         r.metaFile = S;
       }
     }), e.nextSimMeta !== void 0 && a.push({
-      fileName: ah(s, i, o),
+      fileName: ch(s, i, o),
       bytes: ir(e.nextSimMeta),
       apply: (S) => {
         r.simMetaFile = S;
       }
     }), e.nextCovenantMeta !== void 0 && a.push({
-      fileName: ch(s, i, o),
+      fileName: lh(s, i, o),
       bytes: ir(e.nextCovenantMeta),
       apply: (S) => {
         r.covenantMetaFile = S;
@@ -8156,7 +8156,7 @@ class cS {
       else {
         const x = { version: 3, chatId: e.chatId, bucket: Number(S), deltas: _ };
         a.push({
-          fileName: lh(s, S, i, o),
+          fileName: dh(s, S, i, o),
           bytes: ir(x),
           apply: (F) => {
             r.simChunks[S] = F;
@@ -8168,7 +8168,7 @@ class cS {
       else {
         const x = { version: 3, chatId: e.chatId, bucket: Number(S), revisions: _ };
         a.push({
-          fileName: rh(s, S, i, o),
+          fileName: ah(s, S, i, o),
           bytes: ir(x),
           apply: (F) => {
             r.revisionChunks[S] = F;
@@ -8187,7 +8187,7 @@ class cS {
             deltas: _
           };
           a.push({
-            fileName: oh(s, S, i, o),
+            fileName: rh(s, S, i, o),
             bytes: ir(x),
             apply: (F) => {
               r.deltaChunks[S] = F;
@@ -8197,7 +8197,7 @@ class cS {
     if (e.dirtyVectorBuckets)
       for (const [S, _] of e.dirtyVectorBuckets)
         !_ || _.length === 0 ? delete r.vectorChunks[S] : a.push({
-          fileName: dh(s, S, i, o),
+          fileName: uh(s, S, i, o),
           bytes: tS(_),
           apply: (x) => {
             r.vectorChunks[S] = x;
@@ -8268,7 +8268,7 @@ function Uy(t, e, s, i) {
   }
   return !0;
 }
-function Tf(t, e, s = "omniscient", i = []) {
+function Pf(t, e, s = "omniscient", i = []) {
   const o = `CH_${t}_${e}`;
   if (s === "omniscient") return o;
   if (s === "shared") return o + "__shared";
@@ -8323,10 +8323,10 @@ function lS(t, e, s, i = {}) {
   }
   return null;
 }
-function uh(t, e, s, i, o = !1) {
+function hh(t, e, s, i, o = !1) {
   const r = i.perspectiveScope ?? "omniscient";
   if (r === "omniscient") return [];
-  const a = !i.audienceEntityIds && t.world && fd(t.world), c = i.audienceEntityIds ?? (r === "shared" ? [...t.events.values()].flatMap((l) => {
+  const a = !i.audienceEntityIds && t.world && md(t.world), c = i.audienceEntityIds ?? (r === "shared" ? [...t.events.values()].flatMap((l) => {
     if (l.floorId < e || l.floorId > s) return [];
     const u = a && a.get(l.id);
     return u && [...u].some((f) => {
@@ -8347,7 +8347,7 @@ function uh(t, e, s, i, o = !1) {
   })) throw new Error("章节角色视角无效");
   return d;
 }
-function Pl(t, e, s, i, o = xi(), r = {}) {
+function Rl(t, e, s, i, o = xi(), r = {}) {
   const a = e.filter((f) => f.floorId <= i), c = /* @__PURE__ */ new Map();
   for (const f of s.filter((h) => h.chatId === t)) {
     const h = `${f.floorId}:${f.swipeId}`;
@@ -8369,13 +8369,13 @@ function dS(t) {
   }
   return s(t);
 }
-function Pf(t, e, s, i, o, r = {}) {
+function Rf(t, e, s, i, o, r = {}) {
   const a = t.filter((h) => h.floorId >= s && h.floorId <= i).sort((h, m) => h.floorId - m.floorId), c = /* @__PURE__ */ new Map();
   for (const h of e.filter((m) => m.chatId === o.chatId)) {
     const m = `${h.floorId}:${h.swipeId}`;
     (!c.has(m) || c.get(m).extractedAt <= h.extractedAt) && c.set(m, h);
   }
-  const d = $t(a.map(({ floorId: h, swipeId: m }) => ({ floorId: h, swipeId: m }))), l = Md(o, s, i, r), u = Gy(o, s, i, r, l);
+  const d = $t(a.map(({ floorId: h, swipeId: m }) => ({ floorId: h, swipeId: m }))), l = Ad(o, s, i, r), u = Gy(o, s, i, r, l);
   if (l.audience.length) {
     const h = new Set(l.events.map((v) => v.floorId)), m = a.filter((v) => h.has(v.floorId)).map(({ floorId: v, swipeId: g }) => [v, o.floorDeltaStatus.get(v), bs(c.get(v + ":" + g))]);
     return { swipeSignature: d, sourceDeltaHash: $t([u, qy(o, l, s, i), m]) };
@@ -8388,17 +8388,17 @@ function Pf(t, e, s, i, o, r = {}) {
   });
   return { swipeSignature: d, sourceDeltaHash: $t([f, u]) };
 }
-function Rf(t, e, s, i = xi(), o = {}, r) {
+function $f(t, e, s, i = xi(), o = {}, r) {
   const a = new Set(e.map((c) => c.floorId));
   return t.map((c) => {
     var m, v;
-    const d = Pl(c.chatId, e, s, c.floorEnd, i, o);
+    const d = Rl(c.chatId, e, s, c.floorEnd, i, o);
     if (c.perspectiveScope && c.perspectiveScope !== "omniscient" && (!((m = c.audienceEntityIds) != null && m.length) || c.audienceEntityIds.some((g) => {
       var p;
       return ((p = d.entities.get(g)) == null ? void 0 : p.kind) !== "character";
     })))
       return { ...c, status: "stale" };
-    const l = Pf(e, s, c.floorStart, c.floorEnd, d, c), u = c.floorStart >= 0 && c.floorEnd >= c.floorStart && a.has(c.floorStart) && a.has(c.floorEnd);
+    const l = Rf(e, s, c.floorStart, c.floorEnd, d, c), u = c.floorStart >= 0 && c.floorEnd >= c.floorStart && a.has(c.floorStart) && a.has(c.floorEnd);
     let f = !0;
     if (c.sourceAssertionIds || c.sourceAssertionDigest) {
       r ?? (r = Po(c.chatId, e, s, i, o));
@@ -8409,15 +8409,15 @@ function Rf(t, e, s, i = xi(), o = {}, r) {
           r,
           { mode: "character", entityIds: p },
           { chapters: [{ ...c, status: "ok" }] }
-        ).chapters) != null && v.length) : Ef(g, c);
+        ).chapters) != null && v.length) : Cf(g, c);
       }
     }
     const h = f && u && l.swipeSignature === c.swipeSignature && l.sourceDeltaHash === c.sourceDeltaHash ? "ok" : "stale";
     return { ...c, status: h };
   });
 }
-function Md(t, e, s, i = {}) {
-  const o = uh(t, e, s, i), r = o.length ? _n(t, { mode: "character", entityIds: o }, {
+function Ad(t, e, s, i = {}) {
+  const o = hh(t, e, s, i), r = o.length ? _n(t, { mode: "character", entityIds: o }, {
     events: [...t.events.values()],
     edges: [...t.edges.values()],
     entities: [...t.entities.values()],
@@ -8443,14 +8443,14 @@ function qy(t, e, s, i) {
     const m = o.claims.get(h.claim);
     return !m || h.scope.kind === "meta" || h.acquiredAt.floorOrder < s || h.acquiredAt.floorOrder > i ? [] : l && (h.scope.kind === "belief" && !r.includes(h.scope.holder) || !l.claims.has(h.claim) && !a.has(h.claim)) ? [] : u.has(h.claim) || !l && m.predicate === "trait" && d.has(m.subject) ? [h.id] : [];
   }).sort();
-  return { sourceAssertionIds: f, sourceAssertionDigest: _l(o, f, !!r.length) };
+  return { sourceAssertionIds: f, sourceAssertionDigest: Fl(o, f, !!r.length) };
 }
-function Gy(t, e, s, i, o = Md(t, e, s, i)) {
+function Gy(t, e, s, i, o = Ad(t, e, s, i)) {
   const { events: r, entities: a, edges: c, timeline: d, audience: l } = o;
   return {
     floorStart: e,
     floorEnd: s,
-    storyTimeSpan: yf(d, e, s),
+    storyTimeSpan: bf(d, e, s),
     events: r.map(({ id: u, floorId: f, modality: h, atom: m, causalNotes: v, openLoop: g, actorIds: p, targetIds: y }) => {
       const b = d != null && d.active ? d.floorClocks.get(f) : void 0;
       return { id: u, floorId: f, ...b ? { floorTime: b.spanLabel ?? b.label } : {}, modality: h, atom: m, causalNotes: v, openLoop: g, actorIds: p, targetIds: y };
@@ -8478,11 +8478,11 @@ function hS(t, e, s, i, o, r, a, c = {}) {
   const l = d;
   for (const k of ["title", "summary"]) if (typeof l[k] != "string" || !l[k].trim()) throw new Error(`章节摘要 ${k} 不能为空`);
   for (const k of ["keyEntityIds", "milestoneEventIds", "netStateChanges"]) if (!Array.isArray(l[k]) || !l[k].every((E) => typeof E == "string")) throw new Error(`章节摘要 ${k} 必须为字符串数组`);
-  const u = Md(r, e, s, c), { entityIds: f, eventIds: h, timeline: m, audience: v, safe: g } = u, p = yf(m, e, s), y = c.perspectiveScope ?? "omniscient", b = qy(r, u, e, s);
+  const u = Ad(r, e, s, c), { entityIds: f, eventIds: h, timeline: m, audience: v, safe: g } = u, p = bf(m, e, s), y = c.perspectiveScope ?? "omniscient", b = qy(r, u, e, s);
   if (v.length && (r.world && !((w = b.sourceAssertionIds) != null && w.length) || ![l.title, l.summary, ...l.netStateChanges].every(g))) throw new Error("章节摘要超出授权范围");
   const A = i.filter((k) => k.floorId >= e && k.floorId <= s).sort((k, E) => k.floorId - E.floorId).map(({ floorId: k, swipeId: E }) => ({ floorId: k, swipeId: E }));
   return {
-    id: Tf(e, s, y, v),
+    id: Pf(e, s, y, v),
     chatId: t,
     floorStart: e,
     floorEnd: s,
@@ -8491,7 +8491,7 @@ function hS(t, e, s, i, o, r, a, c = {}) {
     boundaryReason: c.boundaryReason ?? "manual",
     ...A.length && { sourceFloorSwipes: A },
     ...b,
-    ...Pf(i, o, e, s, r, c),
+    ...Rf(i, o, e, s, r, c),
     title: l.title.trim(),
     summary: l.summary.trim(),
     ...p ? { storyTimeSpan: p } : {},
@@ -8507,7 +8507,7 @@ class fS {
     this.llm = e, this.embeddings = s, this.logger = i;
   }
   async compact(e, s, i, o, r, a, c, d, l, u = {}) {
-    if (!Md(a, s, i, u).events.length) throw new Error("所选楼层区间没有已同步的有效事件，无法生成章节弧");
+    if (!Ad(a, s, i, u).events.length) throw new Error("所选楼层区间没有已同步的有效事件，无法生成章节弧");
     const f = await this.llm.complete(c, uS(a, s, i, u), l);
     l == null || l.throwIfAborted();
     const h = hS(e, s, i, o, r, a, f, u);
@@ -8523,7 +8523,7 @@ ${h.netStateChanges.join(`
       }
       l == null || l.throwIfAborted(), h.embedding = m, m && (h.embeddingMetadata = {
         disclosureScope: h.perspectiveScope === "shared" ? "public" : h.perspectiveScope === "actor" ? "claim" : "world",
-        modelFingerprint: wf(d),
+        modelFingerprint: kf(d),
         representationVersion: 1
       });
     }
@@ -8546,12 +8546,12 @@ function sa() {
     deliveries: []
   };
 }
-let ng = 0;
+let ig = 0;
 function Ka(t = sa(), e = Date.now()) {
-  let s = Math.max(e, ng + 1);
+  let s = Math.max(e, ig + 1);
   for (const i of Object.values(t))
     for (const o of i) s = Math.max(s, o.createdAt + 1);
-  return ng = s, s;
+  return ig = s, s;
 }
 function mr(t) {
   const e = [], s = /* @__PURE__ */ new Set(), i = /* @__PURE__ */ new Set();
@@ -8559,12 +8559,12 @@ function mr(t) {
     r.kind === "retract" && r.targetKind === "claim" && r.reason === "user_delete" && e.push(r), r.kind === "suppress_spans" && r.mode === "privacy_erase" && r.spans.forEach((a) => (r.preserveClaims ? i : s).add(a));
   if (e.length || s.size || i.size) return { deletions: e, sharedSpanIds: [...i], spanIds: [...s] };
 }
-const ig = (t) => t.normalize("NFKC").replace(/\s+/gu, "");
+const og = (t) => t.normalize("NFKC").replace(/\s+/gu, "");
 function Ky(t) {
-  const e = [...t].map(ig).filter((s) => /^.{12}/u.test(s));
+  const e = [...t].map(og).filter((s) => /^.{12}/u.test(s));
   return (s) => {
     if (!s || !e.length) return !1;
-    const i = ig(s);
+    const i = og(s);
     return e.some((o) => i.includes(o));
   };
 }
@@ -8817,7 +8817,7 @@ function uc(t, { deltas: e, revisions: s = [], overrides: i, chapters: o = [], c
   }
   return { changed: H, dirty: L, removeVector: se, floors: w };
 }
-function hh(t) {
+function fh(t) {
   const e = /^([\s\S]*)::(\d+)::(\d+)$/.exec(t);
   if (!e) return null;
   const s = e[1], i = Number(e[2]), o = Number(e[3]);
@@ -8844,12 +8844,12 @@ const Jy = os("resolved", "broken", "cancelled", "superseded", "expired"), gS = 
   searchAliases: Ds,
   implicitCues: Ds,
   contextHint: ht
-}, Yy = (t) => (Ms(t, pS, ["version"], "retrievalCues"), !0), $f = (t) => (Ms(t, { days: (e) => typeof e == "number" && Number.isInteger(e) && e >= 1, slot: os("晨", "午", "暮", "夜"), jump: ht, anchor: ht }, [], "timeMark"), !0), pr = Hs("VectorMetadata", {}, {
+}, Yy = (t) => (Ms(t, pS, ["version"], "retrievalCues"), !0), Of = (t) => (Ms(t, { days: (e) => typeof e == "number" && Number.isInteger(e) && e >= 1, slot: os("晨", "午", "暮", "夜"), jump: ht, anchor: ht }, [], "timeMark"), !0), pr = Hs("VectorMetadata", {}, {
   disclosureScope: os("world", "public", "span", "claim"),
   modelFingerprint: ht,
   representationVersion: (t) => typeof t == "number" && Number.isSafeInteger(t) && t >= 1
-}), Of = { id: ht, locked: fn }, Xy = { ...Of, name: ht, kind: os("character", "item", "location", "faction", "concept"), aliases: Ds, summary: ht, firstFloor: Dt, lastFloor: Dt, embedding: gr, embeddingMetadata: pr }, Zy = { sequence: Dt, ...Of, floorId: Dt, swipeId: Dt, modality: os("FACT", "CLAIM", "BELIEF", "PLAN"), actorIds: Ds, targetIds: Ds, atom: ht, causalNotes: ht, sceneTag: ht, verbatimQuotes: Ds, openLoop: Qy, mvuDiffNotes: Ds, mvuDiscrepancy: ht, retrievalCues: Yy, salience: Bs, embedding: gr, embeddingMetadata: pr }, Lf = { sequence: Dt, scope: ht, ...Of, kind: os("STATE", "CAUSES", "ENABLES", "FULFILLS", "CONTRADICTS", "KNOWS", "UNAWARE_OF", "MISBELIEVES", "CONCEALS", "SYNONYM"), fromId: ht, toId: ht, label: ht, detail: ht, validFromFloor: Dt, invalidAtFloor: Dt, sourceFloor: Dt, sourceSwipeId: Dt, weight: Bs }, og = { sequence: Dt, id: ht, floorId: Dt, swipeId: Dt, role: os("user", "assistant"), speaker: ht, text: ht, entityIds: Ds, eventIds: Ds, embedding: gr, embeddingMetadata: pr }, eb = ["id", "kind", "fromId", "toId", "label", "validFromFloor", "sourceFloor", "sourceSwipeId", "weight"];
-function Rl(t) {
+}), Lf = { id: ht, locked: fn }, Xy = { ...Lf, name: ht, kind: os("character", "item", "location", "faction", "concept"), aliases: Ds, summary: ht, firstFloor: Dt, lastFloor: Dt, embedding: gr, embeddingMetadata: pr }, Zy = { sequence: Dt, ...Lf, floorId: Dt, swipeId: Dt, modality: os("FACT", "CLAIM", "BELIEF", "PLAN"), actorIds: Ds, targetIds: Ds, atom: ht, causalNotes: ht, sceneTag: ht, verbatimQuotes: Ds, openLoop: Qy, mvuDiffNotes: Ds, mvuDiscrepancy: ht, retrievalCues: Yy, salience: Bs, embedding: gr, embeddingMetadata: pr }, Nf = { sequence: Dt, scope: ht, ...Lf, kind: os("STATE", "CAUSES", "ENABLES", "FULFILLS", "CONTRADICTS", "KNOWS", "UNAWARE_OF", "MISBELIEVES", "CONCEALS", "SYNONYM"), fromId: ht, toId: ht, label: ht, detail: ht, validFromFloor: Dt, invalidAtFloor: Dt, sourceFloor: Dt, sourceSwipeId: Dt, weight: Bs }, rg = { sequence: Dt, id: ht, floorId: Dt, swipeId: Dt, role: os("user", "assistant"), speaker: ht, text: ht, entityIds: Ds, eventIds: Ds, embedding: gr, embeddingMetadata: pr }, eb = ["id", "kind", "fromId", "toId", "label", "validFromFloor", "sourceFloor", "sourceSwipeId", "weight"];
+function $l(t) {
   var u;
   let e;
   try {
@@ -8861,7 +8861,7 @@ function Rl(t) {
   if (!ht(e.chatId) || !Bs(e.exportedAt) || !Array.isArray(e.deltas)) throw new Error("无效的 ChronoWeave v2 备份");
   const s = Array.isArray, o = {
     revision: ei,
-    timeMark: $f,
+    timeMark: Of,
     nextTurnHooks: (f) => (Ms(f, { activeEntityIds: Ds, cues: Ds }, ["activeEntityIds", "cues"], "nextTurnHooks"), !0),
     pairedUserProseHash: ht,
     key: ht,
@@ -8898,14 +8898,14 @@ function Rl(t) {
     const h = f;
     if (h.chatId !== e.chatId || h.key !== `${e.chatId}::${h.floorId}::${h.swipeId}`) throw new Error("备份含无效楼层 Delta 标识");
     if (a.has(h.key)) throw new Error(`备份含重复楼层 Delta: ${h.floorId}/${h.swipeId}`);
-    a.add(h.key), Bf(h);
+    a.add(h.key), zf(h);
     for (const m of h.upsertEntities) Ms(m, Xy, ["id", "name", "kind", "aliases", "summary", "firstFloor", "lastFloor"], "EntityNode");
     for (const m of h.upsertEvents)
       if (Ms(m, Zy, ["id", "floorId", "swipeId", "modality", "actorIds", "targetIds", "atom", "verbatimQuotes", "salience"], "EventNode"), m.floorId !== h.floorId || m.swipeId !== h.swipeId) throw new Error("备份 EventNode 楼层不匹配");
     for (const m of h.upsertEdges)
-      if (Ms(m, Lf, eb, "GraphEdge"), m.sourceFloor !== h.floorId || m.sourceSwipeId !== h.swipeId) throw new Error("备份 GraphEdge 楼层不匹配");
+      if (Ms(m, Nf, eb, "GraphEdge"), m.sourceFloor !== h.floorId || m.sourceSwipeId !== h.swipeId) throw new Error("备份 GraphEdge 楼层不匹配");
     for (const m of h.evidenceSpans)
-      if (Ms(m, og, Object.keys(og).filter((g) => !["embedding", "embeddingMetadata", "sequence"].includes(g)), "EvidenceSpan"), !(m.role === "user" && m.floorId === h.floorId - 1 && (((u = h.revision) == null ? void 0 : u.operations.some((g) => g.kind === "upsert_span" && g.span.id === m.id && g.span.role === "user" && g.span.floorId === m.floorId && g.span.swipeId === m.swipeId)) || m.swipeId === h.swipeId && m.id.startsWith(["span_u", h.floorId, h.swipeId, ""].join("_")) && /^span_u_\d+_\d+_\d+$/.test(m.id))) && (m.floorId !== h.floorId || m.swipeId !== h.swipeId)) throw new Error("备份 EvidenceSpan 楼层不匹配");
+      if (Ms(m, rg, Object.keys(rg).filter((g) => !["embedding", "embeddingMetadata", "sequence"].includes(g)), "EvidenceSpan"), !(m.role === "user" && m.floorId === h.floorId - 1 && (((u = h.revision) == null ? void 0 : u.operations.some((g) => g.kind === "upsert_span" && g.span.id === m.id && g.span.role === "user" && g.span.floorId === m.floorId && g.span.swipeId === m.swipeId)) || m.swipeId === h.swipeId && m.id.startsWith(["span_u", h.floorId, h.swipeId, ""].join("_")) && /^span_u_\d+_\d+_\d+$/.test(m.id))) && (m.floorId !== h.floorId || m.swipeId !== h.swipeId)) throw new Error("备份 EvidenceSpan 楼层不匹配");
     for (const m of h.continuityAlerts ?? []) {
       const v = m.auditReview;
       if (v && !Vy(m.kind, v.verdict, v.recommendedAction))
@@ -8933,11 +8933,11 @@ function Rl(t) {
     for (const g of e.chapters) {
       Ms(g, { ...f, ...m }, Object.keys(f).filter((y) => !["embedding", "embeddingMetadata", "storyTimeSpan"].includes(y)), "ChapterSummaryNode");
       const p = g;
-      if (p.chatId !== e.chatId || p.floorStart > p.floorEnd || p.sourceAssertionDigest && !p.sourceAssertionIds || p.id !== Tf(p.floorStart, p.floorEnd, p.perspectiveScope, p.audienceEntityIds) || v.has(p.id)) throw new Error("备份章节标识或楼层范围无效");
+      if (p.chatId !== e.chatId || p.floorStart > p.floorEnd || p.sourceAssertionDigest && !p.sourceAssertionIds || p.id !== Pf(p.floorStart, p.floorEnd, p.perspectiveScope, p.audienceEntityIds) || v.has(p.id)) throw new Error("备份章节标识或楼层范围无效");
       v.add(p.id);
     }
   }
-  $l(e.manualOverrides, e.chatId), e.revisions !== void 0 && Oc(e.revisions, e.chatId);
+  Ol(e.manualOverrides, e.chatId), e.revisions !== void 0 && Oc(e.revisions, e.chatId);
   const c = e.revisions ?? [], d = e.deltas.flatMap((f) => f.revision ?? []), l = new Map(c.map((f) => [f.id, f]));
   for (const f of d) {
     const h = l.get(f.id);
@@ -8945,7 +8945,7 @@ function Rl(t) {
   }
   return hc([...c, ...d.filter((f) => !l.has(f.id))]), e.simulation !== void 0 && Dr(e.simulation, e.chatId), e.covenants !== void 0 && (Ms(e.covenants, { overrides: ei }, ["overrides"], "covenants"), e.covenants = { overrides: Na(e.covenants.overrides) }), e;
 }
-const $c = (t) => (Ms(t, { floorId: Dt, swipeId: Dt, proseHash: (e) => e === void 0 || ht(e) }, ["floorId", "swipeId"], "simulation.source"), !0), In = (t) => Array.isArray(t) && t.every($c) && new Set(t.map((e) => e.floorId)).size === t.length, Nf = os("latent", "rumor", "surfaced"), ks = is, tb = ["received", "accepted", "doubted", "rejected"], sb = Hs("simulation.recipient", {
+const $c = (t) => (Ms(t, { floorId: Dt, swipeId: Dt, proseHash: (e) => e === void 0 || ht(e) }, ["floorId", "swipeId"], "simulation.source"), !0), In = (t) => Array.isArray(t) && t.every($c) && new Set(t.map((e) => e.floorId)).size === t.length, Df = os("latent", "rumor", "surfaced"), ks = is, tb = ["received", "accepted", "doubted", "rejected"], sb = Hs("simulation.recipient", {
   entityId: is,
   stage: os(...tb),
   floorId: Dt
@@ -8956,7 +8956,7 @@ const $c = (t) => (Ms(t, { floorId: Dt, swipeId: Dt, proseHash: (e) => e === voi
 }), Wc = {
   id: ks,
   summary: ht,
-  visibility: Nf,
+  visibility: Df,
   status: os("active", "resolved", "diverged", "vetoed"),
   involvedEntityIds: Ds,
   sourceEventIds: Ds,
@@ -8974,11 +8974,11 @@ const $c = (t) => (Ms(t, { floorId: Dt, swipeId: Dt, proseHash: (e) => e === voi
   factionStates: { ...Wc, entityId: ht, stance: ht },
   eventClocks: { ...Wc, title: ht, progress: (t) => Bs(t) && t >= 0 && t <= 100, triggerCondition: ht },
   causalBeats: { ...Wc, causeEventIds: Ds }
-}, nb = ["id", "summary", "visibility", "status", "involvedEntityIds"], ib = { npcAgendas: ["entityId", "goal", "offstage"], factionStates: ["entityId", "stance"], eventClocks: ["title", "progress"], causalBeats: [] }, yS = (t) => (Ms(t, { kind: os("causal", "time", "resonance", "seed", "cooldown", "routine"), delta: Bs, description: ht, entityIds: Ds }, ["kind", "delta", "description"], "simulation.reason"), !0), bS = (t) => (Ms(t, { value: (e) => Bs(e) && e >= 0 && e <= 100, lastLlmFloorId: Dt, reasons: (e) => Array.isArray(e) && e.every(yS) }, ["value", "reasons"], "simulation.tension"), !0), IS = (t) => (Ms(t, { id: ks, instruction: ht, status: os("pending", "triggered", "cancelled"), involvedEntityIds: Ds, visibility: Nf, source: $c, sourcePath: In, createdAt: Bs }, ["id", "instruction", "status", "involvedEntityIds", "visibility"], "simulation.directorSeed"), !0), wS = (t) => (Ms(t, { days: (e) => Dt(e) && e > 0, slot: os("晨", "午", "暮", "夜"), jump: ht, anchor: ht, source: $c, sourcePath: In, createdAt: Bs }, ["source", "sourcePath", "createdAt"], "simulation.timeOffset"), !0);
-function fh(t, e) {
+}, nb = ["id", "summary", "visibility", "status", "involvedEntityIds"], ib = { npcAgendas: ["entityId", "goal", "offstage"], factionStates: ["entityId", "stance"], eventClocks: ["title", "progress"], causalBeats: [] }, yS = (t) => (Ms(t, { kind: os("causal", "time", "resonance", "seed", "cooldown", "routine"), delta: Bs, description: ht, entityIds: Ds }, ["kind", "delta", "description"], "simulation.reason"), !0), bS = (t) => (Ms(t, { value: (e) => Bs(e) && e >= 0 && e <= 100, lastLlmFloorId: Dt, reasons: (e) => Array.isArray(e) && e.every(yS) }, ["value", "reasons"], "simulation.tension"), !0), IS = (t) => (Ms(t, { id: ks, instruction: ht, status: os("pending", "triggered", "cancelled"), involvedEntityIds: Ds, visibility: Df, source: $c, sourcePath: In, createdAt: Bs }, ["id", "instruction", "status", "involvedEntityIds", "visibility"], "simulation.directorSeed"), !0), wS = (t) => (Ms(t, { days: (e) => Dt(e) && e > 0, slot: os("晨", "午", "暮", "夜"), jump: ht, anchor: ht, source: $c, sourcePath: In, createdAt: Bs }, ["source", "sourcePath", "createdAt"], "simulation.timeOffset"), !0);
+function mh(t, e) {
   Ms(t, { key: ht, chatId: ht, floorId: Dt, swipeId: Dt, sourcePath: In, ticks: Array.isArray }, ["key", "chatId", "floorId", "swipeId", "ticks"], "simulation.delta");
   const s = t;
-  if (!e || s.chatId !== e || s.key !== `${e}::${s.floorId}::${s.swipeId}` || !hh(s.key)) throw new Error("推演 Delta 归属无效");
+  if (!e || s.chatId !== e || s.key !== `${e}::${s.floorId}::${s.swipeId}` || !fh(s.key)) throw new Error("推演 Delta 归属无效");
   const i = (a) => !a || a.every((c) => c.floorId <= s.floorId && (c.floorId !== s.floorId || c.swipeId === s.swipeId));
   if (!i(s.sourcePath)) throw new Error("推演 Delta 来源路径无效");
   const o = Object.fromEntries(Object.entries(na).map(([a, c]) => [a, (d) => {
@@ -8999,7 +8999,7 @@ function fh(t, e) {
         tension: bS,
         ...o,
         triggeredSeedIds: Ds,
-        timeAdvance: $f,
+        timeAdvance: Of,
         chronicle: ht
       },
       ["id", "mode", "createdAt", "status", "tension", ...Object.keys(na), "triggeredSeedIds"],
@@ -9013,7 +9013,7 @@ function Dr(t, e) {
   Ms(t, { deltas: Array.isArray, overrides: ei, injectionSnapshot: (l) => l === null || ei(l) }, ["deltas", "overrides", "injectionSnapshot"], "simulation");
   const s = t, i = /* @__PURE__ */ new Set();
   for (const l of s.deltas) {
-    if (fh(l, e), i.has(l.key)) throw new Error("推演 Delta 重复");
+    if (mh(l, e), i.has(l.key)) throw new Error("推演 Delta 重复");
     i.add(l.key);
   }
   const o = Object.assign({}, ...Object.values(na)), r = { sourcePath: In, createdAt: Bs }, a = { ...r, id: ks, group: os(...Object.keys(na)) }, c = (l, u = Object.keys(l)) => (f) => {
@@ -9034,7 +9034,7 @@ function Dr(t, e) {
     patches: c({ ...a, patch: (l) => (Ms(l, o, [], "simulation.patch"), !0) }),
     lockedSnapshots: (l) => Array.isArray(l) && l.every(d),
     vetoes: c({ ...a, vetoed: fn }),
-    visibilityOverrides: c({ ...a, visibility: Nf }),
+    visibilityOverrides: c({ ...a, visibility: Df }),
     seedCancellations: c({ ...r, id: ks }),
     directorSeeds: (l) => Array.isArray(l) && l.every(IS),
     timeOffsets: (l) => Array.isArray(l) && l.every(wS)
@@ -9069,13 +9069,13 @@ const kn = (t, e, s) => Hs(`covenants.${t}`, e, s), Li = cn(ks), ob = os("initia
   detail: ht,
   signalText: ht,
   newKnowledgeStatus: os("observed_signal", "learned", "suspected", "misunderstood", "revoked")
-}), eu = (t) => typeof t == "string" && !!t.trim(), xS = kn("alert.auditReview", {
+}), tu = (t) => typeof t == "string" && !!t.trim(), xS = kn("alert.auditReview", {
   verdict: os("confirmed", "false_positive", "uncertain"),
   recommendedAction: os("dismiss", "reroll_or_fix", "marked_guess", "confirmed_retcon", "keep_open"),
-  headline: eu,
-  analysis: eu,
+  headline: tu,
+  analysis: tu,
   reviewedAt: Bs
-}, { actionReason: eu, presetName: ht, model: ht }), ES = kn("alert", {
+}, { actionReason: tu, presetName: ht, model: ht }), ES = kn("alert", {
   id: ks,
   kind: os("epistemic_leak", "canon_contradiction", "covenant_breach", "covenant_missed", "timeline_paradox"),
   severity: os("high", "medium", "low"),
@@ -9129,7 +9129,7 @@ const kn = (t, e, s) => Hs(`covenants.${t}`, e, s), Li = cn(ks), ob = os("initia
   offeredByEntityId: ks,
   signalText: ht,
   expiresAfterFloors: Dt
-}, { sourcePath: In }), Df = {
+}, { sourcePath: In }), Bf = {
   ...ab,
   ...cb,
   participants: cn(ub),
@@ -9149,12 +9149,12 @@ const kn = (t, e, s) => Hs(`covenants.${t}`, e, s), Li = cn(ks), ob = os("initia
   pendingOffer: CS,
   lastTriggeredFloor: Dt,
   manualClosureFloor: Dt,
-  manualLifecycle: kn("manualLifecycle", { lifecycle: Df.lifecycle, floorId: Dt }),
+  manualLifecycle: kn("manualLifecycle", { lifecycle: Bf.lifecycle, floorId: Dt }),
   source: $c,
   sourcePath: In,
   locked: fn,
   vetoed: fn
-}, rg = kn("record", Df, fb), MS = kn("patch", {}, { ...Df, ...fb }), mb = kn("delivery", {
+}, ag = kn("record", Bf, fb), MS = kn("patch", {}, { ...Bf, ...fb }), mb = kn("delivery", {
   id: ks,
   floorId: Dt,
   swipeId: Dt,
@@ -9168,10 +9168,10 @@ const kn = (t, e, s) => Hs(`covenants.${t}`, e, s), Li = cn(ks), ob = os("initia
   sourcePath: In,
   covenantMode: os("initiate", "respond", "intercept", "aftermath_intercepted", "aftermath_missed")
 }), al = { sourcePath: In, createdAt: Bs }, Hc = { ...al, id: ks }, gb = {
-  creations: cn(rg),
+  creations: cn(ag),
   patches: cn(kn("patches", { ...Hc, patch: MS }, { evidenceEventId: ks, relatedOutcomeId: ks })),
   deletions: cn(kn("deletions", Hc)),
-  locks: cn(kn("locks", { ...Hc, locked: fn }, { snapshot: rg })),
+  locks: cn(kn("locks", { ...Hc, locked: fn }, { snapshot: ag })),
   vetoes: cn(kn("vetoes", { ...Hc, vetoed: fn })),
   participantUpdates: cn(kn("participantUpdates", { ...al, covenantId: ks, participant: ub })),
   outcomeOverrides: cn(kn("outcomeOverrides", { ...al, covenantId: ks, entry: hb })),
@@ -9192,13 +9192,13 @@ function AS(t, e) {
       return s === "errorMessage" && typeof i == "string" ? Us(i) : i;
   });
 }
-function $l(t, e) {
+function Ol(t, e) {
   Ms(t, { revisions: Array.isArray, alertKnowledgeGrants: (o) => Array.isArray(o) && o.every((r) => (Ms(
     r,
     { id: ks, alertId: ks, active: fn, edge: ei, sourcePath: In, createdAt: Bs },
     ["id", "alertId", "active", "sourcePath", "createdAt"],
     "alertKnowledgeGrants"
-  ), qv(r) ? r.edge === void 0 ? !r.active : (Ms(r.edge, Lf, eb, "alertKnowledgeGrants.edge"), r.edge.id === r.id) : !1)), alertGuessBeliefs: (o) => Array.isArray(o) && o.every((r) => {
+  ), qv(r) ? r.edge === void 0 ? !r.active : (Ms(r.edge, Nf, eb, "alertKnowledgeGrants.edge"), r.edge.id === r.id) : !1)), alertGuessBeliefs: (o) => Array.isArray(o) && o.every((r) => {
     const a = {
       id: ks,
       alertId: ks,
@@ -9211,16 +9211,16 @@ function $l(t, e) {
       createdAt: Bs
     };
     return Ms(r, a, Object.keys(a), "alertGuessBeliefs"), Hv(r) && r.sourcePath.some((c) => c.floorId === r.floorId && c.swipeId === r.swipeId);
-  }) }, ["revisions"], "manualOverrides"), Ol(t.revisions, e);
+  }) }, ["revisions"], "manualOverrides"), Ll(t.revisions, e);
 }
-function Bf(t) {
+function zf(t) {
   if (t.revision !== void 0 && (Oc([t.revision], t.chatId), !t.revision.operations.some((e) => e.kind === "register_source" && e.source.id === t.revision.sourceId && e.source.floorId === t.floorId && e.source.swipeId === t.swipeId && (!t.proseHash || t.proseHash === e.source.contentHash))))
     throw new Error("Delta 修订来源不匹配");
 }
-const _i = cn(is), ag = os("user", "assistant", "system"), wa = Hs("Position", { sourceId: is, floorOrder: Dt, sequence: Dt }), _S = Hs("Perception", {
+const _i = cn(is), cg = os("user", "assistant", "system"), wa = Hs("Position", { sourceId: is, floorOrder: Dt, sequence: Dt }), _S = Hs("Perception", {
   channel: os("sight", "hearing", "message", "internal"),
   audience: os("scene", "explicit", "self", "unknown")
-}, { recipients: _i, excluded: _i }), cg = (t) => {
+}, { recipients: _i, excluded: _i }), lg = (t) => {
   if (!ei(t)) return !1;
   switch (t.kind) {
     case "entity":
@@ -9234,19 +9234,19 @@ const _i = cn(is), ag = os("user", "assistant", "system"), wa = Hs("Position", {
     default:
       return !1;
   }
-}, lg = ["accepts", "suspects", "rejects", "suspends"], FS = (t) => {
+}, dg = ["accepts", "suspects", "rejects", "suspends"], FS = (t) => {
   if (!ei(t)) return !1;
   switch (t.kind) {
     case "world":
       return Hs("AssertionScope", { kind: ht })(t);
     case "belief":
-      return Hs("AssertionScope", { kind: ht, holder: is, attitude: os(...lg) })(t);
+      return Hs("AssertionScope", { kind: ht, holder: is, attitude: os(...dg) })(t);
     case "meta":
-      return Hs("AssertionScope", { kind: ht, holder: is, subject: is, assumed: os(...lg, "unaware") })(t);
+      return Hs("AssertionScope", { kind: ht, holder: is, subject: is, assumed: os(...dg, "unaware") })(t);
     default:
       return !1;
   }
-}, dg = (t) => typeof t == "string" && /^[a-f0-9]{16}$/.test(t), ug = cn(Hs("SpanRange", { start: Dt, end: Dt })), hg = os("assertion", "entity", "claim"), ni = (t, e) => Hs("RevisionOp", { kind: ht, ...t }, e), fg = {
+}, ug = (t) => typeof t == "string" && /^[a-f0-9]{16}$/.test(t), hg = cn(Hs("SpanRange", { start: Dt, end: Dt })), fg = os("assertion", "entity", "claim"), ni = (t, e) => Hs("RevisionOp", { kind: ht, ...t }, e), mg = {
   register_source: ni({ source: Hs("SourceRevision", {
     id: is,
     chatId: ht,
@@ -9255,7 +9255,7 @@ const _i = cn(is), ag = os("user", "assistant", "system"), wa = Hs("Position", {
     floorId: Dt,
     swipeId: Dt,
     contentHash: ht,
-    role: ag,
+    role: cg,
     createdAt: Bs
   }, { privacyErased: fn, nextTurnHooks: Hs("nextTurnHooks", { activeEntityIds: Ds, cues: Ds }), pairedUserProseHash: ht, mvuHash: ht, rawSpeaker: ht, parent: is }) }),
   upsert_entity: ni({ entity: Hs("EntityRecord", {
@@ -9283,7 +9283,7 @@ const _i = cn(is), ag = os("user", "assistant", "system"), wa = Hs("Position", {
     start: Dt,
     end: Dt,
     sequence: Dt,
-    role: ag,
+    role: cg,
     text: ht,
     kind: os("dialogue", "action", "thought", "narration", "document"),
     perception: _S
@@ -9292,9 +9292,9 @@ const _i = cn(is), ag = os("user", "assistant", "system"), wa = Hs("Position", {
     id: is,
     subject: is,
     predicate: is,
-    value: cg
+    value: lg
   }, {
-    qualifiers: (t) => ei(t) && Object.entries(t).every(([e, s]) => is(e) && cg(s)),
+    qualifiers: (t) => ei(t) && Object.entries(t).every(([e, s]) => is(e) && lg(s)),
     summary: ht,
     actorIds: _i,
     targetIds: _i,
@@ -9332,7 +9332,7 @@ const _i = cn(is), ag = os("user", "assistant", "system"), wa = Hs("Position", {
     validTime: Hs("StoryInterval", {}, { fromClock: ht, toClock: ht, approximate: fn }),
     supersedes: _i,
     edgeInfo: Hs("EdgeInfo", {
-      kind: Lf.kind,
+      kind: Nf.kind,
       label: ht,
       validFromFloor: Dt,
       sourceFloor: Dt,
@@ -9342,27 +9342,27 @@ const _i = cn(is), ag = os("user", "assistant", "system"), wa = Hs("Position", {
   }) }, { sourcePath: In }),
   retract: ni({ id: is }, {
     sourcePath: In,
-    targetKind: hg,
+    targetKind: fg,
     reason: os("correction", "user_delete", "stale", "amnesia"),
     at: wa,
     contentHash: is,
-    claimSignature: dg,
-    originalClaimSignature: dg,
-    spanRanges: ug,
+    claimSignature: ug,
+    originalClaimSignature: ug,
+    spanRanges: hg,
     occurrenceIndex: Dt,
-    erasedRanges: ug
+    erasedRanges: hg
   }),
-  pin: ni({ id: is }, { targetKind: hg, sourceId: is, spanId: is, expectedContentHash: ht }),
+  pin: ni({ id: is }, { targetKind: fg, sourceId: is, spanId: is, expectedContentHash: ht }),
   unpin: ni({ id: is }),
   merge_entity: ni({ from: is, into: is }),
   suppress_spans: ni({ spans: _i, mode: os("memory_only", "privacy_erase") }, { preserveClaims: fn }),
-  set_time_mark: ni({ floorId: Dt, swipeId: Dt, mark: (t) => t === null || $f(t) }, { clear: fn }),
+  set_time_mark: ni({ floorId: Dt, swipeId: Dt, mark: (t) => t === null || Of(t) }, { clear: fn }),
   resolve_loop: ni({ claimId: is, status: Jy, at: wa }, { supersededByClaimId: is, evidence: _i })
 }, TS = Hs("Revision", {
   id: is,
   chatId: ht,
   createdAt: Bs,
-  operations: cn((t) => ei(t) && typeof t.kind == "string" && Object.hasOwn(fg, t.kind) && fg[t.kind](t))
+  operations: cn((t) => ei(t) && typeof t.kind == "string" && Object.hasOwn(mg, t.kind) && mg[t.kind](t))
 }, { parent: is, sourceId: is, effectiveFloor: Dt });
 function Oc(t, e) {
   var s;
@@ -9393,7 +9393,7 @@ function hc(t) {
     for (const a of o) s.add(a);
   }
 }
-function Ol(t, e) {
+function Ll(t, e) {
   Oc(t, e), hc(t);
 }
 const Hr = 100, PS = new TextDecoder();
@@ -9445,7 +9445,7 @@ class $S {
   }
   async replaceRevisions(e, s) {
     const i = structuredClone(s);
-    Ol(i, e), await this.coordinator.withChatLock(e, async () => {
+    Ll(i, e), await this.coordinator.withChatLock(e, async () => {
       const o = await this.coordinator.readManifestUnlocked(e), r = mr(i), a = structuredClone(i), c = r && await this.prepareErasureUnlocked(e, o, r, void 0, a), d = lr(a);
       for (const l of Object.keys((o == null ? void 0 : o.revisionChunks) ?? {}))
         d.has(l) || d.set(l, null);
@@ -9479,7 +9479,7 @@ class $S {
       const M = { id: "rev_" + $t([e, k, E]), chatId: e, parent: k, createdAt: Date.now(), operations: E };
       d.push(M), u.add(M);
     }
-    Ol(d, e);
+    Ll(d, e);
     const v = lr(d);
     for (const [k, E] of v)
       E != null && E.some((I) => u.has(I)) || v.delete(k);
@@ -9497,12 +9497,12 @@ const Ja = new TextDecoder();
 function ka(t, e, s) {
   return !!e && bs(t) && t.status === "ok" && t.proseHash === e && (t.pairedUserProseHash ?? "") === (s ?? "");
 }
-const Tn = (t) => String(Math.floor(t / Ry)), $r = (t, e) => t.floorId - e.floorId || t.swipeId - e.swipeId || t.key.localeCompare(e.key), Uc = (t, e) => t.floorStart - e.floorStart || t.floorEnd - e.floorEnd || t.id.localeCompare(e.id), mg = (t, e) => Number(t) - Number(e), mh = (t) => typeof t.rollContextKey == "string" && !!t.rollContextKey.trim(), pb = (t, e) => e.timestamp - t.timestamp;
-function tu(t) {
+const Tn = (t) => String(Math.floor(t / Ry)), $r = (t, e) => t.floorId - e.floorId || t.swipeId - e.swipeId || t.key.localeCompare(e.key), Uc = (t, e) => t.floorStart - e.floorStart || t.floorEnd - e.floorEnd || t.id.localeCompare(e.id), gg = (t, e) => Number(t) - Number(e), gh = (t) => typeof t.rollContextKey == "string" && !!t.rollContextKey.trim(), pb = (t, e) => e.timestamp - t.timestamp;
+function su(t) {
   t.sort(pb);
   const e = t.slice(0, 3);
-  if (t.length > 3 && !e.some(mh)) {
-    const s = t.find(mh);
+  if (t.length > 3 && !e.some(gh)) {
+    const s = t.find(gh);
     s && (e[2] = s);
   }
   return e;
@@ -9520,7 +9520,7 @@ function LS(t, e) {
   const s = JSON.parse(Ja.decode(t));
   if (!s || typeof s != "object" || s.version !== 3 || s.chatId !== e)
     throw new Error("本地记忆元数据分片无效");
-  return $l(s.overrides, e), {
+  return Ol(s.overrides, e), {
     version: 3,
     chatId: s.chatId,
     overrides: s.overrides ?? xi(),
@@ -9532,14 +9532,14 @@ function NS(t, e) {
   const s = JSON.parse(Ja.decode(t));
   if (!s || typeof s != "object" || s.version !== 3 || s.chatId !== e || !Array.isArray(s.deltas))
     throw new Error("本地记忆楼层分片无效");
-  for (const i of s.deltas) Bf(i);
+  for (const i of s.deltas) zf(i);
   return s.deltas;
 }
 function Fi(t, e) {
   var s;
   return !!(t.source && e(t.source) || (s = t.sourcePath) != null && s.some(e));
 }
-function su(t, e, s) {
+function nu(t, e, s) {
   const i = new Set(e.filter(s).map((r) => (r.revision ?? Ri(r)).sourceId)), o = JSON.stringify(t);
   return t.alertGuessBeliefs && (t.alertGuessBeliefs = t.alertGuessBeliefs.filter((r) => !Fi(r, s) && !s(r))), t.alertKnowledgeGrants && (t.alertKnowledgeGrants = t.alertKnowledgeGrants.filter((r) => !Fi(r, s) && (!r.edge || !s({ floorId: r.edge.sourceFloor, swipeId: r.edge.sourceSwipeId })))), t.revisions = t.revisions.filter((r) => {
     if (r.sourceId && i.has(r.sourceId)) {
@@ -9568,7 +9568,7 @@ class DS {
     }
     const c = r.filter((h) => !a.has(h.id));
     for (const h of i.values()) for (const m of h ?? [])
-      bs(m) && (Bf(m), c.push(m.revision ?? Ri(m)));
+      bs(m) && (zf(m), c.push(m.revision ?? Ri(m)));
     const d = new Set(c.map((h) => h.id)), l = /* @__PURE__ */ new Set();
     for (const [h, m] of c.entries()) {
       if (!m.parent || d.has(m.parent)) continue;
@@ -9589,7 +9589,7 @@ class DS {
       const v = m.revision;
       v != null && v.parent && (l.has(v.id) || !bs(m)) && delete v.parent;
     }
-    Ol(c, e);
+    Ll(c, e);
     const u = lr(c);
     for (const [h, m] of lr(r))
       u.has(h) ? JSON.stringify(u.get(h)) === JSON.stringify(m) && u.delete(h) : u.set(h, null);
@@ -9604,7 +9604,7 @@ class DS {
   }
   async readAllDeltasUnlocked(e, s, i) {
     if (!s) return [];
-    const o = Object.keys(s.deltaChunks).sort(mg);
+    const o = Object.keys(s.deltaChunks).sort(gg);
     return o.length ? (await Promise.all(
       o.map((a) => this.readDeltaBucketUnlocked(e, s, a, i))
     )).flat().sort($r) : [];
@@ -9616,7 +9616,7 @@ class DS {
       const d = JSON.parse(Ja.decode(c));
       if (d.version !== 3 || d.chatId !== e || d.bucket !== Number(i) || !Array.isArray(d.deltas)) throw new Error("本地推演分片无效");
       for (const l of d.deltas)
-        if (fh(l, e), Tn(l.floorId) !== i) throw new Error("本地推演分片楼层无效");
+        if (mh(l, e), Tn(l.floorId) !== i) throw new Error("本地推演分片楼层无效");
       return d.deltas;
     }, o) : [];
   }
@@ -9628,14 +9628,14 @@ class DS {
     }, i) : { version: 3, chatId: e, overrides: $a(), injectionSnapshot: null };
   }
   async readSimulationUnlocked(e, s, i) {
-    const { overrides: o, injectionSnapshot: r } = await this.readSimulationMetaUnlocked(e, s, i), a = Object.keys((s == null ? void 0 : s.simChunks) ?? {}).sort(mg);
+    const { overrides: o, injectionSnapshot: r } = await this.readSimulationMetaUnlocked(e, s, i), a = Object.keys((s == null ? void 0 : s.simChunks) ?? {}).sort(gg);
     return { deltas: (await Promise.all(a.map((d) => this.readSimBucketUnlocked(e, s, d, i)))).flat().sort((d, l) => d.floorId - l.floorId || d.swipeId - l.swipeId), overrides: o, injectionSnapshot: r };
   }
   async loadSimulation(e) {
     return Rs(e, async () => this.readSimulationUnlocked(e, await this.coordinator.readManifestUnlocked(e)));
   }
   async putSimulationDelta(e, s, i, o) {
-    return fh(e, e.chatId), e = structuredClone(e), await Rs(e.chatId, async () => {
+    return mh(e, e.chatId), e = structuredClone(e), await Rs(e.chatId, async () => {
       if (s == null || s.throwIfAborted(), i && !i()) return !1;
       const r = await this.coordinator.readManifestUnlocked(e.chatId, s), a = Tn(e.floorId);
       let c;
@@ -9709,7 +9709,7 @@ class DS {
         m = await this.readSimBucketUnlocked(e, i, h, r);
       } catch (g) {
         if (r == null || r.throwIfAborted(), o === "strict") throw g;
-        if (Xd(g))
+        if (Zd(g))
           Es.log("warn", "simulation", `推演分片损坏，隔离分片 ${h}`, g), a.set(h, null);
         else {
           if (o === "swipe") throw g;
@@ -9735,7 +9735,7 @@ class DS {
       l = await this.readSimulationMetaUnlocked(e, i, r);
     } catch (h) {
       if (r == null || r.throwIfAborted(), o === "strict") throw h;
-      if (!Xd(h)) {
+      if (!Zd(h)) {
         if (o === "swipe") throw h;
         return Es.log("warn", "simulation", "推演元数据读取失败，保留原分片", h), d;
       }
@@ -9834,7 +9834,7 @@ class DS {
     try {
       a = await this.readCovenantMetaUnlocked(e, i, r);
     } catch (d) {
-      if (r == null || r.throwIfAborted(), !Xd(d)) {
+      if (r == null || r.throwIfAborted(), !Zd(d)) {
         if (o === "swipe") throw d;
         return Es.log("warn", "covenant", "默契元数据读取失败，保留原分片", d), null;
       }
@@ -9868,7 +9868,7 @@ class DS {
       s == null || s.throwIfAborted();
       const i = await this.coordinator.readManifestUnlocked(e.chatId, s);
       s == null || s.throwIfAborted();
-      const o = await this.readMetaUnlocked(e.chatId, i, s), r = sg(e), a = [...o.chapters.filter((f) => f.id !== e.id), r.meta].sort(Uc), c = !!(i && Object.hasOwn(i.vectorChunks, ri)), l = (c ? await this.indexes.readVectorBucketUnlocked(i, ri, s) : []).filter((f) => !(f.kind === "chapter" && f.nodeId === e.id));
+      const o = await this.readMetaUnlocked(e.chatId, i, s), r = ng(e), a = [...o.chapters.filter((f) => f.id !== e.id), r.meta].sort(Uc), c = !!(i && Object.hasOwn(i.vectorChunks, ri)), l = (c ? await this.indexes.readVectorBucketUnlocked(i, ri, s) : []).filter((f) => !(f.kind === "chapter" && f.nodeId === e.id));
       r.vector && l.push(r.vector);
       const u = /* @__PURE__ */ new Map();
       l.length > 0 ? u.set(ri, l) : c && u.set(ri, null), await this.coordinator.commitChatChangesUnlocked({
@@ -9960,7 +9960,7 @@ class DS {
     if (!e.length) return [];
     const s = /* @__PURE__ */ new Map();
     for (const o of e) {
-      const r = hh(o.key);
+      const r = fh(o.key);
       if (!r) continue;
       const a = s.get(r.chatId) ?? [];
       a.push({ update: o, floorId: r.floorId }), s.set(r.chatId, a);
@@ -10040,7 +10040,7 @@ class DS {
       ]);
       o == null || o.throwIfAborted();
       const y = h.filter(c), b = m.filter(d), A = { chatId: e, baseManifest: l, signal: o, ...g, ...p };
-      y.length !== h.length && (A.dirtyDeltaBuckets = /* @__PURE__ */ new Map([[u, y]])), b.length !== m.length && (A.dirtyVectorBuckets = /* @__PURE__ */ new Map([[f, b]])), v && su(v.overrides, h, a) && (A.nextMeta = v), A.dirtyDeltaBuckets && (A.dirtyRevisionBuckets = await this.revisionChanges(e, l, A.dirtyDeltaBuckets)), (A.dirtyDeltaBuckets || A.dirtyVectorBuckets || A.nextMeta || g || p) && await this.coordinator.commitChatChangesUnlocked(A);
+      y.length !== h.length && (A.dirtyDeltaBuckets = /* @__PURE__ */ new Map([[u, y]])), b.length !== m.length && (A.dirtyVectorBuckets = /* @__PURE__ */ new Map([[f, b]])), v && nu(v.overrides, h, a) && (A.nextMeta = v), A.dirtyDeltaBuckets && (A.dirtyRevisionBuckets = await this.revisionChanges(e, l, A.dirtyDeltaBuckets)), (A.dirtyDeltaBuckets || A.dirtyVectorBuckets || A.nextMeta || g || p) && await this.coordinator.commitChatChangesUnlocked(A);
     });
   }
   async invalidateDeltasFromFloor(e, s, i) {
@@ -10050,7 +10050,7 @@ class DS {
       const r = o.metaFile !== null, [a, c] = await Promise.all([
         this.readAllDeltasUnlocked(e, o),
         r ? this.readMetaUnlocked(e, o) : Promise.resolve(null)
-      ]), d = (p) => p.floorId >= s, l = c && su(c.overrides, a, d), u = /* @__PURE__ */ new Map(), f = /* @__PURE__ */ new Set(), h = [];
+      ]), d = (p) => p.floorId >= s, l = c && nu(c.overrides, a, d), u = /* @__PURE__ */ new Map(), f = /* @__PURE__ */ new Set(), h = [];
       for (const p of a) {
         const y = Tn(p.floorId);
         let b = u.get(y);
@@ -10175,7 +10175,7 @@ class DS {
     });
   }
   async saveOverrides(e, s) {
-    $l(s, e), await this.updateOverrides(e, (i) => {
+    Ol(s, e), await this.updateOverrides(e, (i) => {
       i.revisions = structuredClone(s.revisions), s.alertKnowledgeGrants ? i.alertKnowledgeGrants = structuredClone(s.alertKnowledgeGrants) : delete i.alertKnowledgeGrants, s.alertGuessBeliefs ? i.alertGuessBeliefs = structuredClone(s.alertGuessBeliefs) : delete i.alertGuessBeliefs;
     });
   }
@@ -10187,7 +10187,7 @@ class DS {
       const r = await this.coordinator.readManifestUnlocked(e), a = await this.readMetaUnlocked(e, r), c = structuredClone(a.overrides);
       let d;
       const l = () => d ?? (d = this.readAllDeltasUnlocked(e, r));
-      await i(c, { loadDeltas: l }), $l(c, e);
+      await i(c, { loadDeltas: l }), Ol(c, e);
       const u = new Set(a.overrides.revisions.map((p) => p.id)), f = mr(c.revisions.filter((p) => !u.has(p.id))), h = { ...a, overrides: c }, m = f ? await this.revisions.prepareErasureUnlocked(
         e,
         r,
@@ -10206,7 +10206,7 @@ class DS {
       const r = await this.readMetaUnlocked(e.chatId, o, s), a = {
         ...structuredClone(e),
         seedScores: e.seedScores.slice(0, 60)
-      }, c = tu([a, ...r.recalls.filter((u) => u.id !== e.id)]), d = r.recalls.filter((u) => !c.includes(u)), l = c.map((u) => u.seedScores.length > 60 ? { ...u, seedScores: u.seedScores.slice(0, 60) } : u);
+      }, c = su([a, ...r.recalls.filter((u) => u.id !== e.id)]), d = r.recalls.filter((u) => !c.includes(u)), l = c.map((u) => u.seedScores.length > 60 ? { ...u, seedScores: u.seedScores.slice(0, 60) } : u);
       if (await this.coordinator.commitChatChangesUnlocked({
         chatId: e.chatId,
         baseManifest: o,
@@ -10227,7 +10227,7 @@ class DS {
       if (!(r != null && r.metaFile)) return;
       const a = await this.readMetaUnlocked(e, r);
       if (!a.recalls.some((l) => l.id === s)) return;
-      const c = a.recalls.map((l) => l.id === s ? { ...structuredClone(l), rollContextKey: i } : l), d = tu(c).map((l) => l.seedScores.length > 60 ? { ...l, seedScores: l.seedScores.slice(0, 60) } : l);
+      const c = a.recalls.map((l) => l.id === s ? { ...structuredClone(l), rollContextKey: i } : l), d = su(c).map((l) => l.seedScores.length > 60 ? { ...l, seedScores: l.seedScores.slice(0, 60) } : l);
       await this.coordinator.commitChatChangesUnlocked({
         chatId: e,
         baseManifest: r,
@@ -10250,7 +10250,7 @@ class DS {
       const l = new Map(c.map((f) => [f.id, f]));
       for (const f of s)
         f.chatId === i && (l.set(f.id, structuredClone(f)), this.recallChatMap.set(f.id, i));
-      const u = tu([...l.values()]);
+      const u = su([...l.values()]);
       await this.coordinator.commitChatChangesUnlocked({
         chatId: i,
         baseManifest: r,
@@ -10268,7 +10268,7 @@ class DS {
     return Rs(e, async () => {
       const i = await this.coordinator.readManifestUnlocked(e);
       if (!(i != null && i.metaFile)) return null;
-      const r = [...(await this.readMetaUnlocked(e, i)).recalls].sort(pb).find((a) => !s || mh(a));
+      const r = [...(await this.readMetaUnlocked(e, i)).recalls].sort(pb).find((a) => !s || gh(a));
       return r ? structuredClone(r) : null;
     });
   }
@@ -10298,13 +10298,13 @@ class DS {
     const i = new Set(s.deltas.filter((h) => !h.proseHash).map((h) => h.floorId + ":" + h.swipeId));
     if (i.size) {
       const h = (v) => i.has(v.floorId + ":" + v.swipeId);
-      su(s.manualOverrides, s.deltas, h);
+      nu(s.manualOverrides, s.deltas, h);
       const m = (f = s.covenants) == null ? void 0 : f.overrides;
       m && (m.alertResolutions = m.alertResolutions.filter((v) => !Fi(v, h)));
     }
     const o = /* @__PURE__ */ new Map(), r = /* @__PURE__ */ new Map(), a = [], c = [];
     for (const h of s.chapters ?? []) {
-      const m = sg({ ...h, chatId: e });
+      const m = ng({ ...h, chatId: e });
       a.push(m.meta), m.vector && c.push(m.vector);
     }
     a.sort(Uc), c.length && r.set(ri, c);
@@ -10321,7 +10321,7 @@ class DS {
     }
     for (const h of o.values()) h == null || h.sort($r);
     const d = s.simulation, l = (h) => {
-      const m = hh(h);
+      const m = fh(h);
       return m ? `${e}::${m.floorId}::${m.swipeId}` : h;
     }, u = /* @__PURE__ */ new Map();
     for (const h of (d == null ? void 0 : d.deltas) ?? []) {
@@ -10371,7 +10371,7 @@ function zS(t, e) {
     if (u.status !== "ok")
       return u.status = "stale", u.sourceDeltaHash = "", h;
     const m = new Set(h.map((p) => p.floorId));
-    return !!((g = u.sourceFloorSwipes) != null && g.length) || Array.from({ length: u.floorEnd - u.floorStart + 1 }, (p, y) => u.floorStart + y).every((p) => m.has(p)) ? (Rf([u], h, i, s)[0].status !== "ok" && (u.status = "stale", u.sourceDeltaHash = ""), h) : (r.add(f), h);
+    return !!((g = u.sourceFloorSwipes) != null && g.length) || Array.from({ length: u.floorEnd - u.floorStart + 1 }, (p, y) => u.floorStart + y).every((p) => m.has(p)) ? ($f([u], h, i, s)[0].status !== "ok" && (u.status = "stale", u.sourceDeltaHash = ""), h) : (r.add(f), h);
   }), c = /* @__PURE__ */ new Map(), d = (u) => c.get(u) ?? u;
   for (const u of i) {
     const f = ta(u).delta;
@@ -10419,23 +10419,23 @@ function zS(t, e) {
   o.forEach((u, f) => {
     if (u.chatId = e, u.sourceAssertionIds && (u.sourceAssertionIds = u.sourceAssertionIds.map(d).sort()), u.milestoneEventIds = u.milestoneEventIds.map(d), u.status !== "ok") return;
     if (r.has(f)) {
-      const v = a[f], g = Pl(e, v, i, u.floorEnd, s);
-      g.world && u.sourceAssertionIds && (u.sourceAssertionDigest = _l(
+      const v = a[f], g = Rl(e, v, i, u.floorEnd, s);
+      g.world && u.sourceAssertionIds && (u.sourceAssertionDigest = Fl(
         g.world,
         u.sourceAssertionIds,
         u.perspectiveScope === "actor" || u.perspectiveScope === "shared"
       ));
       return;
     }
-    const h = a[f], m = Pl(e, h, i, u.floorEnd, s);
-    m.world && u.sourceAssertionIds && (u.sourceAssertionDigest = _l(
+    const h = a[f], m = Rl(e, h, i, u.floorEnd, s);
+    m.world && u.sourceAssertionIds && (u.sourceAssertionDigest = Fl(
       m.world,
       u.sourceAssertionIds,
       u.perspectiveScope === "actor" || u.perspectiveScope === "shared"
-    )), Object.assign(u, Pf(h, i, u.floorStart, u.floorEnd, m, u));
+    )), Object.assign(u, Rf(h, i, u.floorStart, u.floorEnd, m, u));
   }), t.chatId = e;
 }
-class gg extends DS {
+class pg extends DS {
   constructor(e = {}) {
     const s = new cS(e);
     super(s, new nS(s));
@@ -10481,7 +10481,7 @@ class gg extends DS {
     });
   }
   async exportChatBundle(e, s) {
-    return Rl(await this.exportJson(e, s));
+    return $l(await this.exportJson(e, s));
   }
   async importChatBundle(e, s) {
     return this.importJson(JSON.stringify(e), s);
@@ -10505,7 +10505,7 @@ class gg extends DS {
     });
   }
   async importJson(e, s) {
-    const i = Rl(e), o = s ?? i.chatId;
+    const i = $l(e), o = s ?? i.chatId;
     o !== i.chatId && zS(i, o);
     const r = i.revisions ?? [], a = mr([...r, ...i.manualOverrides.revisions]);
     a && uc(a, { ...i, overrides: i.manualOverrides });
@@ -10536,7 +10536,7 @@ class gg extends DS {
   }
 }
 const vb = ["@ENT", "@ARCS", "@BRIDGE", "@STATE_EVO", "@RECALLED_CHAIN", "@EPISTEMIC", "@OPEN_LOOPS", "@VERBATIM"], yb = (t) => t === "@BRIDGE" ? "bridge" : t === "@VERBATIM" ? "quote" : "graph";
-function nu(t) {
+function iu(t) {
   let e = 0;
   for (const s of t) {
     const i = s.codePointAt(0);
@@ -10550,14 +10550,14 @@ class jS {
     qe(this, "usage", { bridge: 0, graph: 0, quote: 0 });
     qe(this, "sections", /* @__PURE__ */ new Map());
     qe(this, "rowUnits", /* @__PURE__ */ new WeakMap());
-    qe(this, "headingUnits", new Map(vb.map((e) => [e, nu(`${e}
+    qe(this, "headingUnits", new Map(vb.map((e) => [e, iu(`${e}
 `)])));
     qe(this, "headerTokens");
     qe(this, "total", 0);
-    this.headerTokens = Math.ceil(nu(e) / 2);
+    this.headerTokens = Math.ceil(iu(e) / 2);
   }
   prepare(e) {
-    for (const s of e) this.rowUnits.has(s) || this.rowUnits.set(s, nu(s.text) + 2);
+    for (const s of e) this.rowUnits.has(s) || this.rowUnits.set(s, iu(s.text) + 2);
   }
   preview(e, s = []) {
     this.prepare(e);
@@ -10669,7 +10669,7 @@ function Js(t) {
     s.codePointAt(0) <= 127 ? e += 1 : new RegExp("\\p{Script=Han}", "u").test(s) ? e += 1.5 : e += 2;
   return Math.ceil(e);
 }
-const an = (t) => JSON.stringify(t), iu = /* @__PURE__ */ new Set([...Wi, "KNOWS"]);
+const an = (t) => JSON.stringify(t), ou = /* @__PURE__ */ new Set([...Wi, "KNOWS"]);
 function qS(t) {
   var Ve, xe, Oe, Ke, ve, ue, Me, me, Te, Be;
   const e = Math.max(0, Math.floor(t.budget.totalTokens)), s = [...new Set(t.sentFloorIds)].sort((ae, we) => ae - we), i = [];
@@ -10680,9 +10680,9 @@ function qS(t) {
     i.push(we === De ? `f${we}` : `f${we}-f${De}`);
   }
   const o = ((Ve = t.perspective) == null ? void 0 : Ve.entityIds) ?? [], r = ((xe = t.perspective) == null ? void 0 : xe.mode) === "character" && t.perspectiveScope === "union" && o.length >= 2, a = (ae, we) => (!r || !(we != null && we.length) || we.length >= o.length || (ae.owners = we, ae.text += ` only_known_by=[${we.join(",")}]`), ae), c = r ? ` POV: ${an(o.join(","))} (partitioned; only_known_by belongs strictly to listed roles).` : t.perspective ? t.perspective.mode === "character" ? ` POV: ${an((t.perspective.entityIds ?? []).join(","))} (restricted).` : " POV: omniscient; @EPISTEMIC=actor knowledge." : "", l = `${t.perspective ? "ChronoWeave v1 | FACT/CLAIM/BELIEF/PLAN; historical [from,until)." : "ChronoWeave v1 | Historical memory; FACT/CLAIM/BELIEF/PLAN differ. STATE/EPISTEMIC [from,until) is historical."}${s.length ? ` Now: f${s.at(-1)}${(Oe = t.timeline) != null && Oe.active && t.timeline.currentClock ? ` ${t.timeline.currentClock}${t.timeline.currentAnchor ? ` (${t.timeline.currentAnchor})` : ""}` : ""} (sent ${i.join(",")}).` : ""}${c}
-`, u = new jS(l), f = u.records, h = new Set(t.truncatedFloorIds.filter((ae) => !t.sentFloorIds.includes(ae))), m = new Map(t.entities.map((ae) => [ae.id, ae])), v = new Map([...t.bridgeEvents, ...t.recalledEvents].filter((ae) => h.has(ae.floorId) && [...ae.actorIds, ...ae.targetIds].every((we) => m.has(we))).map((ae) => [ae.id, ae])), g = new Set(t.bridgeEvents.map((ae) => ae.id)), p = t.edges.filter((ae) => h.has(ae.sourceFloor) && (m.has(ae.fromId) || v.has(ae.fromId)) && (m.has(ae.toId) || v.has(ae.toId))), y = t.epistemicGapTargetIds ?? kd(p), b = /* @__PURE__ */ new Map(), A = /* @__PURE__ */ new Map();
+`, u = new jS(l), f = u.records, h = new Set(t.truncatedFloorIds.filter((ae) => !t.sentFloorIds.includes(ae))), m = new Map(t.entities.map((ae) => [ae.id, ae])), v = new Map([...t.bridgeEvents, ...t.recalledEvents].filter((ae) => h.has(ae.floorId) && [...ae.actorIds, ...ae.targetIds].every((we) => m.has(we))).map((ae) => [ae.id, ae])), g = new Set(t.bridgeEvents.map((ae) => ae.id)), p = t.edges.filter((ae) => h.has(ae.sourceFloor) && (m.has(ae.fromId) || v.has(ae.fromId)) && (m.has(ae.toId) || v.has(ae.toId))), y = t.epistemicGapTargetIds ?? Sd(p), b = /* @__PURE__ */ new Map(), A = /* @__PURE__ */ new Map();
   p.forEach((ae, we) => {
-    if (!(ae.kind !== "STATE" && !iu.has(ae.kind)) && dc(ae, v, y) !== "redundant_actor") {
+    if (!(ae.kind !== "STATE" && !ou.has(ae.kind)) && dc(ae, v, y) !== "redundant_actor") {
       for (const De of /* @__PURE__ */ new Set([ae.fromId, ae.toId])) {
         const vt = b.get(De) ?? [];
         vt.push(we), b.set(De, vt);
@@ -10737,7 +10737,7 @@ ${ze.map((et) => et.text).join(`
     for (const ke of [ae.fromId, ae.toId])
       m.has(ke) ? De.push(E(m.get(ke))) : v.has(ke) && De.push(..._(v.get(ke), we));
     let vt = C.get(ae);
-    return vt || (vt = a({ key: `edge:${ae.id}`, section: ae.kind === "STATE" ? "@STATE_EVO" : iu.has(ae.kind) ? "@EPISTEMIC" : "@RECALLED_CHAIN", channel: "graph", id: ae.id, type: "edge", sortFloor: ae.sourceFloor, text: `${ae.id} ${ae.fromId}-${ae.kind}->${ae.toId} ${an(ae.label)}${ae.detail ? ` detail=${an(ae.detail)}` : ""} [f${ae.validFromFloor},${ae.invalidAtFloor === void 0 ? "now" : `f${ae.invalidAtFloor}`})` }, (kt = t.edgeAudienceMap) == null ? void 0 : kt.get(ae.id)), C.set(ae, vt)), De.push(vt), De;
+    return vt || (vt = a({ key: `edge:${ae.id}`, section: ae.kind === "STATE" ? "@STATE_EVO" : ou.has(ae.kind) ? "@EPISTEMIC" : "@RECALLED_CHAIN", channel: "graph", id: ae.id, type: "edge", sortFloor: ae.sourceFloor, text: `${ae.id} ${ae.fromId}-${ae.kind}->${ae.toId} ${an(ae.label)}${ae.detail ? ` detail=${an(ae.detail)}` : ""} [f${ae.validFromFloor},${ae.invalidAtFloor === void 0 ? "now" : `f${ae.invalidAtFloor}`})` }, (kt = t.edgeAudienceMap) == null ? void 0 : kt.get(ae.id)), C.set(ae, vt)), De.push(vt), De;
   }, _ = (ae, we = /* @__PURE__ */ new Set()) => {
     if (we.has(`event:${ae.id}`)) return [];
     we.add(`event:${ae.id}`);
@@ -10830,7 +10830,7 @@ ${ze.map((et) => et.text).join(`
     return J.has(we) || fe.has(se[we]) || Y[we] || De.spanId && vt.spanId && De.spanId !== vt.spanId ? !1 : (ee == null ? void 0 : ee[ae]) === (ee == null ? void 0 : ee[we]) && De.text.includes(vt.text);
   }, re = (ae) => L.get(B[ae].floorId).filter((we) => he(ae, we)).map((we) => `quote:${we}`);
   for (const ae of ["bridge", "graph", "quote"]) for (const we of R[ae]) u.prepare(we);
-  const X = new Map(p.map((ae) => [ae.id, ae])), U = (ae) => ae.invalidAtFloor !== void 0 || ae.kind !== "STATE" && !iu.has(ae.kind) || Sd(dc(ae, v, y)) ? 2 : 3, W = t.candidateScores, q = t.hierarchyPlan, Q = Ks(v.keys(), (ae) => (W == null ? void 0 : W.get(ae)) ?? 0, Number.EPSILON), ie = (ae, we) => W != null && W.has(ae) ? Math.max(0, W.get(ae)) : we, Ae = (ae) => {
+  const X = new Map(p.map((ae) => [ae.id, ae])), U = (ae) => ae.invalidAtFloor !== void 0 || ae.kind !== "STATE" && !ou.has(ae.kind) || xd(dc(ae, v, y)) ? 2 : 3, W = t.candidateScores, q = t.hierarchyPlan, Q = Ks(v.keys(), (ae) => (W == null ? void 0 : W.get(ae)) ?? 0, Number.EPSILON), ie = (ae, we) => W != null && W.has(ae) ? Math.max(0, W.get(ae)) : we, Ae = (ae) => {
     var vt;
     const we = new Map(ae.map((kt) => [kt.key, kt]));
     if ((vt = t.quoteDependencies) != null && vt.size) for (const kt of we.values()) {
@@ -10919,7 +10919,7 @@ ${ze.map((et) => et.text).join(`
   };
 }
 const GS = new Set(Array.from("的了是在我你他她它们这那有和与也就都而及着把被让给从向到一不个之其只很更最又再还要会能可没无吗呢吧啊呀哦"));
-function zf(t) {
+function jf(t) {
   const e = [];
   for (const s of t.toLowerCase().matchAll(/[\p{Script=Han}]+|[a-z0-9_]+/gu)) {
     const i = s[0];
@@ -10931,14 +10931,14 @@ function zf(t) {
   }
   return e;
 }
-function Ll(t, e) {
+function Nl(t, e) {
   if (!t.length || t.length !== e.length) return 0;
   let s = 0, i = 0, o = 0;
   for (let r = 0; r < t.length; r++)
     s += t[r] * e[r], i += t[r] ** 2, o += e[r] ** 2;
   return i && o ? s / Math.sqrt(i * o) : 0;
 }
-function gh(t, e) {
+function ph(t, e) {
   const s = new Map(e.map((i, o) => [i.id, i.sequence ?? o]));
   return t.map((i, o) => ({
     update: i,
@@ -11033,7 +11033,7 @@ function kb(t, e, s, i, o) {
   const a = (d) => !!d && !t.sourceEventIds.includes(d) && i(d);
   return a(e.sourceEventId) || t.history.some((d) => d.floorId <= o && (d.actorId === e.entityId || d.responderId === e.entityId) && a(d.evidenceEventId));
 }
-function ph(t, e) {
+function vh(t, e) {
   const s = t.participants.findIndex((i) => i.entityId === e.entityId);
   s < 0 ? t.participants.push(e) : t.participants[s] = e;
 }
@@ -11053,7 +11053,7 @@ function Eb(t, e, s) {
 function ia(t) {
   return t === "originator" || t === "learned";
 }
-function jf({ outcome: t, newKnowledgeStatus: e }, s) {
+function Wf({ outcome: t, newKnowledgeStatus: e }, s) {
   if (t === "observed_signal" || e === "observed_signal")
     return s ? void 0 : "observed_signal";
   const i = e ?? (t === "learned" || t === "revoked" ? t : void 0);
@@ -11073,7 +11073,7 @@ function Cb(t, e, s, i, o, r = t.signal, a = KS) {
     sourcePath: o
   };
 }
-function Nl(t) {
+function Dl(t) {
   return t === "answered" || t === "intercepted" || t === "missed" || t === "refused" || t === "revoked";
 }
 function Mb(t, e, s) {
@@ -11081,18 +11081,18 @@ function Mb(t, e, s) {
   if (i === "initiated") {
     const d = o ?? t.initiatorIds[0];
     d && Cb(t, d, r, a, c, e.signalText || t.signal, s);
-  } else Nl(i) && (t.lifecycle = i === "refused" ? "missed" : i === "revoked" ? "armed" : i, delete t.manualClosureFloor, delete t.pendingOffer);
+  } else Dl(i) && (t.lifecycle = i === "refused" ? "missed" : i === "revoked" ? "armed" : i, delete t.manualClosureFloor, delete t.pendingOffer);
 }
-function ou(t, e, s) {
+function ru(t, e, s) {
   var h;
   if (t.history.some((m) => m.id === e.id)) return;
   const { outcome: i, floorId: o, swipeId: r, sourcePath: a, actorId: c, responderId: d } = e, l = (d == null ? void 0 : d.trim()) || (c == null ? void 0 : c.trim());
   if (!l && ["answered", "intercepted", "observed_signal", "learned", "revoked"].includes(i)) return;
   const u = t.participants.find((m) => m.entityId === l);
   if (i === "initiated" && t.participants.some((m) => m.entityId === c && m.status === "observed_signal")) return;
-  i === "modified" && (e.signalBefore = t.signal), i === "initiated" && (s != null && s.signalText) && (e.signalText = s.signalText), t.history.push(e), ((h = t.manualLifecycle) == null ? void 0 : h.floorId) === o && (i === "initiated" || Nl(i)) && delete t.manualLifecycle, t.updatedAt = Math.max(t.updatedAt, e.createdAt);
-  const f = jf(s ?? e, u);
-  l && f && ph(t, {
+  i === "modified" && (e.signalBefore = t.signal), i === "initiated" && (s != null && s.signalText) && (e.signalText = s.signalText), t.history.push(e), ((h = t.manualLifecycle) == null ? void 0 : h.floorId) === o && (i === "initiated" || Dl(i)) && delete t.manualLifecycle, t.updatedAt = Math.max(t.updatedAt, e.createdAt);
+  const f = Wf(s ?? e, u);
+  l && f && vh(t, {
     entityId: l,
     status: f,
     acquiredAtFloor: o,
@@ -11102,18 +11102,18 @@ function ou(t, e, s) {
     sourcePath: a
   }), Mb(t, e), i === "modified" && (s != null && s.signalText) && (t.signal = s.signalText);
 }
-function Wf(t, e) {
+function Hf(t, e) {
   if (t.kind !== "CONTRADICTS") return;
   const s = e.get(t.fromId), i = e.get(t.toId);
   if ((s == null ? void 0 : s.modality) === "FACT" && i && s.floorId >= i.floorId) return i.id;
   if ((i == null ? void 0 : i.modality) === "FACT" && s && i.floorId > s.floorId) return s.id;
 }
-function Hf(t) {
+function Uf(t) {
   var i;
   const e = /* @__PURE__ */ new Set(), s = ((i = t.activeFloorSwipes.at(-1)) == null ? void 0 : i.floorId) ?? -1;
   for (const o of t.edges.values()) {
     if (o.kind === "STATE" && o.invalidAtFloor !== void 0 && o.invalidAtFloor <= s && e.add(o.id), o.kind !== "CONTRADICTS" || o.validFromFloor > s || o.invalidAtFloor !== void 0) continue;
-    const r = Wf(o, t.events);
+    const r = Hf(o, t.events);
     r && e.add(r);
   }
   return e;
@@ -11127,7 +11127,7 @@ function JS(t, e, s, i, o) {
     const M = w < g.length ? g[w].signalBefore : t.signal;
     if (I.floorId > e || !s(I)) {
       if (I.outcome !== "modified" && I.signalBefore && I.signalBefore !== M) return;
-      (I.outcome === "initiated" || Nl(I.outcome)) && (k = !0);
+      (I.outcome === "initiated" || Dl(I.outcome)) && (k = !0);
       continue;
     }
     const { sourcePath: C, ...S } = I;
@@ -11138,7 +11138,7 @@ function JS(t, e, s, i, o) {
         entry: { ...S, signalText: I.signalText || (_ == null ? void 0 : _.signalText) || y.signal },
         expiresAfterFloors: _ == null ? void 0 : _.expiresAfterFloors
       });
-    } else Nl(I.outcome) && b.push({ entry: S });
+    } else Dl(I.outcome) && b.push({ entry: S });
   }
   if (y.signal) {
     if (!i && !k && !A) {
@@ -11165,7 +11165,7 @@ function zi(t) {
   }), d = ($) => fc($, o, a), l = new Set(t.hiddenFloorIds);
   for (const $ of r.values()) {
     const T = $.floorId - 1, R = t.pairedUserHash ? t.pairedUserHash(T) : $.pairedUserProseHash;
-    (pf($, t.hiddenFloorIds) || $.pairedUserProseHash && !o.has(T) || e.floorDeltaStatus.get($.floorId) === "stale_edit" || !ha($, a.get($.floorId), R)) && l.add($.floorId);
+    (vf($, t.hiddenFloorIds) || $.pairedUserProseHash && !o.has(T) || e.floorDeltaStatus.get($.floorId) === "stale_edit" || !ha($, a.get($.floorId), R)) && l.add($.floorId);
   }
   const u = /* @__PURE__ */ new Set();
   for (const $ of l)
@@ -11192,7 +11192,7 @@ function zi(t) {
         const T = A.get($.toId) ?? [];
         T.push($), A.set($.toId, T);
       } else if ($.kind === "CONTRADICTS") {
-        const T = Wf($, e.events);
+        const T = Hf($, e.events);
         T && w.add(T);
       }
     }
@@ -11202,7 +11202,7 @@ function zi(t) {
         for (const j of A.get(O) ?? []) {
           if (Math.max(j.validFromFloor, j.sourceFloor) > T || j.sourceFloor === T && (j.sequence ?? Number.MAX_SAFE_INTEGER) >= R || $.participants.some((L) => L.entityId === j.fromId)) continue;
           const V = r.get(j.sourceFloor), H = j.sequence ?? 1 / 0;
-          V && gh(V.covenantUpdates ?? [], V.upsertEvents).some(({ update: L, sequence: Y }) => L.covenantId === $.id && (L.responderId || L.actorId) === j.fromId && jf(L) === "observed_signal" && Y <= H) || ph($, {
+          V && ph(V.covenantUpdates ?? [], V.upsertEvents).some(({ update: L, sequence: Y }) => L.covenantId === $.id && (L.responderId || L.actorId) === j.fromId && Wf(L) === "observed_signal" && Y <= H) || vh($, {
             entityId: j.fromId,
             status: "learned",
             acquiredAtFloor: j.validFromFloor,
@@ -11216,7 +11216,7 @@ function zi(t) {
     const O = $.pendingOffer;
     if ($.locked || $.vetoed || !O || !mc(O, T)) return;
     const { floorId: j, swipeId: V } = c[R];
-    ou($, {
+    ru($, {
       id: `missed::${$.id}::${O.offeredAtFloor}::${O.offeredAtSwipeId}::${j}::${V}`,
       floorId: j,
       swipeId: V,
@@ -11274,7 +11274,7 @@ function zi(t) {
             const fe = H.participants.filter((he) => he.entityId.trim() && he.acquiredAtFloor <= j && ia(he.status)), J = H.initiatorIds.find((he) => fe.some((re) => re.entityId === he)) ?? ((R = fe[0]) == null ? void 0 : R.entityId), ne = o.get(j);
             J && ne !== void 0 ? Cb(H, J, j, ne, O.sourcePath) : H.lifecycle = "dormant";
           }
-        } else "locked" in O ? H.locked = O.locked : "vetoed" in O ? H.vetoed = O.vetoed : "participant" in O ? d(O.participant.sourcePath) && ph(H, { ...O.participant, sourcePath: O.sourcePath }) : "entry" in O && d(O.entry.sourcePath) && ou(H, { ...O.entry, sourcePath: O.sourcePath, createdAt: O.createdAt });
+        } else "locked" in O ? H.locked = O.locked : "vetoed" in O ? H.vetoed = O.vetoed : "participant" in O ? d(O.participant.sourcePath) && vh(H, { ...O.participant, sourcePath: O.sourcePath }) : "entry" in O && d(O.entry.sourcePath) && ru(H, { ...O.entry, sourcePath: O.sourcePath, createdAt: O.createdAt });
         H.updatedAt = O.createdAt;
       }
     }
@@ -11295,7 +11295,7 @@ function zi(t) {
             L.participants.some((J) => J.entityId === fe.entityId) || L.participants.push(fe);
         }
       }
-      for (const { order: H, update: L, sequence: Y } of gh(j.covenantUpdates ?? [], j.upsertEvents)) {
+      for (const { order: H, update: L, sequence: Y } of ph(j.covenantUpdates ?? [], j.upsertEvents)) {
         const ee = y.get(L.covenantId);
         if (!ee || ee.locked || ee.vetoed || ee.lifecycle === "retired") continue;
         const { actorId: se, responderId: ce, outcome: fe, evidenceEventId: J } = L, ne = J ? e.events.get(J) : void 0;
@@ -11304,7 +11304,7 @@ function zi(t) {
         if (he && (!re || ee.lifecycle !== "awaiting_response" || R < re.offeredAtFloor) || (he || fe === "refused") && (ee.lifecycle === "missed" || re && mc(re, R))) continue;
         E(ee, R, Y);
         const X = (ce == null ? void 0 : ce.trim()) || (se == null ? void 0 : se.trim()), U = ee.participants.find((W) => W.entityId === X);
-        he && (!X || !bb(U, R, Y, j.upsertEvents)) || (fe === "learned" || L.newKnowledgeStatus === "learned") && !Sb(U, ne) || ou(ee, {
+        he && (!X || !bb(U, R, Y, j.upsertEvents)) || (fe === "learned" || L.newKnowledgeStatus === "learned") && !Sb(U, ne) || ru(ee, {
           id: `${ee.id}::${R}::${O}::${H}`,
           floorId: R,
           swipeId: O,
@@ -11462,7 +11462,7 @@ function YS(t, e) {
   });
 }
 function XS(t, e, s) {
-  const i = [t.triggerContext, ...t.sceneCues].map((d) => cs(d).trim()).filter(Boolean), o = i.filter((d) => d.length >= 2 && e.includes(d)), r = new Set(zf(i.join(" ")).filter((d) => d.length > 1)), a = [...r].filter((d) => s.has(d)).length, c = a / Math.max(1, r.size);
+  const i = [t.triggerContext, ...t.sceneCues].map((d) => cs(d).trim()).filter(Boolean), o = i.filter((d) => d.length >= 2 && e.includes(d)), r = new Set(jf(i.join(" ")).filter((d) => d.length > 1)), a = [...r].filter((d) => s.has(d)).length, c = a / Math.max(1, r.size);
   return !o.length && a < 2 && c < 0.25 ? 0 : Math.min(1, c * 0.6 + Math.min(0.4, o.length * 0.25));
 }
 function ZS(t) {
@@ -11486,7 +11486,7 @@ function ZS(t) {
   }, p = [];
   for (const k of i.events.values())
     !(v != null && v.has(k.id)) && k.sceneTag && k.floorId <= s && k.floorId >= s - 2 && p.push(k.sceneTag);
-  const y = cs([r, ...t.recentTexts, ...p].join(" ")), b = new Set(zf(y));
+  const y = cs([r, ...t.recentTexts, ...p].join(" ")), b = new Set(jf(y));
   let A = null;
   const w = (k, E, I, M, C) => {
     (!A || M > A.score || M === A.score && k < A.covenantId) && (A = { covenantId: k, mode: E, actorId: I, score: M, directiveText: C });
@@ -11579,7 +11579,7 @@ function ZS(t) {
   }
   return A;
 }
-const _b = /怀疑|猜测?|试探|不知(?:道|情)?|推测|假设|或许|可能|好像|似乎|也许|莫非|难道|是否|会不会|\b(?:guess|suspect|maybe|perhaps|might|wonder)\b/i, Dl = /偷听|听见|听到|听闻|看见|看到|目击|目睹|发现/, vh = /被告知|亲眼|听说|获悉|得知|获知|读到|得到了消息|\b(?:saw|heard|learned|witnessed|discovered)\b/i, cl = /转述|告知|告诉|透露|揭露|揭示|坦白|展示|报信|通报|传达|出示|说明了|\b(?:told|revealed|informed|explained)\b/i, Ni = (t) => cs(t).replace(/[\s\p{P}]/gu, ""), yh = (t) => new Set(zf(cs(t)).filter((e) => e.length >= 2)), Bl = (t, e) => [...t].filter((s) => e.has(s)).length, vo = (t) => [t.atom, ...t.verbatimQuotes].join(" "), e1 = /放在|在了|桌子|桌上|桌面|已经|正在|一个|这里|那里|刚才|自己|什么|东西|刚刚|现在|然后|看见|看到|说道|说了|答应|知道|这个|那个|起来|下来|上面|旁边|拿起|放下|手里/g, oa = (t) => new Set([...yh(t.replace(e1, " "))].filter((e) => !/[的了是我你他她它们这那有和也就都而着把被让给个还吗呢吧啊呀]/.test(e))), Fb = (t, e, s) => t.kind === "CONCEALS" ? t.fromId !== e && !s.actorIds.includes(e) : t.fromId === e;
+const _b = /怀疑|猜测?|试探|不知(?:道|情)?|推测|假设|或许|可能|好像|似乎|也许|莫非|难道|是否|会不会|\b(?:guess|suspect|maybe|perhaps|might|wonder)\b/i, Bl = /偷听|听见|听到|听闻|看见|看到|目击|目睹|发现/, yh = /被告知|亲眼|听说|获悉|得知|获知|读到|得到了消息|\b(?:saw|heard|learned|witnessed|discovered)\b/i, cl = /转述|告知|告诉|透露|揭露|揭示|坦白|展示|报信|通报|传达|出示|说明了|\b(?:told|revealed|informed|explained)\b/i, Ni = (t) => cs(t).replace(/[\s\p{P}]/gu, ""), bh = (t) => new Set(jf(cs(t)).filter((e) => e.length >= 2)), zl = (t, e) => [...t].filter((s) => e.has(s)).length, vo = (t) => [t.atom, ...t.verbatimQuotes].join(" "), e1 = /放在|在了|桌子|桌上|桌面|已经|正在|一个|这里|那里|刚才|自己|什么|东西|刚刚|现在|然后|看见|看到|说道|说了|答应|知道|这个|那个|起来|下来|上面|旁边|拿起|放下|手里/g, oa = (t) => new Set([...bh(t.replace(e1, " "))].filter((e) => !/[的了是我你他她它们这那有和也就都而着把被让给个还吗呢吧啊呀]/.test(e))), Fb = (t, e, s) => t.kind === "CONCEALS" ? t.fromId !== e && !s.actorIds.includes(e) : t.fromId === e;
 function t1(t, e, s, i) {
   var f;
   const o = /* @__PURE__ */ new Set(), r = /* @__PURE__ */ new Set(), a = [];
@@ -11603,12 +11603,12 @@ function t1(t, e, s, i) {
     return m;
   }, u = /* @__PURE__ */ new Set();
   for (const h of a) {
-    const m = r.has(h.id) ? h : zl(h, e, t, l);
+    const m = r.has(h.id) ? h : jl(h, e, t, l);
     for (const v of oa(l(vo(m)))) u.add(v);
   }
   return { familiar: o, familiarTerms: u, strip: l, backgroundEvents: a };
 }
-const pg = /^(?:[寒过秋初深入凛隆严暖立暮]冬|[春夏秋冬][季天日夜末]|冬至|[森树丛竹山密]林|林[荫地间木])$/;
+const vg = /^(?:[寒过秋初深入凛隆严暖立暮]冬|[春夏秋冬][季天日夜末]|冬至|[森树丛竹山密]林|林[荫地间木])$/;
 function Tb(t, e, s) {
   const i = /* @__PURE__ */ new Set([...t.actorIds, e]), o = [.../* @__PURE__ */ new Set([...i, ...t.targetIds])].flatMap((r) => {
     const a = s.entities.get(r);
@@ -11630,7 +11630,7 @@ function Tb(t, e, s) {
         l++;
         continue;
       }
-      const f = l + u.name.length, h = u.name.length === 1 && (pg.test(a.slice(l - 1, f)) || pg.test(a.slice(l, f + 1)));
+      const f = l + u.name.length, h = u.name.length === 1 && (vg.test(a.slice(l - 1, f)) || vg.test(a.slice(l, f + 1)));
       i.has(u.id) && !h && d.push({ id: u.id, start: c[l] ?? l, end: c[f] ?? f }), l = f;
     }
     return d;
@@ -11645,7 +11645,7 @@ function o1(t) {
   }
   return !t || !i1.test(t) && /^[^\s，,：:；;—]{1,8}[的之里内外中旁前后时]$/.test(t);
 }
-function vg(t, e, s) {
+function yg(t, e, s) {
   const i = [], o = [];
   let r = !1;
   for (const a of t.split(/[；;。\n]+/)) {
@@ -11668,7 +11668,7 @@ function vg(t, e, s) {
             return;
           }
           const A = Ni(b.split(/[,，]/, 1)[0]);
-          if ((Dl.test(y) || /拍下|拍到|录下|察觉/.test(y)) && A.length >= 2 && !A.startsWith("的")) {
+          if ((Bl.test(y) || /拍下|拍到|录下|察觉/.test(y)) && A.length >= 2 && !A.startsWith("的")) {
             o.push(a.slice(d, p.start)), i.push(a.slice(p.start, h));
             return;
           }
@@ -11687,21 +11687,21 @@ function vg(t, e, s) {
   }
   return { own: i, others: o, named: r };
 }
-function zl(t, e, s, i) {
+function jl(t, e, s, i) {
   if (t.actorIds.length < 2) return t;
-  const o = Tb(t, e, s), { own: r, others: a } = vg(t.atom, e, o), c = a.length ? r.join("；") : t.atom;
+  const o = Tb(t, e, s), { own: r, others: a } = yg(t.atom, e, o), c = a.length ? r.join("；") : t.atom;
   if (!t.verbatimQuotes.length) return { ...t, atom: c };
   const d = oa(i(c)), l = oa(i(a.join("；"))), u = t.verbatimQuotes.flatMap((f) => {
-    const h = vg(f, e, o);
+    const h = yg(f, e, o);
     if (h.others.length) return h.own;
     if (!a.length || h.named) return [f];
     if (!r.length) return [];
     const m = oa(i(f));
-    return Bl(m, l) <= Bl(m, d) ? [f] : [];
+    return zl(m, l) <= zl(m, d) ? [f] : [];
   });
   return { ...t, atom: c, verbatimQuotes: u };
 }
-function ru(t, e, s, i) {
+function au(t, e, s, i) {
   const { familiar: o, familiarTerms: r, strip: a } = i, c = _b.test(e.atom), d = c ? e.atom : vo(e), l = Ni(d);
   for (const g of t.targetIds) {
     const p = s.entities.get(g);
@@ -11721,13 +11721,13 @@ function ru(t, e, s, i) {
     }
   }
   if (c) return !1;
-  const m = oa(u), v = Bl(h, m);
+  const m = oa(u), v = zl(h, m);
   return /[?？]/.test(d) && v < 5 ? !1 : v >= 3 && (v >= h.size * 0.45 || v >= 5 && v >= Math.min(h.size, m.size) * 0.35) ? "overlap" : !1;
 }
 function r1(t, e) {
   if (!t.trim() || !e.trim()) return !1;
   if (Ni(t) === Ni(e)) return !0;
-  const s = yh(t), i = yh(e), o = Bl(s, i);
+  const s = bh(t), i = bh(e), o = zl(s, i);
   return o >= 3 && 2 * o >= 0.8 * (s.size + i.size);
 }
 function a1(t) {
@@ -11769,7 +11769,7 @@ function a1(t) {
     }
   }
   const b = e.upsertEvents.map((re, X) => ({ event: re, sequence: re.sequence ?? X })).sort((re, X) => re.sequence - X.sequence), A = b.flatMap(({ event: re, sequence: X }) => {
-    if (!Dl.test(re.atom) && !vh.test(re.atom) && !cl.test(re.atom) && !ll.test(re.atom)) return [{ event: re, sequence: X }];
+    if (!Bl.test(re.atom) && !yh.test(re.atom) && !cl.test(re.atom) && !ll.test(re.atom)) return [{ event: re, sequence: X }];
     const U = re.atom.split(/[。；;\n]+[”」』]?|[，,](?=片刻后|不久后|过了一会|旋即|紧接着|随后|后来|然后|接着|之后|直到|稍后|此时|这时|这才|才)/u).map((W) => W.trim()).filter(Boolean);
     return U.length < 2 ? [{ event: re, sequence: X }] : U.map((W, q) => ({
       event: { ...re, atom: W, verbatimQuotes: re.verbatimQuotes.filter((Q) => W.includes(Q)) },
@@ -11821,15 +11821,15 @@ function a1(t) {
           if (!Ge && !cl.test(vo(ie)) && !ll.test(vo(ie))) continue;
           const Le = _.get(be) ?? t1(s, be, v, r);
           _.set(be, Le);
-          const st = Ge ? zl(ie, be, i, Le.strip) : ie, Ve = vo(st), xe = !Ge && ll.test(Ve) || cl.test(Ve) && (ie.targetIds.includes(be) || !Ge && Tb(ie, be, i)(Ve).some((Me) => Me.id === be)), Oe = Ge && (Dl.test(Ve) || vh.test(Ve));
-          if ((xe || Oe) && !bh(Ve) && (ie.targetIds.includes(re) || ru(U, st, s, Le))) {
+          const st = Ge ? jl(ie, be, i, Le.strip) : ie, Ve = vo(st), xe = !Ge && ll.test(Ve) || cl.test(Ve) && (ie.targetIds.includes(be) || !Ge && Tb(ie, be, i)(Ve).some((Me) => Me.id === be)), Oe = Ge && (Bl.test(Ve) || yh.test(Ve));
+          if ((xe || Oe) && !Ih(Ve) && (ie.targetIds.includes(re) || au(U, st, s, Le))) {
             p(be, re, Ae);
             continue;
           }
           if (!Ge) continue;
-          const Ke = ru(U, st, s, Le), ve = E.get(ie.id), ue = E.get(re);
-          if ((!ve || !ue || ve.length !== ue.length) && (M = !0), !Ke && ve && ue && ie.actorIds.length === 1 && !xe && !Oe && !bh(Ve) && !q.has(be)) {
-            const Me = Ll(ve, ue);
+          const Ke = au(U, st, s, Le), ve = E.get(ie.id), ue = E.get(re);
+          if ((!ve || !ue || ve.length !== ue.length) && (M = !0), !Ke && ve && ue && ie.actorIds.length === 1 && !xe && !Oe && !Ih(Ve) && !q.has(be)) {
+            const Me = Nl(ve, ue);
             if (Me >= 0.82) {
               const me = JSON.stringify([be, ie.id]);
               let Te = S.get(me);
@@ -11837,7 +11837,7 @@ function a1(t) {
                 Te = 0;
                 for (const Be of Le.backgroundEvents) {
                   const ae = E.get(Be.id);
-                  ae && (Te = Math.max(Te, Ll(ve, ae)));
+                  ae && (Te = Math.max(Te, Nl(ve, ae)));
                 }
                 S.set(me, Te);
               }
@@ -11860,8 +11860,8 @@ function a1(t) {
             const me = s.events.get(Me.relatedEventIds[1]);
             if (me && me.actorIds.length > 1 && ie.actorIds.length === 1) return !1;
             if (Me.epistemicMatch) return Me.epistemicMatch === "direct";
-            const Te = me ? zl(me, be, s, Le.strip) : { ...st, atom: Me.evidence.split(" → ").at(-1), verbatimQuotes: [], targetIds: [] };
-            return ru(U, Te, s, Le) === "direct";
+            const Te = me ? jl(me, be, s, Le.strip) : { ...st, atom: Me.evidence.split(" → ").at(-1), verbatimQuotes: [], targetIds: [] };
+            return au(U, Te, s, Le) === "direct";
           })) || l([be, re, ie.id], {
             kind: "epistemic_leak",
             severity: "high",
@@ -11933,7 +11933,7 @@ function a1(t) {
           });
         }
   }
-  const B = gh(t.auditCovenants === !1 ? [] : e.covenantUpdates ?? [], e.upsertEvents), P = En(s), N = ((Y = t.priorCovenants) == null ? void 0 : Y.covenants) ?? (P && B.some(({ update: re }) => re.outcome === "answered" || re.outcome === "intercepted") ? zi({ graph: s, deltas: P.deltas, manualOverrides: o.manualOverrides }).covenants : void 0), G = /* @__PURE__ */ new Map(), D = (re, X, U) => l(["missed", re.id], {
+  const B = ph(t.auditCovenants === !1 ? [] : e.covenantUpdates ?? [], e.upsertEvents), P = En(s), N = ((Y = t.priorCovenants) == null ? void 0 : Y.covenants) ?? (P && B.some(({ update: re }) => re.outcome === "answered" || re.outcome === "intercepted") ? zi({ graph: s, deltas: P.deltas, manualOverrides: o.manualOverrides }).covenants : void 0), G = /* @__PURE__ */ new Map(), D = (re, X, U) => l(["missed", re.id], {
     kind: "covenant_missed",
     severity: "medium",
     title: "默契未获回应",
@@ -11964,7 +11964,7 @@ function a1(t) {
       });
       continue;
     }
-    const be = jf(re, ie);
+    const be = Wf(re, ie);
     (re.outcome === "learned" || be === "learned") && !Sb(ie, W) || be && Q.set(q, { entityId: q, status: be, acquiredAtFloor: r });
   }
   if (t.auditCovenants !== !1) for (const re of o.covenants.values()) {
@@ -12017,7 +12017,7 @@ function a1(t) {
   for (const re of d.values()) re.vectorParaphraseDegraded = M;
   return { alerts: [...d.values()], vectorParaphraseDegraded: M };
 }
-const ll = /公开|当众|告诉大家|向众人|广播|揭面|揭开面具|摘下面具|卸下伪装/, bh = (t) => _b.test(t) || /[?？]|没听说|不曾|并不|否认|不是|没见过|不确定|从未|没有|并非/.test(t);
+const ll = /公开|当众|告诉大家|向众人|广播|揭面|揭开面具|摘下面具|卸下伪装/, Ih = (t) => _b.test(t) || /[?？]|没听说|不曾|并不|否认|不是|没见过|不确定|从未|没有|并非/.test(t);
 function c1(t, e, s, i, o, r, a) {
   var h, m, v, g;
   const { world: c } = t, d = /* @__PURE__ */ new Map(), l = (p) => {
@@ -12045,7 +12045,7 @@ function c1(t, e, s, i, o, r, a) {
       var w;
       return p !== A.subject && p !== A.valueId && !((w = y == null ? void 0 : y.entities.get(A.subject)) != null && w.knownIdentities.includes(A.valueId)) && !(y != null && y.claims.has(A.claimId));
     });
-    if (c != null && c.stateSlots.size) for (const A of gd(c, p)) {
+    if (c != null && c.stateSlots.size) for (const A of pd(c, p)) {
       if (A.kind !== "stale") continue;
       const w = c.claims.get(A.worldClaim), k = w.value.kind === "entity" ? w.value.id : void 0, E = w.value.kind === "entity" ? (v = t.entities.get(w.value.id)) == null ? void 0 : v.name : String(w.value.value);
       E && b.push({
@@ -12062,9 +12062,9 @@ function c1(t, e, s, i, o, r, a) {
       let I = 1 / 0;
       for (const { event: M, sequence: C } of s) {
         if (I < C || r(p, A.claimId, C) || r(p, A.edgeId, C)) break;
-        const S = M.actorIds.includes(p), _ = S ? zl(M, p, e, Ni) : M, x = vo(_);
-        if (bh(x)) continue;
-        const F = Ni(x), B = k.some((R) => F.includes(R)) || M.targetIds.includes(A.subject), P = E.some((R) => R && F.includes(R)), N = !S && (ll.test(x) || cl.test(x) && (M.targetIds.includes(p) || l(p).some((R) => F.includes(R)))), G = S && (Dl.test(x) || vh.test(x)), D = w && /揭面|卸下伪装|摘下.{0,3}面具|揭开.{0,3}面具/.test(x);
+        const S = M.actorIds.includes(p), _ = S ? jl(M, p, e, Ni) : M, x = vo(_);
+        if (Ih(x)) continue;
+        const F = Ni(x), B = k.some((R) => F.includes(R)) || M.targetIds.includes(A.subject), P = E.some((R) => R && F.includes(R)), N = !S && (ll.test(x) || cl.test(x) && (M.targetIds.includes(p) || l(p).some((R) => F.includes(R)))), G = S && (Bl.test(x) || yh.test(x)), D = w && /揭面|卸下伪装|摘下.{0,3}面具|揭开.{0,3}面具/.test(x);
         if ((N || G) && (P && B || D && (B || P) || M.targetIds.includes(A.claimId))) {
           I = C;
           continue;
@@ -12113,7 +12113,7 @@ const l1 = `你是 ChronoWeave Tier 2 认知一致性语义裁判。请严格对
 6. 语言要求：headline 控制在 24 字以内，直说结论；analysis 用 2~4 句通俗人话讲清“前文发生了什么、本楼实际写了什么、为什么算/不算穿帮”，禁止堆砌术语（不要出现 claimId、edge、Tier 1B、Tier 2、图谱节点等内部词）；actionReason 用 1 句话说明为什么建议该操作。
 7. 必须直接输出单个合法 JSON 对象，且 reviews 数组必须覆盖输入中的每一条 alertId，格式如下：
 {"reviews":[{"alertId":"原样填写告警ID","verdict":"confirmed|false_positive|uncertain","recommendedAction":"dismiss|reroll_or_fix|marked_guess|confirmed_retcon|keep_open","headline":"简短结论","analysis":"通俗易懂的完整人话分析","actionReason":"一句话建议理由"}]}`, u1 = `@REROLL_ANCHORS
-本轮定向重演仅依据以下当前角色已真实亲历与明确获知的正向心智锚点展开，保持自然连贯与角色立场一致：`, io = (t) => bn(t).replace(/[\s\p{P}]/gu, ""), yg = /刚才|已经|正在|东西|这里|那里|桌子|桌上|桌面|自己|知道|什么|这个|那个|他们|时候|看到|说了|拿起|放下|一个|然后|放在|手里|今天|明天|昨天|谢谢|答应|没事|回来|离开|我们|你们/, Pb = /从未|未曾|没听过|未听过|不相信|并非|怀疑|猜测?|试探|不知|或许|可能|好像|似乎|也许|莫非|难道|是否|会不会|[?？]|没听说|不曾|没(?:有|见|听|说)|并不|不是|否认|推测|假设|据说|恐怕|\b(?:guess|suspect|maybe|perhaps|might|wonder)\b/i, h1 = /亲眼|亲耳|听见|听到|看见|看到|目击|发现|得知|获知|听说|读到|获悉|被告知|目睹/, f1 = /^(?:亲眼|亲耳|听见|听到|看见|看到|目击|发现|得知|获知|听说|读到|获悉|被告知|目睹)/, bg = /^(?:片刻后|不久后|过了一会儿?|旋即|紧接着|随后|后来|之后|然后|接着|直到|稍后|此时|这时|这才|才|于是|接下来|再)/, Ig = /当众|公开|向众人|告诉大家|向大家|对众人|广播|宣读/, m1 = /告诉|告知|透露|展示|转告|通报|出示|对.+?说|向.+?说/, g1 = /^(?:[：:“「『"]|(?:冷冷|轻声|低声|坚定|笃定|肯定|直接|突然|立即|随即|当场|果断|明确|毫不犹豫|平静|笑着|正色|早就|早已|竟然|却|又|早|便|就|已|也|竟|还|一口|地|道出){0,3}(?:断言|认定|坚称|说|道|喊|答|回应|回答|宣布|指出|揭穿|揭露|直呼|叫出|喊出|念出|报出|提起|提到|知道|清楚|确信|确认|直奔|径直|走向|取出|拿出|找出|赶往|前往|命令|揭开|打开|取走|承认|强调|复述|告诉|告知|提醒|脱口而出))/, p1 = /引用|转述|原话|照着.+念|重复.+(?:话|说)|复述.+(?:话|说)|曾说|说过|所说|刚才说|刚说/;
+本轮定向重演仅依据以下当前角色已真实亲历与明确获知的正向心智锚点展开，保持自然连贯与角色立场一致：`, io = (t) => bn(t).replace(/[\s\p{P}]/gu, ""), bg = /刚才|已经|正在|东西|这里|那里|桌子|桌上|桌面|自己|知道|什么|这个|那个|他们|时候|看到|说了|拿起|放下|一个|然后|放在|手里|今天|明天|昨天|谢谢|答应|没事|回来|离开|我们|你们/, Pb = /从未|未曾|没听过|未听过|不相信|并非|怀疑|猜测?|试探|不知|或许|可能|好像|似乎|也许|莫非|难道|是否|会不会|[?？]|没听说|不曾|没(?:有|见|听|说)|并不|不是|否认|推测|假设|据说|恐怕|\b(?:guess|suspect|maybe|perhaps|might|wonder)\b/i, h1 = /亲眼|亲耳|听见|听到|看见|看到|目击|发现|得知|获知|听说|读到|获悉|被告知|目睹/, f1 = /^(?:亲眼|亲耳|听见|听到|看见|看到|目击|发现|得知|获知|听说|读到|获悉|被告知|目睹)/, Ig = /^(?:片刻后|不久后|过了一会儿?|旋即|紧接着|随后|后来|之后|然后|接着|直到|稍后|此时|这时|这才|才|于是|接下来|再)/, wg = /当众|公开|向众人|告诉大家|向大家|对众人|广播|宣读/, m1 = /告诉|告知|透露|展示|转告|通报|出示|对.+?说|向.+?说/, g1 = /^(?:[：:“「『"]|(?:冷冷|轻声|低声|坚定|笃定|肯定|直接|突然|立即|随即|当场|果断|明确|毫不犹豫|平静|笑着|正色|早就|早已|竟然|却|又|早|便|就|已|也|竟|还|一口|地|道出){0,3}(?:断言|认定|坚称|说|道|喊|答|回应|回答|宣布|指出|揭穿|揭露|直呼|叫出|喊出|念出|报出|提起|提到|知道|清楚|确信|确认|直奔|径直|走向|取出|拿出|找出|赶往|前往|命令|揭开|打开|取走|承认|强调|复述|告诉|告知|提醒|脱口而出))/, p1 = /引用|转述|原话|照着.+念|重复.+(?:话|说)|复述.+(?:话|说)|曾说|说过|所说|刚才说|刚说/;
 function Rb(t, e) {
   const s = [];
   for (let i = 0; i <= t.length - e; i++) s.push(t.slice(i, i + e));
@@ -12164,12 +12164,12 @@ function v1(t, e) {
     for (const m of [f.atom, ...f.verbatimQuotes]) {
       const v = io(m);
       for (const g of Rb(v, v.length === 4 ? 4 : 5))
-        !yg.test(g) && !/[的了我你他她们这那]/.test(g) && new Set(g).size >= 3 && h.add(g);
+        !bg.test(g) && !/[的了我你他她们这那]/.test(g) && new Set(g).size >= 3 && h.add(g);
     }
     for (const m of f.targetIds) {
       const v = t.entities.get(m);
       if ((v == null ? void 0 : v.kind) === "item")
-        for (const g of [v.name, ...v.aliases].map(io)) g.length >= 3 && !yg.test(g) && h.add(g);
+        for (const g of [v.name, ...v.aliases].map(io)) g.length >= 3 && !bg.test(g) && h.add(g);
     }
     for (const m of h) {
       const v = i.get(m) ?? [];
@@ -12195,8 +12195,8 @@ function y1(t, e) {
   for (const f of o.match(/[^。；;！？!?\n]+[。；;！？!?]?/gu) ?? []) {
     const h = bn(f), m = [];
     for (const g of h.split(/[,，]/u)) {
-      const p = g.trim(), y = p.replace(/^[”」』]+/, "").replace(bg, "");
-      m.length && !c(y) && !Ig.test(y) && !bg.test(p) && !f1.test(y) ? m[m.length - 1] += "，" + g : m.push(y);
+      const p = g.trim(), y = p.replace(/^[”」』]+/, "").replace(Ig, "");
+      m.length && !c(y) && !wg.test(y) && !Ig.test(p) && !f1.test(y) ? m[m.length - 1] += "，" + g : m.push(y);
     }
     const v = (g, p) => {
       let y = 0;
@@ -12219,7 +12219,7 @@ function y1(t, e) {
         const S = E >= 0 && E < M;
         if (a.has(I)) continue;
         const _ = v(g, C), x = g.slice(0, _), F = Pb.test(x) || /[?？]/.test(g.slice(_, _ + 4)), B = A === I.actorId;
-        (!B && !F && m1.test(g) && I.actorNames.some((N) => w.includes(N)) || !B && !F && Ig.test(g) || B && !F && S) && k.push(I), !(!B || F || !g1.test(w) || S || p1.test(x) || r.has(I)) && r.set(I, {
+        (!B && !F && m1.test(g) && I.actorNames.some((N) => w.includes(N)) || !B && !F && wg.test(g) || B && !F && S) && k.push(I), !(!B || F || !g1.test(w) || S || p1.test(x) || r.has(I)) && r.set(I, {
           id: "tier1a::" + $t([s, i, A, I.eventId, l]),
           tier: "tier1a",
           detector: "fast_lex",
@@ -12255,7 +12255,7 @@ function $b(t) {
   const d = r.involvedEntityIds[0], l = d ? oc(d, (f = o.world) == null ? void 0 : f.mergedEntities) : "";
   return !l || ((h = o.entities.get(l)) == null ? void 0 : h.kind) !== "character" ? { eligible: !1 } : { eligible: !0, actorId: l };
 }
-function au(t, e, s, i = [e], o = t) {
+function cu(t, e, s, i = [e], o = t) {
   var A, w, k, E, I;
   if (s.floorId <= 0 || !t.world || !o.world || !t.entities.has(e) || !o.entities.has(e)) return [];
   const r = t.activeFloorSwipes.some((M) => M.floorId >= s.floorId) ? pn(t, s.floorId - 1, { preserveDeletions: !0 }) : t;
@@ -12393,7 +12393,7 @@ async function I1(t) {
   }
   return p < g.alerts.length && v(`已忽略 ${g.alerts.length - p} 条无效告警`), [...y.values()];
 }
-const wg = 12;
+const kg = 12;
 function w1(t) {
   const { preFloorGraph: e, postFloorGraph: s, delta: i } = t, o = (g) => {
     var p;
@@ -12499,9 +12499,9 @@ async function S1(t) {
   const e = /* @__PURE__ */ new Map();
   t.signal.throwIfAborted();
   const s = [...t.floors].sort((i, o) => i.delta.floorId - o.delta.floorId).flatMap((i) => i.alerts.map((o) => ({ group: i, alert: o })));
-  for (let i = 0; i < s.length; i += wg) {
+  for (let i = 0; i < s.length; i += kg) {
     const o = /* @__PURE__ */ new Map();
-    for (const { group: c, alert: d } of s.slice(i, i + wg))
+    for (const { group: c, alert: d } of s.slice(i, i + kg))
       o.has(c) || o.set(c, []), o.get(c).push(d);
     const r = [...o].map(([c, d]) => ({ ...c, alerts: d })), a = await x1(r, t);
     for (const [c, d] of a) e.set(c, d);
@@ -12551,7 +12551,7 @@ function Gc(t, e) {
   const i = s.tier2PresetId ?? t.activeExtractPresetId;
   return i ? t.llmPresets.find((o) => o.id === i) : void 0;
 }
-function cu(t) {
+function lu(t) {
   const { sentinel: e } = t, s = e.auditAssistantPresetId ?? e.tier2PresetId ?? t.activeExtractPresetId;
   return s ? t.llmPresets.find((i) => i.id === s) : void 0;
 }
@@ -12576,7 +12576,7 @@ class C1 {
     const { settings: s } = this.session.state, { chatId: i } = this.session.host, o = e.enabled && eo(e.sentinel, i);
     (!o || !e.sentinel.tier1aEnabled) && (this.disarm(), this.session.setState({ tier1aAlerts: [] })), (!o || !e.sentinel.rerollEnabled) && this.cancelDirectedReroll();
     const r = e.retrieval.mode !== s.retrieval.mode || e.sentinel.tier2PresetId !== s.sentinel.tier2PresetId || e.activeExtractPresetId !== s.activeExtractPresetId;
-    (!o || r || e.sentinel.tier2Enabled !== s.sentinel.tier2Enabled || $t(e.sentinel.disabledChatIds) !== $t(s.sentinel.disabledChatIds) || i && $t(Gc(e, i)) !== $t(Gc(s, i))) && this.cancelJudges(), (!e.enabled || r || e.sentinel.auditAssistantPresetId !== s.sentinel.auditAssistantPresetId || $t(cu(e)) !== $t(cu(s))) && this.cancelReviews();
+    (!o || r || e.sentinel.tier2Enabled !== s.sentinel.tier2Enabled || $t(e.sentinel.disabledChatIds) !== $t(s.sentinel.disabledChatIds) || i && $t(Gc(e, i)) !== $t(Gc(s, i))) && this.cancelJudges(), (!e.enabled || r || e.sentinel.auditAssistantPresetId !== s.sentinel.auditAssistantPresetId || $t(lu(e)) !== $t(lu(s))) && this.cancelReviews();
   }
   onBranchEvent(e, s) {
     const i = s.find((l) => typeof l == "number"), r = e === "CHAT_CHANGED" || e === "CHAT_DELETED" || e === "MESSAGE_DELETED" || typeof i != "number" ? 0 : i;
@@ -12655,7 +12655,7 @@ class C1 {
       matchesSourcePath: (y) => this.session.isLiveBranchCurrent(y)
     });
     if (!u.eligible || !c || !r || !a) throw new Error(E1);
-    const { actorId: f } = u, h = this.session.liveBranchPath(), m = au(r, f, a);
+    const { actorId: f } = u, h = this.session.liveBranchPath(), m = cu(r, f, a);
     if (this.cancelDirectedReroll(), !m.length) throw new Error("目标角色没有可用的正向锚点，无法装载定向纠偏重 Roll");
     const v = {
       chatId: c,
@@ -12690,7 +12690,7 @@ class C1 {
       this.cancelDirectedReroll();
       return;
     }
-    const f = (r == null ? void 0 : r.chatId) === e.chatId ? r : e.authorityForCheck, h = au(e.authorityForCheck, i.actorId, u, [i.actorId], f);
+    const f = (r == null ? void 0 : r.chatId) === e.chatId ? r : e.authorityForCheck, h = cu(e.authorityForCheck, i.actorId, u, [i.actorId], f);
     if (!h.length) {
       this.cancelDirectedReroll();
       return;
@@ -12701,7 +12701,7 @@ class C1 {
     var i;
     if (!e.reroll || !this.rerollAlert) return [];
     const s = ((i = this.session.state.projectedGraph) == null ? void 0 : i.chatId) === e.chatId ? this.session.state.projectedGraph : e.authorityForCheck;
-    return au(e.authorityForCheck, e.reroll.actorId, this.rerollAlert, e.turnContext.policy.audienceEntityIds, s);
+    return cu(e.authorityForCheck, e.reroll.actorId, this.rerollAlert, e.turnContext.policy.audienceEntityIds, s);
   }
   async audit(e) {
     var a, c, d;
@@ -12743,7 +12743,7 @@ class C1 {
       const g = i.overrideEpoch, p = i.overrides.revisions.length, { settings: y, continuityAlerts: b, projectedGraph: A, projectedCovenants: w } = i.state;
       if (!y.enabled || i.disposed || i.unloading) throw new Error("ChronoWeave 已禁用或关闭");
       if (y.retrieval.mode === "local_only") throw new Error("纯本地模式（local_only）无法调用副模型审计");
-      const k = cu(y);
+      const k = lu(y);
       if (!k) throw new Error("缺少可用的审计助理或抽取模型预设");
       const E = i.captureChatIdentity(), I = i.covenantResetEpoch, M = i.captureChatMessages(), { branchPath: C, activeDeltas: S, checkedDeltas: _, branchProseHashes: x } = i.branchSnapshot();
       if (!A || A.chatId !== E.chatId || ((u = En(A)) == null ? void 0 : u.manualOverrides.revisions.length) !== p || !Ii(C, s == null ? void 0 : s.expectedBranch))
@@ -12855,7 +12855,7 @@ class C1 {
     (s == null ? void 0 : s.tier2Status) === "pending" && s.floorId >= e && this.session.setState({ lastSentinelAudit: { ...s, tier2Status: "disabled" } });
   }
 }
-const Uf = [
+const qf = [
   {
     id: "local_only",
     label: "纯本地",
@@ -12878,15 +12878,15 @@ const Uf = [
     latencyHint: "Embedding + 1 次裁判/重排"
   }
 ];
-function Ad(t) {
+function _d(t) {
   var e;
-  return ((e = Uf.find((s) => s.id === t)) == null ? void 0 : e.label) ?? "自定义组合";
+  return ((e = qf.find((s) => s.id === t)) == null ? void 0 : e.label) ?? "自定义组合";
 }
-const qf = (t) => t.rerankPresets.some((e) => e.id === t.activeRerankPresetId);
+const Gf = (t) => t.rerankPresets.some((e) => e.id === t.activeRerankPresetId);
 function gc(t) {
   const { mode: e, queryRewriteEnabled: s, decisionEnabled: i } = t.retrieval;
-  if (e && (e === "custom" || Uf.some((r) => r.id === e))) return e;
-  const o = qf(t);
+  if (e && (e === "custom" || qf.some((r) => r.id === e))) return e;
+  const o = Gf(t);
   return s || i && o ? "custom" : i || o ? "semantic_curated" : "hybrid_recall";
 }
 function M1(t) {
@@ -12894,23 +12894,23 @@ function M1(t) {
   return {
     allowQueryEmbedding: e !== "local_only",
     allowQueryRewrite: e === "custom" && t.retrieval.queryRewriteEnabled,
-    allowRerank: s && qf(t) && (!i || e === "custom"),
+    allowRerank: s && Gf(t) && (!i || e === "custom"),
     allowDecision: i
   };
 }
-function lu(t, e) {
-  const s = e === "semantic_curated", i = s && qf(t), o = {
+function du(t, e) {
+  const s = e === "semantic_curated", i = s && Gf(t), o = {
     ...t,
     retrieval: { ...t.retrieval, mode: e, queryRewriteEnabled: !1, decisionEnabled: s && !i },
     activeRerankPresetId: i ? t.activeRerankPresetId : null
   };
   if (e === "local_only") return { settings: o };
   if (!o.embeddingPresets.some((a) => a.id === o.activeEmbeddingPresetId))
-    return { settings: o, notice: "已切换至「" + Ad(e) + "」，请先配置并激活 Embedding 预设。", focusTab: "embedding" };
+    return { settings: o, notice: "已切换至「" + _d(e) + "」，请先配置并激活 Embedding 预设。", focusTab: "embedding" };
   const r = o.retrieval.decisionPresetId;
   return s && !i && !o.llmPresets.some((a) => a.id === (r ?? o.activeExtractPresetId)) ? r ? { settings: o, notice: "已切换至「语义精选」，当前指定的 Decision 预设已失效，请在「Decision 决策裁判」重新选择。", focusTab: "decision" } : { settings: o, notice: "已切换至「语义精选」，请先指定记忆抽取模型或激活 Rerank 预设。", focusTab: "llm" } : { settings: o };
 }
-function kg(t) {
+function Sg(t) {
   const { quickButtons: e, theme: s, developer: i, retrieval: { rollRecallMode: o, ...r }, ...a } = t;
   return Ts({ ...a, retrieval: r });
 }
@@ -12950,9 +12950,9 @@ function A1(t) {
     activeRerankPresetId: ((o = s == null ? void 0 : s.retrieval) == null ? void 0 : o.rerankEnabled) === !1 ? null : (s == null ? void 0 : s.activeRerankPresetId) ?? null,
     retrieval: Lb(s == null ? void 0 : s.retrieval),
     memoryProfile: fv(s == null ? void 0 : s.memoryProfile),
-    truncation: of(s == null ? void 0 : s.truncation),
+    truncation: rf(s == null ? void 0 : s.truncation),
     budget: { ...e.budget, ...s == null ? void 0 : s.budget },
-    trigger: rf(s == null ? void 0 : s.trigger),
+    trigger: af(s == null ? void 0 : s.trigger),
     developer: { ...e.developer, ...s == null ? void 0 : s.developer },
     compatibility: { ...e.compatibility, ...s == null ? void 0 : s.compatibility }
   };
@@ -12978,7 +12978,7 @@ class _1 {
       ...s,
       sentinel: gv(s.sentinel),
       memoryProfile: fv(s.memoryProfile),
-      truncation: of(s.truncation),
+      truncation: rf(s.truncation),
       covenant: vv(s.covenant),
       simulation: Iv(s.simulation),
       quickButtons: wv(s.quickButtons),
@@ -12987,7 +12987,7 @@ class _1 {
       rerankPresets: s.rerankPresets ?? [],
       tagCleanPresets: Array.isArray(s.tagCleanPresets) ? s.tagCleanPresets : [],
       retrieval: Lb(s.retrieval),
-      trigger: rf(s.trigger),
+      trigger: af(s.trigger),
       developer: { ...i.developer, ...s.developer },
       compatibility: { ...i.compatibility, ...s.compatibility }
     };
@@ -12996,7 +12996,7 @@ class _1 {
     for (const d of [s.budget.totalTokens, r, a])
       if (!Number.isFinite(d) || d < 0) throw new Error("Token 预算和保留楼层必须为非负数");
     for (const d of o.rerankPresets) if (!Number.isFinite(d.topN) || d.topN < 1 || !Number.isFinite(d.scoreThreshold) || d.scoreThreshold < 0 || d.scoreThreshold > 1) throw new Error("Rerank topN 必须 >= 1，scoreThreshold 必须在 0..1 之间");
-    const c = kg(o) !== kg(this.session.state.settings);
+    const c = Sg(o) !== Sg(this.session.state.settings);
     if (!c && Ts(o) !== Ts(this.session.state.settings)) {
       const d = o.developer.debugLogging && !this.session.state.settings.developer.debugLogging;
       this.session.persistLightSettings(o), d && !this.session.activeGeneration && await this.actions.refresh();
@@ -13091,10 +13091,10 @@ class _1 {
     if (i !== "global") {
       const d = i === "character" ? s == null ? void 0 : s.characterKey : void 0, l = d ?? this.session.host.characterKey;
       if (l && Array.isArray(r[l]))
-        return { ...c, scope: "character", characterKey: l, rules: Sl(r[l]) };
+        return { ...c, scope: "character", characterKey: l, rules: xl(r[l]) };
       if (d !== void 0) throw new Error("未找到该角色的 ChronoWeave 覆盖规则");
     }
-    return { ...c, scope: "global", rules: Sl(o) };
+    return { ...c, scope: "global", rules: xl(o) };
   }
   listTagCleanScopes() {
     const e = this.session.host.characterKey ?? null, { tagRules: s, characterRuleOverrides: i } = this.session.state.settings;
@@ -13111,7 +13111,7 @@ class _1 {
     return await this.applyTagCleanPreset({ id: "sync", name: "SceneWeave 同步", stripInvisibleChars: e.stripInvisibleChars, rules: r }, s), r.length;
   }
   async pullTagCleanRulesFromInkframe(e = "global") {
-    const { mode: s, peer: i } = qu(this.session.host.extensionSettings);
+    const { mode: s, peer: i } = Gu(this.session.host.extensionSettings);
     if (s === "none") throw new Error("未检测到 SceneWeave，请先启用 SceneWeave");
     const o = s === "bridge" ? i.exportRules() : Gw(this.session.host.extensionSettings);
     if (!o) throw new Error("SceneWeave 尚无可同步的标签清洗规则");
@@ -13119,13 +13119,13 @@ class _1 {
     return this.session.toast("success", `已从 SceneWeave 同步 ${r} 条标签清洗规则`), { count: r, mode: s };
   }
   async pushTagCleanRulesToInkframe(e = "global") {
-    const { mode: s, peer: i } = qu(this.session.host.extensionSettings);
+    const { mode: s, peer: i } = Gu(this.session.host.extensionSettings);
     if (s === "none") throw new Error("未检测到 SceneWeave，请先启用 SceneWeave");
     const o = this.exportTagCleanRules(e), r = s === "bridge" ? (await i.importRules(o)).count : Vw(this.session.host.extensionSettings, o);
     return s === "settings" && this.session.host.saveSettings(), this.session.toast("success", `已向 SceneWeave 同步 ${r} 条标签清洗规则`), { count: r, mode: s };
   }
   recheckLegacyRegexConflict() {
-    const e = uf(this.session.host);
+    const e = hf(this.session.host);
     return e !== this.session.state.legacyRegexConflict && this.session.setState({ legacyRegexConflict: e }), e;
   }
   warnIfLegacyRegexActive() {
@@ -13152,18 +13152,18 @@ class _1 {
       generationType: a,
       effectiveKeep: l,
       preserveOpening: u,
-      coreLength: df(s, d.toolsSupported)
+      coreLength: uf(s, d.toolsSupported)
     });
   }
   async syncTruncationRegexNow() {
     if (this.session.disposed) {
-      xl(this.session.host);
+      El(this.session.host);
       return;
     }
     this.syncTruncationRegex({ enable: !0 });
   }
 }
-function Ih(t, e) {
+function wh(t, e) {
   var i;
   const s = (i = En(t)) == null ? void 0 : i.options;
   return $t(t.activeFloorSwipes.map(({ floorId: o, swipeId: r }) => {
@@ -13185,7 +13185,7 @@ function Bb(t) {
 function Ii(t, e) {
   return e ? t.length === e.length && t.every((s, i) => s.floorId === e[i].floorId && s.swipeId === e[i].swipeId && (e[i].proseHash === void 0 || s.proseHash === e[i].proseHash)) : !0;
 }
-const ad = class ad {
+const cd = class cd {
   constructor(e, s, i, o = {}) {
     qe(this, "sentinel");
     qe(this, "ready");
@@ -13268,7 +13268,7 @@ const ad = class ad {
     const r = A1(s);
     this.state = {
       initialized: !1,
-      legacyRegexConflict: uf(s),
+      legacyRegexConflict: hf(s),
       workbenchOpen: !1,
       activeTab: "atlas",
       activeDomain: "memory",
@@ -13301,12 +13301,12 @@ const ad = class ad {
       mvuDetected: !1,
       toasts: [],
       devLogs: []
-    }, this.logger = new af(r.developer), this.storage = i ?? (s.hasStHost ? new gg({
+    }, this.logger = new cf(r.developer), this.storage = i ?? (s.hasStHost ? new pg({
       transport: new Vk(s),
       chunkCache: typeof globalThis.indexedDB < "u" ? new Kk() : null
-    }) : new gg({ transport: new Py() })), Nb(r), this.unsubscribe.push(this.logger.subscribe((c) => this.setState({ devLogs: c })));
+    }) : new pg({ transport: new Py() })), Nb(r), this.unsubscribe.push(this.logger.subscribe((c) => this.setState({ devLogs: c })));
     const a = { bypassHostFetchHooks: () => this.state.settings.compatibility.bypassHostFetchHooks };
-    this.llm = o.llm ?? new Zv(s, void 0, this.logger, { ...a, getGuardConfig: () => this.state.settings.llmGuard }), this.embeddings = o.embeddings ?? new Ml(void 0, this.logger, a), this.rerank = o.rerank ?? new j0(void 0, this.logger, a), this.simulationRunner = new Wk(this.llm, this.logger), this.extractor = o.extractor ?? new mk(this.llm, this.embeddings, this.logger);
+    this.llm = o.llm ?? new Zv(s, void 0, this.logger, { ...a, getGuardConfig: () => this.state.settings.llmGuard }), this.embeddings = o.embeddings ?? new Al(void 0, this.logger, a), this.rerank = o.rerank ?? new j0(void 0, this.logger, a), this.simulationRunner = new Wk(this.llm, this.logger), this.extractor = o.extractor ?? new mk(this.llm, this.embeddings, this.logger);
   }
   clearMemoryPrompt() {
     this.clearSimulationPrompt(), this.clearStagePrompt(), this.host.setMemoryPrompt("", this.state.settings);
@@ -13348,7 +13348,7 @@ const ad = class ad {
   }
   matchingGenerationLock(e, s) {
     const i = this.lockedGenerationTruncation;
-    return this.state.settings.truncation.mode === "regex" && i && i.chatId === this.host.chatId && i.generationType === s && i.coreLength === df(e, this.host.toolCallingSupported) ? i : void 0;
+    return this.state.settings.truncation.mode === "regex" && i && i.chatId === this.host.chatId && i.generationType === s && i.coreLength === uf(e, this.host.toolCallingSupported) ? i : void 0;
   }
   extractedFloorIds(e = this.host.chat) {
     var d;
@@ -13385,7 +13385,7 @@ const ad = class ad {
   }
   truncationPlan(e, s, i) {
     const o = this.host.chat;
-    return ud(o, this.state.settings, {
+    return hd(o, this.state.settings, {
       ...this.truncationOptions(o, { generationType: e, extractedFloorIds: i, hasChatCopy: !!s }),
       chatCopy: s,
       regexActive: this.regexActive
@@ -13505,7 +13505,7 @@ const ad = class ad {
         var d;
         const c = e[a];
         if (!((d = e[a + 1]) != null && d.is_user || i && !i.has(a + 1)) && c != null && c.is_user && !c.is_system)
-          return ff(c.name ?? "", this.cachedProse(c, o, r).cleanedProse, c.swipe_id);
+          return mf(c.name ?? "", this.cachedProse(c, o, r).cleanedProse, c.swipe_id);
       }
     };
   }
@@ -13570,7 +13570,7 @@ const ad = class ad {
     });
   }
   matchesSwipeProse(e, s, i, o = this.covenantContext()) {
-    return !this.guardsSwipe(s.chatId, s.floorId, s.swipeId) && !pf(s, o.hiddenFloorIds) && ha(
+    return !this.guardsSwipe(s.chatId, s.floorId, s.swipeId) && !vf(s, o.hiddenFloorIds) && ha(
       s,
       i ?? this.cachedProse(e).proseHash,
       o.pairedUserHash(s.floorId - 1),
@@ -13734,7 +13734,7 @@ const ad = class ad {
     k.timeline = w.timeline;
     const E = { graph: k, authorityGraph: w };
     if (!i) return E;
-    if (this.historicalGraphCache.set(p, E), this.historicalGraphCache.size > ad.MAX_HISTORICAL_GRAPH_CACHE) {
+    if (this.historicalGraphCache.set(p, E), this.historicalGraphCache.size > cd.MAX_HISTORICAL_GRAPH_CACHE) {
       const I = this.historicalGraphCache.keys().next().value;
       I !== void 0 && this.historicalGraphCache.delete(I);
     }
@@ -13784,9 +13784,9 @@ ${h.replace(/```/g, "``\\u0060")}
     this.host.extensionSettings.chronoweave = e, this.host.saveSettings(), this.setState({ settings: e }), this.logger.configure(e.developer);
   }
 };
-qe(ad, "MAX_HISTORICAL_GRAPH_CACHE", 4);
-let wh = ad;
-function _d(t, e, s, i = {}) {
+qe(cd, "MAX_HISTORICAL_GRAPH_CACHE", 4);
+let kh = cd;
+function Fd(t, e, s, i = {}) {
   var M, C;
   i.asOfFloor !== void 0 && (t = pn(t, i.asOfFloor, { preserveDeletions: !0 }));
   const { world: o } = t;
@@ -13892,7 +13892,7 @@ function _d(t, e, s, i = {}) {
 function F1(t, e, s = {}) {
   var o;
   s.asOfFloor !== void 0 && (t = pn(t, s.asOfFloor, { preserveDeletions: !0 }));
-  const i = [...t.entities.values()].filter((r) => r.kind === "character").flatMap((r) => _d(t, e, [r.id], { targetActorId: r.id, maxExemplars: s.maxExemplars }));
+  const i = [...t.entities.values()].filter((r) => r.kind === "character").flatMap((r) => Fd(t, e, [r.id], { targetActorId: r.id, maxExemplars: s.maxExemplars }));
   return { chatId: t.chatId, actors: i, updatedAt: ((o = t.activeFloorSwipes.at(-1)) == null ? void 0 : o.floorId) ?? 0 };
 }
 function T1(t, e, s) {
@@ -13900,7 +13900,7 @@ function T1(t, e, s) {
 }
 function P1(t, e, s) {
   if (!t.commitments.size) return /* @__PURE__ */ new Set();
-  const i = bf(t), o = _n(i, { mode: "character", entityIds: [e] }, { asOfFloor: s });
+  const i = If(t), o = _n(i, { mode: "character", entityIds: [e] }, { asOfFloor: s });
   return new Set([...o.authorizedLoops ?? []].flatMap(([r, a]) => Qs(a) ? [r] : []));
 }
 function zb(t, e, s, i = P1(t, e, s)) {
@@ -13929,7 +13929,7 @@ function Sa(t, e) {
   }
   return s;
 }
-function Sg(t, e, s, i) {
+function xg(t, e, s, i) {
   var b, A;
   const { chatId: o, simDeltas: r, simulationSettings: a } = t, c = new Map(e.map((w) => [w.floorId, w.swipeId])), d = /* @__PURE__ */ new Map(), l = /* @__PURE__ */ new Set(), u = [];
   for (const w of e) {
@@ -13997,7 +13997,7 @@ function Sg(t, e, s, i) {
   }
   return { facts: m, epistemic: v, states: g, covenants: p, simulation: y, graph: f };
 }
-const du = ["facts", "epistemic", "states", "covenants", "simulation"];
+const uu = ["facts", "epistemic", "states", "covenants", "simulation"];
 function R1(t, e) {
   var c, d, l, u;
   const { id: s, before: i, after: o } = t, r = (f) => e.get(f) ?? f;
@@ -14019,8 +14019,8 @@ function jb(t) {
     const h = `${f.floorId}:${f.swipeId}`;
     (((l = r.get(h)) == null ? void 0 : l.extractedAt) ?? -1 / 0) <= f.extractedAt && r.set(h, f);
   }
-  const a = Sg(t, o, r, Math.max(0, s - 1)), c = new Map(du.map((f) => [f, /* @__PURE__ */ new Set()])), d = t.swipes.map((f, h) => {
-    const m = r.get(`${s}:${h}`), v = To(f), g = m && ha(m, v, m.pairedUserProseHash, f) ? m.proseHash : v, p = [...o, { floorId: s, swipeId: h, proseHash: g }], y = m && (m.status === "stale_edit" || m.proseHash !== g) ? "stale_edit" : Tc(m), b = Sg(t, p, r, s), A = {
+  const a = xg(t, o, r, Math.max(0, s - 1)), c = new Map(uu.map((f) => [f, /* @__PURE__ */ new Set()])), d = t.swipes.map((f, h) => {
+    const m = r.get(`${s}:${h}`), v = To(f), g = m && ha(m, v, m.pairedUserProseHash, f) ? m.proseHash : v, p = [...o, { floorId: s, swipeId: h, proseHash: g }], y = m && (m.status === "stale_edit" || m.proseHash !== g) ? "stale_edit" : Tc(m), b = xg(t, p, r, s), A = {
       swipeId: h,
       text: f,
       branchPath: p,
@@ -14038,7 +14038,7 @@ function jb(t) {
     }
     for (const k of A.states)
       !k.before && k.after && w.set(k.id, Ts(k.after));
-    for (const k of du) {
+    for (const k of uu) {
       const E = A[k].map((I) => R1(I, w));
       c.get(k).add(Ts(E.sort()));
     }
@@ -14049,7 +14049,7 @@ function jb(t) {
     floorId: s,
     activeSwipeId: (u = i.find((f) => f.floorId === s)) == null ? void 0 : u.swipeId,
     branches: d,
-    divergences: du.filter((f) => c.get(f).size > 1)
+    divergences: uu.filter((f) => c.get(f).size > 1)
   };
 }
 function Wb(t) {
@@ -14060,7 +14060,7 @@ function Wb(t) {
   for (const i of t.edges.values()) s([i.fromId, i.toId]);
   return [...t.entities.values()].sort((i, o) => (e.get(o.id) ?? 0) - (e.get(i.id) ?? 0) || i.firstFloor - o.firstFloor || (i.id < o.id ? -1 : i.id > o.id ? 1 : 0));
 }
-const xg = (t) => t.normalize("NFKC").toLowerCase().replace(/[\p{P}\s]/gu, ""), $1 = /^(?:[一二三四五六七八九十百\d]+(?:号房|号楼|号院|楼|层|号|室|班|区|栋|座|单元)|卧室|客厅|走廊|书房|厨房|卫生间|洗手间|浴室|阳台|露台|玄关|餐厅|饭厅|阁楼|地下室|储藏室|杂物间|茶水间|休息室|活动室|会议室|办公室|教室|讲台|操场|礼堂|食堂|宿舍|房间|厢房|偏房|正厅|偏厅|大厅|前厅|后厅|中庭|庭院|后院|前院|院子|花园|天台|楼顶|屋顶|楼梯间?|楼道|过道|门厅|门口|大门|正门|后门|侧门|铁门|窗边|墙角|柜台|吧台|前台|后台|内室|外室|密室|暗室|地牢|牢房|帐篷|营帐|包厢|雅间|隔间|座位|工位|床边|[东西南北中前后左右](?:侧门厅|侧门口|侧门|侧|翼|厢|楼|院|门厅|门口|门|厅|角|区|段|端|头|边)?|上下|上侧|下侧)/;
+const Eg = (t) => t.normalize("NFKC").toLowerCase().replace(/[\p{P}\s]/gu, ""), $1 = /^(?:[一二三四五六七八九十百\d]+(?:号房|号楼|号院|楼|层|号|室|班|区|栋|座|单元)|卧室|客厅|走廊|书房|厨房|卫生间|洗手间|浴室|阳台|露台|玄关|餐厅|饭厅|阁楼|地下室|储藏室|杂物间|茶水间|休息室|活动室|会议室|办公室|教室|讲台|操场|礼堂|食堂|宿舍|房间|厢房|偏房|正厅|偏厅|大厅|前厅|后厅|中庭|庭院|后院|前院|院子|花园|天台|楼顶|屋顶|楼梯间?|楼道|过道|门厅|门口|大门|正门|后门|侧门|铁门|窗边|墙角|柜台|吧台|前台|后台|内室|外室|密室|暗室|地牢|牢房|帐篷|营帐|包厢|雅间|隔间|座位|工位|床边|[东西南北中前后左右](?:侧门厅|侧门口|侧门|侧|翼|厢|楼|院|门厅|门口|门|厅|角|区|段|端|头|边)?|上下|上侧|下侧)/;
 function O1(t, e) {
   if (t.length < 2 || e.length <= t.length || !e.startsWith(t)) return !1;
   let s = e.slice(t.length), i = 0;
@@ -14104,10 +14104,10 @@ function D1(t, e) {
 function B1(t, e, s) {
   const i = Wb(t), o = i.map((a) => {
     var d, l, u;
-    const c = xg(a.name);
+    const c = Eg(a.name);
     return {
       name: c,
-      names: new Set([c, ...a.aliases.map(xg)].filter(Boolean)),
+      names: new Set([c, ...a.aliases.map(Eg)].filter(Boolean)),
       ...L1(c),
       fingerprint: ((d = s == null ? void 0 : s.embeddingFingerprints) == null ? void 0 : d.get(a.id)) ?? ((l = a.embeddingMetadata) == null ? void 0 : l.modelFingerprint),
       vector: (u = t.invalidatedEmbeddingIds) != null && u.has(a.id) ? void 0 : N1(e == null ? void 0 : e.get(a.id))
@@ -14144,15 +14144,15 @@ function B1(t, e, s) {
   }
   return r.sort((a, c) => c.score - a.score).slice(0, Math.max(0, (s == null ? void 0 : s.maxSuggestions) ?? 30));
 }
-const vr = (t) => !!t && typeof t == "object" && !Array.isArray(t), Eg = (t) => vr(t) && !Object.keys(t).length, z1 = /* @__PURE__ */ new Set(["display_data", "delta_data", "initialized_lorebooks", "schema"]);
-function Cg(t) {
-  if (t == null || Eg(t)) return !0;
+const vr = (t) => !!t && typeof t == "object" && !Array.isArray(t), Cg = (t) => vr(t) && !Object.keys(t).length, z1 = /* @__PURE__ */ new Set(["display_data", "delta_data", "initialized_lorebooks", "schema"]);
+function Mg(t) {
+  if (t == null || Cg(t)) return !0;
   if (!vr(t)) return !1;
-  if ("stat_data" in t) return t.stat_data == null || Eg(t.stat_data);
+  if ("stat_data" in t) return t.stat_data == null || Cg(t.stat_data);
   const e = Object.keys(t);
   return e.length > 0 && e.every((s) => z1.has(s));
 }
-async function Gf(t, e, s = Es) {
+async function Vf(t, e, s = Es) {
   var o;
   const i = globalThis.Mvu;
   try {
@@ -14162,9 +14162,9 @@ async function Gf(t, e, s = Es) {
     } catch (d) {
       a = `MVU 读取失败: ${String(d)}`, s.log("warn", "mvu", "MVU 快照读取失败", { floorId: t, error: d });
     }
-    if (Cg(r)) {
+    if (Mg(r)) {
       const d = Array.isArray(e.variables) ? e.variables[e.swipe_id ?? 0] : e.variables;
-      if (Cg(d) || !vr(d) || !("stat_data" in d))
+      if (Mg(d) || !vr(d) || !("stat_data" in d))
         return { detected: !!a, valid: !1, value: null, hash: $t(null), ...a && { warning: a, warningLogged: !0 } };
       r = d;
     }
@@ -14190,7 +14190,7 @@ async function j1(t, e, s = Es, i) {
     if ((i == null ? void 0 : i()) === !1) return null;
     const d = t[c];
     o.set(c, { message: d, swipeId: (d == null ? void 0 : d.swipe_id) ?? 0 });
-    const l = d ? await Gf(c, d, s) : null;
+    const l = d ? await Vf(c, d, s) : null;
     if ((i == null ? void 0 : i()) === !1) return null;
     const u = a(c);
     if (u !== null) {
@@ -14212,14 +14212,14 @@ function W1(t, e, s = !0) {
   return o(t, e, ""), i.join(`
 `);
 }
-function Mg(t) {
+function Ag(t) {
   return new Set(t.flatMap((e, s) => e.is_user ? [s] : []));
 }
-function Ag(t) {
+function _g(t) {
   const e = new Set(t.hiddenFloorIds), s = new Set(t.sentFloorIds), i = new Set(t.bridgeFloorIds);
   return { hiddenFloorIds: e, zoneFor: (r) => e.has(r) ? "hidden" : s.has(r) ? "active" : i.has(r) ? "bridge" : "far" };
 }
-function uu(t) {
+function hu(t) {
   var e;
   return (e = t.swipes) != null && e.length ? t.swipes : [t.mes];
 }
@@ -14262,7 +14262,7 @@ class H1 {
     if (!Number.isSafeInteger(r) || r < 0) return null;
     const a = s.asOfFloor === void 0 ? o : pn(o, r, { preserveDeletions: !0 }), c = a.world, d = (c == null ? void 0 : c.mergedEntities.get(e)) ?? e;
     if (!c || ((k = c.entities.get(d)) == null ? void 0 : k.kind) !== "character") return null;
-    const l = uy(a, [d]), u = gd(c, d), [f] = _d(a, this.covenantsAt(a), [d], { targetActorId: d }), h = f.commitments.filter((E) => E.status === "pending"), m = zb(c, d, r, new Set(h.map((E) => E.claimId))), v = (E) => {
+    const l = uy(a, [d]), u = pd(c, d), [f] = Fd(a, this.covenantsAt(a), [d], { targetActorId: d }), h = f.commitments.filter((E) => E.status === "pending"), m = zb(c, d, r, new Set(h.map((E) => E.claimId))), v = (E) => {
       var I;
       return ((I = l.entities.get(E)) == null ? void 0 : I.knownName) ?? E;
     }, g = [...l.claims.values()].map(({ id: E, subject: I, predicate: M, value: C }) => {
@@ -14317,7 +14317,7 @@ class H1 {
         const { truncationPlan: i, settings: o } = this.session.state;
         if (!i || s === void 0 || s >= i.totalFloors - 1) return i;
         const r = this.session.host.chat.slice(0, s + 1);
-        return ud(r, o, {
+        return hd(r, o, {
           ...this.session.baseTruncationOptions(r),
           regexActive: this.session.regexActive
         });
@@ -14343,7 +14343,7 @@ class H1 {
         if (this.session.deletionWrites) return !1;
         const i = this.session.host.chat[s], o = this.session.refreshedSwipes[s];
         if (!i || !o) return !i && !o;
-        const r = uu(i);
+        const r = hu(i);
         return o.length === r.length && o.every((a, c) => a === r[c]);
       },
       diff: (s) => {
@@ -14356,7 +14356,7 @@ class H1 {
           floorId: s,
           activeFloorSwipes: this.actions.branchPath(),
           currentPairedUserProseHashes: this.session.pairedUserHashes(this.session.host.chat, c),
-          swipes: uu(i).map((u) => this.actions.previewTagCleaning(u).cleanedProse),
+          swipes: hu(i).map((u) => this.actions.previewTagCleaning(u).cleanedProse),
           deltas: this.session.deltas,
           manualOverrides: this.session.overrides,
           ...c,
@@ -14373,7 +14373,7 @@ class H1 {
     if (!s || e !== this.session.host.chatId) return;
     const o = this.session.truncationPlan();
     if (Ts(s) === Ts(o)) return;
-    const { zoneFor: r } = Ag(o);
+    const { zoneFor: r } = _g(o);
     this.session.setState({
       truncationPlan: o,
       chronicle: i.map((a) => {
@@ -14385,7 +14385,7 @@ class H1 {
   async refresh() {
     var r;
     if (this.session.disposed) return;
-    const e = uf(this.session.host);
+    const e = hf(this.session.host);
     e !== this.session.state.legacyRegexConflict && this.session.setState({ legacyRegexConflict: e });
     const s = this.session.host.chatId;
     this.session.loadedChatId !== null && this.session.loadedChatId !== s && this.clearLoadedChat();
@@ -14406,11 +14406,11 @@ class H1 {
         }
         if (a !== this.session.refreshRevision || s !== this.session.host.chatId || this.session.disposed) return;
       }
-      const c = [...this.session.host.chat], d = c.map((U) => uu(U).slice()), { embeddingPresets: l, activeEmbeddingPresetId: u } = this.session.state.settings, f = l.some((U) => U.id === u), [h, m, v, g] = await Promise.all([
+      const c = [...this.session.host.chat], d = c.map((U) => hu(U).slice()), { embeddingPresets: l, activeEmbeddingPresetId: u } = this.session.state.settings, f = l.some((U) => U.id === u), [h, m, v, g] = await Promise.all([
         this.session.storage.getDeltas(s, { includeEmbeddings: !1 }),
         this.session.storage.getOverrides(s),
         this.session.storage.getChapters(s, { includeEmbeddings: f }),
-        Promise.all(c.map((U, W) => Gf(W, U, this.session.logger)))
+        Promise.all(c.map((U, W) => Vf(W, U, this.session.logger)))
       ]);
       !f && v.some((U) => U.embeddingMetadata) && this.session.logger.log("warn", "embed", "未启用向量预设，章节仅使用关键词召回");
       let p;
@@ -14432,13 +14432,13 @@ class H1 {
       const w = this.session.getEffectiveTagRules(), k = this.session.proseRulesKey(w), { checkedDeltas: E, activeDeltas: I, originalDeltas: M, currentProse: C, currentRawProse: S, liveProseHashes: _, branchProseHashes: x } = this.actions.branchSnapshot({ deltas: h, chat: c }), F = /* @__PURE__ */ new Set();
       for (const [U, W] of I) bs(W) && F.add(U);
       this.session.deltas = h, this.actions.syncTruncationRegex({ extractedFloorIds: F });
-      const B = this.session.truncationPlan(void 0, void 0, F), { hiddenFloorIds: P, zoneFor: N } = Ag(B), G = c.map((U, W) => ({ floorId: W, swipeId: U.swipe_id ?? 0 })), D = this.session.covenantContext(c, h), z = {
+      const B = this.session.truncationPlan(void 0, void 0, F), { hiddenFloorIds: P, zoneFor: N } = _g(B), G = c.map((U, W) => ({ floorId: W, swipeId: U.swipe_id ?? 0 })), D = this.session.covenantContext(c, h), z = {
         currentProse: C,
         currentRawProse: S,
         currentProseHashes: _,
         branchProseHashes: x,
         hiddenFloorIds: P,
-        userFloorIds: Mg(c),
+        userFloorIds: Ag(c),
         currentPairedUserProseHashes: this.session.pairedUserHashes(c, D)
       }, $ = Po(s, G, E, m, z), T = p ? zi({
         chatId: s,
@@ -14457,7 +14457,7 @@ class H1 {
       });
       if (a !== this.session.refreshRevision || s !== this.session.host.chatId || this.session.disposed) return;
       this.session.loadedChatId !== s && this.session.logger.log("info", "runtime", "聊天已加载", { chatId: s, floors: c.length, deltas: E.length }), this.session.overrides = m;
-      const H = Rf(v, G, E, m, z, $);
+      const H = $f(v, G, E, m, z, $);
       ((ne = b == null ? void 0 : b.activatedChapterIds) != null && ne.some((U) => !H.some((W) => W.status === "ok" && W.id === U)) || b != null && b.seedScores.some((U) => U.nodeType === "chapter" && !H.some((W) => W.status === "ok" && W.id === U.nodeId))) && (b = null), A && ((he = this.session.lastGenerationRecall) == null ? void 0 : he.chatId) !== s && (this.session.lastGenerationRecall = A), this.session.chapterEmbeddingHashes.clear();
       const L = Zr(this.session.state.settings), Y = /* @__PURE__ */ new Map();
       for (const U of H) {
@@ -14471,7 +14471,7 @@ class H1 {
         this.session.chapterEmbeddingHashes.set(U.id, `${W.length}:${Q >>> 0}:${ie >>> 0}`);
       }
       this.session.residentVectors.set($, { embeddingFingerprint: L, vectors: Y });
-      const ee = this.actions.computeDeltaOverrideContentKey(s, H), se = Ih($, P);
+      const ee = this.actions.computeDeltaOverrideContentKey(s, H), se = wh($, P);
       (ee !== this.session.lastGraphContentKey || se !== this.session.branchSignature || Ts(y) !== Ts(this.session.simulationLedger) || Ts(T == null ? void 0 : T.manualOverrides) !== Ts((re = this.session.state.projectedCovenants) == null ? void 0 : re.manualOverrides)) && this.session.projectionVersion++, ee !== this.session.lastGraphContentKey && (this.session.graphContentVersion++, this.session.lastGraphContentKey = ee, this.session.historicalGraphCache.clear()), this.session.loadedChatId = s, this.session.trackedChatMessages = c, this.erasedSignatures = j, this.session.refreshedSwipes = d, this.session.branchSignature = se, this.session.simulationLedger = y, this.session.setState({
         chatId: s,
         characterKey: this.session.host.characterKey,
@@ -14526,7 +14526,7 @@ class H1 {
     return i === this.session.deltas && o === this.session.overrides && (r == null ? void 0 : r.chatId) === e && r.activeFloorSwipes.length === f.length && f.every(({ floorId: b, swipeId: A, proseHash: w }) => {
       var k, E, I, M, C, S;
       return ((k = r.activeFloorSwipes[b]) == null ? void 0 : k.swipeId) === A && ((E = r.floorProseHashes) == null ? void 0 : E.get(b)) === w && ((I = u == null ? void 0 : u.currentProseHashes) == null ? void 0 : I.get(b)) === g.get(b) && ((M = u == null ? void 0 : u.currentPairedUserProseHashes) == null ? void 0 : M.get(b)) === l.get(b) && !!((C = u == null ? void 0 : u.userFloorIds) != null && C.has(b)) == !!a[b].is_user && !!((S = u == null ? void 0 : u.hiddenFloorIds) != null && S.has(b)) === d.has(b);
-    }) ? r : Po(e, f, h, o, { currentProse: m, currentRawProse: v, currentProseHashes: g, branchProseHashes: p, hiddenFloorIds: d, userFloorIds: Mg(a), currentPairedUserProseHashes: l });
+    }) ? r : Po(e, f, h, o, { currentProse: m, currentRawProse: v, currentProseHashes: g, branchProseHashes: p, hiddenFloorIds: d, userFloorIds: Ag(a), currentPairedUserProseHashes: l });
   }
   async getDuplicateEntitySuggestions() {
     var a, c, d, l, u;
@@ -14565,11 +14565,11 @@ class H1 {
     typeof document > "u" || (r = document.querySelector(`[mesid="${Math.max(0, Math.floor(e))}"]`)) == null || r.scrollIntoView({ behavior: (o = globalThis.matchMedia) != null && o.call(globalThis, "(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "center" });
   }
 }
-const hu = 2;
+const fu = 2;
 function Da(t) {
   return typeof t == "object" && t !== null && "name" in t && t.name === "AbortError";
 }
-function fu(t) {
+function mu(t) {
   const e = typeof t == "string" && /^\d+$/.test(t.trim()) ? Number(t) : t;
   if (typeof e == "number" && Number.isSafeInteger(e) && e >= 0) return e;
 }
@@ -14577,10 +14577,10 @@ function Hb(t, e) {
   return t && { floorId: e, role: t.is_user ? "user" : "assistant", isHidden: t.is_system };
 }
 function xa(t, e, s) {
-  return lv(Hb(e, t), s);
+  return dv(Hb(e, t), s);
 }
-function _g(t, e, s) {
-  return dv(e.map(Hb), s, t);
+function Fg(t, e, s) {
+  return bl(e.map(Hb), s, t);
 }
 class U1 {
   constructor(e, s) {
@@ -14596,7 +14596,7 @@ class U1 {
     const a = o || e === "MESSAGE_DELETED";
     if (o) {
       const f = s[0] && typeof s[0] == "object" ? s[0] : void 0;
-      i = fu(f ? f.messageId ?? f.message_id ?? f.floorId ?? f.mesId ?? f.id : s[0]), r = fu((f == null ? void 0 : f.deletedSwipeId) ?? (f == null ? void 0 : f.swipeId) ?? (f == null ? void 0 : f.swipe_id)) ?? fu(s[1]);
+      i = mu(f ? f.messageId ?? f.message_id ?? f.floorId ?? f.mesId ?? f.id : s[0]), r = mu((f == null ? void 0 : f.deletedSwipeId) ?? (f == null ? void 0 : f.swipeId) ?? (f == null ? void 0 : f.swipe_id)) ?? mu(s[1]);
     }
     if (e === "CHAT_CHANGED" || e === "CHAT_DELETED")
       this.session.clearGenerationSession();
@@ -14687,7 +14687,7 @@ class U1 {
       await this.actions.refresh();
       return;
     }
-    const d = _g(r, this.session.host.chat, o), l = d === null ? void 0 : this.session.host.chat[d];
+    const d = Fg(r, this.session.host.chat, o), l = d === null ? void 0 : this.session.host.chat[d];
     if (d === null || !l) {
       await this.actions.refresh();
       return;
@@ -14704,7 +14704,7 @@ class U1 {
       }), m || (await this.actions.refresh(), m || !h())) return;
       this.session.settleTimers.delete(p);
       const y = this.session.state.settings;
-      if (_g(r, this.session.host.chat, y) !== d) return;
+      if (Fg(r, this.session.host.chat, y) !== d) return;
       const b = `${a}::${d}::${u}`;
       if (bs(this.deltaForMessage(b, l))) return;
       let A = !1;
@@ -14735,7 +14735,7 @@ class U1 {
   pairedUserInputHash(e, s) {
     const i = this.session.host.chat[e], o = e > 0 ? this.session.host.chat[e - 1] : void 0;
     if (!(!i || i.is_user || s.trigger.extractUserFloors || !(o != null && o.is_user) || o.is_system))
-      return ff(o.name ?? "", this.session.cachedProse(o).cleanedProse, o.swipe_id);
+      return mf(o.name ?? "", this.session.cachedProse(o).cleanedProse, o.swipe_id);
   }
   enqueueFailedFloors(e, s, i) {
     const { chronicle: o } = this.session.state, { chat: r } = this.session.host, a = this.session.batchCancelGeneration, c = i.activeExtractPresetId, d = () => a !== this.session.batchCancelGeneration || this.session.disposed || this.session.host.chatId !== e || !this.session.state.settings.enabled || this.session.state.settings.trigger.mode !== i.trigger.mode || this.session.state.settings.activeExtractPresetId !== c;
@@ -14746,10 +14746,10 @@ class U1 {
       const m = `${e}::${u}::${f.swipeId}`;
       if (this.session.jobs.has(m)) continue;
       const v = h.mes, { proseHash: g } = this.session.cachedProse(h), p = this.pairedUserInputHash(u, i), y = this.session.autoRetryFailures.get(m), b = (y == null ? void 0 : y.proseHash) === g && y.pairedUserProseHash === p && y.presetId === c ? y.count : 0;
-      if (b >= hu) continue;
+      if (b >= fu) continue;
       const A = () => !d() && this.session.host.chat[u] === h && h.mes === v && (h.swipe_id ?? 0) === f.swipeId && !h.is_system && !this.session.guardsSwipe(e, u, f.swipeId) && xa(u, h, this.session.state.settings) && this.pairedUserInputHash(u, this.session.state.settings) === p;
       l ?? (l = { chatId: e, start: u, end: s - 1, cancelled: d, skipSimulation: !0 }), this.enqueueFloor(u, { isPreviousTargetCurrent: A }, l).catch((w) => {
-        Da(w) || !A() || (this.session.autoRetryFailures.set(m, { proseHash: g, pairedUserProseHash: p, presetId: c, count: b + 1 }), b + 1 === hu && this.session.logger.log("warn", "extract", `第 ${u} 楼自动补抽已失败 ${hu} 次，已暂停自动补抽，请手动处理`, { chatId: e, floorId: u, swipeId: f.swipeId }));
+        Da(w) || !A() || (this.session.autoRetryFailures.set(m, { proseHash: g, pairedUserProseHash: p, presetId: c, count: b + 1 }), b + 1 === fu && this.session.logger.log("warn", "extract", `第 ${u} 楼自动补抽已失败 ${fu} 次，已暂停自动补抽，请手动处理`, { chatId: e, floorId: u, swipeId: f.swipeId }));
       });
     }
     l && (this.orderQueue(), this.publishJobs(), queueMicrotask(() => void this.drain()));
@@ -14919,7 +14919,7 @@ class U1 {
     const { cleanedProse: u, proseHash: f } = this.session.cachedProse(d), h = () => {
       var q;
       return !s.aborted && !this.session.disposed && this.session.host.chatId === e.chatId && ((q = e.isPreviousTargetCurrent) == null ? void 0 : q.call(e)) !== !1 && this.session.host.chat[e.floorId] === d && (d.swipe_id ?? 0) === e.swipeId && this.session.cachedProse(d).proseHash === f;
-    }, m = await Gf(e.floorId, d, this.session.logger);
+    }, m = await Vf(e.floorId, d, this.session.logger);
     if (s.throwIfAborted(), !h()) throw new DOMException("楼层消息已替换", "AbortError");
     const v = m.valid && e.floorId > 0 ? await j1(this.session.host.chat, e.floorId, this.session.logger, h) : null;
     if (s.throwIfAborted(), !h()) throw new DOMException("楼层消息已替换", "AbortError");
@@ -15116,12 +15116,12 @@ class U1 {
 function yr(t) {
   return t.mode === "scene_partitioned" && t.dualPassEnabled && t.onstageNpcIds.length >= 2;
 }
-function Fg(t, e) {
+function Tg(t, e) {
   if (!(e != null && e.trim())) return [];
   const s = cs(e.trim());
   return [...t].filter((i) => i.kind === "character" && [i.name, ...i.aliases].some((o) => cs(o.trim()) === s));
 }
-function Tg(t, e) {
+function Pg(t, e) {
   const s = t.world, i = s == null ? void 0 : s.spans.get(e.id);
   if (!s || !i || s.erasedSourceIds.has(i.sourceId) || s.erasedSpanIds.has(e.id) || s.suppressedSpanIds.has(e.id) || vs(i)) return !1;
   const o = t.floorDeltaStatus.get(e.floorId);
@@ -15133,7 +15133,7 @@ function q1(t, e, s, i) {
   let o = -1, r = -1;
   for (const h of t.spans.values()) {
     const m = h.floorId;
-    m > e || m <= r || m === o || h.role !== "assistant" || !Tg(t, h) || (m > o ? (r = o, o = m) : r = m);
+    m > e || m <= r || m === o || h.role !== "assistant" || !Pg(t, h) || (m > o ? (r = o, o = m) : r = m);
   }
   if (o < 0) return { npcIds: [], playerIds: [] };
   const a = /* @__PURE__ */ new Map();
@@ -15142,7 +15142,7 @@ function q1(t, e, s, i) {
       const v = t.events.get(m);
       if ((v == null ? void 0 : v.modality) !== "FACT" || v.floorId !== o && v.floorId !== r || a.get(m) === !1) continue;
       const g = h.role === "user" && h.floorId === v.floorId - 1, p = h.role === "assistant" && h.floorId === v.floorId;
-      a.set(m, (p || g) && Tg(t, h));
+      a.set(m, (p || g) && Pg(t, h));
     }
   const c = /* @__PURE__ */ new Set(), d = /* @__PURE__ */ new Set();
   for (const h of t.events.values()) {
@@ -15155,7 +15155,7 @@ function q1(t, e, s, i) {
 }
 function Ub(t) {
   var E, I;
-  const { authorityGraph: e, effectiveMaxFloor: s, covenantSettings: i } = t, o = ao(i, t.chatId) ? i.epistemicGuardMode : "off", r = [...e.entities.values()].filter((M) => M.kind === "character" && M.firstFloor <= s), a = new Set(r.filter((M) => ma(M, t.userName)).map((M) => M.id)), c = new Map(r.filter((M) => !a.has(M.id)).map((M) => [M.id, M])), d = o === "strict_speaker" || o === "scene_partitioned", l = (E = t.draftedSpeakerName) == null ? void 0 : E.trim(), u = l ? Fg(r, l) : o === "strict_speaker" && t.isGroupChat ? [] : Fg(c.values(), t.characterName), f = !!l && u.length >= 2, h = !!l && (u.some((M) => !c.has(M.id)) || !!((I = t.userName) != null && I.trim()) && cs(l) === cs(t.userName.trim())), m = d && (!!t.unresolvedGroupDraft || f || h);
+  const { authorityGraph: e, effectiveMaxFloor: s, covenantSettings: i } = t, o = ao(i, t.chatId) ? i.epistemicGuardMode : "off", r = [...e.entities.values()].filter((M) => M.kind === "character" && M.firstFloor <= s), a = new Set(r.filter((M) => ma(M, t.userName)).map((M) => M.id)), c = new Map(r.filter((M) => !a.has(M.id)).map((M) => [M.id, M])), d = o === "strict_speaker" || o === "scene_partitioned", l = (E = t.draftedSpeakerName) == null ? void 0 : E.trim(), u = l ? Tg(r, l) : o === "strict_speaker" && t.isGroupChat ? [] : Tg(c.values(), t.characterName), f = !!l && u.length >= 2, h = !!l && (u.some((M) => !c.has(M.id)) || !!((I = t.userName) != null && I.trim()) && cs(l) === cs(t.userName.trim())), m = d && (!!t.unresolvedGroupDraft || f || h);
   let v = m || h ? void 0 : !l && t.lockedSpeakerEntityId ? c.get(t.lockedSpeakerEntityId) : u.length === 1 ? u[0] : void 0;
   const { npcIds: g, playerIds: p } = m || (l ? !v : t.lockedSpeakerEntityId) ? { npcIds: [], playerIds: [] } : q1(e, s, c, a), y = [...new Set(v ? [v.id, ...g] : g)];
   o === "strict_speaker" && !t.isGroupChat && !m && !l && !t.lockedSpeakerEntityId && u.length === 0 && y.length === 1 && (v = c.get(y[0]));
@@ -15178,7 +15178,7 @@ function Ub(t) {
     ...m && { failClosedReason: "unresolved_group_speaker" }
   };
 }
-const qb = (t) => [...new Set(t.map((e) => e.trim()).filter(Boolean))], Pg = 256, Gb = 160, Vb = /* @__PURE__ */ new WeakSet(), G1 = (t) => Vb.has(t), V1 = /<(\/?)([a-zA-Z][a-zA-Z0-9_:-]*)(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|(?:[^\s"'=<>\x60/]|\/(?!>))+))?)*\s*(\/?)>/g;
+const qb = (t) => [...new Set(t.map((e) => e.trim()).filter(Boolean))], Rg = 256, Gb = 160, Vb = /* @__PURE__ */ new WeakSet(), G1 = (t) => Vb.has(t), V1 = /<(\/?)([a-zA-Z][a-zA-Z0-9_:-]*)(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|(?:[^\s"'=<>\x60/]|\/(?!>))+))?)*\s*(\/?)>/g;
 function Kb(t) {
   var a;
   if (!t.includes("<")) return t;
@@ -15211,21 +15211,21 @@ function ti(t) {
 }
 function ji(t, e) {
   const s = e ? [e] : [];
-  let i = Pg - ((e == null ? void 0 : e.length) ?? 0);
+  let i = Rg - ((e == null ? void 0 : e.length) ?? 0);
   for (const o of t) {
     if (i <= 1) break;
     const r = ti(o);
     if (!r || s.includes(r)) continue;
-    const a = Math.min(i - +(s.length > 0), t.length > 1 ? Gb : Pg), c = r.length <= a ? r : r.slice(-a).replace(/^[\udc00-\udfff]/u, "").trim();
+    const a = Math.min(i - +(s.length > 0), t.length > 1 ? Gb : Rg), c = r.length <= a ? r : r.slice(-a).replace(/^[\udc00-\udfff]/u, "").trim();
     !c || s.includes(c) || (i -= c.length + +(s.length > 0), s.push(c));
   }
   return s;
 }
-function jl(t) {
+function Wl(t) {
   const e = ti(t).toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
-  return !e || Vf.test(e) || Kf.test(e);
+  return !e || Kf.test(e) || Jf.test(e);
 }
-const Vf = /^(继续|继续吧|接着|接着说|接着写|往下|往下写|往下说|下一步|然后呢|后来呢|接下来|接下来呢|继续推进|continue|next|goon|keepgoing|proceed)$/, Kf = /^(嗯|嗯嗯|好|好的|好吧|好呀|行|行吧|可以|没问题|知道了|明白|收到|是的|走吧|ok|okay|yes|sure|alright)$/, K1 = /^(你好|您好|你好呀|嗨|哈喽|早安|早上好|午安|晚安|在吗|谢谢|谢谢啦|多谢|感谢|辛苦了|哈哈|哈哈哈|呵呵|嘿嘿|哇|哦|哦哦|随便聊聊|闲聊|hi|hello|hey|thanks|thankyou|haha|lol|hmm|no|goodmorning|goodnight)$/, J1 = /^(?:(?:今天|最近|这)?天气(?:真|很|挺|还)?(?:不错|好|冷|热|糟糕)|(?:你好|您好|嗨|哈喽|早安|早上好|晚安|谢谢|多谢|辛苦了|哈哈|呵呵|随便聊聊)(?:呀|啊|呢|吧|啦|哦|喔)?)[！!~。,.，？?\s]*$/i, Rg = {
+const Kf = /^(继续|继续吧|接着|接着说|接着写|往下|往下写|往下说|下一步|然后呢|后来呢|接下来|接下来呢|继续推进|continue|next|goon|keepgoing|proceed)$/, Jf = /^(嗯|嗯嗯|好|好的|好吧|好呀|行|行吧|可以|没问题|知道了|明白|收到|是的|走吧|ok|okay|yes|sure|alright)$/, K1 = /^(你好|您好|你好呀|嗨|哈喽|早安|早上好|午安|晚安|在吗|谢谢|谢谢啦|多谢|感谢|辛苦了|哈哈|哈哈哈|呵呵|嘿嘿|哇|哦|哦哦|随便聊聊|闲聊|hi|hello|hey|thanks|thankyou|haha|lol|hmm|no|goodmorning|goodnight)$/, J1 = /^(?:(?:今天|最近|这)?天气(?:真|很|挺|还)?(?:不错|好|冷|热|糟糕)|(?:你好|您好|嗨|哈喽|早安|早上好|晚安|谢谢|多谢|辛苦了|哈哈|呵呵|随便聊聊)(?:呀|啊|呢|吧|啦|哦|喔)?)[！!~。,.，？?\s]*$/i, $g = {
   epistemic: 0,
   causal: 1,
   prospective: 2,
@@ -15272,7 +15272,7 @@ const Vf = /^(继续|继续吧|接着|接着说|接着写|往下|往下写|往�
     strong: /谁|什么|哪里|哪儿|哪个|哪封|哪把|哪件|几|多少|是否|有没有|原话|说过什么|怎么说|具体|细节|名字|叫什么|内容|拿走|藏在|给了谁|是不是|\b(?:who|what|which|when|where|did|quote|exact)\b/i,
     moderate: /[？?]|查找|提到|发生/
   }
-], Y1 = new RegExp("(?:(?:从|以|站在)\\s*(?:所有|全部|这两[个人位]|这几[个人位])?|\\b(?:from|(?<!\\b(?:difference|gap|contrast|shift|change)\\s+)in)\\s+(?:(?:both|all|either|neither|the|just|only|my|your|his|her|its|our|their)\\s+){0,3}(?:of\\s+)?(?:(?:my|your|his|her|its|our|their)\\s+)?)\\s*$", "i"), Jf = "(?:(?:(?:两|二|三|四|五|几|多|众|等)个?[人位]|俩人?|双方|彼此|他们|她们|的?各自|的?共同|一起|的?联合|['’‘＇]s?|both\\b|together\\b)\\s*){0,2}", X1 = new RegExp(`^\\s*${Jf}(?:的?\\s*(?:视角|角度|立场)|(?:['’‘＇]s?\\s*)?(?:perspectives?|povs?)\\b)`, "i"), Z1 = /(?:在)\s*$/, ex = new RegExp(`^\\s*${Jf}(?:的?\\s*(?:眼里|看来|心中|眼中))`, "i"), tx = new RegExp(`^\\s*${Jf}(?:还|究竟|到底|现在|目前|至今|是否|是不是)?\\s*(?:知不知道|是否知道|知道吗|是否知晓|知晓|知情|知道|不知道|不知情|以为|误以为|误会|相信|怀疑|隐瞒|瞒着|蒙在鼓里)`, "i"), sx = /(?:他们|她们|这个|那个|这些|那些|此事|那事|这次|那次|这件事|那件事|对方|前者|后者|上面|刚才|他|她|它)/u, nx = new RegExp(`(?:(?:(?<![分特])别|不要|不用|不必|无须|无需|莫|休|切忌)\\s*再?\\s*(?:提[起到及]?|谈[起论]?|管|聊起?|说起?|问起?|理会?)\\s*(?:\\p{Script=Han}{1,8}的)?|\\b(?:don['’]t|do\\s+not|never|stop)\\s+(?:mention(?:ing)?|bring(?:ing)?\\s+up|talk(?:ing)?\\s+about)\\s+)\\s*["“‘「『]?\\s*$`, "u"), Jb = /[？?]|要不要|想不想|愿不愿意|可不可以|能不能|(?:一起|不如|咱们|跟我|过来|我们去).{0,80}吧|(?:好吗|行吗|如何|怎么样|愿意吗)(?=[。！!」”"’\s]|$)|\b(?:let['’]s|would you like to|shall we)\b/i;
+], Y1 = new RegExp("(?:(?:从|以|站在)\\s*(?:所有|全部|这两[个人位]|这几[个人位])?|\\b(?:from|(?<!\\b(?:difference|gap|contrast|shift|change)\\s+)in)\\s+(?:(?:both|all|either|neither|the|just|only|my|your|his|her|its|our|their)\\s+){0,3}(?:of\\s+)?(?:(?:my|your|his|her|its|our|their)\\s+)?)\\s*$", "i"), Qf = "(?:(?:(?:两|二|三|四|五|几|多|众|等)个?[人位]|俩人?|双方|彼此|他们|她们|的?各自|的?共同|一起|的?联合|['’‘＇]s?|both\\b|together\\b)\\s*){0,2}", X1 = new RegExp(`^\\s*${Qf}(?:的?\\s*(?:视角|角度|立场)|(?:['’‘＇]s?\\s*)?(?:perspectives?|povs?)\\b)`, "i"), Z1 = /(?:在)\s*$/, ex = new RegExp(`^\\s*${Qf}(?:的?\\s*(?:眼里|看来|心中|眼中))`, "i"), tx = new RegExp(`^\\s*${Qf}(?:还|究竟|到底|现在|目前|至今|是否|是不是)?\\s*(?:知不知道|是否知道|知道吗|是否知晓|知晓|知情|知道|不知道|不知情|以为|误以为|误会|相信|怀疑|隐瞒|瞒着|蒙在鼓里)`, "i"), sx = /(?:他们|她们|这个|那个|这些|那些|此事|那事|这次|那次|这件事|那件事|对方|前者|后者|上面|刚才|他|她|它)/u, nx = new RegExp(`(?:(?:(?<![分特])别|不要|不用|不必|无须|无需|莫|休|切忌)\\s*再?\\s*(?:提[起到及]?|谈[起论]?|管|聊起?|说起?|问起?|理会?)\\s*(?:\\p{Script=Han}{1,8}的)?|\\b(?:don['’]t|do\\s+not|never|stop)\\s+(?:mention(?:ing)?|bring(?:ing)?\\s+up|talk(?:ing)?\\s+about)\\s+)\\s*["“‘「『]?\\s*$`, "u"), Jb = /[？?]|要不要|想不想|愿不愿意|可不可以|能不能|(?:一起|不如|咱们|跟我|过来|我们去).{0,80}吧|(?:好吗|行吗|如何|怎么样|愿意吗)(?=[。！!」”"’\s]|$)|\b(?:let['’]s|would you like to|shall we)\b/i;
 function ix(t, e) {
   var s;
   return e ? ((s = e.world) == null ? void 0 : s.mergedEntities.get(t)) ?? t : t;
@@ -15299,10 +15299,10 @@ function ox(t, e) {
   if (e)
     return { historical: !0 };
 }
-function Wl(t) {
+function Hl(t) {
   var o;
   const e = ti(t.latestUserText);
-  if (!Kf.test(e.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, ""))) return;
+  if (!Jf.test(e.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, ""))) return;
   const s = ti(t.latestAssistantText ?? "") || ((o = t.recentTexts) == null ? void 0 : o.map(ti).filter((r) => r && r !== e).at(-1));
   if (!s) return "";
   if (s.length <= Gb) return s;
@@ -15324,9 +15324,9 @@ function rx(t, e, s) {
   }
   return !1;
 }
-function Hl(t) {
+function Ul(t) {
   var x, F, B, P;
-  const e = Kb(t.latestUserText), s = ti(e), i = s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""), o = t.retrievalIndex ?? (t.graph ? xd(t.graph, { includeSpans: !1 }) : void 0), r = o == null ? void 0 : o.entityTrie, a = (r == null ? void 0 : r.match(s)) ?? [], c = s === e ? a : (r == null ? void 0 : r.match(e)) ?? [], d = a.length ? Array.from(Yr(s)) : [], l = /* @__PURE__ */ new Set();
+  const e = Kb(t.latestUserText), s = ti(e), i = s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""), o = t.retrievalIndex ?? (t.graph ? Ed(t.graph, { includeSpans: !1 }) : void 0), r = o == null ? void 0 : o.entityTrie, a = (r == null ? void 0 : r.match(s)) ?? [], c = s === e ? a : (r == null ? void 0 : r.match(e)) ?? [], d = a.length ? Array.from(Yr(s)) : [], l = /* @__PURE__ */ new Set();
   for (const N of a) {
     const G = d.slice(Math.max(0, N.start - 40), N.start).join(""), D = d.slice(N.end, N.end + 8).join("");
     (nx.test(G) || /除了\s*$/.test(G) && /^\s*(?:之外|以外)/.test(D)) && l.add(N.entityId);
@@ -15338,11 +15338,11 @@ function Hl(t) {
   }
   if (!((x = t.activeEntityIds) != null && x.length) && ((F = t.recentTexts) != null && F.length) && r) {
     for (const N of ji(t.recentTexts.slice(-3).reverse()))
-      if (!(!N || jl(N)))
+      if (!(!N || Wl(N)))
         for (const G of r.scoreEntities(N).keys())
           m.add(G);
   }
-  const v = h.length ? void 0 : Wl(t), g = v && r ? [...r.scoreEntities(v).keys()] : [], p = v !== void 0 && (t.hasAwaitingCovenant || Jb.test(v) || g.length > 0 || rx(v, o, t.graph));
+  const v = h.length ? void 0 : Hl(t), g = v && r ? [...r.scoreEntities(v).keys()] : [], p = v !== void 0 && (t.hasAwaitingCovenant || Jb.test(v) || g.length > 0 || rx(v, o, t.graph));
   if (p) for (const N of g) m.add(N);
   for (const N of l) m.delete(N);
   const y = [...m], b = /* @__PURE__ */ new Map();
@@ -15378,12 +15378,12 @@ function Hl(t) {
   const M = w.length > 0 ? w : void 0, C = E.length > 0 ? E : void 0;
   M && !b.has("epistemic") && b.set("epistemic", 0.84);
   let S, _;
-  if (p || Vf.test(i) && h.length === 0)
+  if (p || Kf.test(i) && h.length === 0)
     S = ["continue"], _ = 0.92;
-  else if (h.length === 0 && (!i || Kf.test(i) || K1.test(i) || J1.test(s)))
+  else if (h.length === 0 && (!i || Jf.test(i) || K1.test(i) || J1.test(s)))
     S = ["low_info"], _ = 0.88;
   else if (b.size > 0) {
-    S = [...b.entries()].sort((D, z) => z[1] - D[1] || Rg[D[0]] - Rg[z[0]]).map(([D]) => D);
+    S = [...b.entries()].sort((D, z) => z[1] - D[1] || $g[D[0]] - $g[z[0]]).map(([D]) => D);
     const N = b.get(S[0]) ?? 0.6, G = Math.min(0.08, (h.length > 0 ? 0.05 : 0) + (S.length > 1 ? 0.03 : 0));
     _ = Math.min(1, Number((N + G).toFixed(3)));
   } else h.length === 0 && Array.from(i).length <= 3 ? (S = ["low_info"], _ = 0.65) : h.length > 0 ? (S = ["fact"], _ = 0.62) : (S = ["unknown"], _ = 0.25);
@@ -15403,10 +15403,10 @@ function Hl(t) {
 function Qb(t, e, s, i, o) {
   const r = ti(t);
   if (s.primary === "low_info") return r ? [r] : [];
-  const a = qb(e.map(ti)).filter((d) => d !== r && !jl(d)).reverse();
+  const a = qb(e.map(ti)).filter((d) => d !== r && !Wl(d)).reverse();
   if (!a.length && o) {
     const d = ti(o);
-    d !== r && !jl(d) && a.push(d);
+    d !== r && !Wl(d) && a.push(d);
   }
   if (s.primary === "continue") return ji(a.slice(0, 3));
   const c = Array.from(r.replace(/[^\p{L}\p{N}]/gu, "")).length;
@@ -15446,7 +15446,7 @@ function ax(t) {
     for (const w of A) l(w, b);
   }
   for (const y of ((g = c == null ? void 0 : c.nextTurnHooks) == null ? void 0 : g.activeEntityIds) ?? []) l(y, 1);
-  const u = xd(e, { includeSpans: !1 }), f = Hl({
+  const u = Ed(e, { includeSpans: !1 }), f = Ul({
     latestUserText: t.latestUserText,
     latestAssistantText: t.latestAssistantText,
     hasAwaitingCovenant: t.hasAwaitingCovenant,
@@ -15454,14 +15454,14 @@ function ax(t) {
     graph: e,
     activeEntityIds: [...d.keys()],
     retrievalIndex: u
-  }), h = i.size === 1 && f.primary === "low_info" && Wl(t) === "" ? [...e.events.values()].find(({ openLoop: y }) => (y == null ? void 0 : y.status) === "resolved" && y.resolvedAtFloor !== void 0 && y.resolvedAtFloor >= r - 2 && y.resolvedAtFloor < r) : void 0;
+  }), h = i.size === 1 && f.primary === "low_info" && Hl(t) === "" ? [...e.events.values()].find(({ openLoop: y }) => (y == null ? void 0 : y.status) === "resolved" && y.resolvedAtFloor !== void 0 && y.resolvedAtFloor >= r - 2 && y.resolvedAtFloor < r) : void 0;
   h && (f.primary = "continue", f.kinds = ["continue"]);
   const m = f.primary === "continue";
   let v;
   if (m) {
-    const y = Wl(t);
+    const y = Hl(t);
     if (y) for (const w of u.matchEntities(y).keys()) l(w, 1);
-    const b = a.slice(-3).flatMap((w) => w.upsertEvents.map((k) => k.atom)).slice(-3).reverse(), A = y ? "" : [t.latestAssistantText, ...[...t.recentTexts].reverse()].map((w) => w ? ti(w) : "").find((w) => w && !jl(w)) ?? "";
+    const b = a.slice(-3).flatMap((w) => w.upsertEvents.map((k) => k.atom)).slice(-3).reverse(), A = y ? "" : [t.latestAssistantText, ...[...t.recentTexts].reverse()].map((w) => w ? ti(w) : "").find((w) => w && !Wl(w)) ?? "";
     v = ji([
       y || (h == null ? void 0 : h.atom) || b.shift() || "",
       ...((p = c == null ? void 0 : c.nextTurnHooks) == null ? void 0 : p.cues) ?? [],
@@ -15498,7 +15498,7 @@ function dx(t, e = "normal") {
   const s = t.normalize("NFKC").trim();
   if (!s || /^\.{3,}$/.test(s)) return "continue";
   const i = ti(s).toLowerCase(), o = i.replace(/[\s\p{P}]/gu, "");
-  return Vf.test(o) ? "continue" : i.includes("?") && o ? "explicit" : lx.test(o) ? "ack" : !o || /^[\p{S}\p{M}\u200d]+$/u.test(o) || /^(?:[啊哈唔呃诶哎哼哦噢呀嘿呵额嗯唉哇咦]{1,6}|hmm+|lol|haha|[xz]{1,3}|233+)$/.test(o) ? "uncertain" : "explicit";
+  return Kf.test(o) ? "continue" : i.includes("?") && o ? "explicit" : lx.test(o) ? "ack" : !o || /^[\p{S}\p{M}\u200d]+$/u.test(o) || /^(?:[啊哈唔呃诶哎哼哦噢呀嘿呵额嗯唉哇咦]{1,6}|hmm+|lol|haha|[xz]{1,3}|233+)$/.test(o) ? "uncertain" : "explicit";
 }
 const Qa = (t) => t.normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
 function ux(t, e) {
@@ -15513,7 +15513,7 @@ function ux(t, e) {
   return c > 0 && c / (r.size + a.size - c) >= 0.35;
 }
 const hx = /(?:态度|语气|神色|目光|语调|立场|情绪|戒心|敌意|心情|笑意|脸色|眼神|表情).{0,10}(?:变|转|松|软|缓|柔|冷|沉|坚定|动摇|消退|淡|温和|放下|加深)|(?:放下|卸下|放松)(?:了)?(?:戒备|戒心|防备)|改口|转而(?:同意|反对|支持)|开始(?:相信|信任|怀疑|动摇)|不再(?:犹豫|怀疑|坚持|反对)|终于(?:松口|释然|坦白|点头)|(?:脸红|心软|动摇|释然|松了口气|改变主意|露出笑意|眼眶红了|放软声音|迟疑了|改变立场)/;
-function Qf(t) {
+function Yf(t) {
   var l;
   const e = t.recentVisibleTurns.filter((u) => u.role === "assistant").slice(-3), s = ((l = e.at(-1)) == null ? void 0 : l.text.slice(-1024).trim()) ?? "", i = /(?:[?？]|(?:你|您)(?:来)?(?:选哪个|决定|选吧|拿主意|来选)|等(?:待)?你(?:的)?(?:回答|答复|回应|选择|决定)|请选择|(?:你选|你要|你想|是)[^。！？\n]{1,28}还是[^。！？\n]{1,28})[。！!\s”’」』"']*$/.test(s), o = {
     inputKind: dx(t.queryText, t.generationKind),
@@ -15530,7 +15530,7 @@ function Qf(t) {
   const d = r.at(-2).text.slice(-1024);
   return Qa(d).length >= 2 && Qa(s).length >= 2 && (o.repetition = !c && ux(d, s) ? "high" : "low"), o;
 }
-const kh = (t, e) => Array.from(t.replace(/\s+/g, " ").trim()).slice(0, e).join(""), fx = {
+const Sh = (t, e) => Array.from(t.replace(/\s+/g, " ").trim()).slice(0, e).join(""), fx = {
   follow_through: "承接当前动作，写出直接可见的反馈或小变化，在下一处需玩家表态前停下。",
   compress: "略过重复描写与原地试探，推进到下一个可见变化，将下一步选择留给玩家。",
   offer: "顺势提出一个可回应的具体下一步，将决定权留给玩家。",
@@ -15539,14 +15539,14 @@ const kh = (t, e) => Array.from(t.replace(/\s+/g, " ").trim()).slice(0, e).join(
 function Or(t, e, s) {
   const i = t === "offer" || t === "verify" ? "player_choice" : "observable_change";
   for (const o of [16, 12, 0]) {
-    const r = s && o ? kh(s, o) : "", c = `@BEAT
+    const r = s && o ? Sh(s, o) : "", c = `@BEAT
 ` + (r && t === "offer" ? `结合已到期的「${r}」，由当事人顺势提出可回应的下一步，留给玩家决定。` : r && t === "verify" ? `围绕「${r}」，由当事人用询问或核实推进一步，把回应与选择留给玩家。` : fx[t]), d = Js(c);
     if (d <= 64) return { kind: t, evidenceRefs: [...new Set(e)], stopAt: i, promptText: c, estimatedTokens: d };
   }
   return null;
 }
 const Yb = (t) => t.status === "ready" || t.status === "overdue", Xb = (t) => [...t.beliefTensions, ...t.secondOrderMeta];
-function mx(t, e = Qf(t)) {
+function mx(t, e = Yf(t)) {
   const { inputKind: s, progress: i, repetition: o } = e;
   if (t.isHistoricalQuery || t.hasRerollAnchor || t.hasHighPriorityCovenant || s === "explicit" || s === "uncertain") return null;
   const r = i === "stable" && o === "high", a = t.recentVisibleTurns.filter((l) => l.role === "assistant").slice(-2).map((l) => "f" + l.floorId);
@@ -15561,7 +15561,7 @@ function mx(t, e = Qf(t)) {
   }
   return d.length ? Or("offer", [d[0].eventId], d[0].description) : s === "continue" && c.length && i !== "changed" ? Or("verify", [c[0].claimId], c[0].claim) : r ? Or("compress", a) : s === "continue" && i === "stable" ? Or("follow_through", a) : null;
 }
-function gx(t, e = Qf(t)) {
+function gx(t, e = Yf(t)) {
   const s = [], i = /* @__PURE__ */ new Set();
   function o(r, a, c, d) {
     i.has(a) || (i.add(a), s.push({ id: a ? r + ":" + a : r, kind: r, label: c, draft: d, evidenceRefs: a ? [a] : [] }));
@@ -15570,7 +15570,7 @@ function gx(t, e = Qf(t)) {
     if (d === "respond" ? o("covenant", r, `回应默契「${a}」`, c ? `我顺着刚才的暗号「${c}」作出约定回应，留意对方接下来的反应。` : "我接住刚才的默契试探，按彼此约定作出回应，留意对方神色。") : o("covenant", r, `动用默契「${a}」`, c ? `我借眼下时机轻声带出彼此约定的暗号「${c}」，看看对方是否会意。` : "我借眼下时机提起彼此的私下默契，观察对方如何回应。"), s.length === 3) return s;
   for (const r of t.loops) {
     if (!Yb(r)) continue;
-    const a = kh(r.description, 16);
+    const a = Sh(r.description, 16);
     if (o(
       "commitment",
       r.eventId,
@@ -15579,13 +15579,13 @@ function gx(t, e = Qf(t)) {
     ), s.length === 3) return s;
   }
   for (const { claimId: r, claim: a } of Xb(t)) {
-    const c = kh(a, 16);
+    const c = Sh(a, 16);
     if (o("verify", r, `核实「${c}」`, `我没有急着表态，只顺着刚才的话头追问「${c}」相关的细节，先核实清楚再做决定。`), s.length === 3) return s;
   }
   return s.length < 2 && e.progress !== "unknown" && o("follow_through", "", "先观望并追问打算", "我暂不急着拍板，先问对方接下来打算怎么安排，再看情况表态。"), s;
 }
 function Zb(t) {
-  const e = Qf(t);
+  const e = Yf(t);
   return {
     audienceIds: [...t.audienceIds],
     asOfFloor: t.asOfFloor,
@@ -15610,7 +15610,7 @@ class px {
     qe(this, "edges");
     qe(this, "timeline");
     var c, d;
-    if (this.breakEvidence = Hf(e), s.mode === "omniscient") {
+    if (this.breakEvidence = Uf(e), s.mode === "omniscient") {
       this.sanitizedEntities = e.entities, this.events = e.events, this.edges = e.edges, this.timeline = e.timeline, this.restrictedFacts = /* @__PURE__ */ new Set(), this.secretTerms = /* @__PURE__ */ new Set(), this.secretFloors = /* @__PURE__ */ new Set();
       return;
     }
@@ -15638,10 +15638,10 @@ class px {
     };
   }
 }
-function Fd(t, e) {
+function Td(t, e) {
   return e !== void 0 && e >= 0 && t.activeFloorSwipes.some((s) => s.floorId > e) ? pn(t, e, { preserveDeletions: !0 }) : t;
 }
-function pc(t, e, s, i = Fd(t, s), o, r) {
+function pc(t, e, s, i = Td(t, s), o, r) {
   const a = new px(i, e, s, o, r);
   if (e.mode === "character" && i !== t) {
     for (const c of t.entities.keys()) i.entities.has(c) || a.excludedIds.add(c);
@@ -15652,7 +15652,7 @@ function pc(t, e, s, i = Fd(t, s), o, r) {
 }
 function vx(t) {
   var y, b, A, w;
-  const { authorityGraph: e, effectiveMaxFloor: s, initialIntent: i } = t, o = ((y = i == null ? void 0 : i.timeConstraint) == null ? void 0 : y.asOfFloor) ?? ((b = i == null ? void 0 : i.timeConstraint) == null ? void 0 : b.toFloor), r = o === void 0 ? void 0 : Math.min(s, o), a = r ?? s, c = Fd(e, a), d = [...c.entities.values()].filter((k) => k.kind === "character" && k.firstFloor <= a), l = new Set(d.filter((k) => ma(k, t.userName)).map((k) => k.id)), u = t.policy ?? Ub(t), { perspective: f, speakerEntityId: h } = u, m = pc(e, f, a, c, t.erasedFloors, t.maskedSentExclusions), v = f.mode === "character" ? { ...c, events: m.events, floorActiveEntityIds: void 0 } : e, { onstageEntityIds: g } = Ia(v, s);
+  const { authorityGraph: e, effectiveMaxFloor: s, initialIntent: i } = t, o = ((y = i == null ? void 0 : i.timeConstraint) == null ? void 0 : y.asOfFloor) ?? ((b = i == null ? void 0 : i.timeConstraint) == null ? void 0 : b.toFloor), r = o === void 0 ? void 0 : Math.min(s, o), a = r ?? s, c = Td(e, a), d = [...c.entities.values()].filter((k) => k.kind === "character" && k.firstFloor <= a), l = new Set(d.filter((k) => ma(k, t.userName)).map((k) => k.id)), u = t.policy ?? Ub(t), { perspective: f, speakerEntityId: h } = u, m = pc(e, f, a, c, t.erasedFloors, t.maskedSentExclusions), v = f.mode === "character" ? { ...c, events: m.events, floorActiveEntityIds: void 0 } : e, { onstageEntityIds: g } = Ia(v, s);
   if (u.mode === "scene_partitioned")
     for (const k of g) l.has(k) || g.delete(k);
   for (const k of u.onstageNpcIds) g.add(k);
@@ -15682,7 +15682,7 @@ const xr = (t, e = 48) => {
   const s = Array.from(t.replace(/\s+/g, " ").trim());
   return s.length > e ? s.slice(0, e).join("") + "…" : s.join("");
 };
-function Td(t, e, s) {
+function Pd(t, e, s) {
   var A, w, k, E, I, M, C;
   const { perspective: i, perspectiveView: o } = e, r = e.asOfFloor ?? e.effectiveMaxFloor, a = i.mode === "character" ? i.entityIds ?? [] : void 0, c = (S) => {
     var _;
@@ -15707,7 +15707,7 @@ function Td(t, e, s) {
   }
   if (t.lifecycle === "broken") for (const S of o.edges.values()) {
     if (!c(S.sourceFloor) || S.validFromFloor > r || S.invalidAtFloor !== void 0 && S.invalidAtFloor <= r) continue;
-    const _ = Wf(S, o.events);
+    const _ = Hf(S, o.events);
     if (_ && t.sourceEventIds.includes(_) && d(S.fromId) && d(S.toId)) return;
   }
   const h = t.participants.filter((S) => o.sanitizedEntities.has(S.entityId) && (S.status !== "originator" || u && c(S.acquiredAtFloor) && (!t.sourceEventIds.length || a.includes(S.entityId) || !!S.sourceEventId && d(S.sourceEventId))) && kb(t, S, a, d, r));
@@ -15729,7 +15729,7 @@ function yx(t, e) {
   if (!s || s.chatId !== t.chatId) return;
   const o = /* @__PURE__ */ new Set([...i.hiddenFloorIds ?? [], ...((a = t.recallSnapshot) == null ? void 0 : a.truncationPlan.hiddenFloorIds) ?? []]), r = /* @__PURE__ */ new Map();
   for (const c of s.covenants.values()) {
-    const d = Td(c, i, o);
+    const d = Pd(c, i, o);
     d && r.set(d.id, e === t.turnContext.effectiveMaxFloor ? d : { ...d, participants: d.participants.filter((l) => l.acquiredAtFloor <= e) });
   }
   return { ...s, covenants: r };
@@ -15874,7 +15874,7 @@ function xx(t, e, s, i, o) {
   }
   return l;
 }
-const Sh = "ChronoWeave Stage | 本轮叙事舞台与角色正向心智锚定（仅呈现各角色真实可知内容，禁止替玩家做决定）";
+const xh = "ChronoWeave Stage | 本轮叙事舞台与角色正向心智锚定（仅呈现各角色真实可知内容，禁止替玩家做决定）";
 function eI(t, e, s) {
   var w;
   const { turnContext: i, covenantSettings: o } = t, { effectiveMaxFloor: r, perspective: a, speakerEntityId: c, onstageEntityIds: d } = i, l = a.mode === "character", u = i.asOfFloor ?? r, f = i.perspectiveView, h = { ...e, entities: f.sanitizedEntities, events: f.events, edges: f.edges, timeline: f.timeline }, m = t.userName ?? i.userName, v = [.../* @__PURE__ */ new Set([c, ...d])].filter((k) => {
@@ -15906,7 +15906,7 @@ function eI(t, e, s) {
   }, b = s && y(u) ? ((w = e.activeFloorSwipes.filter((k) => k.floorId <= u && !y(k.floorId)).at(-1)) == null ? void 0 : w.floorId) ?? -1 : u, A = kx(h, t, b, e);
   return { graph: h, actors: v, covenants: g, opportunity: p, loops: A };
 }
-function tI(t, e = eI(t, Fd(t.authorityGraph, t.turnContext.asOfFloor ?? t.turnContext.effectiveMaxFloor), !0)) {
+function tI(t, e = eI(t, Td(t.authorityGraph, t.turnContext.asOfFloor ?? t.turnContext.effectiveMaxFloor), !0)) {
   var F, B;
   const { turnContext: s } = t, { perspectiveView: i } = s, { graph: o, covenants: r, opportunity: a, loops: c } = e, d = [...new Set(s.perspective.entityIds)], l = d.length === 1 ? d[0] : void 0, u = s.asOfFloor ?? s.effectiveMaxFloor, f = /* @__PURE__ */ new Set([...s.hiddenFloorIds ?? [], ...((F = t.recallSnapshot) == null ? void 0 : F.truncationPlan.hiddenFloorIds) ?? []]), h = (P) => {
     var N, G;
@@ -15998,10 +15998,10 @@ function sI(t) {
     promptText: "",
     estimatedTokens: 0
   }, l = i.injectTokenBudget;
-  if (!ao(i, e) || !i.stageBriefingEnabled || !(l > Js(Sh))) return d;
+  if (!ao(i, e) || !i.stageBriefingEnabled || !(l > Js(xh))) return d;
   const u = s.asOfFloor ?? o, f = r.mode === "character";
   if (f && !((F = r.entityIds) != null && F.length)) return d;
-  const h = s.policy.dualPassEnabled && !t.sharedOnlyFallback, m = h ? nI : iI, v = s.policy.onstageNpcIds, g = s.policy.mode === "scene_partitioned" && f && v.length >= 2 && ((B = r.entityIds) == null ? void 0 : B.length) === v.length && v.every((D) => r.entityIds.includes(D)), p = Fd(t.authorityGraph, u);
+  const h = s.policy.dualPassEnabled && !t.sharedOnlyFallback, m = h ? nI : iI, v = s.policy.onstageNpcIds, g = s.policy.mode === "scene_partitioned" && f && v.length >= 2 && ((B = r.entityIds) == null ? void 0 : B.length) === v.length && v.every((D) => r.entityIds.includes(D)), p = Td(t.authorityGraph, u);
   if (g) {
     if (!p.world) return d;
     const D = t.recallSnapshot, z = rI(
@@ -16030,7 +16030,7 @@ function sI(t) {
     const T = (M === D ? "" : `
 ` + D) + `
 ` + z, R = g ? d.promptText.slice(0, -m.length - 1) + T + `
-` + m : (d.promptText || Sh) + T, O = Js(R);
+` + m : (d.promptText || xh) + T, O = Js(R);
     return O > l ? (S = !0, (D === "@TRUTH_SYNC" || D === "@EPISTEMIC_LANES") && (_ = !0), !1) : (M = D, d.promptText = R, d.estimatedTokens = O, !0);
   };
   E && x("@COVENANT_STAGE", E.directiveText) && (d.opportunity = E);
@@ -16065,7 +16065,7 @@ function Ex(t, e, s) {
   if (o >= 0) return t.slice(0, o + 2) + s + `
 ` + t.slice(o + 2);
 }
-function xh(t) {
+function Eh(t) {
   return [t.opening, ...t.lines, t.closing].join(`
 `);
 }
@@ -16081,7 +16081,7 @@ function Ya(t, e, s) {
   }, a = /* @__PURE__ */ new Map(), c = { location: "位置", holder: "持有者", health: "健康", life: "生死", faction: "阵营", trait: "特征" }, d = new Set([...t.stateSlots.values()].map((l) => l.claim));
   for (const l of i) {
     const u = t.claims.get(l);
-    if (!u || md(e.claims.get(l)).some((g) => !i.has(g))) continue;
+    if (!u || gd(e.claims.get(l)).some((g) => !i.has(g))) continue;
     const { subject: f, predicate: h, value: m } = u, v = m.kind === "entity" ? r(m.id) : String(m.value);
     h === "event" ? a.set(l, v) : (d.has(l) || h === "trait") && a.set(l, r(f) + "的" + (c[h] ?? h) + "：" + v);
   }
@@ -16154,7 +16154,7 @@ function rI(t, e, s, i, o = [], r) {
   return { shared: f, roles: h };
 }
 function Cx(t, e, s) {
-  const i = s ? [t.shared] : [t.shared, ...t.roles.values()], o = i.map((c) => ({ ...c, lines: [] })), r = () => [Sh, ...o.map(xh), s ? nI : iI].join(`
+  const i = s ? [t.shared] : [t.shared, ...t.roles.values()], o = i.map((c) => ({ ...c, lines: [] })), r = () => [xh, ...o.map(Eh), s ? nI : iI].join(`
 `);
   let a = e - Js(r());
   if (a < 0) return "";
@@ -16340,7 +16340,7 @@ class Ax {
     if (this.skipAutomaticSimulation(e, s) || this.session.disposed || !i.enabled || !i.simulation.autoEnabled || !Qn(i.simulation, e.chatId) || this.session.simulationOrigin === "manual" || this.session.host.chatId !== e.chatId) return;
     const o = this.actions.simulationView(e.floorId);
     if (!o) return;
-    const { graph: r, simulation: a } = o, c = nh({ delta: e, graph: r, simulation: a, settings: i.simulation });
+    const { graph: r, simulation: a } = o, c = ih({ delta: e, graph: r, simulation: a, settings: i.simulation });
     this.session.setState({ lastTensionPreview: { floorId: e.floorId, mode: c.mode, tension: c.nextTension, reasons: c.reasons, evaluatedAt: Date.now() } }), c.mode !== "idle" && this.startSimulationTask({ floorId: e.floorId, mode: c.mode }, e).catch(() => {
     });
   }
@@ -16379,7 +16379,7 @@ class Ax {
       if (!y || y.graph.chatId !== o || y.simulation.chatId !== o) return;
       const { graph: b, simulation: A } = y, w = this.session.graphRevision, k = this.session.graphContentVersion, E = this.session.simRevision, I = () => w !== this.session.graphRevision || k !== this.session.graphContentVersion || E !== this.session.simRevision;
       m("evaluating");
-      const M = s ?? this.session.deltas.find((F) => F.floorId === r && F.swipeId === c && bs(F)), C = M ? nh({ delta: M, graph: b, simulation: A, settings: i.simulation }) : null, S = s ? (C == null ? void 0 : C.mode) ?? "idle" : e.mode;
+      const M = s ?? this.session.deltas.find((F) => F.floorId === r && F.swipeId === c && bs(F)), C = M ? ih({ delta: M, graph: b, simulation: A, settings: i.simulation }) : null, S = s ? (C == null ? void 0 : C.mode) ?? "idle" : e.mode;
       if (C && this.session.setState({ lastTensionPreview: { floorId: r, mode: S, tension: C.nextTension, reasons: C.reasons, evaluatedAt: Date.now() } }), S === "idle") return;
       h() && this.session.state.simulationJob && this.session.state.simulationJob.mode !== S && this.session.setState({ simulationJob: { ...this.session.state.simulationJob, mode: S } });
       let _;
@@ -16501,14 +16501,14 @@ class Ax {
     const a = this.session.host.chatId;
     if (!a || this.session.state.chatId !== a) throw new Error("尚未选择聊天");
     if (!Number.isInteger(e) || !Number.isInteger(s) || e < 0 || e > s || s >= this.session.host.chat.length) throw new Error("章节楼层范围无效");
-    const c = this.session.state.settings, d = this.session.state.projectedGraph.activeFloorSwipes, l = this.session.deltas, u = Pl(
+    const c = this.session.state.settings, d = this.session.state.projectedGraph.activeFloorSwipes, l = this.session.deltas, u = Rl(
       a,
       d,
       l,
       s,
       this.session.overrides,
       (w = En(this.session.state.projectedGraph)) == null ? void 0 : w.options
-    ), f = i.perspectiveScope ?? "omniscient", h = uh(u, e, s, i), m = Tf(e, s, f, h), v = "章节重生成参数与目标章节标识不一致", g = () => {
+    ), f = i.perspectiveScope ?? "omniscient", h = hh(u, e, s, i), m = Pf(e, s, f, h), v = "章节重生成参数与目标章节标识不一致", g = () => {
       if (i.expectedChapterId === void 0) return;
       if (i.expectedChapterId !== m) throw new Error(v);
       const E = this.session.state.chapters.find((S) => S.id === i.expectedChapterId);
@@ -16529,7 +16529,7 @@ class Ax {
     try {
       const E = await new fS(this.session.llm, this.session.embeddings, this.session.logger).compact(a, e, s, d, l, u, y, A, b.signal, i);
       if (b.signal.aborted || this.session.disposed || a !== this.session.host.chatId || this.session.chapterAbort !== b || (await this.actions.refresh(), b.signal.aborted || this.session.disposed || a !== this.session.host.chatId || this.session.chapterAbort !== b)) return null;
-      const I = this.session.state.projectedGraph.activeFloorSwipes, M = this.session.state.projectedGraph, [C] = Rf(
+      const I = this.session.state.projectedGraph.activeFloorSwipes, M = this.session.state.projectedGraph, [C] = $f(
         [E],
         I,
         this.session.deltas,
@@ -16609,7 +16609,7 @@ class Ax {
           v ?? (v = o.entities.values());
           for (const A of v)
             if (A.kind === "character") {
-              m.push(..._d(o, r, [A.id], { targetActorId: A.id })), u() && (g(), y = !0);
+              m.push(...Fd(o, r, [A.id], { targetActorId: A.id })), u() && (g(), y = !0);
               return;
             }
           u() && (s.l2Summary = { chatId: e, snapshotRevision: i, actors: m, updatedAt: ((b = o.activeFloorSwipes.at(-1)) == null ? void 0 : b.floorId) ?? 0 });
@@ -16655,7 +16655,7 @@ class Ax {
         let C = l, S;
         if (a === "shared") {
           const x = Math.min(E.at(-1), M + f - 1);
-          if (m = uh(l, M, x, { perspectiveScope: a }, !0), !m.length) break;
+          if (m = hh(l, M, x, { perspectiveScope: a }, !0), !m.length) break;
           const F = _n(
             l,
             { mode: "character", entityIds: m },
@@ -16894,12 +16894,12 @@ function _x(t, e, s, i) {
   }
   return c;
 }
-function $g(t, e = Date.now()) {
+function Og(t, e = Date.now()) {
   for (const s of t.alertKnowledgeGrants ?? []) e = Math.max(e, s.createdAt + 1);
   for (const s of t.alertGuessBeliefs ?? []) e = Math.max(e, s.createdAt + 1);
   return e;
 }
-function Og(t, e, s, i) {
+function Lg(t, e, s, i) {
   (t.alertKnowledgeGrants ?? (t.alertKnowledgeGrants = [])).push({ id: rc(e), alertId: e, active: !1, sourcePath: s, createdAt: i });
 }
 class Fx {
@@ -17051,12 +17051,12 @@ class Fx {
               const z = new Set(e.type === "resolve_alert" ? [e.alertId] : e.alertIds), $ = M.manualOverrides, { alerts: T } = _(), R = new Map(T.map((se) => [se.id, se]));
               if ([...z].some((se) => !R.has(se))) throw new Error("当前对话分支不存在该告警，请刷新后重试");
               const O = (N = En(M)) == null ? void 0 : N.activeAlertGrants, { resolution: j, note: V } = e, L = (j === "dismissed" || j === "resolved") && !(V != null && V.trim()) && Ib(z, R, b, $);
-              let Y = $g($, C);
+              let Y = Og($, C);
               const ee = /* @__PURE__ */ new Set();
               for (const se of z) {
                 const ce = R.get(se), fe = { sourcePath: a, createdAt: Y++ };
                 if (ce.kind === "epistemic_leak") {
-                  const ne = rc(se), he = O == null ? void 0 : O.get(ne), re = gf(se), X = ce.involvedEntityIds[0], U = Qu(ce, (q) => {
+                  const ne = rc(se), he = O == null ? void 0 : O.get(ne), re = pf(se), X = ce.involvedEntityIds[0], U = Yu(ce, (q) => {
                     var Q, ie;
                     return (ie = (Q = M.world) == null ? void 0 : Q.assertionHistory.get(q)) == null ? void 0 : ie.claim;
                   }), W = j === "marked_guess" || ce.resolution === "marked_guess" || ((G = M.world) == null ? void 0 : G.assertions.has(re));
@@ -17086,7 +17086,7 @@ class Fx {
                     };
                     if (he && ce.resolution === j && ce.resolvedAt === he.createdAt && $t(he.sourcePath) === $t(a) && $t(he.edge) === $t(q)) continue;
                     ($.alertKnowledgeGrants ?? ($.alertKnowledgeGrants = [])).push({ ...fe, id: ne, alertId: se, active: !0, edge: q }), ee.add(se);
-                  } else he && (Og($, se, a, fe.createdAt), ee.add(se));
+                  } else he && (Lg($, se, a, fe.createdAt), ee.add(se));
                 }
                 const J = ee.has(se);
                 if (L && !J && !L.has(se)) {
@@ -17198,11 +17198,11 @@ class Fx {
         (!f() || !this.session.matchesPublishedSources(B, F) || !Ii(this.actions.branchSnapshot({ deltas: B }).branchPath, F)) && r();
         const P = this.actions.graphForPath(c, F, B, b), N = (M = (I = En(P)) == null ? void 0 : I.activeAlertGrants) == null ? void 0 : M.get(x.edgeId), G = "当前对话分支不存在该知情边，请刷新后重试";
         if (!P.edges.has(x.edgeId)) throw new Error(G);
-        const D = $g(b);
+        const D = Og(b);
         if (x.type === "delete_edge") {
           const Y = (N == null ? void 0 : N.alertId) ?? ((S = (C = this.session.state.continuityAlerts) == null ? void 0 : C.find((ee) => rc(ee.id) === x.edgeId)) == null ? void 0 : S.id);
           if (!Y) throw new Error(G);
-          Og(b, Y, F, D);
+          Lg(b, Y, F, D);
           return;
         }
         if (!(N != null && N.edge)) throw new Error(G);
@@ -17269,7 +17269,7 @@ const ki = "[此段内容对当前视角不可见]", cI = Symbol("promptSource")
 function Tx(t, e) {
   return { ...t, [cI]: e };
 }
-const Px = /（[^（）\r\n]*(?:暗自|心里|心想|盘算|心道|暗想)[^（）\r\n]*）/gu, Lg = /^\s*<(think|r|reasoning)>([\s\S]*?)<\/\1>\s*/i, Ng = /<\s*\/?\s*(?:think|thinking|r|reasoning|private|secret|inner_thought|thought|mind|内心|心理|平行世界|parallel_world|offstage|cutaway|暗线|幕后)(?=[\s/>]|$)/i;
+const Px = /（[^（）\r\n]*(?:暗自|心里|心想|盘算|心道|暗想)[^（）\r\n]*）/gu, Ng = /^\s*<(think|r|reasoning)>([\s\S]*?)<\/\1>\s*/i, Dg = /<\s*\/?\s*(?:think|thinking|r|reasoning|private|secret|inner_thought|thought|mind|内心|心理|平行世界|parallel_world|offstage|cutaway|暗线|幕后)(?=[\s/>]|$)/i;
 function Rx(t, e) {
   if (t = t.replaceAll(e, ""), !t.includes("<")) return t;
   const s = [], i = [];
@@ -17294,7 +17294,7 @@ function Rx(t, e) {
   for (let u = 0; u < t.length; u++) a[u] || (l += t[u]);
   return l;
 }
-function mu(t, e) {
+function gu(t, e) {
   let s = 0;
   for (const i of t) {
     if (s = e.indexOf(i, s), s < 0) return !1;
@@ -17303,7 +17303,7 @@ function mu(t, e) {
   return !0;
 }
 const Lr = /<\s*(\/?)\s*([^\s/<>="']+)(?=[\s/>]|$)(?:"[^"]*"|'[^']*'|[^'">])*>/y;
-function Dg(t, e, s, i, o) {
+function Bg(t, e, s, i, o) {
   const r = [];
   let a = "";
   for (let c = e; c < s; ) {
@@ -17364,13 +17364,13 @@ function $x(t, e, s, i, o = [], r = []) {
       let k = "", E = "";
       for (let S = f; S < g; S++) l.has(S) && (k += t[S]);
       for (let S = h; S < p; S++) u.has(S) && (E += s[S]);
-      if (E && !mu(E, k)) return !1;
-      const I = Dg(t, f, g, c, l), M = Dg(s, h, p, d, u);
+      if (E && !gu(E, k)) return !1;
+      const I = Bg(t, f, g, c, l), M = Bg(s, h, p, d, u);
       if (M.externalWs) {
         const S = I.externalWs.split("").filter(Boolean).join("");
         let _ = "";
         for (let x = f; x < g; x++) !a(o, x) && !c.has(x) && !l.has(x) && /\s/.test(t[x]) && (_ += t[x]);
-        if (!mu(M.externalWs, S) || !mu(M.externalWs, _)) return !1;
+        if (!gu(M.externalWs, S) || !gu(M.externalWs, _)) return !1;
       }
       let C = 0;
       for (const S of M.blocks) {
@@ -17406,7 +17406,7 @@ function Ox(t) {
   }
   return { sources: e, spans: s };
 }
-function Bg(t, e) {
+function zg(t, e) {
   var r;
   let s = "", i = 0;
   for (const a of e) {
@@ -17428,7 +17428,7 @@ function Lx(t, e, s) {
   return !0;
 }
 function Nx(t, e, s) {
-  const i = /* @__PURE__ */ new Set(), o = e ?? bf(t);
+  const i = /* @__PURE__ */ new Set(), o = e ?? If(t);
   if (!s.audienceEntityIds.length) {
     for (const a of t.spans.values())
       Lx(t, o, a) && i.add(a.id);
@@ -17472,7 +17472,7 @@ function ra({ chatCopy: t, floorIds: e, queryFloorId: s, world: i, authorityGrap
       const q = F.reasoning.format(N);
       q && N.startsWith(q) ? (N = N.slice(q.length), P(F.reasoning.text), P(q)) : (d == null || d(F.reasoning.text), d == null || d(q));
     }
-    f && (N = N.replace(Lg, (q, Q, ie) => (P(ie), "")));
+    f && (N = N.replace(Ng, (q, Q, ie) => (P(ie), "")));
     const G = r == null ? void 0 : r(N), D = (G == null ? void 0 : G.cleanedProse) ?? N, z = To(D), $ = v.get(x) ?? [], T = (a == null ? void 0 : a.has(x)) || (i == null ? void 0 : i.erasedContentHashes.has(z)) || $.some((q) => (i == null ? void 0 : i.erasedSourceIds.has(q.id)) || (i == null ? void 0 : i.erasedContentHashes.has(q.contentHash)));
     if (!f && !T) return _.mes;
     const R = _.is_system ? "system" : _.is_user ? "user" : "assistant", O = _.swipe_id ?? 0, j = $.find((q) => q.swipeId === O && q.role === R && q.contentHash === z) ?? $.find((q) => q.swipeId === O && q.role === R), V = c && j && g.get(j.id), H = (V == null ? void 0 : V.length) && (j == null ? void 0 : j.contentHash) === z && V.every(({ start: q, end: Q, text: ie }) => Number.isInteger(q) && Number.isInteger(Q) && q >= 0 && Q > q && Q <= D.length && D.slice(q, Q) === ie);
@@ -17485,7 +17485,7 @@ function ra({ chatCopy: t, floorIds: e, queryFloorId: s, world: i, authorityGrap
       sourceId: (j == null ? void 0 : j.id) ?? "live_" + x,
       speakerName: _.name,
       unclosedStrategy: "paragraph"
-    }), Y = f ? F == null ? void 0 : F.raw.replace(Lg, "") : F == null ? void 0 : F.raw, ee = N.trim() ? L(N) : void 0, se = Y !== void 0 && Y !== N ? {
+    }), Y = f ? F == null ? void 0 : F.raw.replace(Ng, "") : F == null ? void 0 : F.raw, ee = N.trim() ? L(N) : void 0, se = Y !== void 0 && Y !== N ? {
       raw: Y,
       ...L(Y),
       mapping: H ? r == null ? void 0 : r(Y) : void 0
@@ -17496,7 +17496,7 @@ function ra({ chatCopy: t, floorIds: e, queryFloorId: s, world: i, authorityGrap
       G,
       se.spans.filter(vs),
       (ee == null ? void 0 : ee.spans.filter(vs)) ?? []
-    ), fe = !$.length && !T && !!ee && !ee.diagnostics.length && !Ng.test(N) && (!(F != null && F.raw) || !Ng.test(F.raw));
+    ), fe = !$.length && !T && !!ee && !ee.diagnostics.length && !Dg.test(N) && (!(F != null && F.raw) || !Dg.test(F.raw));
     if (A || !Number.isInteger(x) || x < 0 ? (l.ambiguousFloorMapping = !0, w(x, "mapping_invalid")) : F != null && F.continueReasoningPrefix ? w(x, "continue_reasoning_prefix") : $.length && !j ? w(x, "source_conflict") : j && j.contentHash !== z ? w(x, "content_hash_mismatch") : V != null && V.length && !H ? w(x, "span_mismatch") : !ce && !fe && w(x, "prompt_mismatch"), !ee) return F != null && F.raw ? ki : N;
     l.diagnostics.push(...ee.diagnostics);
     const J = (q) => {
@@ -17548,9 +17548,9 @@ function ra({ chatCopy: t, floorIds: e, queryFloorId: s, world: i, authorityGrap
           !Q[Ge] && (q[Ge] || !G && /\s/u.test(N[Ge])) && (Re += N[Ge]);
         Re.trim() && Ae.push({ ...be, text: Re });
       }
-      re = Bg(N, Ae);
+      re = zg(N, Ae);
     } else {
-      re = Bg(N, ee.spans.filter((Q) => !ne.has(Q)));
+      re = zg(N, ee.spans.filter((Q) => !ne.has(Q)));
       const q = [];
       if (!ce)
         for (const Q of he)
@@ -17613,7 +17613,7 @@ function Dx(t, e, s, i, o) {
     }
   }
   if (r.size) {
-    for (const [l, u] of fd(t))
+    for (const [l, u] of md(t))
       for (const f of u) if (r.has(f)) {
         a.add(l);
         break;
@@ -17633,9 +17633,9 @@ function Dx(t, e, s, i, o) {
   return { excludedSpans: r, excludedClaims: a };
 }
 function Bx(t, e, s, i, o = "intersection", r) {
-  return Eh(t, e, s, i, o, r).graph;
+  return Ch(t, e, s, i, o, r).graph;
 }
-function Eh(t, e, s, i, o = "intersection", r) {
+function Ch(t, e, s, i, o = "intersection", r) {
   if (s.mode !== "character") return { graph: t, secretFloors: /* @__PURE__ */ new Set() };
   const a = _n(e, s, {
     entities: [...t.entities.values()],
@@ -17663,7 +17663,7 @@ function Eh(t, e, s, i, o = "intersection", r) {
     secretTerms: [...a.secretTerms].sort()
   } };
 }
-function zg(t) {
+function jg(t) {
   var e;
   return {
     entities: Object.fromEntries(t.entities),
@@ -17676,12 +17676,12 @@ function zg(t) {
     floorClocks: Object.fromEntries(((e = t.timeline) == null ? void 0 : e.floorClocks) ?? [])
   };
 }
-function jg(t) {
+function Wg(t) {
   if (!t) return;
   const { id: e, protocol: s, stProfileId: i, model: o, stream: r, temperature: a, maxTokens: c, timeoutSec: d, thinkingEffort: l, excludedParams: u } = t, f = s === "st_profile" ? void 0 : Ko(t.baseUrl, { kind: "llm", protocol: s, model: o, stream: r }).url;
   return { id: e, protocol: s, stProfileId: i, url: f, model: o, stream: r, temperature: a, maxTokens: c, timeoutSec: d, thinkingEffort: l, excludedParams: u };
 }
-function Wg(t, e, s, i, o) {
+function Hg(t, e, s, i, o) {
   const { floorId: r } = s;
   if (!bs(s) || t.floorDeltaStatus.get(r) !== "ok") return !1;
   const a = [...t.events.values()].filter((u) => u.floorId === r), c = s.evidenceSpans.filter((u) => u.floorId === r), d = _n(t, e, { events: a, spans: c, asOfFloor: o });
@@ -17735,7 +17735,7 @@ class zx {
     if (s.mode === "character") for (const p of i) {
       const y = r.get(p), b = f.get(p), A = u.get(p);
       if (!(!b || A.is_user || (y ? m(y) : d))) {
-        if (y && Wg(e, s, y, v(p, b))) {
+        if (y && Hg(e, s, y, v(p, b))) {
           g.add(p);
           continue;
         }
@@ -17844,7 +17844,7 @@ class zx {
       M,
       b,
       A
-    ), se = i === void 0 ? void 0 : Y(A ? ra({ chatCopy: [{ mes: i, is_user: !0 }], policy: y }).sanitizedQueryText : i), ce = m.world && (y.recallScope === "union" || b) ? Dx(m.world, P, G, R, y.recallScope) : void 0, fe = Eh(m, m, C, void 0, y.recallScope, ce), { graph: J, secretFloors: ne } = fe, he = l.projectedCovenants, re = (de) => {
+    ), se = i === void 0 ? void 0 : Y(A ? ra({ chatCopy: [{ mes: i, is_user: !0 }], policy: y }).sanitizedQueryText : i), ce = m.world && (y.recallScope === "union" || b) ? Dx(m.world, P, G, R, y.recallScope) : void 0, fe = Ch(m, m, C, void 0, y.recallScope, ce), { graph: J, secretFloors: ne } = fe, he = l.projectedCovenants, re = (de) => {
       var He;
       if (!he || de === l.projectedGraph) return he;
       const Pe = ((He = de.activeFloorSwipes.at(-1)) == null ? void 0 : He.floorId) ?? -1;
@@ -17863,22 +17863,22 @@ class zx {
       edges: J.edges,
       sanitizedEntities: J.entities,
       secretFloors: ne,
-      breakEvidence: Hf(m)
+      breakEvidence: Uf(m)
     } }, Q = (de) => (X == null ? void 0 : X.chatId) === v && ao(u.covenant, v) && [...X.covenants.values()].some((Pe) => {
       var He;
-      return ((He = Td(Pe, de, U)) == null ? void 0 : He.lifecycle) === "awaiting_response";
+      return ((He = Pd(Pe, de, U)) == null ? void 0 : He.lifecycle) === "awaiting_response";
     }), ie = new Set(M);
     if (ie.size) for (const de of R.report.deliveredSpanIds) {
       const Pe = J.spans.get(de);
       Pe && ie.delete(Pe.floorId);
     }
-    const Ae = S ? P.filter((de) => !ne.has(de) && !ie.has(de)) : P, be = Ae.slice(-3).filter((de) => de !== z), Re = [...Ae].reverse().find((de) => !k[de].is_user), Ge = se ?? O.get(z) ?? "", Le = Hl({
+    const Ae = S ? P.filter((de) => !ne.has(de) && !ie.has(de)) : P, be = Ae.slice(-3).filter((de) => de !== z), Re = [...Ae].reverse().find((de) => !k[de].is_user), Ge = se ?? O.get(z) ?? "", Le = Ul({
       latestUserText: Ge,
       latestAssistantText: Re === void 0 ? "" : O.get(Re),
       recentTexts: be.map((de) => O.get(de)).filter(Boolean),
       hasAwaitingCovenant: Q(q),
       graph: J
-    }), st = ((pe = Le.timeConstraint) == null ? void 0 : pe.asOfFloor) ?? ((Fe = Le.timeConstraint) == null ? void 0 : Fe.toFloor), Ve = st === void 0 ? void 0 : Math.min(st, g), xe = ($e = Le.timeConstraint) == null ? void 0 : $e.fromFloor, Oe = Ve === void 0 || g < 0 ? m : pn(m, Ve, { preserveDeletions: !0 }), Ke = Oe === m ? fe : Eh(Oe, Oe, C, Ve, y.recallScope, ce), ve = Ke.graph;
+    }), st = ((pe = Le.timeConstraint) == null ? void 0 : pe.asOfFloor) ?? ((Fe = Le.timeConstraint) == null ? void 0 : Fe.toFloor), Ve = st === void 0 ? void 0 : Math.min(st, g), xe = ($e = Le.timeConstraint) == null ? void 0 : $e.fromFloor, Oe = Ve === void 0 || g < 0 ? m : pn(m, Ve, { preserveDeletions: !0 }), Ke = Oe === m ? fe : Ch(Oe, Oe, C, Ve, y.recallScope, ce), ve = Ke.graph;
     Oe !== m && (X = re(Oe));
     const ue = vx({
       ...p,
@@ -17893,7 +17893,7 @@ class zx {
       const Pe = O.get(de);
       if (!Pe) return !1;
       const He = I.get(de);
-      return He ? !bs(He) || Oe.floorDeltaStatus.get(de) !== "ok" ? !1 : L(He) ? de !== z || !!k[de].is_user || H.has(de) || !He.upsertEvents.some((Ye) => !Ye.actorIds.length && !ve.events.has(Ye.id)) : S && !(Oe === m && V.has(de)) && !Wg(Oe, C, He, ee(de, Pe), Ve) ? !1 : !He.upsertEvents.some((Ye) => {
+      return He ? !bs(He) || Oe.floorDeltaStatus.get(de) !== "ok" ? !1 : L(He) ? de !== z || !!k[de].is_user || H.has(de) || !He.upsertEvents.some((Ye) => !Ye.actorIds.length && !ve.events.has(Ye.id)) : S && !(Oe === m && V.has(de)) && !Hg(Oe, C, He, ee(de, Pe), Ve) ? !1 : !He.upsertEvents.some((Ye) => {
         var It;
         return ((It = Oe.world) == null ? void 0 : It.retractions.has(Ye.id)) || !ve.events.has(Ye.id);
       }) : A || !S;
@@ -17909,7 +17909,7 @@ class zx {
     const ke = [...I.values()].filter((de) => Be(de.floorId) && (!S || we.has(de.floorId))).map((de) => (S || M.has(de.floorId)) && de.nextTurnHooks ? { ...de, nextTurnHooks: void 0 } : de), ze = yr(y) ? G.map((de, Pe) => {
       const He = P[Pe], Ye = I.get(He);
       return M.has(He) ? { mes: ki } : Be(He) ? Ye && !L(Ye) && !Ye.evidenceSpans.length ? j.get(He) : de : He === z && de.is_user ? j.get(He) : { mes: ki };
-    }) : G, et = e === l.projectedGraph && s.hiddenFloorIds === ((pt = l.truncationPlan) == null ? void 0 : pt.hiddenFloorIds) ? c.branchSignature : Ih(e, new Set(s.hiddenFloorIds));
+    }) : G, et = e === l.projectedGraph && s.hiddenFloorIds === ((pt = l.truncationPlan) == null ? void 0 : pt.hiddenFloorIds) ? c.branchSignature : wh(e, new Set(s.hiddenFloorIds));
     return {
       failClosedReason: void 0,
       chatId: v,
@@ -17961,10 +17961,10 @@ class zx {
       ...e.reroll ? [e.reroll.nonce] : [],
       e.chatId,
       e.planSignature,
-      Ih(e.authorityGraph, new Set(s.hiddenFloorIds)),
+      wh(e.authorityGraph, new Set(s.hiddenFloorIds)),
       l,
-      zg(e.graph),
-      zg(e.localGraph),
+      jg(e.graph),
+      jg(e.localGraph),
       b,
       e.queryText,
       e.latestAssistantText,
@@ -17992,8 +17992,8 @@ class zx {
       i.covenant.dualPassPresetId,
       i.retrieval.mode,
       e.deliveredSpanIds,
-      jg(v),
-      jg(g),
+      Wg(v),
+      Wg(g),
       v || g ? Rc(i.llmGuard).effective : void 0,
       i.activeEmbeddingPresetId,
       p && [
@@ -18020,7 +18020,7 @@ class zx {
 function vc(t) {
   return /[\p{L}\p{N}].*[\p{L}\p{N}]/su.test(t.replace(/[嗯哦啊呀呐啦吧呢呵哈唉哼喂]/g, ""));
 }
-function Ul(t, e) {
+function ql(t, e) {
   return vc(t.text) || e.match(t.text).some((s) => s.confidence >= 0.5);
 }
 const lI = [
@@ -18030,7 +18030,7 @@ const lI = [
   "openLoop",
   "vector",
   "ppr"
-], jx = 10, Wx = 35, Hx = 80, Ux = 12, Ch = 1.2, Ur = 0.8, dI = 6, zn = {
+], jx = 10, Wx = 35, Hx = 80, Ux = 12, Mh = 1.2, Ur = 0.8, dI = 6, zn = {
   bm25f: 0.8,
   entity: 0.25,
   concept: 0.65,
@@ -18045,17 +18045,17 @@ function uI(t, e) {
     return {
       bm25f: Math.min(zn.bm25f, h),
       concept: Math.min(zn.concept, f),
-      chapter: Math.min(Ch, f)
+      chapter: Math.min(Mh, f)
     };
   }
-  const a = r >= 6 ? 2.2 : r >= 2 ? 1.15 : 0.8, c = Math.max(zn.bm25f, i * a), d = Math.max(zn.concept, i * 1.55), l = Math.max(Ch, i * 1.4);
+  const a = r >= 6 ? 2.2 : r >= 2 ? 1.15 : 0.8, c = Math.max(zn.bm25f, i * a), d = Math.max(zn.concept, i * 1.55), l = Math.max(Mh, i * 1.4);
   return { bm25f: c, concept: d, chapter: l };
 }
 const qx = {
   bm25f: { maxRank: 5, minRaw: 1.8 },
   openLoop: { maxRank: 3, minRaw: 1.5 },
   vector: { maxRank: 5, minRaw: 0.42 }
-}, gu = {
+}, pu = {
   fact: { bm25f: 0.36, entity: 0.22, concept: 0.08, openLoop: 0.06, vector: 0.22, ppr: 0.16 },
   state: { bm25f: 0.28, entity: 0.28, concept: 0.06, openLoop: 0.08, vector: 0.18, ppr: 0.24 },
   history: { bm25f: 0.3, entity: 0.24, concept: 0.06, openLoop: 0.06, vector: 0.18, ppr: 0.24 },
@@ -18080,7 +18080,7 @@ function hI() {
 function Vx(t, e = lI) {
   const s = hI();
   if (e.length === 0) return s;
-  const i = gu[t.primary] ?? gu.unknown, o = t.kinds.find((c) => c !== t.primary && Gx.has(c)), r = o ? gu[o] : void 0;
+  const i = pu[t.primary] ?? pu.unknown, o = t.kinds.find((c) => c !== t.primary && Gx.has(c)), r = o ? pu[o] : void 0;
   let a = 0;
   for (const c of e) {
     const d = r ? 0.75 * i[c] + 0.25 * r[c] : i[c];
@@ -18171,7 +18171,7 @@ const Qx = {
   entity: 0.25,
   event: 0.75,
   span: 0.8,
-  chapter: Ch
+  chapter: Mh
 }, Yx = {
   entity: 1,
   event: 3.5,
@@ -18266,7 +18266,7 @@ function eE(t) {
     }
   const b = /* @__PURE__ */ new Map(), A = /* @__PURE__ */ new Map();
   for (const T of r.values()) {
-    if (!Ul(T, e.entityTrie)) continue;
+    if (!ql(T, e.entityTrie)) continue;
     const R = g ? p.get(T.id) ?? 0 : 0, O = l.has(T.id) ? d.get(T.id) ?? 0 : 0;
     if ((R >= v.bm25f * 0.5 || O >= zn.vector) && b.set(T.id, Math.max(R, O * 3)), R > 0 && T.eventIds.length > 0) {
       const j = R * 0.95;
@@ -18315,13 +18315,13 @@ function eE(t) {
   }
   for (const T of s.plannerLoopIds ?? [])
     (((z = t.openLoopIds) == null ? void 0 : z.has(T)) ?? Qs(($ = o.get(T)) == null ? void 0 : $.openLoop)) && C.set(T, Math.max(C.get(T) ?? 0, 4));
-  const F = c.some(Mh), B = /* @__PURE__ */ new Map();
+  const F = c.some(Ah), B = /* @__PURE__ */ new Map();
   let P = !1;
   if (F) {
     for (const T of o.keys())
       l.has(T) && (P = !0, B.set(T, d.get(T) ?? 0));
     for (const T of r.values()) {
-      if (!l.has(T.id) || T.eventIds.length === 0 || !Ul(T, e.entityTrie)) continue;
+      if (!l.has(T.id) || T.eventIds.length === 0 || !ql(T, e.entityTrie)) continue;
       const R = d.get(T.id) ?? 0;
       for (const O of T.eventIds) {
         if (!o.has(O)) continue;
@@ -18360,7 +18360,7 @@ function tE(t, e, s) {
     if (d.length < 2 || /^\d{1,2}$/.test(d)) continue;
     const l = i.computeIdf(d);
     if (!l) continue;
-    const u = hf.test(d) ? 1 : Math.max(s, (l / r) ** 2);
+    const u = ff.test(d) ? 1 : Math.max(s, (l / r) ** 2);
     let f = -1;
     for (const { docIdx: h, docId: m } of i.getPostings(d))
       h !== f && (f = h, a.set(m, Math.min(1, (a.get(m) ?? 0) + u)));
@@ -18388,7 +18388,7 @@ function nE(t) {
   }, m = (G) => {
     var D;
     return ((D = a.get(G)) == null ? void 0 : D.kind) === "character";
-  }, v = new Set([...c].filter((G) => !h(G))), g = new Set([...l].filter((G) => m(G) && (!h(G) || !c.has(G)))), p = new Set([...v].filter(m)), y = i.kinds.includes("overview"), b = e.totalEventFloors < Cf, A = i.primary === "low_info" || i.primary === "continue" ? 1 / 0 : sE(o.vectorEvents, r, d), w = o.hasMatchingEventEmbeddings && r.size < dI, k = w && !s.decaySecondary ? [ti(t.queryText), ...s.queries] : s.queries, E = hr(k, s.decaySecondary, (G) => tE(e, G, w ? 0.125 : 0)), I = /* @__PURE__ */ new Set();
+  }, v = new Set([...c].filter((G) => !h(G))), g = new Set([...l].filter((G) => m(G) && (!h(G) || !c.has(G)))), p = new Set([...v].filter(m)), y = i.kinds.includes("overview"), b = e.totalEventFloors < Mf, A = i.primary === "low_info" || i.primary === "continue" ? 1 / 0 : sE(o.vectorEvents, r, d), w = o.hasMatchingEventEmbeddings && r.size < dI, k = w && !s.decaySecondary ? [ti(t.queryText), ...s.queries] : s.queries, E = hr(k, s.decaySecondary, (G) => tE(e, G, w ? 0.125 : 0)), I = /* @__PURE__ */ new Set();
   if (/[0-9０-９]/.test(t.queryText)) {
     const G = /* @__PURE__ */ new Map();
     for (const D of di(t.queryText, void 0, { emitIdentifierParts: !1 }).tokens) {
@@ -18422,7 +18422,7 @@ function nE(t) {
       I.add(G.id);
       continue;
     }
-    if (!Ul(G, e.entityTrie)) continue;
+    if (!ql(G, e.entityTrie)) continue;
     const D = E.get(G.id);
     if (D) for (const z of G.eventIds) E.set(z, Math.max(E.get(z) ?? 0, D));
   }
@@ -18614,7 +18614,7 @@ function iE(t) {
     suppressReason: w
   };
 }
-function Mh(t) {
+function Ah(t) {
   let e = 0;
   for (let s = 0; s < t.length; s++) e += t[s] ** 2;
   return e > 0 && Number.isFinite(e);
@@ -18622,29 +18622,29 @@ function Mh(t) {
 function oE(t, e, s) {
   const i = /* @__PURE__ */ new Map(), o = /* @__PURE__ */ new Set();
   if (e.length === 0) return { scores: i, hasVector: o };
-  const r = e.map((a, c) => Mh(a) ? Mf(c, (s == null ? void 0 : s.decaySecondary) ?? !1, s == null ? void 0 : s.queries[c]) : 0);
+  const r = e.map((a, c) => Ah(a) ? Af(c, (s == null ? void 0 : s.decaySecondary) ?? !1, s == null ? void 0 : s.queries[c]) : 0);
   for (const a of t) {
     if (!a.embedding) continue;
     const c = a.embedding.length;
-    if (!Mh(a.embedding)) continue;
+    if (!Ah(a.embedding)) continue;
     let d = !1, l = 0;
     for (let u = 0; u < e.length; u++) {
       const f = e[u];
       if (!r[u] || f.length !== c) continue;
       d = !0;
-      const h = Ll(f, a.embedding) * r[u];
+      const h = Nl(f, a.embedding) * r[u];
       h > l && (l = h);
     }
     d && (o.add(a.id), l > 0 && i.set(a.id, l));
   }
   return { scores: i, hasVector: o };
 }
-const pu = (t) => t && [...new Set(t)].sort();
+const vu = (t) => t && [...new Set(t)].sort();
 function rE(t) {
   var l;
   const { world: e, spanKnownBy: s, events: i, entities: o } = t, r = t.originalSpans ?? (e == null ? void 0 : e.spans), a = Array.from(t.spans, (u) => {
     var w;
-    const f = r == null ? void 0 : r.get(u.id), h = r ? f == null ? void 0 : f.sequence : u.sequence, m = (f == null ? void 0 : f.sourceId) ?? [u.floorId, u.swipeId, u.role].join("::"), v = f == null ? void 0 : f.perception, g = f && vs(f), p = (f == null ? void 0 : f.speaker) ?? (f == null ? void 0 : f.speakerName) ?? u.speaker, y = (v == null ? void 0 : v.audience) === "self" && !((w = v.recipients) != null && w.length) && !p || !!r && !f, b = pu(s == null ? void 0 : s.get(u.id)), A = JSON.stringify([
+    const f = r == null ? void 0 : r.get(u.id), h = r ? f == null ? void 0 : f.sequence : u.sequence, m = (f == null ? void 0 : f.sourceId) ?? [u.floorId, u.swipeId, u.role].join("::"), v = f == null ? void 0 : f.perception, g = f && vs(f), p = (f == null ? void 0 : f.speaker) ?? (f == null ? void 0 : f.speakerName) ?? u.speaker, y = (v == null ? void 0 : v.audience) === "self" && !((w = v.recipients) != null && w.length) && !p || !!r && !f, b = vu(s == null ? void 0 : s.get(u.id)), A = JSON.stringify([
       u.floorId,
       u.swipeId,
       u.role,
@@ -18658,8 +18658,8 @@ function rE(t) {
       y ? u.id : void 0,
       v == null ? void 0 : v.audience,
       v == null ? void 0 : v.channel,
-      pu(v == null ? void 0 : v.recipients),
-      pu(v == null ? void 0 : v.excluded),
+      vu(v == null ? void 0 : v.recipients),
+      vu(v == null ? void 0 : v.excluded),
       b
     ]);
     return { span: u, sequence: h, sourceId: m, owners: b, boundary: A };
@@ -18803,7 +18803,7 @@ function dE(t, e, s = [], i = {}) {
   return { nodeIds: c, nodes: k, entityDegrees: A };
 }
 const uE = 0.75;
-function vu(t, e) {
+function yu(t, e) {
   if (!t.size || !e.size) return 0;
   let s = 0;
   for (const i of t) e.has(i) && s++;
@@ -18871,7 +18871,7 @@ function fE(t, e) {
   const b = new Float64Array(r * r);
   for (let x = 0; x < r; x++)
     for (let F = x + 1; F < r; F++) {
-      const B = vu(d[x], d[F]), P = vu(l[x], l[F]), N = vu(u[x], u[F]), G = o[x].event, D = o[F].event;
+      const B = yu(d[x], d[F]), P = yu(l[x], l[F]), N = yu(u[x], u[F]), G = o[x].event, D = o[F].event;
       for (const [V, H] of p[x]) {
         const L = p[F].get(V);
         if (L)
@@ -18886,7 +18886,7 @@ function fE(t, e) {
       (z && $ && z.id === $.id && z.status !== $.status || T(G, D) || T(D, G) || (z == null ? void 0 : z.status) === "open" && ($ == null ? void 0 : $.status) === "resolved" && P > 0 && cs(z.description) === cs($.description)) && v(x, F);
       let R = 0.7 * B + 0.15 * P + 0.15 * N;
       const O = f[x], j = f[F];
-      O != null && O.length && (j == null ? void 0 : j.length) === O.length && (R = 0.75 * R + 0.25 * Math.max(0, Math.min(1, Ll(O, j)))), b[x * r + F] = b[F * r + x] = Math.max(0, Math.min(1, R));
+      O != null && O.length && (j == null ? void 0 : j.length) === O.length && (R = 0.75 * R + 0.25 * Math.max(0, Math.min(1, Nl(O, j)))), b[x * r + F] = b[F * r + x] = Math.max(0, Math.min(1, R));
     }
   const A = Ks(o, (x) => Number.isFinite(x.score) ? x.score : 0, 0), w = o.map((x) => A > 0 && Number.isFinite(x.score) ? Math.max(0, x.score) / A : 0), k = new Float64Array(r), E = new Set(o.map((x, F) => F)), I = [], M = Math.max(i, m.filter(Boolean).length);
   let C = m.filter(Boolean).length;
@@ -18933,7 +18933,7 @@ function gE(t, e) {
     var v;
     return {
       tokens: new Set(di(((v = e.retrievalIndex) == null ? void 0 : v.entityTrie.withoutMentions(h)) ?? h, void 0, { emitIdentifierParts: !1 }).tokens),
-      weight: Mf(m, e.decaySecondary ?? !0, h)
+      weight: Af(m, e.decaySecondary ?? !0, h)
     };
   }), i = cs(e.queryText), o = new Set(e.activeEntityIds ?? []);
   if (e.retrievalIndex) {
@@ -19015,7 +19015,7 @@ function vE(t) {
     preferredGranularity: l ? "chapter" : "evidence"
   };
 }
-const yu = 256;
+const bu = 256;
 function gI(t) {
   var e;
   return ((e = t == null ? void 0 : t.perspective) == null ? void 0 : e.mode) !== "character" ? "omniscient" : JSON.stringify([t.perspectiveScope ?? "intersection", [...new Set(t.perspective.entityIds)].sort(), ry(t)]);
@@ -19030,7 +19030,7 @@ function vI(t, e) {
     recentTexts: e.recentTexts,
     latestAssistantText: e.latestAssistantText,
     hasAwaitingCovenant: e.hasAwaitingCovenant
-  }, r = ((Se = e.nextOptions) == null ? void 0 : Se.intent) ?? Hl(o), a = ((ft = e.nextOptions) == null ? void 0 : ft.useTemporal) !== !1 ? r == null ? void 0 : r.timeConstraint : void 0, c = ((Ct = e.nextOptions) == null ? void 0 : Ct.useTemporal) !== !1 ? ((xt = e.nextOptions) == null ? void 0 : xt.asOfFloor) ?? (a == null ? void 0 : a.asOfFloor) ?? (a == null ? void 0 : a.toFloor) : void 0, d = ((ds = e.nextOptions) == null ? void 0 : ds.asOfFloor) === void 0 ? a == null ? void 0 : a.fromFloor : void 0, l = d !== void 0 && Number.isInteger(d) && d >= 0 ? d : void 0;
+  }, r = ((Se = e.nextOptions) == null ? void 0 : Se.intent) ?? Ul(o), a = ((ft = e.nextOptions) == null ? void 0 : ft.useTemporal) !== !1 ? r == null ? void 0 : r.timeConstraint : void 0, c = ((Ct = e.nextOptions) == null ? void 0 : Ct.useTemporal) !== !1 ? ((xt = e.nextOptions) == null ? void 0 : xt.asOfFloor) ?? (a == null ? void 0 : a.asOfFloor) ?? (a == null ? void 0 : a.toFloor) : void 0, d = ((ds = e.nextOptions) == null ? void 0 : ds.asOfFloor) === void 0 ? a == null ? void 0 : a.fromFloor : void 0, l = d !== void 0 && Number.isInteger(d) && d >= 0 ? d : void 0;
   let u = ((Zt = e.nextOptions) == null ? void 0 : Zt.authorityGraph) ?? t;
   const f = ((as = e.nextOptions) == null ? void 0 : as.cacheKeyGraph) ?? u, h = (Zs = e.nextOptions) == null ? void 0 : Zs.perspective, m = ((ss = e.nextOptions) == null ? void 0 : ss.perspectiveScope) ?? "intersection";
   if (c !== void 0) {
@@ -19158,12 +19158,12 @@ function vI(t, e) {
     bm25f: j == null ? void 0 : j.bm25f,
     useUniformWeights: j == null ? void 0 : j.useUniformWeights,
     cueMode: j == null ? void 0 : j.cueMode
-  }), ee = Y.index, se = ee.totalEventFloors < Cf, ce = Y.cacheHit, fe = j == null ? void 0 : j.intent, J = fe && fe.primary !== "low_info" ? fe : Hl({
+  }), ee = Y.index, se = ee.totalEventFloors < Mf, ce = Y.cacheHit, fe = j == null ? void 0 : j.intent, J = fe && fe.primary !== "low_info" ? fe : Ul({
     ...o,
     graph: P ? B : u,
     activeEntityIds: (e.activeEntityAnchors ?? []).map((le) => le.entityId),
     retrievalIndex: ee
-  }), ne = J.primary === "continue" ? J : fe ?? J, he = ne.primary === "continue" && Wl(o);
+  }), ne = J.primary === "continue" ? J : fe ?? J, he = ne.primary === "continue" && Hl(o);
   if (he) {
     for (const le of ee.matchEntities(he).keys()) C.has(le) && R.set(le, 1);
     !e.usedQueryRewrite && !(($s = e.rewrittenQueries) != null && $s.length) && !((Ei = e.queries) != null && Ei.some((le) => le.trim() && le.trim() !== e.queryText.trim())) && (e = { ...e, queries: [he] });
@@ -19201,13 +19201,13 @@ function vI(t, e) {
     const bt = (j == null ? void 0 : j.pprDamping) ?? mI;
     if (!Number.isFinite(bt) || bt < 0 || bt > 1) throw new RangeError("pprDamping must be in [0, 1]");
     let Lt = !0;
-    if (w.size > yu) {
+    if (w.size > bu) {
       const ns = [...w.values()].filter((rt) => !b.has(rt.floorId) || ve.has(rt.id) || vt.has(rt.id) || le.has(rt.id));
-      if (ns.length > yu) {
+      if (ns.length > bu) {
         const rt = (Fs) => Math.max(ve.get(Fs) ?? 0, le.get(Fs) ?? 0);
         ns.sort((Fs, Rt) => Number(le.has(Rt.id)) - Number(le.has(Fs.id)) || rt(Rt.id) - rt(Fs.id) || Rt.floorId - Fs.floorId || Fs.id.localeCompare(Rt.id));
       }
-      Lt = new Set(ns.slice(0, yu).map((rt) => rt.id));
+      Lt = new Set(ns.slice(0, bu).map((rt) => rt.id));
     }
     return lE(dE(B, ne, M, {
       queryText: e.queryText,
@@ -19272,13 +19272,13 @@ function vI(t, e) {
       var vn;
       const Rt = (vn = C.get(Fs)) == null ? void 0 : vn.name;
       return Rt && Be.has(Sr + Fs) && le.text.includes(Rt);
-    }) && we.add(je), !ae || !Ul(le, ee.entityTrie) || !(we.has(je) || Lt >= 0.5 || rt >= zn.vector)) {
+    }) && we.add(je), !ae || !ql(le, ee.entityTrie) || !(we.has(je) || Lt >= 0.5 || rt >= zn.vector)) {
       ve.delete(je);
       continue;
     }
     De.add(je), Lt >= 0.5 || rt >= 0.85 || !O && ns >= Ke.dynamicThresholds.bm25f * 1.15 ? (vt.add(je), ve.has(je) || ve.set(je, ns || Lt)) : O && (bt.length ? !bt.some((Fs) => O.scores.has(Fs)) : !se) && ve.delete(je);
   }
-  const kt = Zu(_) ?? Zu(u), ke = rE({ spans: Te, events: A, entities: C, world: _.world, originalSpans: kt, ...F }), ze = /* @__PURE__ */ new Map(), et = /* @__PURE__ */ new Set(), te = ke.filter((le) => le.spanIds.length > 1 || le.contextHeader).map((le) => ({ id: le.id, fields: { verbatim: le.text, cues: le.contextHeader } })), pe = new rl(
+  const kt = eh(_) ?? eh(u), ke = rE({ spans: Te, events: A, entities: C, world: _.world, originalSpans: kt, ...F }), ze = /* @__PURE__ */ new Map(), et = /* @__PURE__ */ new Set(), te = ke.filter((le) => le.spanIds.length > 1 || le.contextHeader).map((le) => ({ id: le.id, fields: { verbatim: le.text, cues: le.contextHeader } })), pe = new rl(
     te,
     j == null ? void 0 : j.bm25f,
     ee.entityTrie,
@@ -19497,12 +19497,12 @@ function vI(t, e) {
     usedEmbedding: q.hasVector.size > 0
   };
 }
-function Yf(t, e, s) {
+function Xf(t, e, s) {
   var o, r;
   const i = JSON.stringify([((o = e.nextOptions) == null ? void 0 : o.useTemporal) !== !1, ((r = e.nextOptions) == null ? void 0 : r.asOfFloor) ?? null]);
   return s && s.memoryProfile === e.memoryProfile && s.temporalKey === i && s.audienceKey === gI(e.nextOptions) ? s : vI(t, e);
 }
-function Xf(t, e) {
+function Zf(t, e) {
   var o, r;
   const { intent: s } = e;
   if (t.memoryProfile !== "economy" || s.primary !== "continue" && s.primary !== "low_info" || s.explicitEntityIds.length || s.needsVerbatim || e.hasDirectLoop) return !1;
@@ -19521,19 +19521,19 @@ function yI(t, e, s = !1) {
 function bI(t, e) {
   return e && (e.has(t.id) || t.eventIds.some((s) => e.has(s)));
 }
-function Ah(t, e) {
+function _h(t, e) {
   return t.spanDirectScores.has(e.id) ? !0 : (t.ppr.get(e.id) ?? 0) <= 0 || !e.eventIds.length && !t.directAnchorSpans.has(e.id) && !vc(e.text) ? !1 : !t.evidence || t.small || e.eventIds.some((s) => t.evidence.scores.has(s) || t.protectedEvents.has(s));
 }
 function II(t, e, s) {
-  const i = Yf(t, e, s), { spans: o, ppr: r, fusionResult: a, spanDirectScores: c } = i, d = /* @__PURE__ */ new Map();
-  if (i.rerankMembers = d, Xf(e, i) || a.suppressFarRecall) return [];
+  const i = Xf(t, e, s), { spans: o, ppr: r, fusionResult: a, spanDirectScores: c } = i, d = /* @__PURE__ */ new Map();
+  if (i.rerankMembers = d, Zf(e, i) || a.suppressFarRecall) return [];
   const l = new Set(e.truncationPlan.farTruncatedFloorIds), u = yI(i, e).slice(0, 32), f = u.map((A) => ({
     id: A.id,
     text: [A.atom, A.causalNotes ?? "", ...A.verbatimQuotes].join(" ")
   })), h = e.memoryProfile !== "economy" || i.intent.needsVerbatim, m = new Map(u.slice(0, i.intent.needsVerbatim ? 6 : 3).map((A) => {
     var w;
     return [A.id, ((w = a.candidateMap.get(A.id)) == null ? void 0 : w.fusionScore) ?? 0];
-  })), v = (A) => h ? Ks(A.eventIds, (w) => m.get(w) ?? 0, 0) : 0, g = new Set(e.deliveredSpanIds), p = [...o.values()].filter((A) => l.has(A.floorId) && !e.truncationPlan.bridgeFloorIds.includes(A.floorId) && i.passageBySpan.has(A.id) && !g.has(A.id) && (Ah(i, A) || h && A.eventIds.some((w) => m.has(w)))).sort((A, w) => (c.get(w.id) ?? 0) - (c.get(A.id) ?? 0) || (r.get(w.id) ?? 0) - (r.get(A.id) ?? 0) || v(w) - v(A)), y = /* @__PURE__ */ new Set();
+  })), v = (A) => h ? Ks(A.eventIds, (w) => m.get(w) ?? 0, 0) : 0, g = new Set(e.deliveredSpanIds), p = [...o.values()].filter((A) => l.has(A.floorId) && !e.truncationPlan.bridgeFloorIds.includes(A.floorId) && i.passageBySpan.has(A.id) && !g.has(A.id) && (_h(i, A) || h && A.eventIds.some((w) => m.has(w)))).sort((A, w) => (c.get(w.id) ?? 0) - (c.get(A.id) ?? 0) || (r.get(w.id) ?? 0) - (r.get(A.id) ?? 0) || v(w) - v(A)), y = /* @__PURE__ */ new Set();
   let b = 12e3;
   for (const A of p) {
     const w = i.passageBySpan.get(A.id);
@@ -19552,7 +19552,7 @@ function yE(t, e, s) {
     const p = a.get(g.floorId);
     !p || s.has(g.id) || (v = t.evidence) != null && v.conflicts.has(g.id) || !g.text.trim() || p.push(g);
   }
-  const c = [...a.values()].reverse().filter((g) => g.length), d = e === "economy", l = d ? Math.max(0, c.findIndex((g) => g.some((p) => p.role !== "user"))) : 0, u = cv[e ?? "balanced"], f = t.perspectiveGraph.world, h = (g) => {
+  const c = [...a.values()].reverse().filter((g) => g.length), d = e === "economy", l = d ? Math.max(0, c.findIndex((g) => g.some((p) => p.role !== "user"))) : 0, u = lv[e ?? "balanced"], f = t.perspectiveGraph.world, h = (g) => {
     var p;
     return ((p = f == null ? void 0 : f.spans.get(g.id)) == null ? void 0 : p.sequence) ?? g.sequence;
   }, m = (g) => {
@@ -19631,7 +19631,7 @@ function wI(t, e, s = Es, i) {
     humanReadableSummary: "",
     tokenUsage: { totalBudget: e.budget.totalTokens, totalUsed: 0, bridgeUsed: 0, graphUsed: 0, quoteUsed: 0, headerUsed: 0 }
   };
-  const d = Yf(t, e, i), l = d === i;
+  const d = Xf(t, e, i), l = d === i;
   c.effectiveQueryText = d.queries.join(`
 `);
   const {
@@ -19676,7 +19676,7 @@ function wI(t, e, s = Es, i) {
         for (const ot of ge) j.set(ot, Math.max(Ne, j.get(ot) ?? -1 / 0));
     }
   }
-  const V = C.map((Z) => ({ ...Z, ...j != null && j.has(Z.nodeId) ? { rerankScore: j.get(Z.nodeId) } : {} })), H = new Set(e.truncationPlan.farTruncatedFloorIds), L = new Set(I), Y = (Z) => f.has(Z) && H.has(f.get(Z).floorId) && !k.has(Z) && !e.truncationPlan.bridgeFloorIds.includes(f.get(Z).floorId), ee = (Z) => Y(Z) && !(T != null && T.conflicts.has(Z)), se = new Set(((a == null ? void 0 : a.triggeredLoopIds) ?? []).filter((Z) => ee(Z) && N.has(Z))), ce = /* @__PURE__ */ new Set([...se, ...((a == null ? void 0 : a.selectedEventIds) ?? []).filter(ee)]), fe = new Set(((a == null ? void 0 : a.selectedChapterIds) ?? []).filter((Z) => !(T != null && T.conflicts.has(Z)) && u.some((ge) => ge.id === Z && H.has(ge.floorEnd)))), J = !!(a && e.decisionAllowSkipRecall && a.skipFarRecall && !ce.size && !fe.size && !se.size), ne = ce.size > 0 || fe.size > 0, he = Xf(e, d), re = he || J || !!(_.suppressFarRecall && !ne), X = new Map([...ce].map((Z, ge) => [Z, ge + 1]));
+  const V = C.map((Z) => ({ ...Z, ...j != null && j.has(Z.nodeId) ? { rerankScore: j.get(Z.nodeId) } : {} })), H = new Set(e.truncationPlan.farTruncatedFloorIds), L = new Set(I), Y = (Z) => f.has(Z) && H.has(f.get(Z).floorId) && !k.has(Z) && !e.truncationPlan.bridgeFloorIds.includes(f.get(Z).floorId), ee = (Z) => Y(Z) && !(T != null && T.conflicts.has(Z)), se = new Set(((a == null ? void 0 : a.triggeredLoopIds) ?? []).filter((Z) => ee(Z) && N.has(Z))), ce = /* @__PURE__ */ new Set([...se, ...((a == null ? void 0 : a.selectedEventIds) ?? []).filter(ee)]), fe = new Set(((a == null ? void 0 : a.selectedChapterIds) ?? []).filter((Z) => !(T != null && T.conflicts.has(Z)) && u.some((ge) => ge.id === Z && H.has(ge.floorEnd)))), J = !!(a && e.decisionAllowSkipRecall && a.skipFarRecall && !ce.size && !fe.size && !se.size), ne = ce.size > 0 || fe.size > 0, he = Zf(e, d), re = he || J || !!(_.suppressFarRecall && !ne), X = new Map([...ce].map((Z, ge) => [Z, ge + 1]));
   for (const [Z, ge] of [...fe].entries()) X.set(ge, Z + 1);
   for (const Z of se) L.add(Z);
   for (const Z of V) X.has(Z.nodeId) && (Z.decisionRank = X.get(Z.nodeId));
@@ -19727,7 +19727,7 @@ function wI(t, e, s = Es, i) {
         Ke.has(Z.id) || (Oe.push(Z), Ke.add(Z.id));
       }
     }
-  }, me = kd(P.edges.values()), Te = (Z) => Sd(dc(Z, f, me)), Be = (Z) => Wi.has(Z.kind) || Z.kind === "KNOWS" && !Te(Z), ae = ((Ar = e.nextOptions) == null ? void 0 : Ar.maxClosureEdges) ?? Math.min(64, Math.max(8, Math.floor(e.budget.totalTokens / 32)));
+  }, me = Sd(P.edges.values()), Te = (Z) => xd(dc(Z, f, me)), Be = (Z) => Wi.has(Z.kind) || Z.kind === "KNOWS" && !Te(Z), ae = ((Ar = e.nextOptions) == null ? void 0 : Ar.maxClosureEdges) ?? Math.min(64, Math.max(8, Math.floor(e.budget.totalTokens / 32)));
   if (!Number.isInteger(ae) || ae < 0) throw new RangeError("maxClosureEdges must be a non-negative integer");
   const we = new Set(Ve), De = new Set(Le ? Ge.filter((Z) => !Ve.has(Z.id)).map((Z) => Z.id) : []), vt = new Set(M.map((Z) => Z.id)), kt = /* @__PURE__ */ new Set([...ue, ...Wi, "KNOWS", "STATE"]), ke = /* @__PURE__ */ new Map(), ze = (Z) => {
     for (const ge of [...Z.actorIds, ...Z.targetIds]) {
@@ -19787,7 +19787,7 @@ function wI(t, e, s = Es, i) {
   }
   if (He.size) for (const Z of h.values())
     de.has(Z.id) || (Vi = He.get(Z.floorId)) == null || Vi.remaining.push(Z.text);
-  const { hot: Ye, tail: It, hotFloors: _e } = yE(d, e.memoryProfile, de), { strongIndependentSpans: gt, directAnchorSpans: at, passageBySpan: Et, contextualAnchors: Ee } = d, ut = (Z) => !de.has(Z.id) && !bI(Z, T == null ? void 0 : T.conflicts), St = (Z) => gt.has(Z) && (!J || S.needsVerbatim || ((T == null ? void 0 : T.content.get(Z)) ?? 0) >= Ur), Ut = new Set(st.slice(0, 3).map((Z) => Z.id)), ts = (Z) => Z.eventIds.some((ge) => Ut.has(ge)), Qt = e.memoryProfile !== "economy" || S.needsVerbatim, ls = (Z) => !!(j != null && j.has(Z.id) && Z.eventIds.some((ge) => Ve.has(ge))), Nt = [...h.values()].filter((Z) => _e.has(Z.floorId) ? Ye.has(Z.id) : !ut(Z) || he ? !1 : H.has(Z.floorId) ? J ? St(Z.id) : re ? !1 : ne ? St(Z.id) || pt(Z) && (Z.eventIds.length > 0 || at.has(Z.id)) : (Ah(d, Z) || Qt && ts(Z) || ls(Z)) && W(Z.id, Z.floorId) : ((b.get(Z.id) ?? 0) > 0 || (x.get(Z.id) ?? 0) > 0) && W(Z.id, Z.floorId)).sort((Z, ge) => {
+  const { hot: Ye, tail: It, hotFloors: _e } = yE(d, e.memoryProfile, de), { strongIndependentSpans: gt, directAnchorSpans: at, passageBySpan: Et, contextualAnchors: Ee } = d, ut = (Z) => !de.has(Z.id) && !bI(Z, T == null ? void 0 : T.conflicts), St = (Z) => gt.has(Z) && (!J || S.needsVerbatim || ((T == null ? void 0 : T.content.get(Z)) ?? 0) >= Ur), Ut = new Set(st.slice(0, 3).map((Z) => Z.id)), ts = (Z) => Z.eventIds.some((ge) => Ut.has(ge)), Qt = e.memoryProfile !== "economy" || S.needsVerbatim, ls = (Z) => !!(j != null && j.has(Z.id) && Z.eventIds.some((ge) => Ve.has(ge))), Nt = [...h.values()].filter((Z) => _e.has(Z.floorId) ? Ye.has(Z.id) : !ut(Z) || he ? !1 : H.has(Z.floorId) ? J ? St(Z.id) : re ? !1 : ne ? St(Z.id) || pt(Z) && (Z.eventIds.length > 0 || at.has(Z.id)) : (_h(d, Z) || Qt && ts(Z) || ls(Z)) && W(Z.id, Z.floorId) : ((b.get(Z.id) ?? 0) > 0 || (x.get(Z.id) ?? 0) > 0) && W(Z.id, Z.floorId)).sort((Z, ge) => {
     if (!j) {
       const ot = (x.get(ge.id) ?? 0) - (x.get(Z.id) ?? 0);
       if (Math.abs(ot) > 1e-6) return ot;
@@ -19801,7 +19801,7 @@ function wI(t, e, s = Es, i) {
     const ge = Et.get(Z.id);
     let Ne = [Z];
     if (ge && Ht.has(ge.id) && Ee.has(Z.id)) continue;
-    const ot = ge && !ne && !Ah(d, Z) && !(j != null && j.has(Z.id)), Je = ge && !Ht.has(ge.id) && (St(Z.id) || Qt && ct < 3 && (S.needsVerbatim || ts(Z)));
+    const ot = ge && !ne && !_h(d, Z) && !(j != null && j.has(Z.id)), Je = ge && !Ht.has(ge.id) && (St(Z.id) || Qt && ct < 3 && (S.needsVerbatim || ts(Z)));
     if (!(ot && !Je)) {
       Je && (gt.has(Z.id) || ct++, Ht.add(ge.id), Ne = aE(Z, ge, h, {
         memoryProfile: e.memoryProfile,
@@ -20023,8 +20023,8 @@ function wI(t, e, s = Es, i) {
 }
 const ul = (t, e) => Array.from(t).slice(0, e).join("");
 function bE(t, e, s, i = 30) {
-  const o = Yf(t, e, s);
-  if (Xf(e, o) || e.queryText.trim() && o.intent.primary === "low_info" && !o.queries.length) return { events: [], chapters: [] };
+  const o = Xf(t, e, s);
+  if (Zf(e, o) || e.queryText.trim() && o.intent.primary === "low_info" && !o.queries.length) return { events: [], chapters: [] };
   const r = o.temporalGraph.timeline ?? t.timeline, a = new Set(e.truncationPlan.farTruncatedFloorIds), c = Number.isFinite(i) ? Math.max(10, Math.min(48, Math.floor(i))) : 30, d = yI(o, e, !0).slice(0, c).map((u) => {
     const f = (o.edgesByNode.get(u.id) ?? []).filter((v) => v.invalidAtFloor === void 0 && ["UNAWARE_OF", "MISBELIEVES", "CONCEALS"].includes(v.kind)).slice(0, 2).map((v) => {
       var g, p;
@@ -20053,7 +20053,7 @@ function bE(t, e, s, i = 30) {
   return { events: d, chapters: l };
 }
 function IE(t) {
-  const { rest: e } = Ed(t), s = e.replace(/^[\s\u200B-\u200D\uFEFF]+|[\s\u200B-\u200D\uFEFF]+$/g, "").replace(/^```(?:json)?[\s\u200B-\u200D\uFEFF]*/i, "").replace(/[\s\u200B-\u200D\uFEFF]*```$/, ""), i = JSON.parse(by(s, { stripOuterZeroWidth: !0 }));
+  const { rest: e } = Cd(t), s = e.replace(/^[\s\u200B-\u200D\uFEFF]+|[\s\u200B-\u200D\uFEFF]+$/g, "").replace(/^```(?:json)?[\s\u200B-\u200D\uFEFF]*/i, "").replace(/[\s\u200B-\u200D\uFEFF]*```$/, ""), i = JSON.parse(by(s, { stripOuterZeroWidth: !0 }));
   if (!i || Array.isArray(i) || typeof i != "object")
     throw new Error("Recall Decision 返回结果必须是单一 JSON 对象");
   return i;
@@ -20489,7 +20489,7 @@ async function ME(t) {
   const f = t.logger ?? Es, h = new Set([...d, ...t.withheld ?? []].map(bn).filter((v) => Array.from(v).length >= 12));
   for (const [v, g] of u) {
     a == null || a.throwIfAborted();
-    const p = [xh(l), xh(g), JSON.stringify(CE(t, v))].join(`
+    const p = [Eh(l), Eh(g), JSON.stringify(CE(t, v))].join(`
 `), y = await o.complete(r, [{ role: "system", content: SE }, { role: "user", content: p }], a);
     a == null || a.throwIfAborted();
     let b;
@@ -20516,7 +20516,7 @@ async function ME(t) {
 `);
   return { proposals: c, promptText: m };
 }
-const bu = {
+const Iu = {
   unresolved_strict_speaker: "严格发言者隔离未能匹配唯一发言角色，本次已跳过记忆与舞台注入；单卡多角色或世界卡请切换为「单卡多角色分仓」或「温和正向防护」。",
   unresolved_group_speaker: "群聊发言角色尚未唯一确定，本次已降级为仅脱敏显式私密块，不中断生成。",
   ambiguous_floor_mapping: "近楼层映射或正文有差异，已按当前文本尽力脱敏并继续生成。",
@@ -20632,7 +20632,7 @@ class AE {
     });
   }
   warn(e, s) {
-    const i = bu[e];
+    const i = Iu[e];
     this.session.logger.log("warn", "runtime", i, s), this.session.toast("warning", i);
   }
   maskExplicit(e) {
@@ -20758,7 +20758,7 @@ class AE {
     const E = this.session.simResetEpoch, I = this.session.lastGenerationRecall;
     let M, C = null, S = !1, _ = !1;
     const x = ($) => {
-      _ = !0, $ && (this.session.logger.log("error", "runtime", bu.restricted_generation, $), this.session.toast("warning", bu.restricted_generation)), this.session.host.publishGenerationPrompts("", "", "", u), this.session.setState({ lastStageBriefing: null, lastSimulationInjection: null, lastRecall: null }), this.maskExplicit(e);
+      _ = !0, $ && (this.session.logger.log("error", "runtime", Iu.restricted_generation, $), this.session.toast("warning", Iu.restricted_generation)), this.session.host.publishGenerationPrompts("", "", "", u), this.session.setState({ lastStageBriefing: null, lastSimulationInjection: null, lastRecall: null }), this.maskExplicit(e);
     }, F = () => this.session.truncationPlan(
       s === "regenerate" && this.session.regenerationRemoved ? void 0 : s,
       e
@@ -20873,10 +20873,10 @@ ${V.mes}`, extra: L };
 const _E = { character: "角色", item: "物品", location: "地点", faction: "组织", concept: "概念" }, kI = { UNAWARE_OF: "尚不知晓", MISBELIEVES: "错误认知", CONCEALS: "隐瞒" }, SI = (t) => t.invalidAtFloor === void 0 && t.kind in kI, xI = (t) => [...t.events.values()].filter((e) => {
   var s;
   return Qs(e.openLoop, (s = t.world) == null ? void 0 : s.commitments.get(e.id));
-}).sort((e, s) => e.floorId - s.floorId), Hg = (t, e) => {
+}).sort((e, s) => e.floorId - s.floorId), Ug = (t, e) => {
   var s, i;
   return ((s = t.entities.get(e)) == null ? void 0 : s.name) ?? ((i = t.events.get(e)) == null ? void 0 : i.atom) ?? e;
-}, EI = (t, e) => `${Hg(t, e.fromId)} → ${Hg(t, e.toId)}：${e.label}${e.detail ? `；${e.detail}` : ""}`, CI = (t, e) => `${kI[e.kind]}：${EI(t, e)}`, MI = (t) => `${t.openLoop.description}；触发条件：${t.openLoop.triggerCondition || "未注明"}；来源楼层：${t.floorId}`;
+}, EI = (t, e) => `${Ug(t, e.fromId)} → ${Ug(t, e.toId)}：${e.label}${e.detail ? `；${e.detail}` : ""}`, CI = (t, e) => `${kI[e.kind]}：${EI(t, e)}`, MI = (t) => `${t.openLoop.description}；触发条件：${t.openLoop.triggerCondition || "未注明"}；来源楼层：${t.floorId}`;
 function FE(t, e) {
   const s = e.filter((o) => o.status === "ok").sort((o, r) => o.floorStart - r.floorStart);
   if (s.length) return s.map((o) => `### ${o.title}（楼层 ${o.floorStart}–${o.floorEnd}）
@@ -20932,7 +20932,7 @@ function FI(t, e, s) {
     if (a.some((F) => !o.includes(F))) throw new Error("找不到指定的角色实体，无法导出角色视角资料");
   }
   const c = { mode: "character", entityIds: a }, d = t;
-  d.world && (e = e.filter((F) => Ef(d.world, F)));
+  d.world && (e = e.filter((F) => Cf(d.world, F)));
   let l = ((g = s.covenants) == null ? void 0 : g.filter((F) => i !== "director" || !F.vetoed && F.lifecycle !== "retired" && F.lifecycle !== "broken")) ?? [];
   if (i !== "director") {
     const F = /* @__PURE__ */ new Set(), B = /* @__PURE__ */ new Set(), P = /* @__PURE__ */ new Set(), N = (...V) => {
@@ -21003,11 +21003,11 @@ function FI(t, e, s) {
           edges: j,
           sanitizedEntities: R,
           secretFloors: z.secretFloors,
-          breakEvidence: Hf(d)
+          breakEvidence: Uf(d)
         }
       }, H = /* @__PURE__ */ new Set();
       l = l.flatMap((L) => {
-        const Y = Td(L, V, H);
+        const Y = Pd(L, V, H);
         return Y ? (Y.sceneCues = Y.sceneCues.filter((ee) => G(ee) && (Y.signal === L.signal || !ee.includes(L.signal))), [Y]) : [];
       });
     }
@@ -21162,15 +21162,15 @@ class OE {
     if (s != null && s.expectedChatId && s.expectedChatId !== i.chatId) throw new Error("聊天或账号已切换，导入已取消");
     if (!i.rawChatId || !i.firstMessage) throw new Error(this.session.host.accountError ?? "尚未选择聊天");
     let d = !1;
-    if (r && (Rl(e), d = !0, this.actions.cancelOverrideWrites(), this.actions.cancelSimulationJob()), await this.session.ready, c(), r ?? (r = this.session.host.chatId), a ?? (a = this.session.host.accountId), await this.session.host.ensureAccountResolved(), c(), r ?? (r = this.session.host.chatId), a ?? (a = this.session.host.accountId), !r) throw new Error(this.session.host.accountError ?? "尚未选择聊天");
-    d || Rl(e), this.session.sentinel.reset(), this.actions.cancelOverrideWrites(), this.actions.cancelChapterCompaction(), this.actions.cancelActiveJobs(), this.actions.cancelSimulationJob(), this.actions.cancelAllRecalls(), this.session.historicalGraphCache.clear(), this.session.lastGenerationRecall = null, this.session.clearStagePrompt(), this.session.host.setMemoryPrompt("", this.session.state.settings), this.session.setState({ lastRecall: null }), await this.session.storage.importJson(e, r), this.actions.clearSwipeDeletes(r), this.session.simRevision++, c(), await this.actions.refresh(), c(), this.session.toast("success", "聊天记忆已导入");
+    if (r && ($l(e), d = !0, this.actions.cancelOverrideWrites(), this.actions.cancelSimulationJob()), await this.session.ready, c(), r ?? (r = this.session.host.chatId), a ?? (a = this.session.host.accountId), await this.session.host.ensureAccountResolved(), c(), r ?? (r = this.session.host.chatId), a ?? (a = this.session.host.accountId), !r) throw new Error(this.session.host.accountError ?? "尚未选择聊天");
+    d || $l(e), this.session.sentinel.reset(), this.actions.cancelOverrideWrites(), this.actions.cancelChapterCompaction(), this.actions.cancelActiveJobs(), this.actions.cancelSimulationJob(), this.actions.cancelAllRecalls(), this.session.historicalGraphCache.clear(), this.session.lastGenerationRecall = null, this.session.clearStagePrompt(), this.session.host.setMemoryPrompt("", this.session.state.settings), this.session.setState({ lastRecall: null }), await this.session.storage.importJson(e, r), this.actions.clearSwipeDeletes(r), this.session.simRevision++, c(), await this.actions.refresh(), c(), this.session.toast("success", "聊天记忆已导入");
   }
   async clearLocalChunkCache() {
     await this.session.storage.clearChunkCache(), this.session.disposed || this.session.toast("success", "已清理本地分片缓存");
   }
 }
 class LE {
-  constructor(e = new dd(), s, i = {}) {
+  constructor(e = new ud(), s, i = {}) {
     qe(this, "ready");
     qe(this, "session");
     qe(this, "settings");
@@ -21225,7 +21225,7 @@ class LE {
       syncTruncationRegex: (...r) => this.settings.syncTruncationRegex(...r),
       updateSettings: (...r) => this.updateSettings(...r)
     };
-    this.session = new wh(o, e, s, i), this.settings = new _1(this.session, o), this.snapshot = new H1(this.session, o), this.extraction = new U1(this.session, o), this.consolidation = new Ax(this.session, o), this.revision = new Fx(this.session, o), this.assembler = new zx(this.session, o), this.retrieval = new kE(this.session, o), this.generation = new AE(this.session, o), this.backup = new OE(this.session, o), this.ready = this.session.ready = this.initialize();
+    this.session = new kh(o, e, s, i), this.settings = new _1(this.session, o), this.snapshot = new H1(this.session, o), this.extraction = new U1(this.session, o), this.consolidation = new Ax(this.session, o), this.revision = new Fx(this.session, o), this.assembler = new zx(this.session, o), this.retrieval = new kE(this.session, o), this.generation = new AE(this.session, o), this.backup = new OE(this.session, o), this.ready = this.session.ready = this.initialize();
   }
   async initialize() {
     this.session.host.extensionSettings.chronoweave = this.session.state.settings, this.settings.warnIfLegacyRegexActive(), this.session.tagCleanBridgePlugin = {
@@ -21238,7 +21238,7 @@ class LE {
         const s = this.session.host.characterKey, i = s && this.session.state.settings.characterRuleOverrides[s] !== void 0 ? "character" : "global";
         return { count: await this.settings.importTagCleanRules(e, i) };
       }
-    }, Uu(!0).chronoweave = this.session.tagCleanBridgePlugin, s0(this.session.host, this, (e) => this.reportError(e));
+    }, qu(!0).chronoweave = this.session.tagCleanBridgePlugin, s0(this.session.host, this, (e) => this.reportError(e));
     for (const e of ["CHAT_CHANGED", "MESSAGE_EDITED", "MESSAGE_DELETED", "MESSAGE_SWIPED", "MESSAGE_SWIPE_DELETED", "CHAT_DELETED"]) this.session.unsubscribe.push(this.session.host.on(e, (...s) => {
       this.session.sentinel.onBranchEvent(e, s), this.extraction.reload(e, s);
     }));
@@ -21263,7 +21263,7 @@ class LE {
     }));
     if (typeof window < "u") {
       const e = () => {
-        this.session.unloading = !0, this.session.sentinel.reset(), this.cancelSimulationJob(), this.session.host.clearAllPrompts(this.session.state.settings), xl(this.session.host);
+        this.session.unloading = !0, this.session.sentinel.reset(), this.cancelSimulationJob(), this.session.host.clearAllPrompts(this.session.state.settings), El(this.session.host);
       };
       window.addEventListener("pagehide", e), window.addEventListener("beforeunload", e), this.session.unsubscribe.push(() => {
         window.removeEventListener("pagehide", e), window.removeEventListener("beforeunload", e);
@@ -21666,8 +21666,8 @@ class LE {
   }
   dispose() {
     var s, i;
-    const e = Uu();
-    e && e.chronoweave === this.session.tagCleanBridgePlugin && delete e.chronoweave, this.session.sentinel.reset(), this.session.pendingAutoChapterCheck = !1, this.session.lastGenerationRecall = null, (i = (s = this.session).cancelL2) == null || i.call(s), this.session.l2Summary = void 0, this.session.disposed = !0, this.session.refreshRevision++, this.cancelAllRecalls(), this.session.historicalGraphCache.clear(), this.revision.cancelOverrideWrites(), this.clearMemoryPrompt(), xl(this.session.host), this.consolidation.cancelChapterCompaction(), this.cancelActiveJobs(), this.cancelSimulationJob(), this.session.llm.dispose(), this.session.embeddings.dispose(), this.session.rerank.dispose(), this.session.storage.close().catch(() => {
+    const e = qu();
+    e && e.chronoweave === this.session.tagCleanBridgePlugin && delete e.chronoweave, this.session.sentinel.reset(), this.session.pendingAutoChapterCheck = !1, this.session.lastGenerationRecall = null, (i = (s = this.session).cancelL2) == null || i.call(s), this.session.l2Summary = void 0, this.session.disposed = !0, this.session.refreshRevision++, this.cancelAllRecalls(), this.session.historicalGraphCache.clear(), this.revision.cancelOverrideWrites(), this.clearMemoryPrompt(), El(this.session.host), this.consolidation.cancelChapterCompaction(), this.cancelActiveJobs(), this.cancelSimulationJob(), this.session.llm.dispose(), this.session.embeddings.dispose(), this.session.rerank.dispose(), this.session.storage.close().catch(() => {
     });
     for (const o of this.session.unsubscribe) o();
     this.session.listeners.clear();
@@ -21711,7 +21711,7 @@ function ii(t, e = !1) {
 function yo(t) {
   return (!Number.isSafeInteger(t) || t < 0) && nn(), t;
 }
-function Ug(t) {
+function qg(t) {
   return t !== void 0 && !["holder", "location", "life", "faction", "health"].includes(t) && nn(), t;
 }
 function qr(t) {
@@ -21720,7 +21720,7 @@ function qr(t) {
   const e = t.perspective;
   e !== void 0 && ((!e || !["character", "omniscient"].includes(e.mode)) && nn(), e.entityIds !== void 0 && (!Array.isArray(e.entityIds) || !e.entityIds.every((i) => typeof i == "string" && i.trim())) && nn(), e.mode === "character" && !((s = e.entityIds) != null && s.length) && nn());
 }
-function qg(t) {
+function Gg(t) {
   qr(t), t.maxExemplars !== void 0 && yo(t.maxExemplars);
 }
 function hl(t, e) {
@@ -21878,7 +21878,7 @@ function HE(t) {
       erasedFloors: l.erasedFloors(F)
     }, L = new Set((se = e.truncationPlan) == null ? void 0 : se.hiddenFloorIds), Y = D.flatMap((ce) => {
       var re, X, U;
-      const fe = Td(ce, H, L);
+      const fe = Pd(ce, H, L);
       if (!fe) {
         j(
           ce.title,
@@ -22000,18 +22000,18 @@ function HE(t) {
           queryEmbedding: fe,
           budget: { ...e.settings.budget, totalTokens: G },
           nextOptions: { perspective: Y, authorityGraph: V, asOfFloor: D, ...O.maskedSentExclusions, useProspective: !0, pprMode: "relation" }
-        }, new af({ mirrorToConsole: !1 }));
+        }, new cf({ mirrorToConsole: !1 }));
         return Y.mode === "character" && delete J.excludedItems, g(J);
       }
     },
     cognition: {
       compareWorldVsActorBeliefs(x, F = {}) {
         const { graph: B } = p(F);
-        return Pn(B.entities.get(ii(x))).kind !== "character" && nn(), g(gd(Pn(B.world), x));
+        return Pn(B.entities.get(ii(x))).kind !== "character" && nn(), g(pd(Pn(B.world), x));
       },
       getL2Summary(x = {}) {
         const F = v();
-        qg(x);
+        Gg(x);
         const B = hl(F, x.asOfFloor), P = x.asOfFloor === void 0 && x.maxExemplars === void 0 ? l.l2Summary() : void 0;
         return g(P ?? F1(B, l.covenants(B), { maxExemplars: x.maxExemplars }));
       },
@@ -22089,15 +22089,15 @@ function HE(t) {
       },
       getTimeSpan(x, F, B) {
         const { data: P } = p(B);
-        return yo(x) > yo(F) && nn(), g(yf(P.timeline, x, F) ?? null);
+        return yo(x) > yo(F) && nn(), g(bf(P.timeline, x, F) ?? null);
       },
       getEntityStateHistory(x, F) {
         const { graph: B, data: P, restricted: N } = p(F);
-        return g(Ho({ ...B, ...P }, !N).getStateHistory(ii(x), Ug(F == null ? void 0 : F.slot)));
+        return g(Ho({ ...B, ...P }, !N).getStateHistory(ii(x), qg(F == null ? void 0 : F.slot)));
       },
       getStatesAtFloor(x, F, B) {
         const { graph: P, data: N, restricted: G } = p({ ...B, asOfFloor: F });
-        return g(Ho({ ...P, ...N }, !G).getStatesAtFloor(ii(x), yo(F), Ug(B == null ? void 0 : B.slot)));
+        return g(Ho({ ...P, ...N }, !G).getStatesAtFloor(ii(x), yo(F), qg(B == null ? void 0 : B.slot)));
       },
       getEventTemporalMeta(x, F) {
         var G;
@@ -22189,7 +22189,7 @@ function HE(t) {
     }
     function z(L, Y) {
       const ee = D(typeof L == "string" || L === void 0 ? Y : L), se = typeof L == "string" ? ii(L).trim() : B[0];
-      return L !== void 0 && typeof L != "string" && Y !== void 0 && nn(), qg(ee), { actorId: se, options: ee };
+      return L !== void 0 && typeof L != "string" && Y !== void 0 && nn(), Gg(ee), { actorId: se, options: ee };
     }
     function $(L) {
       const { graph: Y } = p(D(L));
@@ -22197,7 +22197,7 @@ function HE(t) {
     }
     function T(L, Y) {
       const { actorId: ee, options: se } = z(L, Y), { graph: ce } = p(se);
-      return Pn(_d(
+      return Pn(Fd(
         ce,
         l.covenants(ce),
         B,
@@ -22314,18 +22314,18 @@ function HE(t) {
   for (const x of Object.values(_)) typeof x == "object" && Object.freeze(x);
   return Object.freeze(_);
 }
-var Pd, ms, PI, Bo, Gg, RI, $I, Iu, fl, Xa, OI, Zf, _h, Fh, ql = {}, Gl = [], UE = /acit|ex(?:s|g|n|p|$)|rph|grid|ows|mnc|ntw|ine[ch]|zoo|^ord|itera/i, Lc = Array.isArray;
+var Rd, ms, PI, Bo, Vg, RI, $I, wu, fl, Xa, OI, em, Fh, Th, Gl = {}, Vl = [], UE = /acit|ex(?:s|g|n|p|$)|rph|grid|ows|mnc|ntw|ine[ch]|zoo|^ord|itera/i, Lc = Array.isArray;
 function So(t, e) {
   for (var s in e) t[s] = e[s];
   return t;
 }
-function em(t) {
+function tm(t) {
   t && t.parentNode && t.parentNode.removeChild(t);
 }
 function Jo(t, e, s) {
   var i, o, r, a = {};
   for (r in e) r == "key" ? i = e[r] : r == "ref" ? o = e[r] : a[r] = e[r];
-  if (arguments.length > 2 && (a.children = arguments.length > 3 ? Pd.call(arguments, 2) : s), typeof t == "function" && t.defaultProps != null) for (r in t.defaultProps) a[r] === void 0 && (a[r] = t.defaultProps[r]);
+  if (arguments.length > 2 && (a.children = arguments.length > 3 ? Rd.call(arguments, 2) : s), typeof t == "function" && t.defaultProps != null) for (r in t.defaultProps) a[r] === void 0 && (a[r] = t.defaultProps[r]);
   return ml(t, a, i, o, null);
 }
 function ml(t, e, s, i, o) {
@@ -22346,7 +22346,7 @@ function Er(t, e) {
 function qE(t) {
   if (t.__P && t.__d) {
     var e = t.__v, s = e.__e, i = [], o = [], r = So({}, e);
-    r.__v = e.__v + 1, ms.vnode && ms.vnode(r), tm(t.__P, r, e, t.__n, t.__P.namespaceURI, 32 & e.__u ? [s] : null, i, s ?? Er(e), !!(32 & e.__u), o), r.__v = e.__v, r.__.__k[r.__i] = r, zI(i, r, o), e.__e = e.__ = null, r.__e != s && LI(r);
+    r.__v = e.__v + 1, ms.vnode && ms.vnode(r), sm(t.__P, r, e, t.__n, t.__P.namespaceURI, 32 & e.__u ? [s] : null, i, s ?? Er(e), !!(32 & e.__u), o), r.__v = e.__v, r.__.__k[r.__i] = r, zI(i, r, o), e.__e = e.__ = null, r.__e != s && LI(r);
   }
 }
 function LI(t) {
@@ -22354,19 +22354,19 @@ function LI(t) {
     if (e != null && e.__e != null) return t.__e = t.__c.base = e.__e;
   }), LI(t);
 }
-function Vg(t) {
-  (!t.__d && (t.__d = !0) && Bo.push(t) && !Vl.__r++ || Gg != ms.debounceRendering) && ((Gg = ms.debounceRendering) || RI)(Vl);
+function Kg(t) {
+  (!t.__d && (t.__d = !0) && Bo.push(t) && !Kl.__r++ || Vg != ms.debounceRendering) && ((Vg = ms.debounceRendering) || RI)(Kl);
 }
-function Vl() {
+function Kl() {
   try {
     for (var t, e = 1; Bo.length; ) Bo.length > e && Bo.sort($I), t = Bo.shift(), e = Bo.length, qE(t);
   } finally {
-    Bo.length = Vl.__r = 0;
+    Bo.length = Kl.__r = 0;
   }
 }
 function NI(t, e, s, i, o, r, a, c, d, l, u) {
-  var f, h, m, v, g, p, y = i && i.__k || Gl, b = e.length;
-  for (d = GE(s, e, y, d, b), f = 0; f < b; f++) (m = s.__k[f]) != null && (h = m.__i != -1 && y[m.__i] || ql, m.__i = f, p = tm(t, m, h, o, r, a, c, d, l, u), v = m.__e, m.ref && h.ref != m.ref && (h.ref && sm(h.ref, null, m), u.push(m.ref, m.__c || v, m)), g == null && v != null && (g = v), 4 & m.__u ? (d = DI(m, d, t), h.__e && (h.__e = null)) : typeof m.type == "function" && p !== void 0 ? d = p : v && (d = v.nextSibling), m.__u &= -7);
+  var f, h, m, v, g, p, y = i && i.__k || Vl, b = e.length;
+  for (d = GE(s, e, y, d, b), f = 0; f < b; f++) (m = s.__k[f]) != null && (h = m.__i != -1 && y[m.__i] || Gl, m.__i = f, p = sm(t, m, h, o, r, a, c, d, l, u), v = m.__e, m.ref && h.ref != m.ref && (h.ref && nm(h.ref, null, m), u.push(m.ref, m.__c || v, m)), g == null && v != null && (g = v), 4 & m.__u ? (d = DI(m, d, t), h.__e && (h.__e = null)) : typeof m.type == "function" && p !== void 0 ? d = p : v && (d = v.nextSibling), m.__u &= -7);
   return s.__e = g, d;
 }
 function GE(t, e, s, i, o) {
@@ -22400,17 +22400,17 @@ function VE(t, e, s, i) {
   }
   return -1;
 }
-function Kg(t, e, s) {
+function Jg(t, e, s) {
   e[0] == "-" ? t.setProperty(e, s ?? "") : t[e] = s == null ? "" : typeof s != "number" || UE.test(e) ? s : s + "px";
 }
 function Vc(t, e, s, i, o) {
   var r, a;
   e: if (e == "style") if (typeof s == "string") t.style.cssText = s;
   else {
-    if (typeof i == "string" && (t.style.cssText = i = ""), i) for (e in i) s && e in s || Kg(t.style, e, "");
-    if (s) for (e in s) i && s[e] == i[e] || Kg(t.style, e, s[e]);
+    if (typeof i == "string" && (t.style.cssText = i = ""), i) for (e in i) s && e in s || Jg(t.style, e, "");
+    if (s) for (e in s) i && s[e] == i[e] || Jg(t.style, e, s[e]);
   }
-  else if (e[0] == "o" && e[1] == "n") r = e != (e = e.replace(OI, "$1")), a = e.toLowerCase(), e = a in t || e == "onFocusOut" || e == "onFocusIn" ? a.slice(2) : e.slice(2), t.l || (t.l = {}), t.l[e + r] = s, s ? i ? s[Xa] = i[Xa] : (s[Xa] = Zf, t.addEventListener(e, r ? Fh : _h, r)) : t.removeEventListener(e, r ? Fh : _h, r);
+  else if (e[0] == "o" && e[1] == "n") r = e != (e = e.replace(OI, "$1")), a = e.toLowerCase(), e = a in t || e == "onFocusOut" || e == "onFocusIn" ? a.slice(2) : e.slice(2), t.l || (t.l = {}), t.l[e + r] = s, s ? i ? s[Xa] = i[Xa] : (s[Xa] = em, t.addEventListener(e, r ? Th : Fh, r)) : t.removeEventListener(e, r ? Th : Fh, r);
   else {
     if (o == "http://www.w3.org/2000/svg") e = e.replace(/xlink(H|:h)/, "h").replace(/sName$/, "s");
     else if (e != "width" && e != "height" && e != "href" && e != "list" && e != "form" && e != "tabIndex" && e != "download" && e != "rowSpan" && e != "colSpan" && e != "role" && e != "popover" && e in t) try {
@@ -22421,17 +22421,17 @@ function Vc(t, e, s, i, o) {
     typeof s == "function" || (s == null || s === !1 && e[4] != "-" ? t.removeAttribute(e) : t.setAttribute(e, e == "popover" && s == 1 ? "" : s));
   }
 }
-function Jg(t) {
+function Qg(t) {
   return function(e) {
     if (this.l) {
       var s = this.l[e.type + t];
-      if (e[fl] == null) e[fl] = Zf++;
+      if (e[fl] == null) e[fl] = em++;
       else if (e[fl] < s[Xa]) return;
       return s(ms.event ? ms.event(e) : e);
     }
   };
 }
-function tm(t, e, s, i, o, r, a, c, d, l) {
+function sm(t, e, s, i, o, r, a, c, d, l) {
   var u, f, h, m, v, g, p, y, b, A, w, k, E, I, M, C, S = e.type;
   if (e.constructor !== void 0) return null;
   128 & s.__u && (d = !!(32 & s.__u), r = [c = e.__e = s.__e]), (u = ms.__b) && u(e);
@@ -22443,14 +22443,14 @@ function tm(t, e, s, i, o, r, a, c, d, l) {
         if (A && S.getDerivedStateFromProps == null && b !== v && h.componentWillReceiveProps != null && h.componentWillReceiveProps(b, k), e.__v == s.__v || !h.__e && h.shouldComponentUpdate != null && h.shouldComponentUpdate(b, h.__s, k) === !1) {
           e.__v != s.__v && (h.props = b, h.state = h.__s, h.__d = !1), e.__e = s.__e, e.__k = s.__k, e.__k.some(function(_) {
             _ && (_.__ = e);
-          }), Gl.push.apply(h.__h, h._sb), h._sb = [], h.__h.length && a.push(h), c = Er(s);
+          }), Vl.push.apply(h.__h, h._sb), h._sb = [], h.__h.length && a.push(h), c = Er(s);
           break e;
         }
         h.componentWillUpdate != null && h.componentWillUpdate(b, h.__s, k), A && h.componentDidUpdate != null && h.__h.push(function() {
           h.componentDidUpdate(v, g, p);
         });
       }
-      if (h.context = k, h.props = b, h.__P = t, h.__e = !1, E = ms.__r, I = 0, A) h.state = h.__s, h.__d = !1, E && E(e), u = h.render(h.props, h.state, h.context), Gl.push.apply(h.__h, h._sb), h._sb = [];
+      if (h.context = k, h.props = b, h.__P = t, h.__e = !1, E = ms.__r, I = 0, A) h.state = h.__s, h.__d = !1, E && E(e), u = h.render(h.props, h.state, h.context), Vl.push.apply(h.__h, h._sb), h._sb = [];
       else do
         h.__d = !1, E && E(e), u = h.render(h.props, h.state, h.context), h.state = h.__s;
       while (h.__d && ++I < 25);
@@ -22460,7 +22460,7 @@ function tm(t, e, s, i, o, r, a, c, d, l) {
         if (_.then) {
           for (e.__u |= d ? 160 : 128; c && c.nodeType == 8 && c.nextSibling; ) c = c.nextSibling;
           r != null && (r[r.indexOf(c)] = null), e.__e = c;
-        } else if (r != null) for (C = r.length; C--; ) em(r[C]);
+        } else if (r != null) for (C = r.length; C--; ) tm(r[C]);
       } else e.__e = s.__e;
       e.__k == null && (e.__k = s.__k || []), _.then || BI(e), ms.__e(_, e, s);
     }
@@ -22471,7 +22471,7 @@ function BI(t) {
   t && (t.__c && (t.__c.__e = !0), t.__k && t.__k.some(BI));
 }
 function zI(t, e, s) {
-  for (var i = 0; i < s.length; i++) sm(s[i], s[++i], s[++i]);
+  for (var i = 0; i < s.length; i++) nm(s[i], s[++i], s[++i]);
   ms.__c && ms.__c(e, t), t.some(function(o) {
     try {
       t = o.__h, o.__h = [], t.some(function(r) {
@@ -22486,7 +22486,7 @@ function jI(t) {
   return typeof t != "object" || t == null || t.__b > 0 ? t : Lc(t) ? t.map(jI) : t.constructor !== void 0 ? null : So({}, t);
 }
 function KE(t, e, s, i, o, r, a, c, d) {
-  var l, u, f, h, m, v, g, p = s.props || ql, y = e.props, b = e.type;
+  var l, u, f, h, m, v, g, p = s.props || Gl, y = e.props, b = e.type;
   if (b == "svg" ? o = "http://www.w3.org/2000/svg" : b == "math" ? o = "http://www.w3.org/1998/Math/MathML" : o || (o = "http://www.w3.org/1999/xhtml"), r != null) {
     for (l = 0; l < r.length; l++) if ((m = r[l]) && "setAttribute" in m == !!b && (b ? m.localName == b : m.nodeType == 3)) {
       t = m, r[l] = null;
@@ -22499,16 +22499,16 @@ function KE(t, e, s, i, o, r, a, c, d) {
   }
   if (b == null) p === y || c && t.data == y || (t.data = y);
   else {
-    if (r = b == "textarea" && y.defaultValue != null ? null : r && Pd.call(t.childNodes), !c && r != null) for (p = {}, l = 0; l < t.attributes.length; l++) p[(m = t.attributes[l]).name] = m.value;
+    if (r = b == "textarea" && y.defaultValue != null ? null : r && Rd.call(t.childNodes), !c && r != null) for (p = {}, l = 0; l < t.attributes.length; l++) p[(m = t.attributes[l]).name] = m.value;
     for (l in p) m = p[l], l == "dangerouslySetInnerHTML" ? f = m : l == "children" || l in y || l == "value" && "defaultValue" in y || l == "checked" && "defaultChecked" in y || Vc(t, l, null, m, o);
     for (l in y) m = y[l], l == "children" ? h = m : l == "dangerouslySetInnerHTML" ? u = m : l == "value" ? v = m : l == "checked" ? g = m : c && typeof m != "function" || p[l] === m || Vc(t, l, m, p[l], o);
     if (u) c || f && (u.__html == f.__html || u.__html == t.innerHTML) || (t.innerHTML = u.__html), e.__k = [];
-    else if (f && (t.innerHTML = ""), NI(e.type == "template" ? t.content : t, Lc(h) ? h : [h], e, s, i, b == "foreignObject" ? "http://www.w3.org/1999/xhtml" : o, r, a, r ? r[0] : s.__k && Er(s, 0), c, d), r != null) for (l = r.length; l--; ) em(r[l]);
+    else if (f && (t.innerHTML = ""), NI(e.type == "template" ? t.content : t, Lc(h) ? h : [h], e, s, i, b == "foreignObject" ? "http://www.w3.org/1999/xhtml" : o, r, a, r ? r[0] : s.__k && Er(s, 0), c, d), r != null) for (l = r.length; l--; ) tm(r[l]);
     c && b != "textarea" || (l = "value", b == "progress" && v == null ? t.removeAttribute("value") : v != null && (v !== t[l] || b == "progress" && !v || b == "option" && v != p[l]) && Vc(t, l, v, p[l], o), l = "checked", g != null && g != t[l] && Vc(t, l, g, p[l], o));
   }
   return t;
 }
-function sm(t, e, s) {
+function nm(t, e, s) {
   try {
     if (typeof t == "function") {
       var i = typeof t.__u == "function";
@@ -22520,7 +22520,7 @@ function sm(t, e, s) {
 }
 function WI(t, e, s) {
   var i, o;
-  if (ms.unmount && ms.unmount(t), (i = t.ref) && (i.current && i.current != t.__e || sm(i, null, e)), (i = t.__c) != null) {
+  if (ms.unmount && ms.unmount(t), (i = t.ref) && (i.current && i.current != t.__e || nm(i, null, e)), (i = t.__c) != null) {
     if (i.componentWillUnmount) try {
       i.componentWillUnmount();
     } catch (r) {
@@ -22529,16 +22529,16 @@ function WI(t, e, s) {
     i.base = i.__P = i.__n = null;
   }
   if (i = t.__k) for (o = 0; o < i.length; o++) i[o] && WI(i[o], e, s || typeof t.type != "function");
-  s || em(t.__e), t.__c = t.__ = t.__e = void 0;
+  s || tm(t.__e), t.__c = t.__ = t.__e = void 0;
 }
 function JE(t, e, s) {
   return this.constructor(t, s);
 }
-function Kl(t, e, s) {
+function Jl(t, e, s) {
   var i, o, r, a;
-  e == document && (e = document.documentElement), ms.__ && ms.__(t, e), o = (i = !1) ? null : e.__k, r = [], a = [], tm(e, t = e.__k = Jo(Bt, null, [t]), o || ql, ql, e.namespaceURI, o ? null : e.firstChild ? Pd.call(e.childNodes) : null, r, o ? o.__e : e.firstChild, i, a), zI(r, t, a), t.props.children = null;
+  e == document && (e = document.documentElement), ms.__ && ms.__(t, e), o = (i = !1) ? null : e.__k, r = [], a = [], sm(e, t = e.__k = Jo(Bt, null, [t]), o || Gl, Gl, e.namespaceURI, o ? null : e.firstChild ? Rd.call(e.childNodes) : null, r, o ? o.__e : e.firstChild, i, a), zI(r, t, a), t.props.children = null;
 }
-Pd = Gl.slice, ms = { __e: function(t, e, s, i) {
+Rd = Vl.slice, ms = { __e: function(t, e, s, i) {
   for (var o, r, a; e = e.__; ) if ((o = e.__c) && !o.__) try {
     if ((r = o.constructor) && r.getDerivedStateFromError != null && (o.setState(r.getDerivedStateFromError(t)), a = o.__d), o.componentDidCatch != null && (o.componentDidCatch(t, i || {}), a = o.__d), a) return o.__E = o;
   } catch (c) {
@@ -22547,12 +22547,12 @@ Pd = Gl.slice, ms = { __e: function(t, e, s, i) {
   throw t;
 } }, PI = 0, Ao.prototype.setState = function(t, e) {
   var s;
-  s = this.__s != null && this.__s != this.state ? this.__s : this.__s = So({}, this.state), typeof t == "function" && (t = t(So({}, s), this.props)), t && So(s, t), t != null && this.__v && (e && this._sb.push(e), Vg(this));
+  s = this.__s != null && this.__s != this.state ? this.__s : this.__s = So({}, this.state), typeof t == "function" && (t = t(So({}, s), this.props)), t && So(s, t), t != null && this.__v && (e && this._sb.push(e), Kg(this));
 }, Ao.prototype.forceUpdate = function(t) {
-  this.__v && (this.__e = !0, t && this.__h.push(t), Vg(this));
+  this.__v && (this.__e = !0, t && this.__h.push(t), Kg(this));
 }, Ao.prototype.render = Bt, Bo = [], RI = typeof Promise == "function" ? Promise.prototype.then.bind(Promise.resolve()) : setTimeout, $I = function(t, e) {
   return t.__v.__b - e.__v.__b;
-}, Vl.__r = 0, Iu = Math.random().toString(8), fl = "__d" + Iu, Xa = "__a" + Iu, OI = /(PointerCapture)$|Capture$/i, Zf = 0, _h = Jg(!1), Fh = Jg(!0);
+}, Kl.__r = 0, wu = Math.random().toString(8), fl = "__d" + wu, Xa = "__a" + wu, OI = /(PointerCapture)$|Capture$/i, em = 0, Fh = Qg(!1), Th = Qg(!0);
 var QE = 0;
 function n(t, e, s, i, o, r) {
   e || (e = {});
@@ -22562,8 +22562,8 @@ function n(t, e, s, i, o, r) {
   if (typeof t == "function" && (a = t.defaultProps)) for (c in a) d[c] === void 0 && (d[c] = a[c]);
   return ms.vnode && ms.vnode(l), l;
 }
-var bc, mn, wu, Qg, Ic = 0, HI = [], yn = ms, Yg = yn.__b, Xg = yn.__r, Zg = yn.diffed, ep = yn.__c, tp = yn.unmount, sp = yn.__;
-function nm(t, e) {
+var bc, mn, ku, Yg, Ic = 0, HI = [], yn = ms, Xg = yn.__b, Zg = yn.__r, ep = yn.diffed, tp = yn.__c, sp = yn.unmount, np = yn.__;
+function im(t, e) {
   yn.__h && yn.__h(mn, t, Ic || e), Ic = 0;
   var s = mn.__H || (mn.__H = { __: [], __h: [] });
   return t >= s.__.length && s.__.push({}), s.__[t];
@@ -22572,7 +22572,7 @@ function ye(t) {
   return Ic = 1, YE(qI, t);
 }
 function YE(t, e, s) {
-  var i = nm(bc++, 2);
+  var i = im(bc++, 2);
   if (i.t = t, !i.__c && (i.__ = [s ? s(e) : qI(void 0, e), function(c) {
     var d = i.__N ? i.__N[0] : i.__[0], l = i.t(d, c);
     d !== l && (i.__N = [l, i.__[1]], i.__c.setState({}));
@@ -22605,7 +22605,7 @@ function YE(t, e, s) {
   return i.__N || i.__;
 }
 function At(t, e) {
-  var s = nm(bc++, 3);
+  var s = im(bc++, 3);
   !yn.__s && UI(s.__H, e) && (s.__ = t, s.u = e, mn.__H.__h.push(s));
 }
 function Ze(t) {
@@ -22614,7 +22614,7 @@ function Ze(t) {
   }, []);
 }
 function nt(t, e) {
-  var s = nm(bc++, 7);
+  var s = im(bc++, 7);
   return UI(s.__H, e) && (s.__ = t(), s.__H = e, s.__h = t), s.__;
 }
 function Kc(t, e) {
@@ -22626,42 +22626,42 @@ function XE() {
   for (var t; t = HI.shift(); ) {
     var e = t.__H;
     if (t.__P && e) try {
-      e.__h.some(gl), e.__h.some(Th), e.__h = [];
+      e.__h.some(gl), e.__h.some(Ph), e.__h = [];
     } catch (s) {
       e.__h = [], yn.__e(s, t.__v);
     }
   }
 }
 yn.__b = function(t) {
-  mn = null, Yg && Yg(t);
+  mn = null, Xg && Xg(t);
 }, yn.__ = function(t, e) {
-  t && e.__k && e.__k.__m && (t.__m = e.__k.__m), sp && sp(t, e);
+  t && e.__k && e.__k.__m && (t.__m = e.__k.__m), np && np(t, e);
 }, yn.__r = function(t) {
-  Xg && Xg(t), bc = 0;
+  Zg && Zg(t), bc = 0;
   var e = (mn = t.__c).__H;
-  e && (wu === mn ? (e.__h = [], mn.__h = [], e.__.some(function(s) {
+  e && (ku === mn ? (e.__h = [], mn.__h = [], e.__.some(function(s) {
     s.__N && (s.__ = s.__N), s.u = s.__N = void 0;
-  })) : (e.__h.some(gl), e.__h.some(Th), e.__h = [], bc = 0)), wu = mn;
+  })) : (e.__h.some(gl), e.__h.some(Ph), e.__h = [], bc = 0)), ku = mn;
 }, yn.diffed = function(t) {
-  Zg && Zg(t);
+  ep && ep(t);
   var e = t.__c;
-  e && e.__H && (e.__H.__h.length && (HI.push(e) !== 1 && Qg === yn.requestAnimationFrame || ((Qg = yn.requestAnimationFrame) || ZE)(XE)), e.__H.__.some(function(s) {
+  e && e.__H && (e.__H.__h.length && (HI.push(e) !== 1 && Yg === yn.requestAnimationFrame || ((Yg = yn.requestAnimationFrame) || ZE)(XE)), e.__H.__.some(function(s) {
     s.u && (s.__H = s.u, s.u = void 0);
-  })), wu = mn = null;
+  })), ku = mn = null;
 }, yn.__c = function(t, e) {
   e.some(function(s) {
     try {
       s.__h.some(gl), s.__h = s.__h.filter(function(i) {
-        return !i.__ || Th(i);
+        return !i.__ || Ph(i);
       });
     } catch (i) {
       e.some(function(o) {
         o.__h && (o.__h = []);
       }), e = [], yn.__e(i, s.__v);
     }
-  }), ep && ep(t, e);
+  }), tp && tp(t, e);
 }, yn.unmount = function(t) {
-  tp && tp(t);
+  sp && sp(t);
   var e, s = t.__c;
   s && s.__H && (s.__H.__.some(function(i) {
     try {
@@ -22671,18 +22671,18 @@ yn.__b = function(t) {
     }
   }), s.__H = void 0, e && yn.__e(e, s.__v));
 };
-var np = typeof requestAnimationFrame == "function";
+var ip = typeof requestAnimationFrame == "function";
 function ZE(t) {
   var e, s = function() {
-    clearTimeout(i), np && cancelAnimationFrame(e), setTimeout(t);
+    clearTimeout(i), ip && cancelAnimationFrame(e), setTimeout(t);
   }, i = setTimeout(s, 35);
-  np && (e = requestAnimationFrame(s));
+  ip && (e = requestAnimationFrame(s));
 }
 function gl(t) {
   var e = mn, s = t.__c;
   typeof s == "function" && (t.__c = void 0, s()), mn = e;
 }
-function Th(t) {
+function Ph(t) {
   var e = mn;
   t.__c = t.__(), mn = e;
 }
@@ -22773,7 +22773,7 @@ const _t = (t, e) => {
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const im = _t("Activity", [
+const om = _t("Activity", [
   [
     "path",
     {
@@ -22801,7 +22801,7 @@ const iC = _t("ArchiveRestore", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const ip = _t("Archive", [
+const op = _t("Archive", [
   ["rect", { width: "20", height: "5", x: "2", y: "3", rx: "1", key: "1wp1u1" }],
   ["path", { d: "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8", key: "1s80jp" }],
   ["path", { d: "M10 12h4", key: "a56b0p" }]
@@ -22874,7 +22874,7 @@ const Za = _t("Ban", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const om = _t("BookOpen", [
+const rm = _t("BookOpen", [
   ["path", { d: "M12 7v14", key: "1akyts" }],
   [
     "path",
@@ -22910,7 +22910,7 @@ const wc = _t("Bookmark", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const op = _t("Building2", [
+const rp = _t("Building2", [
   ["path", { d: "M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z", key: "1b4qmf" }],
   ["path", { d: "M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2", key: "i71pzd" }],
   ["path", { d: "M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2", key: "10jefs" }],
@@ -22941,7 +22941,7 @@ const Qo = _t("ChevronDown", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const rp = _t("ChevronLeft", [
+const ap = _t("ChevronLeft", [
   ["path", { d: "m15 18-6-6 6-6", key: "1wnfg3" }]
 ]);
 /**
@@ -22959,14 +22959,14 @@ const xn = _t("ChevronRight", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Jl = _t("ChevronUp", [["path", { d: "m18 15-6-6-6 6", key: "153udz" }]]);
+const Ql = _t("ChevronUp", [["path", { d: "m18 15-6-6-6 6", key: "153udz" }]]);
 /**
  * @license lucide-preact v0.469.0 - ISC
  *
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Ph = _t("CircleAlert", [
+const Rh = _t("CircleAlert", [
   ["circle", { cx: "12", cy: "12", r: "10", key: "1mglay" }],
   ["line", { x1: "12", x2: "12", y1: "8", y2: "12", key: "1pkeuh" }],
   ["line", { x1: "12", x2: "12.01", y1: "16", y2: "16", key: "4dfq90" }]
@@ -23008,7 +23008,7 @@ const xo = _t("Clock", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Ql = _t("CloudFog", [
+const Yl = _t("CloudFog", [
   ["path", { d: "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242", key: "1pljnt" }],
   ["path", { d: "M16 17H7", key: "pygtm1" }],
   ["path", { d: "M17 21H9", key: "1u2q02" }]
@@ -23073,7 +23073,7 @@ const so = _t("Cpu", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const ku = _t("Crosshair", [
+const Su = _t("Crosshair", [
   ["circle", { cx: "12", cy: "12", r: "10", key: "1mglay" }],
   ["line", { x1: "22", x2: "18", y1: "12", y2: "12", key: "l9bcsi" }],
   ["line", { x1: "6", x2: "2", y1: "12", y2: "12", key: "13hhkx" }],
@@ -23086,7 +23086,7 @@ const ku = _t("Crosshair", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const rm = _t("Database", [
+const am = _t("Database", [
   ["ellipse", { cx: "12", cy: "5", rx: "9", ry: "3", key: "msslwz" }],
   ["path", { d: "M3 5V19A9 3 0 0 0 21 19V5", key: "1wlel7" }],
   ["path", { d: "M3 12A9 3 0 0 0 21 12", key: "mv7ke4" }]
@@ -23097,7 +23097,7 @@ const rm = _t("Database", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const ap = _t("Dna", [
+const cp = _t("Dna", [
   ["path", { d: "m10 16 1.5 1.5", key: "11lckj" }],
   ["path", { d: "m14 8-1.5-1.5", key: "1ohn8i" }],
   ["path", { d: "M15 2c-1.798 1.998-2.518 3.995-2.807 5.993", key: "80uv8i" }],
@@ -23116,7 +23116,7 @@ const ap = _t("Dna", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const am = _t("Download", [
+const cm = _t("Download", [
   ["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", key: "ih7n3h" }],
   ["polyline", { points: "7 10 12 15 17 10", key: "2ggqvy" }],
   ["line", { x1: "12", x2: "12", y1: "15", y2: "3", key: "1vk2je" }]
@@ -23127,7 +23127,7 @@ const am = _t("Download", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Rh = _t("Earth", [
+const $h = _t("Earth", [
   ["path", { d: "M21.54 15H17a2 2 0 0 0-2 2v4.54", key: "1djwo0" }],
   [
     "path",
@@ -23196,7 +23196,7 @@ const On = _t("Eye", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const $h = _t("FastForward", [
+const Oh = _t("FastForward", [
   ["polygon", { points: "13 19 22 12 13 5 13 19", key: "587y9g" }],
   ["polygon", { points: "2 19 11 12 2 5 2 19", key: "3pweh0" }]
 ]);
@@ -23231,7 +23231,7 @@ const hC = _t("FileText", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Oh = _t("Filter", [
+const Lh = _t("Filter", [
   ["polygon", { points: "22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3", key: "1yg77f" }]
 ]);
 /**
@@ -23257,7 +23257,7 @@ const fC = _t("FlaskConical", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Lh = _t("GitBranch", [
+const Nh = _t("GitBranch", [
   ["line", { x1: "6", x2: "6", y1: "3", y2: "15", key: "17qcm7" }],
   ["circle", { cx: "18", cy: "6", r: "3", key: "1h7g24" }],
   ["circle", { cx: "6", cy: "18", r: "3", key: "fqmcym" }],
@@ -23269,7 +23269,7 @@ const Lh = _t("GitBranch", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Su = _t("GitCompareArrows", [
+const xu = _t("GitCompareArrows", [
   ["circle", { cx: "5", cy: "6", r: "3", key: "1qnov2" }],
   ["path", { d: "M12 6h5a2 2 0 0 1 2 2v7", key: "1yj91y" }],
   ["path", { d: "m15 9-3-3 3-3", key: "1lwv8l" }],
@@ -23283,7 +23283,7 @@ const Su = _t("GitCompareArrows", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const cm = _t("GitMerge", [
+const lm = _t("GitMerge", [
   ["circle", { cx: "18", cy: "18", r: "3", key: "1xkwt0" }],
   ["circle", { cx: "6", cy: "6", r: "3", key: "1lh9wr" }],
   ["path", { d: "M6 21V9a9 9 0 0 0 9 9", key: "7kw0sc" }]
@@ -23397,7 +23397,7 @@ const pC = _t("Minus", [["path", { d: "M5 12h14", key: "1ays0h" }]]);
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Nh = _t("Moon", [
+const Dh = _t("Moon", [
   ["path", { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z", key: "a7tn18" }]
 ]);
 /**
@@ -23438,7 +23438,7 @@ const vC = _t("Palette", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const cp = _t("Pause", [
+const lp = _t("Pause", [
   ["rect", { x: "14", y: "4", width: "4", height: "16", rx: "1", key: "zuxfzm" }],
   ["rect", { x: "6", y: "4", width: "4", height: "16", rx: "1", key: "1okwgv" }]
 ]);
@@ -23448,7 +23448,7 @@ const cp = _t("Pause", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const lm = _t("PenLine", [
+const dm = _t("PenLine", [
   ["path", { d: "M12 20h9", key: "t2du7b" }],
   [
     "path",
@@ -23480,7 +23480,7 @@ const VI = _t("Pencil", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Yl = _t("Play", [
+const Xl = _t("Play", [
   ["polygon", { points: "6 3 20 12 6 21 6 3", key: "1oa8hb" }]
 ]);
 /**
@@ -23509,7 +23509,7 @@ const yC = _t("Power", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const lp = _t("Pyramid", [
+const dp = _t("Pyramid", [
   [
     "path",
     {
@@ -23598,7 +23598,7 @@ const li = _t("RotateCcw", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const dp = _t("RotateCw", [
+const up = _t("RotateCw", [
   ["path", { d: "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", key: "1p45f6" }],
   ["path", { d: "M21 3v5h-5", key: "1q7to0" }]
 ]);
@@ -23625,7 +23625,7 @@ const Yo = _t("Save", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const dm = _t("Scissors", [
+const um = _t("Scissors", [
   ["circle", { cx: "6", cy: "6", r: "3", key: "1lh9wr" }],
   ["path", { d: "M8.12 8.12 12 12", key: "1alkpv" }],
   ["path", { d: "M20 4 8.12 15.88", key: "xgtan2" }],
@@ -23648,7 +23648,7 @@ const Cr = _t("Search", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Dh = _t("Send", [
+const Bh = _t("Send", [
   [
     "path",
     {
@@ -23713,7 +23713,7 @@ const wC = _t("ShieldCheck", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Xl = _t("Shield", [
+const Zl = _t("Shield", [
   [
     "path",
     {
@@ -23764,7 +23764,7 @@ const Wn = _t("Sparkles", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Zl = _t("Square", [
+const ed = _t("Square", [
   ["rect", { width: "18", height: "18", x: "3", y: "3", rx: "2", key: "afitv7" }]
 ]);
 /**
@@ -23773,7 +23773,7 @@ const Zl = _t("Square", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const Bh = _t("Sun", [
+const zh = _t("Sun", [
   ["circle", { cx: "12", cy: "12", r: "4", key: "4exip2" }],
   ["path", { d: "M12 2v2", key: "tus03m" }],
   ["path", { d: "M12 20v2", key: "1lh1kg" }],
@@ -23790,7 +23790,7 @@ const Bh = _t("Sun", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const um = _t("Terminal", [
+const hm = _t("Terminal", [
   ["polyline", { points: "4 17 10 11 4 5", key: "akl6gq" }],
   ["line", { x1: "12", x2: "20", y1: "19", y2: "19", key: "q2wloq" }]
 ]);
@@ -23863,7 +23863,7 @@ const SC = _t("User", [
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
  */
-const hm = _t("Users", [
+const fm = _t("Users", [
   ["path", { d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", key: "1yyitq" }],
   ["circle", { cx: "9", cy: "7", r: "4", key: "nufk8" }],
   ["path", { d: "M22 21v-2a4 4 0 0 0-3-3.87", key: "kshegd" }],
@@ -23910,20 +23910,20 @@ function xC(t, e) {
   for (var s in e) t[s] = e[s];
   return t;
 }
-function up(t, e) {
+function hp(t, e) {
   for (var s in t) if (s !== "__source" && !(s in e)) return !0;
   for (var i in e) if (i !== "__source" && t[i] !== e[i]) return !0;
   return !1;
 }
-function hp(t, e) {
+function fp(t, e) {
   this.props = t, this.context = e;
 }
-(hp.prototype = new Ao()).isPureReactComponent = !0, hp.prototype.shouldComponentUpdate = function(t, e) {
-  return up(this.props, t) || up(this.state, e);
+(fp.prototype = new Ao()).isPureReactComponent = !0, fp.prototype.shouldComponentUpdate = function(t, e) {
+  return hp(this.props, t) || hp(this.state, e);
 };
-var fp = ms.__b;
+var mp = ms.__b;
 ms.__b = function(t) {
-  t.type && t.type.__f && t.ref && (t.props.ref = t.ref, t.ref = null), fp && fp(t);
+  t.type && t.type.__f && t.ref && (t.props.ref = t.ref, t.ref = null), mp && mp(t);
 };
 var EC = ms.__e;
 ms.__e = function(t, e, s, i) {
@@ -23932,7 +23932,7 @@ ms.__e = function(t, e, s, i) {
   }
   EC(t, e, s, i);
 };
-var mp = ms.unmount;
+var gp = ms.unmount;
 function JI(t, e, s) {
   return t && (t.__c && t.__c.__H && (t.__c.__H.__.forEach(function(i) {
     typeof i.__c == "function" && i.__c();
@@ -23945,7 +23945,7 @@ function QI(t, e, s) {
     return QI(i, e, s);
   }), t.__c && t.__c.__P === e && (t.__e && s.appendChild(t.__e), t.__c.__e = !0, t.__c.__P = s)), t;
 }
-function xu() {
+function Eu() {
   this.__u = 0, this.o = null, this.__b = null;
 }
 function YI(t) {
@@ -23957,8 +23957,8 @@ function Jc() {
 }
 ms.unmount = function(t) {
   var e = t.__c;
-  e && (e.__z = !0), e && e.__R && e.__R(), e && 32 & t.__u && (t.type = null), mp && mp(t);
-}, (xu.prototype = new Ao()).__c = function(t, e) {
+  e && (e.__z = !0), e && e.__R && e.__R(), e && 32 & t.__u && (t.type = null), gp && gp(t);
+}, (Eu.prototype = new Ao()).__c = function(t, e) {
   var s = e.__c, i = this;
   i.o == null && (i.o = []), i.o.push(s);
   var o = YI(i.__v), r = !1, a = function() {
@@ -23978,9 +23978,9 @@ ms.unmount = function(t) {
     }
   };
   i.__u++ || 32 & e.__u || i.setState({ __a: i.__b = i.__v.__k[0] }), t.then(a, a);
-}, xu.prototype.componentWillUnmount = function() {
+}, Eu.prototype.componentWillUnmount = function() {
   this.o = [];
-}, xu.prototype.render = function(t, e) {
+}, Eu.prototype.render = function(t, e) {
   if (this.__b) {
     if (this.__v.__k) {
       var s = document.createElement("div"), i = this.__v.__k[0].__c;
@@ -23991,7 +23991,7 @@ ms.unmount = function(t) {
   var o = e.__a && Jo(Bt, null, t.fallback);
   return o && (o.__u &= -33), [Jo(Bt, null, e.__a ? null : t.children), o];
 };
-var gp = function(t, e, s) {
+var pp = function(t, e, s) {
   if (++s[1] === s[0] && t.l.delete(e), t.props.revealOrder && (t.props.revealOrder[0] !== "t" || !t.l.size)) for (s = t.i; s; ) {
     for (; s.length > 3; ) s.pop()();
     if (s[1] < s[0]) break;
@@ -24006,7 +24006,7 @@ function CC(t) {
 function MC(t) {
   var e = this, s = t.h;
   if (e.componentWillUnmount = function() {
-    Kl(null, e.v), e.v = null, e.h = null;
+    Jl(null, e.v), e.v = null, e.h = null;
   }, e.h && e.h !== s && e.componentWillUnmount(), !e.v) {
     for (var i = e.__v; i !== null && !i.__m && i.__ !== null; ) i = i.__;
     e.h = s, e.v = { nodeType: 1, parentNode: s, childNodes: [], __k: { __m: i.__m }, contains: function() {
@@ -24017,7 +24017,7 @@ function MC(t) {
       this.childNodes.splice(this.childNodes.indexOf(o) >>> 1, 1), e.h.removeChild(o);
     } };
   }
-  Kl(Jo(CC, { context: e.context }, t.__v), e.v);
+  Jl(Jo(CC, { context: e.context }, t.__v), e.v);
 }
 function XI(t, e) {
   var s = Jo(MC, { __v: t, h: e });
@@ -24027,7 +24027,7 @@ function XI(t, e) {
   var e = this, s = YI(e.__v), i = e.l.get(t);
   return i[0]++, function(o) {
     var r = function() {
-      e.props.revealOrder ? (i.push(o), gp(e, t, i)) : o();
+      e.props.revealOrder ? (i.push(o), pp(e, t, i)) : o();
     };
     s ? s(r) : r();
   };
@@ -24040,7 +24040,7 @@ function XI(t, e) {
 }, Jc.prototype.componentDidUpdate = Jc.prototype.componentDidMount = function() {
   var t = this;
   this.l.forEach(function(e, s) {
-    gp(t, s, e);
+    pp(t, s, e);
   });
 };
 var AC = typeof Symbol < "u" && Symbol.for && Symbol.for("react.element") || 60103, _C = /^(?:accent|alignment|arabic|baseline|cap|clip(?!PathU)|color|dominant|fill|flood|font|glyph(?!R)|horiz|image(!S)|letter|lighting|marker(?!H|W|U)|overline|paint|pointer|shape|stop|strikethrough|stroke|text(?!L)|transform|underline|unicode|units|v|vector|vert|word|writing|x(?!C))[A-Z]/, FC = /^on(Ani|Tra|Tou|BeforeInp|Compo)/, TC = /[A-Z0-9]/g, PC = typeof document < "u", RC = function(t) {
@@ -24053,9 +24053,9 @@ Ao.prototype.isReactComponent = !0, ["componentWillMount", "componentWillReceive
     Object.defineProperty(this, t, { configurable: !0, writable: !0, value: e });
   } });
 });
-var pp = ms.event;
+var vp = ms.event;
 ms.event = function(t) {
-  return pp && (t = pp(t)), t.persist = function() {
+  return vp && (t = vp(t)), t.persist = function() {
   }, t.isPropagationStopped = function() {
     return this.cancelBubble;
   }, t.isDefaultPrevented = function() {
@@ -24064,7 +24064,7 @@ ms.event = function(t) {
 };
 var $C = { configurable: !0, get: function() {
   return this.class;
-} }, vp = ms.vnode;
+} }, yp = ms.vnode;
 ms.vnode = function(t) {
   typeof t.type == "string" && (function(e) {
     var s = e.props, i = e.type, o = {}, r = i.indexOf("-") == -1;
@@ -24080,15 +24080,15 @@ ms.vnode = function(t) {
     })), o.defaultValue != null && (o.value = yc(s.children).forEach(function(l) {
       l.props.selected = o.multiple ? o.defaultValue.indexOf(l.props.value) != -1 : o.defaultValue == l.props.value;
     }))), s.class && !s.className ? (o.class = s.class, Object.defineProperty(o, "className", $C)) : s.className && (o.class = o.className = s.className), e.props = o;
-  })(t), t.$$typeof = AC, vp && vp(t);
+  })(t), t.$$typeof = AC, yp && yp(t);
 };
-var yp = ms.__r;
+var bp = ms.__r;
 ms.__r = function(t) {
-  yp && yp(t), t.__c;
+  bp && bp(t), t.__c;
 };
-var bp = ms.diffed;
+var Ip = ms.diffed;
 ms.diffed = function(t) {
-  bp && bp(t);
+  Ip && Ip(t);
   var e = t.props, s = t.__e;
   s != null && t.type === "textarea" && "value" in e && e.value !== s.value && (s.value = e.value == null ? "" : e.value);
 };
@@ -24191,7 +24191,7 @@ const Di = {
   MISBELIEVES: "误解",
   CONCEALS: "隐瞒",
   SYNONYM: "同义别名"
-}, Eu = /* @__PURE__ */ new Set([
+}, Cu = /* @__PURE__ */ new Set([
   "UNAWARE_OF",
   "MISBELIEVES",
   "CONCEALS",
@@ -24205,18 +24205,18 @@ const Di = {
   bridge: "热桥接",
   far: "远期图谱",
   hidden: "已隐藏"
-}, zh = {
+}, jh = {
   unextracted: "未抽取",
   pending: "抽取中",
   ok: "已入图",
   stale_mvu: "已入图",
   stale_edit: "楼层移位·待重抽",
   error: "抽取失败"
-}, Cu = {
+}, Mu = {
   drop_block: "整块排除",
   unwrap_keep: "去壳保留正文",
   extract_channel: "分流至专用通道"
-}, jh = {
+}, Wh = {
   auto: "auto（尊重默认）",
   minimal: "minimal（极简）",
   low: "low（轻度）",
@@ -24224,13 +24224,13 @@ const Di = {
   high: "high（深度）",
   xhigh: "xhigh（超高）",
   max: "max（极限）"
-}, fm = {
+}, mm = {
   queued: "排队中",
   cleaning: "清洗标签",
   calling_llm: "副模型抽取中",
   embedding: "计算向量",
   saving: "保存数据"
-}, mm = {
+}, gm = {
   queued: "排队中",
   evaluating: "评估局势",
   calling_llm: "世界推演中",
@@ -24248,7 +24248,7 @@ const Di = {
   latent: "藏在幕后，不发给正文 AI",
   rumor: "化作侧面传闻或蛛丝马迹",
   surfaced: "已浮出水面，可被直接察觉"
-}, gm = {
+}, pm = {
   active: "活跃",
   resolved: "已结",
   diverged: "已偏离",
@@ -24279,7 +24279,7 @@ const Di = {
     threshold: 100,
     summary: "短冷却，势力与暗线联动"
   }
-], Mu = [
+], Au = [
   {
     id: "silent",
     label: "静默记录",
@@ -24353,7 +24353,7 @@ const Di = {
   suspected: "心生疑虑",
   misunderstood: "误解含义",
   revoked: "已遗忘/退出"
-}, Ip = {
+}, wp = {
   initiated: "主动发起",
   answered: "默契回应",
   intercepted: "第三方接手",
@@ -24383,17 +24383,17 @@ const Di = {
   high: "高危",
   medium: "中危",
   low: "低危"
-}, wp = {
+}, kp = {
   open: "待裁决",
   confirmed_retcon: "确认为新设定",
   marked_guess: "标为角色猜测",
   dismissed: "忽略误报",
   resolved: "已手动修正"
-}, Au = {
+}, _u = {
   tier1a: "Tier 1A 快检",
   tier1b: "Tier 1B 审计",
   tier2: "Tier 2 语义裁判"
-}, _u = {
+}, Fu = {
   fast_lex: "生成后快检",
   sequential_audit: "顺序认知审计",
   stale_state: "过时状态跳跃",
@@ -24404,11 +24404,11 @@ const Di = {
   canon_contradiction: "事实冲突",
   covenant_missed: "默契未回应",
   timeline_paradox: "时间线异常"
-}, kp = {
+}, Sp = {
   confirmed: "确认穿帮",
   false_positive: "判定误报",
   uncertain: "存疑待定"
-}, ed = {
+}, td = {
   off: {
     label: "关闭",
     tag: "无约束",
@@ -24464,7 +24464,7 @@ function nw(t, e, s) {
     }
   };
 }
-const Fu = 80;
+const Tu = 80;
 function jC(t, e, s) {
   if (!e) return 2;
   const i = t.name.toLowerCase(), o = t.aliases.map((r) => r.toLowerCase());
@@ -24577,7 +24577,7 @@ function WC({
   }, [t, p, y, b, d, a]);
   if (!t)
     return null;
-  const k = p.length + y.length, E = b.length, I = w.slice(0, Fu), M = w.length > Fu, C = (F) => {
+  const k = p.length + y.length, E = b.length, I = w.slice(0, Tu), M = w.length > Tu, C = (F) => {
     o(F), r();
   }, S = async (F) => {
     if (!(!s || !F.openLoop || F.locked || u !== null)) {
@@ -24811,7 +24811,7 @@ function WC({
         }) }),
         M && /* @__PURE__ */ n("div", { class: "mg-search-modal-footer", children: [
           "仅显示前 ",
-          Fu,
+          Tu,
           " 条，请输入关键词缩小范围"
         ] })
       ] })
@@ -25376,11 +25376,11 @@ function eM({
                         type: "button",
                         class: "mg-btn mg-btn--xs",
                         onClick: () => {
-                          f(bl), T((Q) => ({
+                          f(Il), T((Q) => ({
                             ...Q,
                             topPrompt: {
                               ...Q.topPrompt,
-                              content: bl
+                              content: Il
                             }
                           }));
                         },
@@ -25455,11 +25455,11 @@ function eM({
                         type: "button",
                         class: "mg-btn mg-btn--xs",
                         onClick: () => {
-                          m(Il), T((Q) => ({
+                          m(wl), T((Q) => ({
                             ...Q,
                             bottomPrompt: {
                               ...Q.bottomPrompt,
-                              content: Il
+                              content: wl
                             }
                           }));
                         },
@@ -25813,7 +25813,7 @@ function eM({
           /* @__PURE__ */ n("div", { class: "mg-card mg-section-card", children: [
             /* @__PURE__ */ n("div", { class: "mg-row-between", style: { marginBottom: "12px", flexWrap: "wrap", gap: "8px" }, children: [
               /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "7px" }, children: [
-                /* @__PURE__ */ n(Xl, { size: 15, style: { color: "var(--mg-loop)" } }),
+                /* @__PURE__ */ n(Zl, { size: 15, style: { color: "var(--mg-loop)" } }),
                 /* @__PURE__ */ n("h3", { class: "mg-section-heading", style: { margin: 0 }, children: "Gemini 插件专项兼容" })
               ] }),
               /* @__PURE__ */ n("span", { class: `mg-badge ${o.detected.any ? "mg-badge--success" : ""}`, children: o.detected.any ? `已检测到 ${o.detected.names.join(" / ")}` : "未检测到双马尾 / 卢克之光" })
@@ -25863,7 +25863,7 @@ function eM({
     /* @__PURE__ */ n("div", { class: "mg-card mg-guard-card", children: [
       /* @__PURE__ */ n("div", { class: "mg-row-between", style: { flexWrap: "wrap", gap: "10px" }, children: [
         /* @__PURE__ */ n("h2", { class: "mg-section-heading mg-row", style: { gap: "7px", marginBottom: 0 }, children: [
-          /* @__PURE__ */ n(Xl, { size: 17 }),
+          /* @__PURE__ */ n(Zl, { size: 17 }),
           /* @__PURE__ */ n("span", { children: "请求防护模板" }),
           /* @__PURE__ */ n("span", { class: `mg-badge ${U.cls}`, children: U.label })
         ] }),
@@ -26173,7 +26173,7 @@ const sM = ["debug", "info", "warn", "error"], nM = [
   "host",
   "runtime",
   "ui"
-], Sp = {
+], xp = {
   debug: "DEBUG",
   info: "INFO",
   warn: "WARN",
@@ -26206,7 +26206,7 @@ function Yc(t) {
     return String(t);
   }
 }
-function xp(t) {
+function Ep(t) {
   if (t !== null && typeof t == "object" && !Array.isArray(t)) {
     const e = t;
     if (typeof e.thought == "string") {
@@ -26219,7 +26219,7 @@ function xp(t) {
   }
   return { thought: null, rest: t };
 }
-async function Ep(t) {
+async function Cp(t) {
   var s;
   if ((s = navigator.clipboard) != null && s.writeText)
     try {
@@ -26257,17 +26257,17 @@ function rM({ logs: t, developer: e, controller: s }) {
     u((M) => ({ ...M, [I]: !M[I] }));
   }, A = async () => {
     const I = s.exportDevLogsText();
-    await Ep(I) && (h(!0), window.setTimeout(() => h(!1), 1800));
+    await Cp(I) && (h(!0), window.setTimeout(() => h(!1), 1800));
   }, w = () => {
     const I = s.exportDevLogsJson(), M = new Blob([I], { type: "application/json;charset=utf-8" }), C = URL.createObjectURL(M), S = document.createElement("a");
     S.href = C, S.download = `chronoweave-devlogs-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.json`, S.click(), URL.revokeObjectURL(C);
   }, k = async (I) => {
-    const { thought: M, rest: C } = xp(I.detail), S = M ? `【思考过程】
+    const { thought: M, rest: C } = Ep(I.detail), S = M ? `【思考过程】
 ${M}
 
 【执行输出】
 ${Yc(C)}` : Yc(I.detail);
-    await Ep(S) && (v(I.id), window.setTimeout(() => {
+    await Cp(S) && (v(I.id), window.setTimeout(() => {
       v((x) => x === I.id ? null : x);
     }, 1500));
   }, E = () => {
@@ -26301,7 +26301,7 @@ ${Yc(C)}` : Yc(I.detail);
             disabled: t.length === 0,
             onClick: w,
             children: [
-              /* @__PURE__ */ n(am, { size: 13 }),
+              /* @__PURE__ */ n(cm, { size: 13 }),
               "导出 JSON"
             ]
           }
@@ -26412,7 +26412,7 @@ ${Yc(C)}` : Yc(I.detail);
               class: `mg-devlogs-pill mg-devlogs-pill--${I} ${i === I ? "mg-devlogs-pill--active" : ""}`,
               onClick: () => o(I),
               children: [
-                /* @__PURE__ */ n("span", { class: "mg-mono", children: Sp[I] }),
+                /* @__PURE__ */ n("span", { class: "mg-mono", children: xp[I] }),
                 /* @__PURE__ */ n("span", { class: "mg-mono mg-devlogs-pill-count", children: g[I] })
               ]
             },
@@ -26470,7 +26470,7 @@ ${Yc(C)}` : Yc(I.detail);
         )
       ] }),
       p.length === 0 ? /* @__PURE__ */ n("div", { class: "mg-devlogs-empty", children: [
-        /* @__PURE__ */ n("div", { class: "mg-devlogs-empty-icon", children: /* @__PURE__ */ n(um, { size: 20 }) }),
+        /* @__PURE__ */ n("div", { class: "mg-devlogs-empty-icon", children: /* @__PURE__ */ n(hm, { size: 20 }) }),
         /* @__PURE__ */ n("div", { class: "mg-serif", style: { fontWeight: 700, fontSize: "14.5px" }, children: t.length === 0 ? "暂无日志" : "无匹配日志" }),
         y && /* @__PURE__ */ n(
           "button",
@@ -26486,7 +26486,7 @@ ${Yc(C)}` : Yc(I.detail);
           }
         )
       ] }) : /* @__PURE__ */ n("div", { class: "mg-devlogs-list", role: "log", "aria-live": "off", children: p.map((I) => {
-        const M = I.detail !== void 0, C = !!l[I.id], { thought: S, rest: _ } = M ? xp(I.detail) : { thought: null, rest: I.detail }, x = S ? "思考/JSON" : "JSON";
+        const M = I.detail !== void 0, C = !!l[I.id], { thought: S, rest: _ } = M ? Ep(I.detail) : { thought: null, rest: I.detail }, x = S ? "思考/JSON" : "JSON";
         return /* @__PURE__ */ n(
           "div",
           {
@@ -26507,7 +26507,7 @@ ${Yc(C)}` : Yc(I.detail);
                     /* @__PURE__ */ n("div", { class: "mg-log-meta", children: [
                       /* @__PURE__ */ n("span", { class: "mg-log-chevron", "aria-hidden": "true", children: M ? C ? /* @__PURE__ */ n(Qo, { size: 13 }) : /* @__PURE__ */ n(xn, { size: 13 }) : /* @__PURE__ */ n("span", { class: "mg-log-dot" }) }),
                       /* @__PURE__ */ n("span", { class: "mg-log-time mg-mono", children: oM(I.timestamp) }),
-                      /* @__PURE__ */ n("span", { class: `mg-log-level mg-log-level--${I.level} mg-mono`, children: Sp[I.level] }),
+                      /* @__PURE__ */ n("span", { class: `mg-log-level mg-log-level--${I.level} mg-mono`, children: xp[I.level] }),
                       /* @__PURE__ */ n("span", { class: "mg-log-scope mg-mono", children: I.scope }),
                       M && !C && /* @__PURE__ */ n("span", { class: "mg-log-detail-hint mg-mono mg-log-detail-hint--mobile", children: x })
                     ] }),
@@ -26579,7 +26579,7 @@ function uM(t) {
     return !1;
   }
 }
-function Wh({ baseUrl: t, resolved: e }) {
+function Hh({ baseUrl: t, resolved: e }) {
   const s = t.trim().length > 0;
   return /* @__PURE__ */ n(Bt, { children: [
     /* @__PURE__ */ n("div", { class: "mg-hint mg-endpoint-hint", children: "末尾加 # 可锁定原地址不拼接" }),
@@ -26598,7 +26598,7 @@ function Wh({ baseUrl: t, resolved: e }) {
     ] }) : null
   ] });
 }
-function Rd(t) {
+function $d(t) {
   const { settings: e, chatId: s, projectedSimulation: i, chronicle: o, simulationJob: r } = t, a = e.simulation.presetId ?? e.activeExtractPresetId, c = !!(a && e.llmPresets.some((m) => m.id === a)), d = Object.values(e.simulation.modules).some(Boolean), l = Qn(e.simulation, s), u = e.enabled && l && d && c && !!i && o.length > 0 && !r, f = u && e.simulation.modules.timeProgression;
   let h = null;
   return e.enabled ? l ? d ? c ? o.length === 0 ? h = "当前对话暂无剧情楼层" : i ? r && (h = "正在推演中") : h = "世界推演状态尚未加载完成" : h = "请先在「通用 → 模型与渠道」配置副模型渠道" : h = "所有推演子模块均已关闭，请先在「推演策略」开启至少一个模块" : h = "当前对话未开启世界推演" : h = "ChronoWeave 插件总开关已停用", {
@@ -26617,7 +26617,7 @@ function Bi(t, e) {
   }
   console.error("[ChronoWeave]", e);
 }
-function Cp(t) {
+function Mp(t) {
   return `${t}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 function hM({
@@ -26672,7 +26672,7 @@ function hM({
     const ue = I.trim().toLowerCase();
     return ue ? m.filter((Me) => Me.toLowerCase().includes(ue)) : m;
   }, [m, I]), Q = async () => {
-    const ue = bv(Cp("llm"));
+    const ue = bv(Mp("llm"));
     ue.name = `LLM 模型 ${e.llmPresets.length + 1}`, await s.saveLlmPreset(ue), e.activeExtractPresetId || await s.updateSettings((Me) => ({
       ...Me,
       activeExtractPresetId: ue.id
@@ -26680,7 +26680,7 @@ function hM({
   }, ie = async (ue) => {
     const Me = {
       ...ue,
-      id: Cp("llm"),
+      id: Mp("llm"),
       name: `${ue.name} (副本)`
     };
     await s.saveLlmPreset(Me), d(Me.id);
@@ -26859,7 +26859,7 @@ function hM({
                 "aria-pressed": e.theme === "warm_parchment",
                 onClick: () => st("warm_parchment"),
                 children: [
-                  /* @__PURE__ */ n("span", { class: "mg-theme-swatch mg-theme-swatch--day", children: /* @__PURE__ */ n(Bh, { size: 15 }) }),
+                  /* @__PURE__ */ n("span", { class: "mg-theme-swatch mg-theme-swatch--day", children: /* @__PURE__ */ n(zh, { size: 15 }) }),
                   /* @__PURE__ */ n("div", { class: "mg-col", style: { gap: "2px", textAlign: "left" }, children: [
                     /* @__PURE__ */ n("strong", { style: { fontSize: "13px" }, children: "暖色典籍手稿" }),
                     /* @__PURE__ */ n("span", { class: "mg-hint", children: "羊皮纸日间配色" })
@@ -26875,7 +26875,7 @@ function hM({
                 "aria-pressed": e.theme === "night_study",
                 onClick: () => st("night_study"),
                 children: [
-                  /* @__PURE__ */ n("span", { class: "mg-theme-swatch mg-theme-swatch--night", children: /* @__PURE__ */ n(Nh, { size: 15 }) }),
+                  /* @__PURE__ */ n("span", { class: "mg-theme-swatch mg-theme-swatch--night", children: /* @__PURE__ */ n(Dh, { size: 15 }) }),
                   /* @__PURE__ */ n("div", { class: "mg-col", style: { gap: "2px", textAlign: "left" }, children: [
                     /* @__PURE__ */ n("strong", { style: { fontSize: "13px" }, children: "夜间书房" }),
                     /* @__PURE__ */ n("span", { class: "mg-hint", children: "深胡桃木暗色配色" })
@@ -26898,7 +26898,7 @@ function hM({
             /* @__PURE__ */ n("div", { class: "mg-quickbtn-tile", children: [
               /* @__PURE__ */ n("div", { children: [
                 /* @__PURE__ */ n("div", { class: "mg-label", children: "📝 抽取记忆" }),
-                /* @__PURE__ */ n("div", { class: "mg-hint", children: "补抽未处理楼层" })
+                /* @__PURE__ */ n("div", { class: "mg-hint", children: "补抽截至上一楼层的未处理楼层" })
               ] }),
               /* @__PURE__ */ n(
                 "button",
@@ -26916,7 +26916,7 @@ function hM({
             /* @__PURE__ */ n("div", { class: "mg-quickbtn-tile", children: [
               /* @__PURE__ */ n("div", { children: [
                 /* @__PURE__ */ n("div", { class: "mg-label", children: "🔄 同步重抽" }),
-                /* @__PURE__ */ n("div", { class: "mg-hint", children: "重新抽取最新一楼" })
+                /* @__PURE__ */ n("div", { class: "mg-hint", children: "重新抽取上一楼层" })
               ] }),
               /* @__PURE__ */ n(
                 "button",
@@ -27047,7 +27047,7 @@ function hM({
             class: "mg-hub-card mg-hub-card--compact",
             onClick: i,
             children: [
-              /* @__PURE__ */ n("span", { class: "mg-hub-icon mg-hub-icon--tom mg-hub-icon--sm", "aria-hidden": "true", children: /* @__PURE__ */ n(rm, { size: 15 }) }),
+              /* @__PURE__ */ n("span", { class: "mg-hub-icon mg-hub-icon--tom mg-hub-icon--sm", "aria-hidden": "true", children: /* @__PURE__ */ n(am, { size: 15 }) }),
               /* @__PURE__ */ n("div", { class: "mg-hub-card-main", children: [
                 /* @__PURE__ */ n("div", { class: "mg-hub-card-top", children: [
                   /* @__PURE__ */ n("strong", { class: "mg-hub-card-title", style: { fontSize: "13.5px" }, children: "记忆检索" }),
@@ -27314,7 +27314,7 @@ function hM({
                   onInput: (ue) => Y({ ...l, baseUrl: ue.target.value })
                 }
               ),
-              l.protocol !== "st_profile" && /* @__PURE__ */ n(Wh, { baseUrl: l.baseUrl, resolved: Oe })
+              l.protocol !== "st_profile" && /* @__PURE__ */ n(Hh, { baseUrl: l.baseUrl, resolved: Oe })
             ] }),
             /* @__PURE__ */ n("div", { class: "mg-field mg-form-span-2", children: [
               /* @__PURE__ */ n("label", { class: "mg-label", children: "API 密钥" }),
@@ -27507,7 +27507,7 @@ function hM({
                         ...l,
                         thinkingEffort: ue.target.value
                       }),
-                      children: Pw.map((ue) => /* @__PURE__ */ n("option", { value: ue, children: jh[ue] }, ue))
+                      children: Pw.map((ue) => /* @__PURE__ */ n("option", { value: ue, children: Wh[ue] }, ue))
                     }
                   )
                 ] }),
@@ -27730,7 +27730,7 @@ function fM({
               disabled: !t,
               onClick: _,
               children: [
-                /* @__PURE__ */ n(am, { size: 14 }),
+                /* @__PURE__ */ n(cm, { size: 14 }),
                 i ? "导出完整备份 JSON（含向量）" : "导出轻量备份 JSON"
               ]
             }
@@ -27865,7 +27865,7 @@ function fM({
               disabled: !t || g !== null || f === "actor" && !M,
               onClick: () => F("markdown"),
               children: [
-                g === "markdown" ? /* @__PURE__ */ n(Xt, { size: 14, class: "mg-spin" }) : /* @__PURE__ */ n(om, { size: 14 }),
+                g === "markdown" ? /* @__PURE__ */ n(Xt, { size: 14, class: "mg-spin" }) : /* @__PURE__ */ n(rm, { size: 14 }),
                 "导出新季总览 (Markdown)"
               ]
             }
@@ -28334,12 +28334,12 @@ function bM({
     const ft = Ue.get(Se.floorId);
     return ft || Se.status === "pending" ? /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--loop", children: [
       /* @__PURE__ */ n(Xt, { size: 11, class: "mg-spin" }),
-      ft ? fm[ft.stage] ?? "处理中" : "抽取中"
+      ft ? mm[ft.stage] ?? "处理中" : "抽取中"
     ] }) : Se.status === "stale_edit" ? /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--warning", children: [
       /* @__PURE__ */ n(As, { size: 11 }),
-      zh.stale_edit
+      jh.stale_edit
     ] }) : Se.status === "error" ? /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--danger", title: Se.errorMessage, children: [
-      /* @__PURE__ */ n(Ph, { size: 11 }),
+      /* @__PURE__ */ n(Rh, { size: 11 }),
       "抽取失败"
     ] }) : Se.status === "ok" ? /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--success", children: [
       /* @__PURE__ */ n(Xn, { size: 11 }),
@@ -28351,7 +28351,7 @@ function bM({
         title: "随下楼 AI 回复合抽",
         children: "随下轮合抽"
       }
-    ) : pt(Se) ? /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--muted", title: "第 0 楼未入图", children: "未纳入图谱" }) : /* @__PURE__ */ n("span", { class: "mg-badge", children: zh[Se.status] });
+    ) : pt(Se) ? /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--muted", title: "第 0 楼未入图", children: "未纳入图谱" }) : /* @__PURE__ */ n("span", { class: "mg-badge", children: jh[Se.status] });
   }, ct = (Se) => Se === "active" ? /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--entity", children: Ma[Se] }) : Se === "bridge" ? /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--loop", children: Ma[Se] }) : Se === "far" ? /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--event", children: Ma[Se] }) : /* @__PURE__ */ n("span", { class: "mg-badge", children: Ma[Se] }), Ot = H.trim() !== "";
   return /* @__PURE__ */ n("div", { class: "mg-page", children: [
     /* @__PURE__ */ n("div", { class: "mg-compact-header-card", children: [
@@ -28411,7 +28411,7 @@ function bM({
               class: "mg-btn mg-btn--sm mg-btn--accent",
               onClick: () => y("batch"),
               children: [
-                b ? /* @__PURE__ */ n(Xt, { size: 13, class: "mg-spin" }) : /* @__PURE__ */ n(Yl, { size: 13 }),
+                b ? /* @__PURE__ */ n(Xt, { size: 13, class: "mg-spin" }) : /* @__PURE__ */ n(Xl, { size: 13 }),
                 "区间补抽",
                 Pe.pendingNeedsWork > 0 && /* @__PURE__ */ n("span", { class: "mg-mono", style: { opacity: 0.9 }, children: [
                   "(",
@@ -28428,7 +28428,7 @@ function bM({
               class: "mg-btn mg-btn--sm mg-btn--danger",
               onClick: () => l.cancelActiveJobs(),
               children: [
-                /* @__PURE__ */ n(Zl, { size: 12 }),
+                /* @__PURE__ */ n(ed, { size: 12 }),
                 "取消",
                 o.length > 0 ? ` (${o.length})` : ""
               ]
@@ -28441,7 +28441,7 @@ function bM({
               class: "mg-btn mg-btn--sm",
               onClick: () => y("chapters"),
               children: [
-                a ? /* @__PURE__ */ n(Xt, { size: 13, class: "mg-spin" }) : /* @__PURE__ */ n(om, { size: 13 }),
+                a ? /* @__PURE__ */ n(Xt, { size: 13, class: "mg-spin" }) : /* @__PURE__ */ n(rm, { size: 13 }),
                 "章节弧汇总",
                 /* @__PURE__ */ n("span", { class: "mg-badge mg-mono", style: { padding: "0 6px", fontSize: "10.5px" }, children: Te.length }),
                 Be > 0 && /* @__PURE__ */ n("span", { class: "mg-subtab-dot mg-subtab-dot--warn" })
@@ -28455,7 +28455,7 @@ function bM({
               class: "mg-btn mg-btn--sm",
               onClick: () => y("mask_preview"),
               children: [
-                /* @__PURE__ */ n(Xl, { size: 13 }),
+                /* @__PURE__ */ n(Zl, { size: 13 }),
                 "近楼层脱敏预览"
               ]
             }
@@ -28468,7 +28468,7 @@ function bM({
               disabled: v,
               onClick: St,
               children: [
-                /* @__PURE__ */ n(dm, { size: 13 }),
+                /* @__PURE__ */ n(um, { size: 13 }),
                 v ? "同步中…" : "同步正则"
               ]
             }
@@ -28490,7 +28490,7 @@ function bM({
               disabled: It <= 1,
               onClick: () => gt(It - 1),
               children: [
-                /* @__PURE__ */ n(rp, { size: 14 }),
+                /* @__PURE__ */ n(ap, { size: 14 }),
                 "上一页"
               ]
             }
@@ -28638,7 +28638,7 @@ function bM({
               disabled: It <= 1,
               onClick: () => gt(It - 1, !0),
               children: [
-                /* @__PURE__ */ n(rp, { size: 14 }),
+                /* @__PURE__ */ n(ap, { size: 14 }),
                 "上一页"
               ]
             }
@@ -28694,7 +28694,7 @@ function bM({
               class: "mg-btn mg-btn--danger",
               onClick: () => l.cancelActiveJobs(),
               children: [
-                /* @__PURE__ */ n(Zl, { size: 13 }),
+                /* @__PURE__ */ n(ed, { size: 13 }),
                 "暂停 / 取消",
                 o.length > 0 ? ` (${o.length})` : ""
               ]
@@ -28718,7 +28718,7 @@ function bM({
               disabled: b || e.length === 0 || Pe.pendingNeedsWork === 0 && !Et,
               onClick: ut,
               children: [
-                b ? /* @__PURE__ */ n(Xt, { size: 14, class: "mg-spin" }) : /* @__PURE__ */ n(Yl, { size: 14 }),
+                b ? /* @__PURE__ */ n(Xt, { size: 14, class: "mg-spin" }) : /* @__PURE__ */ n(Xl, { size: 14 }),
                 b ? "补抽运行中…" : Et ? "按区间补抽" : `批量补抽 (${Pe.pendingNeedsWork})`
               ]
             }
@@ -28992,7 +28992,7 @@ function bM({
             ] })
           ] }),
           Le.errorMessage && /* @__PURE__ */ n("div", { class: "mg-alert mg-alert--danger", children: [
-            /* @__PURE__ */ n(Ph, { size: 14, style: { flexShrink: 0, marginTop: "2px" } }),
+            /* @__PURE__ */ n(Rh, { size: 14, style: { flexShrink: 0, marginTop: "2px" } }),
             /* @__PURE__ */ n("span", { children: Le.errorMessage })
           ] }),
           /* @__PURE__ */ n("div", { class: "mg-col", style: { gap: "8px" }, children: [
@@ -29479,25 +29479,25 @@ function $M(t) {
 function OM(t) {
   return arguments.length ? (this._y = t, this) : this._y;
 }
-function pm(t, e, s) {
-  var i = new vm(e ?? PM, s ?? $M, NaN, NaN, NaN, NaN);
+function vm(t, e, s) {
+  var i = new ym(e ?? PM, s ?? $M, NaN, NaN, NaN, NaN);
   return t == null ? i : i.addAll(t);
 }
-function vm(t, e, s, i, o, r) {
+function ym(t, e, s, i, o, r) {
   this._x = t, this._y = e, this._x0 = s, this._y0 = i, this._x1 = o, this._y1 = r, this._root = void 0;
 }
-function Mp(t) {
+function Ap(t) {
   for (var e = { data: t.data }, s = e; t = t.next; ) s = s.next = { data: t.data };
   return e;
 }
-var si = pm.prototype = vm.prototype;
+var si = vm.prototype = ym.prototype;
 si.copy = function() {
-  var t = new vm(this._x, this._y, this._x0, this._y0, this._x1, this._y1), e = this._root, s, i;
+  var t = new ym(this._x, this._y, this._x0, this._y0, this._x1, this._y1), e = this._root, s, i;
   if (!e) return t;
-  if (!e.length) return t._root = Mp(e), t;
+  if (!e.length) return t._root = Ap(e), t;
   for (s = [{ source: e, target: t._root = new Array(4) }]; e = s.pop(); )
     for (var o = 0; o < 4; ++o)
-      (i = e.source[o]) && (i.length ? s.push({ source: i, target: e.target[o] = new Array(4) }) : e.target[o] = Mp(i));
+      (i = e.source[o]) && (i.length ? s.push({ source: i, target: e.target[o] = new Array(4) }) : e.target[o] = Ap(i));
   return t;
 };
 si.add = IM;
@@ -29543,8 +29543,8 @@ pl.prototype = ow.prototype = {
     }
     if (e != null && typeof e != "function") throw new Error("invalid callback: " + e);
     for (; ++r < a; )
-      if (o = (t = i[r]).type) s[o] = Ap(s[o], t.name, e);
-      else if (e == null) for (o in s) s[o] = Ap(s[o], t.name, null);
+      if (o = (t = i[r]).type) s[o] = _p(s[o], t.name, e);
+      else if (e == null) for (o in s) s[o] = _p(s[o], t.name, null);
     return this;
   },
   copy: function() {
@@ -29567,7 +29567,7 @@ function DM(t, e) {
     if ((o = t[s]).name === e)
       return o.value;
 }
-function Ap(t, e, s) {
+function _p(t, e, s) {
   for (var i = 0, o = t.length; i < o; ++i)
     if (t[i].name === e) {
       t[i] = LM, t = t.slice(0, i).concat(t.slice(i + 1));
@@ -29575,40 +29575,40 @@ function Ap(t, e, s) {
     }
   return s != null && t.push({ name: e, value: s }), t;
 }
-var pa = 0, za = 0, Aa = 0, rw = 1e3, td, ja, sd = 0, Mr = 0, $d = 0, xc = typeof performance == "object" && performance.now ? performance : Date, aw = typeof window == "object" && window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : function(t) {
+var pa = 0, za = 0, Aa = 0, rw = 1e3, sd, ja, nd = 0, Mr = 0, Od = 0, xc = typeof performance == "object" && performance.now ? performance : Date, aw = typeof window == "object" && window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : function(t) {
   setTimeout(t, 17);
 };
 function cw() {
-  return Mr || (aw(BM), Mr = xc.now() + $d);
+  return Mr || (aw(BM), Mr = xc.now() + Od);
 }
 function BM() {
   Mr = 0;
 }
-function Hh() {
+function Uh() {
   this._call = this._time = this._next = null;
 }
-Hh.prototype = lw.prototype = {
-  constructor: Hh,
+Uh.prototype = lw.prototype = {
+  constructor: Uh,
   restart: function(t, e, s) {
     if (typeof t != "function") throw new TypeError("callback is not a function");
-    s = (s == null ? cw() : +s) + (e == null ? 0 : +e), !this._next && ja !== this && (ja ? ja._next = this : td = this, ja = this), this._call = t, this._time = s, Uh();
+    s = (s == null ? cw() : +s) + (e == null ? 0 : +e), !this._next && ja !== this && (ja ? ja._next = this : sd = this, ja = this), this._call = t, this._time = s, qh();
   },
   stop: function() {
-    this._call && (this._call = null, this._time = 1 / 0, Uh());
+    this._call && (this._call = null, this._time = 1 / 0, qh());
   }
 };
 function lw(t, e, s) {
-  var i = new Hh();
+  var i = new Uh();
   return i.restart(t, e, s), i;
 }
 function zM() {
   cw(), ++pa;
-  for (var t = td, e; t; )
+  for (var t = sd, e; t; )
     (e = Mr - t._time) >= 0 && t._call.call(void 0, e), t = t._next;
   --pa;
 }
-function _p() {
-  Mr = (sd = xc.now()) + $d, pa = za = 0;
+function Fp() {
+  Mr = (nd = xc.now()) + Od, pa = za = 0;
   try {
     zM();
   } finally {
@@ -29616,19 +29616,19 @@ function _p() {
   }
 }
 function jM() {
-  var t = xc.now(), e = t - sd;
-  e > rw && ($d -= e, sd = t);
+  var t = xc.now(), e = t - nd;
+  e > rw && (Od -= e, nd = t);
 }
 function WM() {
-  for (var t, e = td, s, i = 1 / 0; e; )
-    e._call ? (i > e._time && (i = e._time), t = e, e = e._next) : (s = e._next, e._next = null, e = t ? t._next = s : td = s);
-  ja = t, Uh(i);
+  for (var t, e = sd, s, i = 1 / 0; e; )
+    e._call ? (i > e._time && (i = e._time), t = e, e = e._next) : (s = e._next, e._next = null, e = t ? t._next = s : sd = s);
+  ja = t, qh(i);
 }
-function Uh(t) {
+function qh(t) {
   if (!pa) {
     za && (za = clearTimeout(za));
     var e = t - Mr;
-    e > 24 ? (t < 1 / 0 && (za = setTimeout(_p, Math.ceil(t - xc.now() - $d) + 1)), Aa && (Aa = clearInterval(Aa))) : (Aa || (sd = xc.now(), Aa = setInterval(jM, rw)), pa = 1, aw(_p));
+    e > 24 ? (t < 1 / 0 && (za = setTimeout(Fp, Math.ceil(t - xc.now() - Od) + 1)), Aa && (Aa = clearInterval(Aa))) : (Aa || (nd = xc.now(), Aa = setInterval(jM, rw)), pa = 1, aw(Fp));
   }
 }
 function HM(t, e) {
@@ -29670,7 +29670,7 @@ function GM(t) {
   typeof t != "function" && (t = Zn(t == null ? 1 : +t));
   function a() {
     for (var l, u = e.length, f, h, m, v, g, p, y = 0; y < r; ++y)
-      for (f = pm(e, UM, qM).visitAfter(c), l = 0; l < u; ++l)
+      for (f = vm(e, UM, qM).visitAfter(c), l = 0; l < u; ++l)
         h = e[l], g = s[h.index], p = g * g, m = h.x + h.vx, v = h.y + h.vy, f.visit(b);
     function b(A, w, k, E, I) {
       var M = A.data, C = A.r, S = g + C;
@@ -29708,7 +29708,7 @@ function GM(t) {
 function VM(t) {
   return t.index;
 }
-function Fp(t, e) {
+function Tp(t, e) {
   var s = t.get(e);
   if (!s) throw new Error("node not found: " + e);
   return s;
@@ -29728,7 +29728,7 @@ function KM(t) {
     if (a) {
       var p, y = a.length, b = t.length, A = new Map(a.map((k, E) => [e(k, E, a), k])), w;
       for (p = 0, c = new Array(y); p < b; ++p)
-        w = t[p], w.index = p, typeof w.source != "object" && (w.source = Fp(A, w.source)), typeof w.target != "object" && (w.target = Fp(A, w.target)), c[w.source.index] = (c[w.source.index] || 0) + 1, c[w.target.index] = (c[w.target.index] || 0) + 1;
+        w = t[p], w.index = p, typeof w.source != "object" && (w.source = Tp(A, w.source)), typeof w.target != "object" && (w.target = Tp(A, w.target)), c[w.source.index] = (c[w.source.index] || 0) + 1, c[w.target.index] = (c[w.target.index] || 0) + 1;
       for (p = 0, d = new Array(b); p < b; ++p)
         w = t[p], d[p] = c[w.source.index] / (c[w.source.index] + c[w.target.index]);
       i = new Array(b), v(), r = new Array(b), g();
@@ -29758,10 +29758,10 @@ function KM(t) {
     return arguments.length ? (o = typeof p == "function" ? p : Zn(+p), g(), h) : o;
   }, h;
 }
-const JM = 1664525, QM = 1013904223, Tp = 4294967296;
+const JM = 1664525, QM = 1013904223, Pp = 4294967296;
 function YM() {
   let t = 1;
-  return () => (t = (JM * t + QM) % Tp) / Tp;
+  return () => (t = (JM * t + QM) % Pp) / Pp;
 }
 function XM(t) {
   return t.x;
@@ -29844,7 +29844,7 @@ function sA(t) {
 function nA() {
   var t, e, s, i, o = Zn(-30), r, a = 1, c = 1 / 0, d = 0.81;
   function l(m) {
-    var v, g = t.length, p = pm(t, XM, ZM).visitAfter(f);
+    var v, g = t.length, p = vm(t, XM, ZM).visitAfter(f);
     for (i = m, v = 0; v < g; ++v) e = t[v], p.visit(h);
   }
   function u() {
@@ -29934,7 +29934,7 @@ function oA(t) {
     return arguments.length ? (t = typeof c == "function" ? c : Zn(+c), a(), r) : t;
   }, r;
 }
-const nd = 1.42, Pp = 65e-4, dw = 160, rA = 3400, uw = 40, aA = 0.28, cA = 680, lA = 48, qh = Math.PI * (3 - Math.sqrt(5)), Gh = 72, dA = 28, uA = 28, hA = 128, fA = 0, mA = -128, gA = {
+const id = 1.42, Rp = 65e-4, dw = 160, rA = 3400, uw = 40, aA = 0.28, cA = 680, lA = 48, Gh = Math.PI * (3 - Math.sqrt(5)), Vh = 72, dA = 28, uA = 28, hA = 128, fA = 0, mA = -128, gA = {
   character: 0,
   faction: 1,
   location: 2,
@@ -29949,14 +29949,14 @@ const nd = 1.42, Pp = 65e-4, dw = 160, rA = 3400, uw = 40, aA = 0.28, cA = 680, 
 function Sn(t, e, s) {
   return t < e ? e : t > s ? s : t;
 }
-function Vh(t) {
+function Kh(t) {
   let e = 2166136261;
   for (let s = 0; s < t.length; s += 1)
     e ^= t.charCodeAt(s), e = Math.imul(e, 16777619);
   return e >>> 0;
 }
 function Wa(t, e = 0) {
-  let s = Vh(t) ^ Math.imul(e + 1, 2654435761);
+  let s = Kh(t) ^ Math.imul(e + 1, 2654435761);
   return s = Math.imul(s ^ s >>> 16, 2246822519), s = Math.imul(s ^ s >>> 13, 3266489917), ((s ^ s >>> 16) >>> 0) / 4294967296;
 }
 function vA(t) {
@@ -29974,14 +29974,14 @@ function Ha(t, e) {
   const s = Math.hypot(t.x, t.y, t.z);
   return s <= 1e-8 ? { ...e } : { x: t.x / s, y: t.y / s, z: t.z / s };
 }
-function Kh(t, e) {
+function Jh(t, e) {
   return {
     x: t.y * e.z - t.z * e.y,
     y: t.z * e.x - t.x * e.z,
     z: t.x * e.y - t.y * e.x
   };
 }
-function Rp(t, e, s) {
+function $p(t, e, s) {
   const i = Math.cos(e), o = Math.sin(e), r = t.y * i - t.z * o, a = t.y * o + t.z * i, c = Math.cos(s), d = Math.sin(s);
   return {
     x: t.x * c - r * d,
@@ -30023,7 +30023,7 @@ function hw(t) {
 function fw(t, e) {
   return e === "top" ? { yaw: 0, pitch: 1.38 } : e === "side" ? t === "prism" ? { yaw: 0.35, pitch: 0.05 } : t === "orrery" ? { yaw: 0, pitch: 0.08 } : { yaw: 0.15, pitch: 0.04 } : t === "orrery" ? { yaw: 0.52, pitch: 0.34 } : t === "prism" ? { yaw: 0.58, pitch: 0.36 } : { yaw: 0.42, pitch: 0.28 };
 }
-function Jh(t = "loom") {
+function Qh(t = "loom") {
   const { yaw: e, pitch: s } = fw(t, "overview");
   return {
     yaw: e,
@@ -30038,11 +30038,11 @@ function Jh(t = "loom") {
 function wA(t, e, s) {
   return {
     ...t,
-    yaw: t.yaw - e * Pp,
-    pitch: Sn(t.pitch + s * Pp, -nd, nd)
+    yaw: t.yaw - e * Rp,
+    pitch: Sn(t.pitch + s * Rp, -id, id)
   };
 }
-function Tu(t, e, s) {
+function Pu(t, e, s) {
   const { right: i, up: o } = hw(t), r = t.distance / Math.max(t.fov, 1);
   return {
     ...t,
@@ -30051,7 +30051,7 @@ function Tu(t, e, s) {
     targetZ: t.targetZ + (-e * i.z + s * o.z) * r
   };
 }
-function Pu(t, e, s = dw, i) {
+function Ru(t, e, s = dw, i) {
   const o = Number.isFinite(e) && e > 0 ? e : 1, r = Math.max(rA, t.distance * 1.5);
   return {
     ...t,
@@ -30059,7 +30059,7 @@ function Pu(t, e, s = dw, i) {
   };
 }
 function kA(t, e, s, i = 0.11) {
-  const o = s ? { ...s } : Jh();
+  const o = s ? { ...s } : Qh();
   if (t.length === 0) return o;
   let r = 1 / 0, a = -1 / 0, c = 1 / 0, d = -1 / 0, l = 1 / 0, u = -1 / 0;
   for (let C = 0; C < t.length; C += 1) {
@@ -30111,7 +30111,7 @@ function SA(t, e, s) {
   const i = Sn(s, 0, 1);
   return {
     yaw: t.yaw + vA(e.yaw - t.yaw) * i,
-    pitch: Sn(t.pitch + (e.pitch - t.pitch) * i, -nd, nd),
+    pitch: Sn(t.pitch + (e.pitch - t.pitch) * i, -id, id),
     distance: t.distance + (e.distance - t.distance) * i,
     targetX: t.targetX + (e.targetX - t.targetX) * i,
     targetY: t.targetY + (e.targetY - t.targetY) * i,
@@ -30325,7 +30325,7 @@ function EA(t, e, s, i = {}) {
       $.push({
         eventId: R.id,
         resolvedByEventId: j,
-        points: id(O, V, "loom", { isCovenant: !0, segments: 10 })
+        points: od(O, V, "loom", { isCovenant: !0, segments: 10 })
       });
     else {
       const H = {
@@ -30416,8 +30416,8 @@ function CA(t, e, s) {
   }
   return d;
 }
-function $p(t, e, s, i, o, r) {
-  const a = Rp({ x: 1, y: 0, z: 0 }, i, o), c = Rp({ x: 0, y: 0, z: 1 }, i, o), d = Ha(Kh(a, c), { x: 0, y: 1, z: 0 }), l = (v, g) => {
+function Op(t, e, s, i, o, r) {
+  const a = $p({ x: 1, y: 0, z: 0 }, i, o), c = $p({ x: 0, y: 0, z: 1 }, i, o), d = Ha(Jh(a, c), { x: 0, y: 1, z: 0 }), l = (v, g) => {
     const p = Math.cos(v) * g, y = Math.sin(v) * g;
     return {
       x: a.x * p + c.x * y,
@@ -30457,14 +30457,14 @@ function MA(t, e, s = {}) {
     mid: 185 * d,
     outer: 295 * d,
     ecliptic: 325 * d
-  }, u = $p(
+  }, u = Op(
     "ecliptic",
     "黄道环",
     l.ecliptic + 10,
     0.41,
     0.14,
     ["N", "E", "S", "W"]
-  ), f = $p(
+  ), f = Op(
     "meridian",
     "子午环",
     l.ecliptic + 28,
@@ -30519,11 +30519,11 @@ function MA(t, e, s = {}) {
   for (let ee = 1; ee <= 3; ee += 1) {
     const se = _[ee];
     se.sort(
-      (fe, J) => wi(t[fe].entityKind) - wi(t[J].entityKind) || Vh(t[fe].id) - Vh(t[J].id) || t[fe].id.localeCompare(t[J].id)
+      (fe, J) => wi(t[fe].entityKind) - wi(t[J].entityKind) || Kh(t[fe].id) - Kh(t[J].id) || t[fe].id.localeCompare(t[J].id)
     );
     const ce = se.length;
     for (let fe = 0; fe < ce; fe += 1) {
-      const J = se[fe], ne = b[J], he = Math.acos(Sn(1 - 2 * (fe + 0.5) / Math.max(ce, 1), -1, 1)), re = t[J].nodeType === "entity" ? wi(t[J].entityKind) / 5 * Math.PI * 2 : 0, X = qh * fe + re * 0.35 + Wa(t[J].id, 3) * 0.18;
+      const J = se[fe], ne = b[J], he = Math.acos(Sn(1 - 2 * (fe + 0.5) / Math.max(ce, 1), -1, 1)), re = t[J].nodeType === "entity" ? wi(t[J].entityKind) / 5 * Math.PI * 2 : 0, X = Gh * fe + re * 0.35 + Wa(t[J].id, 3) * 0.18;
       k[J] = ne * Math.sin(he) * Math.cos(X), E[J] = ne * Math.cos(he), I[J] = ne * Math.sin(he) * Math.sin(X);
     }
   }
@@ -30541,7 +30541,7 @@ function MA(t, e, s = {}) {
       se && Number.isFinite(se.x) && Number.isFinite(se.y) && Number.isFinite(se.z) && (k[ee] = se.x, E[ee] = se.y, I[ee] = se.z);
     }
   w >= 0 && (k[w] = 0, E[w] = 0, I[w] = 0);
-  const N = Math.max(0, Math.floor(s.iterations ?? dA)), G = i <= Gh, D = new Int32Array(i), z = new Int32Array(i), $ = new Int32Array(i);
+  const N = Math.max(0, Math.floor(s.iterations ?? dA)), G = i <= Vh, D = new Int32Array(i), z = new Int32Array(i), $ = new Int32Array(i);
   for (let ee = 0; ee < i; ee += 1)
     D[ee] = ee, z[ee] = ee, $[ee] = ee;
   const T = i <= 40 ? 18e3 : 12e3, R = l.ecliptic + 42, O = 0.72, j = 24, V = 6, H = 4, L = Math.max(1, Math.floor(i / H)), Y = (ee, se) => {
@@ -30615,7 +30615,7 @@ function MA(t, e, s = {}) {
     eclipticNodeIds: r
   };
 }
-function Qh(t, e, s, i, o) {
+function Yh(t, e, s, i, o) {
   var k, E, I, M, C;
   const r = /* @__PURE__ */ new Map(), a = /* @__PURE__ */ new Map(), c = [], d = e !== null ? Math.max(0, Math.floor(e)) : null, l = t && d !== null ? pn(
     t.world && !Nv(t.world) ? { ...t, world: void 0 } : t,
@@ -30662,7 +30662,7 @@ function Qh(t, e, s, i, o) {
     return { actorId: null, tierById: r, statusById: a, rifts: c };
   }
   if (l != null && l.world) {
-    const S = l.world, _ = (O) => S.mergedEntities.get(O) ?? O, x = _(s), F = jn(S, [x]), B = gd(S, x), P = /* @__PURE__ */ new Map(), N = (O, j) => {
+    const S = l.world, _ = (O) => S.mergedEntities.get(O) ?? O, x = _(s), F = jn(S, [x]), B = pd(S, x), P = /* @__PURE__ */ new Map(), N = (O, j) => {
       let V = P.get(O);
       V || P.set(O, V = /* @__PURE__ */ new Set()), V.add(j);
     };
@@ -30793,7 +30793,7 @@ function Qh(t, e, s, i, o) {
   return { actorId: s, tierById: r, statusById: a, rifts: c };
 }
 function AA(t, e, s, i = {}) {
-  const o = i.canonY ?? hA, r = i.stageY ?? fA, a = i.subtextY ?? mA, c = s ?? Qh(null, null, null, t, e), d = /* @__PURE__ */ new Map(), l = /* @__PURE__ */ new Map(), u = /* @__PURE__ */ new Map(), f = c.rifts.map((H) => ({ ...H })), h = [], m = [], v = [];
+  const o = i.canonY ?? hA, r = i.stageY ?? fA, a = i.subtextY ?? mA, c = s ?? Yh(null, null, null, t, e), d = /* @__PURE__ */ new Map(), l = /* @__PURE__ */ new Map(), u = /* @__PURE__ */ new Map(), f = c.rifts.map((H) => ({ ...H })), h = [], m = [], v = [];
   for (let H = 0; H < t.length; H += 1) {
     const L = t[H], Y = L.nodeType === "entity" ? "stage" : L.modality === "CLAIM" || L.modality === "BELIEF" || L.modality === "PLAN" ? "subtext" : "canon", ee = c.tierById.get(L.id) ?? Y, se = c.statusById.get(L.id) ?? "neutral";
     l.set(L.id, ee), u.set(L.id, se), ee === "stage" ? h.push(L) : ee === "canon" ? m.push(L) : v.push(L);
@@ -30822,7 +30822,7 @@ function AA(t, e, s, i = {}) {
     }
   } else
     for (let H = 0; H < g; H += 1) {
-      const L = H === 0 && g > 1 ? 12 : 52 * Math.sqrt(H + 0.6), Y = H * qh;
+      const L = H === 0 && g > 1 ? 12 : 52 * Math.sqrt(H + 0.6), Y = H * Gh;
       y[H] = Math.cos(Y) * L, b[H] = Math.sin(Y) * L, k[H] = 0;
     }
   const M = [], C = [], S = [], _ = /* @__PURE__ */ new Map(), x = (H, L) => {
@@ -30858,7 +30858,7 @@ function AA(t, e, s, i = {}) {
     const Y = H.indexOf(":");
     M.push(Number(H.slice(0, Y))), C.push(Number(H.slice(Y + 1))), S.push(Math.min(0.05, 0.02 + L * 0.01));
   }
-  const B = Math.max(0, Math.floor(i.iterations ?? uA)), P = g <= Gh, N = new Int32Array(g);
+  const B = Math.max(0, Math.floor(i.iterations ?? uA)), P = g <= Vh, N = new Int32Array(g);
   for (let H = 0; H < g; H += 1) N[H] = H;
   const G = (H, L) => {
     let Y = y[L] - y[H], ee = b[L] - b[H];
@@ -30919,7 +30919,7 @@ function AA(t, e, s, i = {}) {
         }
         se[U] = Re > 0 ? Ae / Re : 0, ce[U] = Re > 0 ? be / Re : 0;
       } else {
-        const Ae = ne * qh + Wa(W.id, 7) * 0.25, be = 140 + ne % 3 * 34;
+        const Ae = ne * Gh + Wa(W.id, 7) * 0.25, be = 140 + ne % 3 * 34;
         se[U] = Math.cos(Ae) * be, ce[U] = Math.sin(Ae) * be, ne += 1;
       }
       const Q = Wa(W.id, 11) * Math.PI * 2, ie = 4 + Wa(W.id, 17) * 6;
@@ -30927,7 +30927,7 @@ function AA(t, e, s, i = {}) {
     }
     const he = new Int32Array(Y);
     for (let U = 0; U < Y; U += 1) he[U] = U;
-    const re = Y <= Gh, X = (U, W) => {
+    const re = Y <= Vh, X = (U, W) => {
       let q = fe[W] - fe[U], Q = J[W] - J[U], ie = Math.hypot(q, Q);
       const Ae = ee[U].radius + ee[W].radius + 20;
       if (ie >= Ae) return;
@@ -31005,11 +31005,11 @@ function AA(t, e, s, i = {}) {
     rifts: f
   };
 }
-function id(t, e, s, i = {}) {
+function od(t, e, s, i = {}) {
   const o = Math.max(2, Math.floor(i.segments ?? 12)), r = e.x - t.x, a = e.y - t.y, c = e.z - t.z, d = Math.hypot(r, a, c);
   if (d <= 1e-4)
     return [{ ...t }, { ...e }];
-  const l = { x: r / d, y: a / d, z: c / d }, u = Math.abs(l.y) < 0.92 ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 }, f = Ha(Kh(l, u), { x: 1, y: 0, z: 0 }), h = Ha(Kh(f, l), { x: 0, y: 1, z: 0 }), m = {
+  const l = { x: r / d, y: a / d, z: c / d }, u = Math.abs(l.y) < 0.92 ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 }, f = Ha(Jh(l, u), { x: 1, y: 0, z: 0 }), h = Ha(Jh(f, l), { x: 0, y: 1, z: 0 }), m = {
     x: (t.x + e.x) * 0.5,
     y: (t.y + e.y) * 0.5,
     z: (t.z + e.z) * 0.5
@@ -31138,7 +31138,7 @@ function TA(t, e, s, i = 8) {
 function PA(t, e) {
   return t.minX < e.maxX && t.maxX > e.minX && t.minY < e.maxY && t.maxY > e.minY;
 }
-function Op(t) {
+function Lp(t) {
   const e = t.width * 0.5, s = t.height * 0.5;
   return {
     minX: t.sx - e,
@@ -31151,13 +31151,13 @@ function gw(t, e = lA) {
   const s = /* @__PURE__ */ new Set(), i = [], o = [];
   for (let r = 0; r < t.length; r += 1) {
     const a = t[r];
-    a.alwaysShow ? (s.add(a.id), i.push(Op(a))) : o.push(a);
+    a.alwaysShow ? (s.add(a.id), i.push(Lp(a))) : o.push(a);
   }
   o.sort(
     (r, a) => a.priority - r.priority || r.depth - a.depth || r.id.localeCompare(a.id)
   );
   for (let r = 0; r < o.length && s.size < e; r += 1) {
-    const a = o[r], c = Op(a);
+    const a = o[r], c = Lp(a);
     let d = !1;
     for (let l = 0; l < i.length; l += 1)
       if (PA(c, i[l])) {
@@ -31275,7 +31275,7 @@ function vw(t) {
     unawareStroke: e.unawareStroke
   };
 }
-function Lp(t, e, s, i, o, r, a, c) {
+function Np(t, e, s, i, o, r, a, c) {
   if (Math.hypot(o - t, r - e) <= a + c + 8) return null;
   const l = c + 3;
   let u = 0.1, f = 1, h = !1;
@@ -31319,7 +31319,7 @@ function RA(t, e, s, i, o, r, a, c) {
   };
   return h(-u, t - o) && h(u, a - t) && h(-f, e - r) && h(f, c - e) && d <= l;
 }
-function Yh(t, e, s, i, o = 0) {
+function Xh(t, e, s, i, o = 0) {
   const r = Math.max(0, o), a = Vt(t, 0, s), c = Vt(e, 0, i), d = t - a, l = e - c;
   return d * d + l * l <= r * r;
 }
@@ -31338,7 +31338,7 @@ function va(t, e, s, i = 0) {
   }
   return !1;
 }
-function Np(t, e) {
+function Dp(t, e) {
   if (e <= 1) return 0;
   const s = Math.min(3.2, 1.15 * ((e - 1) * 0.5)), i = 2 * s / (e - 1);
   return -s + t * i;
@@ -31371,7 +31371,7 @@ function Rn(t, e) {
   }
   return s && t.stroke(), s;
 }
-function Xh(t, e) {
+function Zh(t, e) {
   if (t.length < 2) return null;
   const i = Vt(e, 0, 1) * (t.length - 1), o = Math.min(t.length - 2, Math.floor(i)), r = i - o, a = t[o], c = t[o + 1];
   return !a.visible || !c.visible ? null : {
@@ -31381,15 +31381,15 @@ function Xh(t, e) {
     depthAlpha: a.depthAlpha + (c.depthAlpha - a.depthAlpha) * r
   };
 }
-function Zh(t, e, s, i, o, r, a, c, d) {
+function ef(t, e, s, i, o, r, a, c, d) {
   for (let l = 0; l < r; l += 1) {
-    const u = (s * a + l / r) % 1, f = Xh(e, u);
+    const u = (s * a + l / r) % 1, f = Zh(e, u);
     if (!f) continue;
     const h = Vt(c * f.scale, 1.8, 5.2), m = Math.sin(u * Math.PI), v = d * f.depthAlpha * (0.35 + 0.65 * m);
     v <= 0.02 || (t.save(), t.globalAlpha = v * 0.55, t.fillStyle = o, t.beginPath(), t.arc(f.sx, f.sy, h * 2.2, 0, Math.PI * 2), t.fill(), t.globalAlpha = Math.min(1, v * 1.15), t.fillStyle = i, t.beginPath(), t.arc(f.sx, f.sy, h, 0, Math.PI * 2), t.fill(), t.restore());
   }
 }
-function Dp(t, e, s, i, o) {
+function Bp(t, e, s, i, o) {
   if (e.length < 2) return;
   const r = e[e.length - 1];
   if (!r.visible) return;
@@ -31722,7 +31722,7 @@ function DA(t, e, s, i, o, r, a, c, d, l, u, f, h, m, v, g) {
     for (let k = 0; k < o.rifts.length; k += 1) {
       const E = o.rifts[k], I = f.get(E.eventId), M = (E.truthEventId ? f.get(E.truthEventId) : void 0) ?? f.get(E.actorId) ?? f.get(l);
       if (!I || !M) continue;
-      const C = id(I, M, "prism", {
+      const C = od(I, M, "prism", {
         isCrossTier: !0,
         curveOffset: (k % 2 === 0 ? 1 : -1) * 0.35,
         segments: 14
@@ -31730,7 +31730,7 @@ function DA(t, e, s, i, o, r, a, c, d, l, u, f, h, m, v, g) {
       if (!va(S, e, s, 8)) continue;
       p = !0;
       const _ = E.kind === "concealed" ? a.riftAccent : a.riftPrimary;
-      t.save(), t.strokeStyle = a.riftGlow, t.lineWidth = 4.6, t.lineCap = "round", t.globalAlpha = 0.55 * r, Rn(t, S), t.strokeStyle = _, t.lineWidth = 1.45, t.setLineDash(E.kind === "concealed" ? [4, 3.5] : [6, 3]), t.globalAlpha = 0.78 * r, Rn(t, S), t.setLineDash([]), t.restore(), g || Zh(
+      t.save(), t.strokeStyle = a.riftGlow, t.lineWidth = 4.6, t.lineCap = "round", t.globalAlpha = 0.55 * r, Rn(t, S), t.strokeStyle = _, t.lineWidth = 1.45, t.setLineDash(E.kind === "concealed" ? [4, 3.5] : [6, 3]), t.globalAlpha = 0.78 * r, Rn(t, S), t.setLineDash([]), t.restore(), g || ef(
         t,
         S,
         i,
@@ -31862,12 +31862,12 @@ function BA(t) {
     if (!U.isParticipation) {
       const ae = U.sourceId < U.targetId ? `${U.sourceId}::${U.targetId}` : `${U.targetId}::${U.sourceId}`, we = R.get(ae) ?? 1, De = O.get(ae) ?? 0;
       if (O.set(ae, De + 1), we > 1) {
-        const vt = Np(De, we);
+        const vt = Dp(De, we);
         Ae = U.sourceId > U.targetId ? -vt : vt;
       } else
         Ae = 0;
     }
-    const be = d === "prism" && z !== void 0 && z.nodeTierById.get(U.sourceId) !== z.nodeTierById.get(U.targetId), Re = id(W, q, d, {
+    const be = d === "prism" && z !== void 0 && z.nodeTierById.get(U.sourceId) !== z.nodeTierById.get(U.targetId), Re = od(W, q, d, {
       curveOffset: Ae,
       isCrossTier: be,
       segments: U.isParticipation ? 6 : 12
@@ -31923,8 +31923,8 @@ function BA(t) {
       4,
       11
     );
-    if (Dp(e, U.points, Ke, ve, xe), (Q || ie || Ae) && ((J = W.edge) != null && J.label)) {
-      const ue = Xh(U.points, 0.5);
+    if (Bp(e, U.points, Ke, ve, xe), (Q || ie || Ae) && ((J = W.edge) != null && J.label)) {
+      const ue = Zh(U.points, 0.5);
       if (ue) {
         const Me = wr(W.edge.label, 18);
         e.font = "500 10.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
@@ -31932,7 +31932,7 @@ function BA(t) {
         e.fillStyle = a.surface, e.globalAlpha = Math.min(0.96, Le + 0.14), e.beginPath(), e.roundRect(ue.sx - me * 0.5 - Te, ue.sy - Be * 0.5, me + Te * 2, Be, 4), e.fill(), e.strokeStyle = Ae ? a.xray : be ? Ve : W.isTomGap ? a.tom : a.invalid, e.lineWidth = 0.85, e.stroke(), e.fillStyle = Ae ? a.ink : W.isTomGap ? a.tom : a.inkMuted, e.textAlign = "center", e.textBaseline = "middle", e.fillText(Me, ue.sx, ue.sy + 0.5);
       }
     }
-    e.restore(), I || (Ae ? Zh(e, U.points, o, a.xray, a.xrayGlow, 2, 55e-5, 2.9, 0.96) : be && Zh(
+    e.restore(), I || (Ae ? ef(e, U.points, o, a.xray, a.xrayGlow, 2, 55e-5, 2.9, 0.96) : be && ef(
       e,
       U.points,
       o,
@@ -31962,11 +31962,11 @@ function BA(t) {
       U.set(Re, Le + 1);
       let st;
       if (Ge > 1) {
-        const ve = Np(Le, Ge);
+        const ve = Dp(Le, Ge);
         st = q.sourceId > q.targetId ? -ve : ve;
       } else
         st = Vt(q.curveOffset / 32, -2.2, 2.2);
-      const Ve = id(Q, ie, d, {
+      const Ve = od(Q, ie, d, {
         curveOffset: st,
         isCovenant: !0,
         segments: 14
@@ -31978,14 +31978,14 @@ function BA(t) {
         Math.max(Ae.depthAlpha, be.depthAlpha) * (Ke ? 1 : 0.9),
         0.55,
         0.98
-      ), e.strokeStyle = a.covenantGlow, e.lineWidth = (Ke ? 6.8 : 5.2) * Oe + (q.isAwaiting ? S * 2.2 * Oe : 0), Rn(e, xe), e.strokeStyle = a.covenant, q.status === "learned" ? (e.setLineDash([10, 5]), e.lineWidth = (Ke ? 2.4 : 2) * Oe) : q.status === "suspected" || q.status === "misunderstood" ? (e.setLineDash([2.5, 4.5]), e.lineWidth = (Ke ? 2.2 : 1.85) * Oe) : e.lineWidth = (Ke ? 2.65 : 2.3) * Oe, Rn(e, xe), e.setLineDash([]), Dp(
+      ), e.strokeStyle = a.covenantGlow, e.lineWidth = (Ke ? 6.8 : 5.2) * Oe + (q.isAwaiting ? S * 2.2 * Oe : 0), Rn(e, xe), e.strokeStyle = a.covenant, q.status === "learned" ? (e.setLineDash([10, 5]), e.lineWidth = (Ke ? 2.4 : 2) * Oe) : q.status === "suspected" || q.status === "misunderstood" ? (e.setLineDash([2.5, 4.5]), e.lineWidth = (Ke ? 2.2 : 1.85) * Oe) : e.lineWidth = (Ke ? 2.65 : 2.3) * Oe, Rn(e, xe), e.setLineDash([]), Bp(
         e,
         xe,
         be.visualRadius,
         Vt((Ke ? 8.5 : 7) * Oe, 4.5, 11),
         a.covenant
       ), Ke) {
-        const ve = Xh(xe, 0.5);
+        const ve = Zh(xe, 0.5);
         if (ve) {
           const ue = `${wr(q.title, 9)} · ${aa[q.status]} @f${q.acquiredAtFloor}`;
           e.font = "600 10px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
@@ -32001,12 +32001,12 @@ function BA(t) {
     const U = L[X];
     if (!U.visible) continue;
     const W = U.visualRadius;
-    if (!Yh(U.sx, U.sy, s, i, W + 36))
+    if (!Xh(U.sx, U.sy, s, i, W + 36))
       continue;
     const q = U.simNode, Q = A !== null && A.kind !== "edge" && A.id === q.id, ie = w.kind === "node" && w.id === q.id, Ae = k.enabled && k.sets.seeds.has(q.id), be = k.enabled && k.sets.activeNodes.has(q.id), Re = !!(D && D.focalNodeId === q.id), Ge = !!(D && D.eclipticNodeIds.has(q.id)), Le = z && p ? z.epistemicById.get(q.id) : void 0, st = Le === "self", Ve = Le === "unaware", xe = Le === "misbelieved", Oe = Le === "concealed", Ke = !!(N != null && N.upstreamNodes.has(q.id)), ve = !!(N != null && N.downstreamNodes.has(q.id)), ue = Vt(U.scale, 0.5, 1.5);
     if (q.hasOpenLoop || Ae || be) {
       const Be = W + (Ae ? 15 : be ? 9.5 : 8.5) * ue + 2;
-      Yh(U.sx, U.sy, s, i, Be) && (_ = !0);
+      Xh(U.sx, U.sy, s, i, Be) && (_ = !0);
     }
     let Me = 1;
     b && (b.hop1Nodes.has(q.id) || Ke || ve ? Me = 1 : b.hop2Nodes.has(q.id) ? Me = 0.56 : Me = 0.16), k.enabled && !be && !Ae && !Q && !ie && (Me = Math.min(Me, 0.2)), Ve && !Q && !ie && !be && (Me = Math.min(Me, 0.44));
@@ -32445,7 +32445,7 @@ function HA(t) {
     }
   };
 }
-const Bp = 1.42, UA = 5e-4, zp = 65e-4, qA = 460, GA = 220, Xc = 340, VA = 260, Ru = {
+const zp = 1.42, UA = 5e-4, jp = 65e-4, qA = 460, GA = 220, Xc = 340, VA = 260, $u = {
   loom: "左键旋转 · 右键/Shift 平移 · 滚轮缩放 · 双击聚焦",
   orrery: "左键旋转 · 滚轮缩放 · 双击节点设为星核 · 双击空白还原",
   prism: "左键旋转 · 摇至下方透视暗流 · 右上切换角色心镜"
@@ -32453,7 +32453,7 @@ const Bp = 1.42, UA = 5e-4, zp = 65e-4, qA = 460, GA = 220, Xc = 340, VA = 260, 
 function fo() {
   return typeof window < "u" && typeof window.matchMedia == "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
-const KA = 400, JA = 120, QA = 7, jp = 42, Wp = 66, Hp = Math.PI * (3 - Math.sqrt(5));
+const KA = 400, JA = 120, QA = 7, Wp = 42, Hp = 66, Up = Math.PI * (3 - Math.sqrt(5));
 function YA(t) {
   return t === "night_study" ? {
     bg: "#1C1814",
@@ -32506,7 +32506,7 @@ function Ua(t, e, s, i, o, r, a) {
     c * c * e + 2 * c * a * i + a * a * r
   ];
 }
-function $u(t, e, s, i, o, r, a, c, d, l, u, f, h) {
+function Ou(t, e, s, i, o, r, a, c, d, l, u, f, h) {
   const m = c * u % 1, [v, g] = Ua(e, s, i, o, r, a, m), p = Math.sin(m * Math.PI), y = h * (0.35 + 0.65 * p);
   y <= 0.02 || (t.save(), t.globalAlpha = y * 0.55, t.fillStyle = l, t.beginPath(), t.arc(v, g, f * 2.2, 0, Math.PI * 2), t.fill(), t.globalAlpha = Math.min(1, y * 1.15), t.fillStyle = d, t.beginPath(), t.arc(v, g, f, 0, Math.PI * 2), t.fill(), t.restore());
 }
@@ -32520,7 +32520,7 @@ function Zc(t, e, s, i, o) {
   const r = (t + s) * 0.5, a = (e + i) * 0.5, c = s - t, d = i - e, l = Math.hypot(c, d) || 1, u = -d / l, f = c / l;
   return [r + u * o, a + f * o];
 }
-function Ou(t, e, s, i) {
+function Lu(t, e, s, i) {
   const o = i * 0.28;
   t.beginPath(), t.moveTo(e, s - i), t.quadraticCurveTo(e + o, s - o, e + i, s), t.quadraticCurveTo(e + o, s + o, e, s + i), t.quadraticCurveTo(e - o, s + o, e - i, s), t.quadraticCurveTo(e - o, s - o, e, s - i), t.closePath();
 }
@@ -32548,12 +32548,12 @@ function ZA(t, e) {
     }
   );
   for (let a = 0; a < s.length; a += 1) {
-    const c = s[a], d = 68 + Math.sqrt(a + 1) * 34, l = a * Hp;
+    const c = s[a], d = 68 + Math.sqrt(a + 1) * 34, l = a * Up;
     c.x = Math.cos(l) * d, c.y = Math.sin(l) * d;
   }
   const o = Math.max(170, 92 + Math.sqrt(s.length + 1) * 34);
   for (let a = 0; a < i.length; a += 1) {
-    const c = i[a], d = o + Math.sqrt(a + 1) * 36, l = a * Hp + (((r = c.event) == null ? void 0 : r.floorId) ?? 0) * 0.13;
+    const c = i[a], d = o + Math.sqrt(a + 1) * 36, l = a * Up + (((r = c.event) == null ? void 0 : r.floorId) ?? 0) * 0.13;
     c.x = Math.cos(l) * d, c.y = Math.sin(l) * d;
   }
 }
@@ -32563,7 +32563,7 @@ function ww(t, e, s) {
     return e.get(i) === o && (!r || a === void 0 || a === r);
   }) : !0;
 }
-function od(t, e) {
+function rd(t, e) {
   if (!t || t.length === 0) return e;
   let s = -1;
   for (const i of t)
@@ -32629,14 +32629,14 @@ function kw(t, e, s, i, o) {
   const v = [];
   for (const M of (r == null ? void 0 : r.patches) ?? [])
     M.id !== t.id || !M.patch.lifecycle || !d(M.sourcePath) || v.push({
-      floorId: od(M.sourcePath, -1),
+      floorId: rd(M.sourcePath, -1),
       createdAt: M.createdAt,
       lifecycle: M.patch.lifecycle
     });
   let g = !1;
   const p = ((r == null ? void 0 : r.locks) ?? []).filter((M) => M.id === t.id && d(M.sourcePath)).sort((M, C) => M.createdAt - C.createdAt);
   for (const M of p) {
-    const C = od(M.sourcePath, -1);
+    const C = rd(M.sourcePath, -1);
     C <= i && (g = M.locked), M.locked && M.snapshot && d(M.snapshot.sourcePath) && v.push({
       floorId: C,
       createdAt: M.createdAt,
@@ -32765,7 +32765,7 @@ function t_(t, e, s, i, o, r = e) {
         participant: z.participant
       }));
     for (const z of v) {
-      const $ = od(z.sourcePath, -1);
+      const $ = rd(z.sourcePath, -1);
       if ($ > i) continue;
       const T = (I = z.snapshot) == null ? void 0 : I.participants.find((R) => R.entityId === C);
       !T || T.acquiredAtFloor > i || G.push({
@@ -32820,7 +32820,7 @@ function t_(t, e, s, i, o, r = e) {
     }
     for (const x of (l == null ? void 0 : l.patches) ?? []) {
       if (x.id !== t.id || !x.patch.lifecycle || x.patch.lifecycle === "awaiting_response" || !h(x.sourcePath)) continue;
-      const F = od(x.sourcePath, -1);
+      const F = rd(x.sourcePath, -1);
       if (F <= i && (F > C.offeredAtFloor || F === C.offeredAtFloor && x.createdAt >= _))
         return !1;
     }
@@ -32979,7 +32979,7 @@ function s_({
   onExtractPrevious: g,
   isExtracting: p
 }) {
-  const y = Ze(null), b = Ze(null), [A, w] = ye("2d"), [k, E] = ye("loom"), [I, M] = ye(null), [C, S] = ye(null), [_, x] = ye(!0), [F, B] = ye(!1), [P, N] = ye(""), [G, D] = ye("auto"), [z, $] = ye(0), [T, R] = ye(!1), [O, j] = ye(!1), [V, H] = ye(!0), [L, Y] = ye(!0), [ee, se] = ye(!0), [ce, fe] = ye("all"), [J, ne] = ye("all"), [he, re] = ye(null), [X, U] = ye(null), [W, q] = ye(!1), Q = Ze(null), ie = Ze([]), Ae = Ze([]), be = Ze(/* @__PURE__ */ new Map()), Re = Ze({ x: 0, y: 0, k: 1 }), Ge = Ze(Jh("loom")), Le = Ze(/* @__PURE__ */ new Map()), st = Ze(/* @__PURE__ */ new Map()), Ve = Ze(null), xe = Ze({ nodes: [], links: [] }), Oe = Ze(!1), Ke = Ze("loom"), ve = Ze(null), ue = Ze(null), Me = Ze(null), me = Ze(null), Te = Ze(null), Be = Ze(null), ae = Ze(_);
+  const y = Ze(null), b = Ze(null), [A, w] = ye("2d"), [k, E] = ye("loom"), [I, M] = ye(null), [C, S] = ye(null), [_, x] = ye(!0), [F, B] = ye(!1), [P, N] = ye(""), [G, D] = ye("auto"), [z, $] = ye(0), [T, R] = ye(!1), [O, j] = ye(!1), [V, H] = ye(!0), [L, Y] = ye(!0), [ee, se] = ye(!0), [ce, fe] = ye("all"), [J, ne] = ye("all"), [he, re] = ye(null), [X, U] = ye(null), [W, q] = ye(!1), Q = Ze(null), ie = Ze([]), Ae = Ze([]), be = Ze(/* @__PURE__ */ new Map()), Re = Ze({ x: 0, y: 0, k: 1 }), Ge = Ze(Qh("loom")), Le = Ze(/* @__PURE__ */ new Map()), st = Ze(/* @__PURE__ */ new Map()), Ve = Ze(null), xe = Ze({ nodes: [], links: [] }), Oe = Ze(!1), Ke = Ze("loom"), ve = Ze(null), ue = Ze(null), Me = Ze(null), me = Ze(null), Te = Ze(null), Be = Ze(null), ae = Ze(_);
   ae.current = _;
   const we = Ze(A);
   we.current = A;
@@ -33172,7 +33172,7 @@ function s_({
   }), [gs]), qt = nt(() => {
     const Ie = X === "node" && he ? he : r && r.kind !== "edge" ? r.id : null;
     return Ie ? mw(Ie, Ot, 3) : null;
-  }, [he, X, r, Ot]), Se = nt(() => C ? Qh(t, o, C, ct, Ot) : null, [t, o, C, ct, Ot]), ft = Ze(qt);
+  }, [he, X, r, Ot]), Se = nt(() => C ? Yh(t, o, C, ct, Ot) : null, [t, o, C, ct, Ot]), ft = Ze(qt);
   ft.current = qt;
   const Ct = Ze(Se);
   Ct.current = Se;
@@ -33281,7 +33281,7 @@ function s_({
       });
       mt = zt.positions, Ve.current = { mode: "orrery", orrery: zt };
     } else {
-      const wt = Qh(
+      const wt = Yh(
         t,
         Z,
         Ne,
@@ -33303,7 +33303,7 @@ function s_({
   }, en = (Ie = !0, it, oe) => {
     const tt = it ?? De.current, { w: Z, h: ge } = te.current;
     Te.current = null;
-    const Ne = Jh(tt);
+    const Ne = Qh(tt);
     let ot = Ie ? Ne : { ...Ge.current };
     if (oe != null && oe.preset) {
       const mt = fw(tt, oe.preset);
@@ -33346,7 +33346,7 @@ function s_({
     if (tt != null && tt.useUnobstructedCenter) {
       const { w: Je, h: dt } = te.current;
       if (Je > 0 && dt > 0) {
-        const { cx: mt, cy: Kt } = Mn(Je, dt), es = Tu(
+        const { cx: mt, cy: Kt } = Mn(Je, dt), es = Pu(
           { ...Z, targetX: Ie, targetY: it, targetZ: oe },
           mt - Je * 0.5,
           Kt - dt * 0.5
@@ -33397,7 +33397,7 @@ function s_({
     const { w: it, h: oe } = te.current;
     if (it <= 0 || oe <= 0) return;
     if (Ye.current = null, It.current = null, _e.current = null, Pe.current = !0, we.current === "3d") {
-      Me.current = null, Te.current = null, $s(), Ge.current = Pu(Ge.current, Ie > 0 ? 1 / Ie : 1), Et();
+      Me.current = null, Te.current = null, $s(), Ge.current = Ru(Ge.current, Ie > 0 ? 1 / Ie : 1), Et();
       return;
     }
     const tt = it * 0.5, Z = oe * 0.5, ge = Re.current, Ne = Math.max(0.25, Math.min(3.2, ge.k * Ie)), ot = Ne / ge.k;
@@ -33530,7 +33530,7 @@ function s_({
         $e.current = es;
         const wt = () => {
           if (ot = 0, Je) return;
-          const zt = jp - Kt, Gt = Math.min(QA, zt);
+          const zt = Wp - Kt, Gt = Math.min(QA, zt);
           if (Gt > 0 && ge.alpha() > ge.alphaMin()) {
             ge.tick(Gt), Kt += Gt;
             for (const Tt of Nt)
@@ -33542,7 +33542,7 @@ function s_({
               });
             we.current === "2d" && (rt(!0), Et());
           }
-          Kt < jp && ge.alpha() > ge.alphaMin() ? ot = requestAnimationFrame(wt) : (Ue.current = !0, $e.current = null, !Pe.current && !Ye.current && ie.current.length > 0 && te.current.w > 0 && te.current.h > 0 && we.current === "2d" && (je(), Qe.current = !0), ge.alpha() > 0.08 ? ge.alphaMin(0.03).restart() : (ge.stop(), we.current === "2d" && rt(!1)));
+          Kt < Wp && ge.alpha() > ge.alphaMin() ? ot = requestAnimationFrame(wt) : (Ue.current = !0, $e.current = null, !Pe.current && !Ye.current && ie.current.length > 0 && te.current.w > 0 && te.current.h > 0 && we.current === "2d" && (je(), Qe.current = !0), ge.alpha() > 0.08 ? ge.alphaMin(0.03).restart() : (ge.stop(), we.current === "2d" && rt(!1)));
         };
         ot = requestAnimationFrame(wt);
       } else
@@ -33634,7 +33634,7 @@ function s_({
       }
       pe.current = !0, Je();
     }, mt = (wt) => {
-      var Im, wm, km, Sm, xm, Em;
+      var wm, km, Sm, xm, Em, Cm;
       if (tt = 0, ge) return;
       const { w: zt, h: Gt } = te.current;
       if (zt <= 0 || Gt <= 0) {
@@ -33673,8 +33673,8 @@ function s_({
             yaw: Ws.yaw + ps.vyaw * Is,
             pitch: Ji(
               Ws.pitch + ps.vpitch * Is,
-              -Bp,
-              Bp
+              -zp,
+              zp
             )
           };
           const un = Math.pow(0.9, Is);
@@ -33713,15 +33713,15 @@ function s_({
         const rs = !pi && Jt.hasVisibleAnimation;
         Ne = rs, pe.current ? Je() : rs && document.visibilityState === "visible" && (Z = window.setTimeout(() => {
           Z = null, !ge && !fo() && document.visibilityState === "visible" && (pe.current = !0, Je());
-        }, Wp));
+        }, Hp));
         return;
       }
       const ys = Re.current;
       oe.fillStyle = Tt.bg, oe.fillRect(0, 0, zt, Gt);
-      const js = Math.max(16, 24 * ys.k), Ld = (ys.x % js + js) % js, Nd = (ys.y % js + js) % js;
+      const js = Math.max(16, 24 * ys.k), Nd = (ys.x % js + js) % js, Dd = (ys.y % js + js) % js;
       oe.fillStyle = Tt.dot;
-      for (let We = Ld; We < zt; We += js)
-        for (let Mt = Nd; Mt < Gt; Mt += js)
+      for (let We = Nd; We < zt; We += js)
+        for (let Mt = Dd; Mt < Gt; Mt += js)
           oe.fillRect(We, Mt, 2, 2);
       const _r = oe.createRadialGradient(
         zt * 0.5,
@@ -33736,7 +33736,7 @@ function s_({
       oe.save(), oe.translate(ys.x, ys.y), oe.scale(ys.k, ys.k);
       const Ps = pi ? 0.65 : 0.5 + 0.5 * Math.sin(wt * 24e-4);
       let Dn = !1;
-      const hs = vw(Zt.current), Bn = ft.current, wn = Ct.current, Dd = rn.kind === "node" && rn.id ? rn.id : Os && Os.kind !== "edge" ? Os.id : null, Dc = (We, Mt, Ft, ps, Jt, rs, fs) => {
+      const hs = vw(Zt.current), Bn = ft.current, wn = Ct.current, Bd = rn.kind === "node" && rn.id ? rn.id : Os && Os.kind !== "edge" ? Os.id : null, Dc = (We, Mt, Ft, ps, Jt, rs, fs) => {
         const Ws = [];
         for (let un = 0; un <= 6; un += 1) {
           const [Un, An] = Ua(We, Mt, Ft, ps, Jt, rs, un / 6);
@@ -33777,11 +33777,11 @@ function s_({
           const qn = wn.statusById.get(We.sourceId), sr = wn.statusById.get(We.targetId);
           (qn === "unaware" || sr === "unaware") && (An *= Jt || rs || Is ? 0.75 : 0.35);
         }
-        const Ns = Is && !!(Bn && (Bn.upstreamNodes.has(We.sourceId) || We.targetId === Dd)) ? hs.causalUp : hs.causalDown;
+        const Ns = Is && !!(Bn && (Bn.upstreamNodes.has(We.sourceId) || We.targetId === Bd)) ? hs.causalUp : hs.causalDown;
         oe.save(), oe.globalAlpha = An, fs ? (oe.beginPath(), oe.moveTo(Mt.x, Mt.y), oe.quadraticCurveTo(un, Un, Ft.x, Ft.y), oe.strokeStyle = Tt.xrayGlow, oe.lineWidth = 7 + Ps * 2.5, oe.lineCap = "round", oe.stroke()) : Is && (oe.beginPath(), oe.moveTo(Mt.x, Mt.y), oe.quadraticCurveTo(un, Un, Ft.x, Ft.y), oe.strokeStyle = Ns, oe.globalAlpha = An * 0.28, oe.lineWidth = 5.4 + Ps * 1.4, oe.lineCap = "round", oe.stroke(), oe.globalAlpha = An), oe.beginPath(), oe.moveTo(Mt.x, Mt.y), oe.quadraticCurveTo(un, Un, Ft.x, Ft.y);
         let Ci = Tt.edgeDefault;
-        fs ? (Ci = Tt.xray, oe.lineWidth = 2.4) : Is ? (Ci = Ns, oe.lineWidth = Jt || rs ? 2.4 : 1.95, ((Im = We.edge) == null ? void 0 : Im.kind) === "CONTRADICTS" && oe.setLineDash([3.5, 3])) : We.isInvalid ? (Ci = Tt.invalid, oe.setLineDash([4, 5]), oe.lineWidth = 1.25) : We.isTomGap ? (Ci = Tt.tom, oe.setLineDash([6, 4]), oe.lineWidth = Jt || rs ? 2.4 : 1.75) : ((wm = We.edge) == null ? void 0 : wm.kind) === "CONTRADICTS" ? (Ci = Tt.event, oe.setLineDash([3, 3]), oe.lineWidth = Jt || rs ? 2.4 : 1.65) : (Ci = Jt || rs ? Tt.ink : Tt.edgeDefault, oe.lineWidth = Jt || rs ? 2.3 : 1.45), oe.strokeStyle = Ci, oe.stroke(), oe.setLineDash([]);
-        const vi = Lp(
+        fs ? (Ci = Tt.xray, oe.lineWidth = 2.4) : Is ? (Ci = Ns, oe.lineWidth = Jt || rs ? 2.4 : 1.95, ((wm = We.edge) == null ? void 0 : wm.kind) === "CONTRADICTS" && oe.setLineDash([3.5, 3])) : We.isInvalid ? (Ci = Tt.invalid, oe.setLineDash([4, 5]), oe.lineWidth = 1.25) : We.isTomGap ? (Ci = Tt.tom, oe.setLineDash([6, 4]), oe.lineWidth = Jt || rs ? 2.4 : 1.75) : ((km = We.edge) == null ? void 0 : km.kind) === "CONTRADICTS" ? (Ci = Tt.event, oe.setLineDash([3, 3]), oe.lineWidth = Jt || rs ? 2.4 : 1.65) : (Ci = Jt || rs ? Tt.ink : Tt.edgeDefault, oe.lineWidth = Jt || rs ? 2.3 : 1.45), oe.strokeStyle = Ci, oe.stroke(), oe.setLineDash([]);
+        const vi = Np(
           Mt.x,
           Mt.y,
           un,
@@ -33801,13 +33801,13 @@ function s_({
             vi.y - qn * Math.sin(vi.angle + Math.PI / 6.5)
           ), oe.closePath(), oe.fillStyle = Ci, oe.fill();
         }
-        if ((Wt ? Jt || rs : Jt || rs || fs || Cs !== null && Cs.hotEdges.has(We.id) || ys.k >= 1.35) && ((km = We.edge) != null && km.label)) {
+        if ((Wt ? Jt || rs : Jt || rs || fs || Cs !== null && Cs.hotEdges.has(We.id) || ys.k >= 1.35) && ((Sm = We.edge) != null && Sm.label)) {
           const [qn, sr] = Ua(Mt.x, Mt.y, un, Un, Ft.x, Ft.y, 0.5), xs = zr(We.edge.label, 18);
           oe.font = "500 10.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
           const Gs = oe.measureText(xs).width, yi = 5, ho = 16;
           oe.fillStyle = Tt.surface, oe.globalAlpha = Math.min(0.95, An + 0.12), oe.beginPath(), oe.roundRect(qn - Gs * 0.5 - yi, sr - ho * 0.5, Gs + yi * 2, ho, 4), oe.fill(), oe.strokeStyle = fs ? Tt.xray : Is ? Ns : We.isTomGap ? Tt.tom : Tt.invalid, oe.lineWidth = 0.8, oe.stroke(), oe.fillStyle = fs ? Tt.ink : We.isTomGap ? Tt.tom : Tt.inkMuted, oe.textAlign = "center", oe.textBaseline = "middle", oe.fillText(xs, qn, sr + 0.5);
         }
-        oe.restore(), pi || (fs ? $u(
+        oe.restore(), pi || (fs ? Ou(
           oe,
           Mt.x,
           Mt.y,
@@ -33821,7 +33821,7 @@ function s_({
           48e-5,
           2.7,
           0.94
-        ) : Is && $u(
+        ) : Is && Ou(
           oe,
           Mt.x,
           Mt.y,
@@ -33865,7 +33865,7 @@ function s_({
           We.isAwaiting && Dc(Mt.x, Mt.y, Jt, rs, Ft.x, Ft.y, 7 * ys.k + 2) && (Dn = !0);
           const fs = Os !== null && Os.kind !== "edge" && (Os.id === We.sourceId || Os.id === We.targetId) || rn.kind === "node" && (rn.id === We.sourceId || rn.id === We.targetId);
           oe.save(), oe.globalAlpha = fs ? 0.98 : 0.88, oe.beginPath(), oe.moveTo(Mt.x, Mt.y), oe.quadraticCurveTo(Jt, rs, Ft.x, Ft.y), oe.strokeStyle = Tt.covenantGlow, oe.lineWidth = (fs ? 7.5 : 5.5) + (We.isAwaiting ? Ps * 2.4 : 0), oe.lineCap = "round", oe.stroke(), oe.beginPath(), oe.moveTo(Mt.x, Mt.y), oe.quadraticCurveTo(Jt, rs, Ft.x, Ft.y), oe.strokeStyle = Tt.covenant, We.status === "originator" ? (oe.setLineDash([]), oe.lineWidth = fs ? 2.8 : 2.4) : We.status === "learned" ? (oe.setLineDash([10, 5]), oe.lineWidth = fs ? 2.5 : 2.15) : (oe.setLineDash([2.5, 4.5]), oe.lineWidth = fs ? 2.3 : 1.95), oe.stroke(), oe.setLineDash([]);
-          const Is = Lp(
+          const Is = Np(
             Mt.x,
             Mt.y,
             Jt,
@@ -33891,7 +33891,7 @@ function s_({
             const An = oe.measureText(Un).width, tr = 6, Ns = 16;
             oe.fillStyle = Tt.covenantPillBg, oe.globalAlpha = 0.94, oe.beginPath(), oe.roundRect(Ws - An * 0.5 - tr, un - Ns * 0.5, An + tr * 2, Ns, 5), oe.fill(), oe.strokeStyle = Tt.covenant, oe.lineWidth = 0.9, oe.stroke(), oe.fillStyle = Tt.covenant, oe.textAlign = "center", oe.textBaseline = "middle", oe.fillText(Un, Ws, un + 0.5);
           }
-          oe.restore(), We.isAwaiting && !pi && $u(
+          oe.restore(), We.isAwaiting && !pi && Ou(
             oe,
             Mt.x,
             Mt.y,
@@ -33916,7 +33916,7 @@ function s_({
         const Ft = Os !== null && Os.kind !== "edge" && Os.id === We.id, ps = rn.kind === "node" && rn.id === We.id, Jt = Xs.enabled && Xs.sets.seeds.has(We.id), rs = Xs.enabled && Xs.sets.activeNodes.has(We.id), fs = wn ? wn.statusById.get(We.id) : void 0, Is = fs === "self", Ws = fs === "unaware", un = fs === "misbelieved", Un = fs === "concealed", An = !!(Bn != null && Bn.upstreamNodes.has(We.id)), tr = !!(Bn != null && Bn.downstreamNodes.has(We.id));
         if (We.hasOpenLoop || Jt || rs) {
           const xs = We.x * ys.k + ys.x, Gs = We.y * ys.k + ys.y, yi = (We.radius + (Jt ? 17 : rs ? 11 : 10.5)) * ys.k + 2;
-          Yh(xs, Gs, zt, Gt, yi) && (Dn = !0);
+          Xh(xs, Gs, zt, Gt, yi) && (Dn = !0);
         }
         let Ns = 1;
         if (Cs && (Cs.hop1Nodes.has(We.id) || An || tr ? Ns = 1 : Cs.hop2Nodes.has(We.id) ? Ns = 0.55 : Ns = 0.14), Xs.enabled && !rs && !Jt && !Ft && !ps && (Ns = Math.min(Ns, 0.2)), Ws && !Ft && !ps && !rs && (Ns = Math.min(Ns, 0.36)), oe.save(), oe.globalAlpha = Ns, Jt || rs) {
@@ -33942,7 +33942,7 @@ function s_({
           Gs.addColorStop(0, hs.riftGlow), Gs.addColorStop(1, "rgba(122, 75, 123, 0)"), oe.fillStyle = Gs, oe.beginPath(), oe.arc(We.x, We.y, xs, 0, Math.PI * 2), oe.fill();
         }
         if ((An || tr) && (oe.save(), oe.strokeStyle = An ? hs.causalUp : hs.causalDown, oe.globalAlpha = Math.min(1, Ns * 0.92), oe.lineWidth = 1.7, oe.beginPath(), oe.arc(We.x, We.y, We.radius + 4.5, 0, Math.PI * 2), oe.stroke(), oe.restore()), We.hasOpenLoop && (oe.save(), oe.beginPath(), oe.arc(We.x, We.y, We.radius + 7 + Ps * 3.2, 0, Math.PI * 2), oe.strokeStyle = Tt.loop, oe.globalAlpha = Ns * (0.45 + Ps * 0.45), oe.lineWidth = 1.8, oe.setLineDash([4, 4]), oe.stroke(), oe.restore()), Oi.enabled && Oi.nodeIds.has(We.id) && (oe.save(), oe.beginPath(), oe.arc(We.x, We.y, We.radius + 4.5, 0, Math.PI * 2), oe.strokeStyle = Tt.covenant, oe.globalAlpha = Math.max(Ns, 0.85), oe.lineWidth = 1.9, oe.stroke(), oe.restore()), Is && (oe.save(), oe.strokeStyle = hs.brassBright, oe.globalAlpha = Math.min(1, Ns * 0.92), oe.lineWidth = 1.9, oe.beginPath(), oe.arc(We.x, We.y, We.radius + 4.5, 0, Math.PI * 2), oe.stroke(), oe.strokeStyle = hs.brass, oe.globalAlpha = Ns * 0.56, oe.lineWidth = 1, oe.setLineDash([3, 3]), oe.beginPath(), oe.arc(We.x, We.y, We.radius + 8.5, 0, Math.PI * 2), oe.stroke(), oe.restore()), We.nodeType === "entity") {
-          const xs = We.radius, Gs = (Sm = We.entity) != null && Sm.kind ? hs.worldline[We.entity.kind] : Tt.entity, yi = Jt ? Tt.xray : Is ? hs.brassBright : Ws ? hs.unawareStroke : Gs;
+          const xs = We.radius, Gs = (xm = We.entity) != null && xm.kind ? hs.worldline[We.entity.kind] : Tt.entity, yi = Jt ? Tt.xray : Is ? hs.brassBright : Ws ? hs.unawareStroke : Gs;
           if (oe.beginPath(), oe.arc(We.x, We.y, xs, 0, Math.PI * 2), Ws)
             oe.fillStyle = hs.unawareFill;
           else {
@@ -33961,7 +33961,7 @@ function s_({
           oe.font = `700 ${Math.round(xs * 0.68)}px 'Noto Serif SC', Georgia, serif`, oe.fillStyle = Ws ? hs.unawareStroke : Gs, oe.textAlign = "center", oe.textBaseline = "middle", oe.fillText(ho, We.x, We.y + 0.5);
         } else {
           const xs = We.radius;
-          if (Ou(oe, We.x, We.y, xs), Ws)
+          if (Lu(oe, We.x, We.y, xs), Ws)
             oe.fillStyle = hs.unawareFill;
           else {
             const ho = oe.createLinearGradient(
@@ -33973,21 +33973,21 @@ function s_({
             ho.addColorStop(0, hs.eventLit), ho.addColorStop(0.52, Tt.eventFill), ho.addColorStop(1, hs.eventShade), oe.fillStyle = ho;
           }
           oe.fill();
-          const Gs = ((xm = We.event) == null ? void 0 : xm.modality) ?? "FACT", yi = Jt ? Tt.xray : un ? hs.riftPrimary : Ws ? hs.unawareStroke : Tt.event;
-          Gs === "BELIEF" ? oe.setLineDash([2.5, 2.5]) : Gs === "PLAN" && oe.setLineDash([5, 3]), oe.lineWidth = Ft || ps ? 2.5 : Gs === "FACT" ? 2 : 1.5, oe.strokeStyle = yi, oe.stroke(), oe.setLineDash([]), Gs === "FACT" && (Ou(oe, We.x, We.y, Math.max(4, xs - 3.5)), oe.lineWidth = 0.75, oe.globalAlpha = Ns * 0.42, oe.strokeStyle = yi, oe.stroke(), oe.globalAlpha = Ns), Un && (oe.save(), Ou(oe, We.x, We.y, xs + 4.5), oe.strokeStyle = hs.riftAccent, oe.setLineDash([3.5, 3]), oe.lineWidth = 1.25, oe.globalAlpha = Math.min(1, Ns * 0.92), oe.stroke(), oe.restore()), oe.font = "600 9px 'JetBrains Mono', monospace", oe.fillStyle = Ws ? hs.unawareStroke : yi, oe.textAlign = "center", oe.textBaseline = "middle", oe.fillText(We.sublabel ?? "", We.x, We.y + 0.5);
+          const Gs = ((Em = We.event) == null ? void 0 : Em.modality) ?? "FACT", yi = Jt ? Tt.xray : un ? hs.riftPrimary : Ws ? hs.unawareStroke : Tt.event;
+          Gs === "BELIEF" ? oe.setLineDash([2.5, 2.5]) : Gs === "PLAN" && oe.setLineDash([5, 3]), oe.lineWidth = Ft || ps ? 2.5 : Gs === "FACT" ? 2 : 1.5, oe.strokeStyle = yi, oe.stroke(), oe.setLineDash([]), Gs === "FACT" && (Lu(oe, We.x, We.y, Math.max(4, xs - 3.5)), oe.lineWidth = 0.75, oe.globalAlpha = Ns * 0.42, oe.strokeStyle = yi, oe.stroke(), oe.globalAlpha = Ns), Un && (oe.save(), Lu(oe, We.x, We.y, xs + 4.5), oe.strokeStyle = hs.riftAccent, oe.setLineDash([3.5, 3]), oe.lineWidth = 1.25, oe.globalAlpha = Math.min(1, Ns * 0.92), oe.stroke(), oe.restore()), oe.font = "600 9px 'JetBrains Mono', monospace", oe.fillStyle = Ws ? hs.unawareStroke : yi, oe.textAlign = "center", oe.textBaseline = "middle", oe.fillText(We.sublabel ?? "", We.x, We.y + 0.5);
         }
         if (Ft && (oe.beginPath(), oe.arc(We.x, We.y, We.radius + 5, 0, Math.PI * 2), oe.strokeStyle = Tt.selectionRing, oe.lineWidth = 1.6, oe.stroke()), We.locked) {
           const xs = We.x + We.radius * 0.72, Gs = We.y - We.radius * 0.72;
           oe.beginPath(), oe.arc(xs, Gs, 5.2, 0, Math.PI * 2), oe.fillStyle = Tt.loop, oe.fill(), oe.strokeStyle = Tt.surface, oe.lineWidth = 1.2, oe.stroke();
         }
         oe.restore();
-        const Ci = Ft || ps || Jt || Is, vi = We.x * ys.k + ys.x, Cm = We.y * ys.k + ys.y, qn = We.radius * ys.k;
+        const Ci = Ft || ps || Jt || Is, vi = We.x * ys.k + ys.x, Mm = We.y * ys.k + ys.y, qn = We.radius * ys.k;
         if (Wt ? Ci || We.nodeType === "entity" && We.degree >= 3 && Ns >= 0.4 : Ci || Ns >= 0.22 && qn >= 4.5) {
-          const Gs = (We.nodeType === "entity" ? 42 + Math.min(We.degree * 4, 40) : 20 + (((Em = We.event) == null ? void 0 : Em.salience) ?? 0.5) * 20 + (We.hasOpenLoop ? 15 : 0)) + (rs ? 30 : 0) + (An || tr ? 26 : 0) + (Cs && Cs.hop1Nodes.has(We.id) ? 24 : 0) - (Ws ? 16 : 0);
+          const Gs = (We.nodeType === "entity" ? 42 + Math.min(We.degree * 4, 40) : 20 + (((Cm = We.event) == null ? void 0 : Cm.salience) ?? 0.5) * 20 + (We.hasOpenLoop ? 15 : 0)) + (rs ? 30 : 0) + (An || tr ? 26 : 0) + (Cs && Cs.hop1Nodes.has(We.id) ? 24 : 0) - (Ws ? 16 : 0);
           Fr.push({
             node: We,
             sx: vi,
-            sy: Cm,
+            sy: Mm,
             rPx: qn,
             alpha: Ns,
             alwaysShow: Ci,
@@ -34031,10 +34031,10 @@ function s_({
           rs && (oe.save(), oe.font = rs.font, oe.fillStyle = Tt.bg, oe.globalAlpha = Ji(rs.alpha * 0.88, 0.36, 0.93), oe.beginPath(), oe.roundRect(rs.sx - rs.tw * 0.5 - 4.5, rs.sy - 7.5, rs.tw + 9, 15, 4), oe.fill(), rs.accent && (oe.strokeStyle = hs.brass, oe.globalAlpha = Ji(rs.alpha * 0.52, 0.24, 0.65), oe.lineWidth = 0.85, oe.stroke()), oe.globalAlpha = Ji(rs.alpha, 0.34, 1), oe.fillStyle = Tt.ink, oe.textAlign = "center", oe.textBaseline = "middle", oe.fillText(rs.caption, rs.sx, rs.sy + 0.5), oe.restore());
         }
       }
-      const bm = !pi && Dn;
-      Ne = bm, pe.current ? Je() : bm && document.visibilityState === "visible" && (Z = window.setTimeout(() => {
+      const Im = !pi && Dn;
+      Ne = Im, pe.current ? Je() : Im && document.visibilityState === "visible" && (Z = window.setTimeout(() => {
         Z = null, !ge && !fo() && document.visibilityState === "visible" && (pe.current = !0, Je());
-      }, Wp));
+      }, Hp));
     }, Kt = () => {
       document.visibilityState === "visible" ? (Ne && !fo() || pe.current || me.current !== null || Me.current !== null || Te.current !== null) && (pe.current = !0, Je()) : (ot(), tt !== 0 && (cancelAnimationFrame(tt), tt = 0));
     };
@@ -34215,8 +34215,8 @@ function s_({
         if (Ye.current = null, _e.current = null, Pe.current = !0, we.current === "3d") {
           $s();
           const Tt = es - Gt.lastMidX, Cs = wt - Gt.lastMidY;
-          let Os = Tu(Ge.current, Tt, Cs);
-          Os = Pu(Os, Gt.lastDist / zt), Ge.current = Os, Et();
+          let Os = Pu(Ge.current, Tt, Cs);
+          Os = Ru(Os, Gt.lastDist / zt), Ge.current = Os, Et();
         } else {
           const Tt = Re.current, Cs = zt / Gt.lastDist, Os = Math.max(0.25, Math.min(3.2, Tt.k * Cs)), rn = Os / Tt.k;
           Re.current = {
@@ -34237,14 +34237,14 @@ function s_({
       }
       if (ge.mode === "orbit3d") {
         Ge.current = wA(Ge.current, dt, mt);
-        const es = performance.now(), wt = Be.current, zt = wt ? Math.max(4, es - wt.lastTime) : 16, Gt = Ji(-dt * zp * 16.67 / zt, -0.14, 0.14), Tt = Ji(mt * zp * 16.67 / zt, -0.1, 0.1);
+        const es = performance.now(), wt = Be.current, zt = wt ? Math.max(4, es - wt.lastTime) : 16, Gt = Ji(-dt * jp * 16.67 / zt, -0.14, 0.14), Tt = Ji(mt * jp * 16.67 / zt, -0.1, 0.1);
         Be.current = {
           vyaw: wt ? wt.vyaw * 0.45 + Gt * 0.55 : Gt,
           vpitch: wt ? wt.vpitch * 0.45 + Tt * 0.55 : Tt,
           lastTime: es
         };
       } else
-        Ge.current = Tu(Ge.current, dt, mt);
+        Ge.current = Pu(Ge.current, dt, mt);
       ge.lastX = tt, ge.lastY = Z, Et();
       return;
     }
@@ -34396,7 +34396,7 @@ function s_({
     if (Ye.current = null, It.current = null, _e.current = null, Pe.current = !0, we.current === "3d") {
       Me.current = null, Te.current = null, $s();
       const dt = Ie.deltaY < 0 ? 0.89 : 1.12;
-      Ge.current = Pu(Ge.current, dt), Et();
+      Ge.current = Ru(Ge.current, dt), Et();
       return;
     }
     const oe = it.getBoundingClientRect(), tt = Ie.clientX - oe.left, Z = Ie.clientY - oe.top, ge = Re.current, Ne = Ie.deltaY < 0 ? 1.12 : 0.89, ot = Math.max(0.25, Math.min(3.2, ge.k * Ne)), Je = ot / ge.k;
@@ -34494,7 +34494,7 @@ function s_({
             "aria-expanded": T,
             onClick: () => R((Ie) => !Ie),
             children: [
-              /* @__PURE__ */ n(Oh, { size: 13 }),
+              /* @__PURE__ */ n(Lh, { size: 13 }),
               /* @__PURE__ */ n("span", { children: "筛选" }),
               sn > 0 && /* @__PURE__ */ n("span", { class: "mg-atlas-filter-count mg-mono", children: sn }),
               Ss.isAutoFocused && sn === 0 && /* @__PURE__ */ n("span", { class: "mg-atlas-filter-focus-tag mg-mono", children: [
@@ -34645,7 +34645,7 @@ function s_({
               "aria-expanded": O,
               onClick: () => j((Ie) => !Ie),
               children: [
-                /* @__PURE__ */ n(Oh, { size: 13 }),
+                /* @__PURE__ */ n(Lh, { size: 13 }),
                 /* @__PURE__ */ n("span", { children: "筛选" }),
                 sn > 0 ? /* @__PURE__ */ n("span", { class: "mg-atlas-filter-count mg-mono", children: sn }) : /* @__PURE__ */ n("span", { class: "mg-mono mg-atlas-mobile-pill-stat", children: us.entities + us.events })
               ]
@@ -34668,7 +34668,7 @@ function s_({
               class: "mg-3d-submode mg-atlas-3d-mobile-pill",
               role: "group",
               "aria-label": "3D 空间布局模式",
-              title: Ru[k],
+              title: $u[k],
               children: [
                 /* @__PURE__ */ n(
                   "button",
@@ -34679,7 +34679,7 @@ function s_({
                     title: "沿时光螺旋展开人物织线与跨章因果弧",
                     onClick: () => le("loom"),
                     children: [
-                      /* @__PURE__ */ n(ap, { size: 11 }),
+                      /* @__PURE__ */ n(cp, { size: 11 }),
                       "时光织机"
                     ]
                   }
@@ -34707,7 +34707,7 @@ function s_({
                     title: "按客观真相、实体舞台与暗流心智三层剖视",
                     onClick: () => le("prism"),
                     children: [
-                      /* @__PURE__ */ n(lp, { size: 11 }),
+                      /* @__PURE__ */ n(dp, { size: 11 }),
                       "认知棱镜"
                     ]
                   }
@@ -34980,7 +34980,7 @@ function s_({
             class: "mg-atlas-3d-bar",
             role: "region",
             "aria-label": "3D 空间布局与视角控制",
-            title: Ru[k],
+            title: $u[k],
             children: [
               /* @__PURE__ */ n("div", { class: "mg-3d-submode", role: "group", "aria-label": "3D 布局模式", children: [
                 /* @__PURE__ */ n(
@@ -34992,7 +34992,7 @@ function s_({
                     title: "沿时光螺旋展开人物织线与跨章因果弧",
                     onClick: () => le("loom"),
                     children: [
-                      /* @__PURE__ */ n(ap, { size: 12 }),
+                      /* @__PURE__ */ n(cp, { size: 12 }),
                       "时光织机"
                     ]
                   }
@@ -35020,7 +35020,7 @@ function s_({
                     title: "按客观真相、实体舞台与暗流心智三层剖视",
                     onClick: () => le("prism"),
                     children: [
-                      /* @__PURE__ */ n(lp, { size: 12 }),
+                      /* @__PURE__ */ n(dp, { size: 12 }),
                       "认知棱镜"
                     ]
                   }
@@ -35066,7 +35066,7 @@ function s_({
                     title: "重置 3D 视角并居中适配",
                     "aria-label": "重置 3D 视角并居中适配",
                     onClick: () => Cn("reset"),
-                    children: /* @__PURE__ */ n(ku, { size: 12 })
+                    children: /* @__PURE__ */ n(Su, { size: 12 })
                   }
                 )
               ] })
@@ -35103,7 +35103,7 @@ function s_({
             }
           }
         ) }),
-        _ && /* @__PURE__ */ n("div", { class: "mg-atlas-3d-hint", children: Ru[k] })
+        _ && /* @__PURE__ */ n("div", { class: "mg-atlas-3d-hint", children: $u[k] })
       ] })
     ] }),
     /* @__PURE__ */ n("div", { class: "mg-atlas-mobile-rail", "aria-label": "星图快捷缩放与透视工具", children: [
@@ -35188,7 +35188,7 @@ function s_({
           title: A === "3d" ? "重置 3D 视角" : "居中适配",
           "aria-label": A === "3d" ? "重置 3D 视角并居中适配" : "居中适配全部节点",
           onClick: () => je(),
-          children: /* @__PURE__ */ n(ku, { size: 15 })
+          children: /* @__PURE__ */ n(Su, { size: 15 })
         }
       )
     ] }),
@@ -35201,7 +35201,7 @@ function s_({
             class: "mg-icon-btn",
             title: A === "3d" ? "重置 3D 视角" : "居中适配",
             onClick: () => je(),
-            children: /* @__PURE__ */ n(ku, { size: 14 })
+            children: /* @__PURE__ */ n(Su, { size: 14 })
           }
         ),
         /* @__PURE__ */ n(
@@ -35387,16 +35387,16 @@ function n_({
       return { events: [], tomEdges: [], keyTomEdges: [], routineTomEdges: [], otherEdges: [] };
     const de = Array.from(e.events.values()).filter((at) => at.actorIds.includes(ve.id) || at.targetIds.includes(ve.id)).sort((at, Et) => Et.floorId - at.floorId), Pe = Array.from(e.edges.values()).filter(
       (at) => at.fromId === ve.id || at.toId === ve.id
-    ), He = kd(e.edges.values()), Ye = Pe.filter((at) => Eu.has(at.kind)), It = [], _e = [];
+    ), He = Sd(e.edges.values()), Ye = Pe.filter((at) => Cu.has(at.kind)), It = [], _e = [];
     for (const at of Ye)
-      Sd(dc(at, e.events, He)) ? _e.push(at) : It.push(at);
+      xd(dc(at, e.events, He)) ? _e.push(at) : It.push(at);
     It.sort((at, Et) => {
       const Ee = at.invalidAtFloor !== void 0 ? 1 : 0, ut = Et.invalidAtFloor !== void 0 ? 1 : 0;
       if (Ee !== ut) return Ee - ut;
       const St = Wi.has(at.kind) ? 0 : 1, Ut = Wi.has(Et.kind) ? 0 : 1;
       return St !== Ut ? St - Ut : Et.validFromFloor !== at.validFromFloor ? Et.validFromFloor - at.validFromFloor : Et.sourceFloor - at.sourceFloor;
     }), _e.sort((at, Et) => Et.validFromFloor !== at.validFromFloor ? Et.validFromFloor - at.validFromFloor : Et.sourceFloor - at.sourceFloor);
-    const gt = Pe.filter((at) => !Eu.has(at.kind));
+    const gt = Pe.filter((at) => !Cu.has(at.kind));
     return { events: de, tomEdges: Ye, keyTomEdges: It, routineTomEdges: _e, otherEdges: gt };
   }, [ve, e]), we = nt(() => {
     const de = i ? [...i.covenants.values()] : [], Pe = (o ?? []).filter((He) => He.resolution === "open");
@@ -35603,7 +35603,7 @@ function n_({
                 /* @__PURE__ */ n(
                   "span",
                   {
-                    class: `mg-badge ${Eu.has(Me.kind) ? "mg-badge--tom" : ""}`,
+                    class: `mg-badge ${Cu.has(Me.kind) ? "mg-badge--tom" : ""}`,
                     children: [
                       "关系边 · ",
                       Gr[Me.kind]
@@ -35740,7 +35740,7 @@ function n_({
                     disabled: !G,
                     onClick: te,
                     children: [
-                      /* @__PURE__ */ n(cm, { size: 13 }),
+                      /* @__PURE__ */ n(lm, { size: 13 }),
                       "合并"
                     ]
                   }
@@ -35807,7 +35807,7 @@ function n_({
                         ] }),
                         /* @__PURE__ */ n("span", { class: "mg-row mg-hint", style: { gap: "4px" }, children: Q ? /* @__PURE__ */ n(Bt, { children: [
                           "收起",
-                          /* @__PURE__ */ n(Jl, { size: 13 })
+                          /* @__PURE__ */ n(Ql, { size: 13 })
                         ] }) : /* @__PURE__ */ n(Bt, { children: [
                           "展开",
                           /* @__PURE__ */ n(Qo, { size: 13 })
@@ -36378,13 +36378,13 @@ function n_({
     }
   );
 }
-function rd(t) {
+function ad(t) {
   return $t([t.totalFloors, t.sentFloorIds, t.truncatedFloorIds, t.hiddenFloorIds]);
 }
 function Sw(t) {
   const { chat: e, plan: s, settings: i, toolsSupported: o, regexActive: r } = t, a = new Set([...s.sentFloorIds, ...s.truncatedFloorIds].filter((y) => y >= 0 && y < s.totalFloors));
   for (const y of s.hiddenFloorIds) a.delete(y);
-  const c = e.slice(0, s.totalFloors).map((y, b) => a.has(b) ? y : { is_system: !0 }), d = c.map((y) => Ev(y.mes ?? "")), l = (y) => y.reduce((b, A) => b + (d[A] ?? 0), 0), u = ud(c, {
+  const c = e.slice(0, s.totalFloors).map((y, b) => a.has(b) ? y : { is_system: !0 }), d = c.map((y) => Ev(y.mes ?? "")), l = (y) => y.reduce((b, A) => b + (d[A] ?? 0), 0), u = hd(c, {
     ...i,
     truncation: {
       ...i.truncation,
@@ -36406,7 +36406,7 @@ function Sw(t) {
     truncatedFloorCount: s.truncatedFloorIds.filter((y) => a.has(y)).length
   };
 }
-const Up = {
+const qp = {
   continue: "续写推进",
   fact: "事实细节",
   state: "当前状态",
@@ -36417,7 +36417,7 @@ const Up = {
   overview: "全局回顾",
   low_info: "轻信息/闲聊",
   unknown: "通用检索"
-}, Lu = {
+}, Nu = {
   bm25f: "BM25F",
   entity: "实体",
   concept: "线索",
@@ -36439,7 +36439,7 @@ const Up = {
   "character perspective has no audience": "当前视角无在场角色（请检查认知防护模式）",
   "missing personal evidence": "缺少当前角色亲历证据",
   "span references unavailable event": "片段关联事件不可用"
-}, qp = {
+}, Gp = {
   UNKNOWN: "角色未知",
   UNAWARE: "角色不知情",
   MISBELIEVED: "角色误信",
@@ -36455,10 +36455,10 @@ function a_(t) {
   const o = /^before fromFloor (\d+)$/.exec(e);
   if (o) return `早于起始楼层 #${o[1]}`;
   const r = e.split(",").map((a) => a.trim());
-  return r.length > 0 && r.every((a) => Object.prototype.hasOwnProperty.call(qp, a)) ? r.map((a) => qp[a]).join("、") : t;
+  return r.length > 0 && r.every((a) => Object.prototype.hasOwnProperty.call(Gp, a)) ? r.map((a) => Gp[a]).join("、") : t;
 }
-const tl = 25, Gp = 6;
-function Nu(t) {
+const tl = 25, Vp = 6;
+function Du(t) {
   if (!t || t.length === 0) return "";
   const e = Array.from(
     new Set(t.filter((r) => Number.isInteger(r) && r >= 0))
@@ -36554,7 +36554,7 @@ function c_({
       Ee.set(ut.id, ut);
     return Ee;
   }, [o]), H = nt(
-    () => r ? Ad(gc(r)) : null,
+    () => r ? _d(gc(r)) : null,
     [r]
   ), L = a.getState(), {
     chronicle: Y,
@@ -36568,7 +36568,7 @@ function c_({
       mes: Nt.rawText,
       is_system: Nt.isHidden,
       is_user: Nt.role === "user"
-    })), ut = L.truncationPlan, St = !!ut && rd(ut) === rd(e.truncationPlan), Ut = new Set(e.truncationPlan.hiddenFloorIds);
+    })), ut = L.truncationPlan, St = !!ut && ad(ut) === ad(e.truncationPlan), Ut = new Set(e.truncationPlan.hiddenFloorIds);
     let ts = -1;
     for (const Nt of e.truncationPlan.sentFloorIds) !Ut.has(Nt) && Nt > ts && (ts = Nt);
     for (const Nt of e.truncationPlan.truncatedFloorIds) !Ut.has(Nt) && Nt > ts && (ts = Nt);
@@ -36599,7 +36599,7 @@ function c_({
     if (Ut) return `#${Ut.floorId} ${Ut.atom.slice(0, 22)}${Ut.atom.length > 22 ? "…" : ""}`;
     const ts = i.spans.get(Ee);
     return ts ? `#${ts.floorId} 原文段 (${ts.speaker})` : Ee;
-  }, re = e == null ? void 0 : e.tokenUsage, X = Math.max(1, (re == null ? void 0 : re.totalBudget) ?? 1), U = re ? re.headerUsed / X * 100 : 0, W = re ? re.bridgeUsed / X * 100 : 0, q = re ? re.graphUsed / X * 100 : 0, Q = re ? re.quoteUsed / X * 100 : 0, ie = re ? Math.max(0, re.totalBudget - re.totalUsed) : 0, Ae = e !== null && (e.skipReason === "no_truncated_floors" || e.truncationPlan.truncatedFloorIds.length === 0), be = !Ae && (e == null ? void 0 : e.skipReason) === "bridge_only", Re = (e == null ? void 0 : e.truncationPlan.sentFloorIds) ?? [], Ge = (e == null ? void 0 : e.truncationPlan.bridgeFloorIds) ?? [], Le = (e == null ? void 0 : e.truncationPlan.farTruncatedFloorIds) ?? [], st = nt(() => Nu(Re), [Re]), Ve = nt(() => Nu(Ge), [Ge]), xe = nt(() => Nu(Le), [Le]), Oe = cv[fe.memoryProfile], Ke = nt(() => {
+  }, re = e == null ? void 0 : e.tokenUsage, X = Math.max(1, (re == null ? void 0 : re.totalBudget) ?? 1), U = re ? re.headerUsed / X * 100 : 0, W = re ? re.bridgeUsed / X * 100 : 0, q = re ? re.graphUsed / X * 100 : 0, Q = re ? re.quoteUsed / X * 100 : 0, ie = re ? Math.max(0, re.totalBudget - re.totalUsed) : 0, Ae = e !== null && (e.skipReason === "no_truncated_floors" || e.truncationPlan.truncatedFloorIds.length === 0), be = !Ae && (e == null ? void 0 : e.skipReason) === "bridge_only", Re = (e == null ? void 0 : e.truncationPlan.sentFloorIds) ?? [], Ge = (e == null ? void 0 : e.truncationPlan.bridgeFloorIds) ?? [], Le = (e == null ? void 0 : e.truncationPlan.farTruncatedFloorIds) ?? [], st = nt(() => Du(Re), [Re]), Ve = nt(() => Du(Ge), [Ge]), xe = nt(() => Du(Le), [Le]), Oe = lv[fe.memoryProfile], Ke = nt(() => {
     if (!e || !i || Ge.length === 0) return 0;
     const Ee = new Set(Ge), ut = /* @__PURE__ */ new Set();
     for (const St of e.activatedSpanIds) {
@@ -36607,7 +36607,7 @@ function c_({
       Ut && Ee.has(Ut.floorId) && ut.add(Ut.floorId);
     }
     return ut.size;
-  }, [e, i, Ge]), ve = (e == null ? void 0 : e.bridgeEventIds) ?? [], ue = A ? ve : ve.slice(0, Gp), Me = (e == null ? void 0 : e.queryText) ?? "", me = (e == null ? void 0 : e.effectiveQueryText) || Me, Te = !!(e != null && e.effectiveQueryText && Me && e.effectiveQueryText.trim() !== Me.trim()), Be = me.length > 140 || me.split(`
+  }, [e, i, Ge]), ve = (e == null ? void 0 : e.bridgeEventIds) ?? [], ue = A ? ve : ve.slice(0, Vp), Me = (e == null ? void 0 : e.queryText) ?? "", me = (e == null ? void 0 : e.effectiveQueryText) || Me, Te = !!(e != null && e.effectiveQueryText && Me && e.effectiveQueryText.trim() !== Me.trim()), Be = me.length > 140 || me.split(`
 `).length > 3, ae = (e == null ? void 0 : e.rewrittenQueries) ?? [], we = (e == null ? void 0 : e.activeAnchorEntityIds) ?? [], De = (e == null ? void 0 : e.plannerEntityIds) ?? [], vt = (e == null ? void 0 : e.activatedChapterIds) ?? [], kt = (e == null ? void 0 : e.activeChannels) ?? [], ke = (e == null ? void 0 : e.skippedChannels) ?? [], ze = (e == null ? void 0 : e.excludedItems) ?? [], et = new Set(we), te = new Set(De), pe = Array.from(/* @__PURE__ */ new Set([...we, ...De])), Fe = we.length > 0 || !!(e != null && e.usedQueryRewrite) || !!(e != null && e.usedEmbedding) || !!(e != null && e.usedRerank) || !!(e != null && e.usedDecision), $e = typeof (e == null ? void 0 : e.decisionLatencyMs) == "number" && Number.isFinite(e.decisionLatencyMs) ? ` · ${Math.round(e.decisionLatencyMs)}ms` : "", Ue = ((It = e == null ? void 0 : e.decisionRationale) == null ? void 0 : It.trim()) ?? "", Qe = !!(e != null && e.usedDecision && (Ue || e.decisionSkippedFar)), pt = !!(e != null && e.seedScores.some((Ee) => (Ee.anchorScore ?? 0) > 0)), de = !!(e != null && e.seedScores.some(
     (Ee) => Ee.fusionScore !== void 0 || Ee.channelRanks !== void 0 && Object.keys(Ee.channelRanks).length > 0
   )), Pe = !!(e != null && e.usedRerank), He = !!(e != null && e.seedScores.some((Ee) => Ee.decisionRank !== void 0)), Ye = (Ee) => Ee.split(`
@@ -36738,10 +36738,10 @@ function c_({
               "span",
               {
                 class: "mg-badge mg-badge--tom",
-                title: `查询意图：${e.intent.kinds.map((Ee) => Up[Ee] ?? Ee).join(" / ")}（信号强度 ${Math.round(e.intent.confidence * 100)}%）`,
+                title: `查询意图：${e.intent.kinds.map((Ee) => qp[Ee] ?? Ee).join(" / ")}（信号强度 ${Math.round(e.intent.confidence * 100)}%）`,
                 children: [
                   "意图：",
-                  Up[e.intent.primary] ?? e.intent.primary,
+                  qp[e.intent.primary] ?? e.intent.primary,
                   " ",
                   "(",
                   Math.round(e.intent.confidence * 100),
@@ -36891,7 +36891,7 @@ function c_({
       /* @__PURE__ */ n("div", { class: "mg-panel", children: [
         /* @__PURE__ */ n("div", { class: "mg-panel-header", children: [
           /* @__PURE__ */ n("h3", { class: "mg-panel-title", children: [
-            /* @__PURE__ */ n(Lh, { size: 15 }),
+            /* @__PURE__ */ n(Nh, { size: 15 }),
             "召回命中清单与关联路径"
           ] }),
           /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "6px" }, children: /* @__PURE__ */ n(
@@ -36951,7 +36951,7 @@ function c_({
                       "aria-expanded": y,
                       onClick: () => b((Ee) => !Ee),
                       children: y ? /* @__PURE__ */ n(Bt, { children: [
-                        /* @__PURE__ */ n(Jl, { size: 12 }),
+                        /* @__PURE__ */ n(Ql, { size: 12 }),
                         "收起"
                       ] }) : /* @__PURE__ */ n(Bt, { children: [
                         /* @__PURE__ */ n(Qo, { size: 12 }),
@@ -37038,7 +37038,7 @@ function c_({
                 "）"
               ] }),
               /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "5px", flexWrap: "wrap" }, children: [
-                kt.map((Ee) => /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--entity", children: Lu[Ee] ?? Ee }, `active-${Ee}`)),
+                kt.map((Ee) => /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--entity", children: Nu[Ee] ?? Ee }, `active-${Ee}`)),
                 ke.map((Ee) => /* @__PURE__ */ n(
                   "span",
                   {
@@ -37047,7 +37047,7 @@ function c_({
                     title: `跳过原因：${Ee.reason}`,
                     children: [
                       "跳过:",
-                      Lu[Ee.channel] ?? Ee.channel,
+                      Nu[Ee.channel] ?? Ee.channel,
                       " (",
                       Ee.reason,
                       ")"
@@ -37122,7 +37122,7 @@ function c_({
                       "@BRIDGE",
                       Ve ? ` · ${Ve}` : ""
                     ] }),
-                    ve.length > Gp && /* @__PURE__ */ n(
+                    ve.length > Vp && /* @__PURE__ */ n(
                       "button",
                       {
                         type: "button",
@@ -37130,7 +37130,7 @@ function c_({
                         "aria-expanded": A,
                         onClick: () => w((Ee) => !Ee),
                         children: A ? /* @__PURE__ */ n(Bt, { children: [
-                          /* @__PURE__ */ n(Jl, { size: 12 }),
+                          /* @__PURE__ */ n(Ql, { size: 12 }),
                           "收起"
                         ] }) : /* @__PURE__ */ n(Bt, { children: [
                           /* @__PURE__ */ n(Qo, { size: 12 }),
@@ -37221,7 +37221,7 @@ function c_({
                 ),
                 de && /* @__PURE__ */ n("td", { class: "mg-mono", children: [
                   /* @__PURE__ */ n("div", { children: Ee.fusionScore !== void 0 ? Ee.fusionScore.toFixed(3) : "—" }),
-                  Ee.channelRanks && Object.keys(Ee.channelRanks).length > 0 && /* @__PURE__ */ n("div", { class: "mg-hint", style: { fontSize: "10px" }, children: Object.entries(Ee.channelRanks).sort((ut, St) => ut[1] - St[1]).slice(0, 3).map(([ut, St]) => `${Lu[ut] ?? ut}#${St}`).join(" · ") })
+                  Ee.channelRanks && Object.keys(Ee.channelRanks).length > 0 && /* @__PURE__ */ n("div", { class: "mg-hint", style: { fontSize: "10px" }, children: Object.entries(Ee.channelRanks).sort((ut, St) => ut[1] - St[1]).slice(0, 3).map(([ut, St]) => `${Nu[ut] ?? ut}#${St}`).join(" · ") })
                 ] }),
                 Pe && /* @__PURE__ */ n(
                   "td",
@@ -37838,7 +37838,7 @@ function l_({
               title: a ? "暂停时间轴演化" : "逐步回放图谱生长与状态失效",
               disabled: u.maxFloor <= u.minFloor,
               onClick: v,
-              children: a ? /* @__PURE__ */ n(cp, { size: 14 }) : /* @__PURE__ */ n(Yl, { size: 14 })
+              children: a ? /* @__PURE__ */ n(lp, { size: 14 }) : /* @__PURE__ */ n(Xl, { size: 14 })
             }
           ),
           /* @__PURE__ */ n(
@@ -37869,7 +37869,7 @@ function l_({
                 c(!1), o(null);
               },
               children: [
-                /* @__PURE__ */ n(dp, { size: 11 }),
+                /* @__PURE__ */ n(up, { size: 11 }),
                 "最新"
               ]
             }
@@ -37883,7 +37883,7 @@ function l_({
               "aria-label": d ? "收起时间轴滑块" : "展开三色时间轴滑块",
               "aria-expanded": d,
               onClick: () => l((p) => !p),
-              children: d ? /* @__PURE__ */ n(Qo, { size: 15 }) : /* @__PURE__ */ n(Jl, { size: 15 })
+              children: d ? /* @__PURE__ */ n(Qo, { size: 15 }) : /* @__PURE__ */ n(Ql, { size: 15 })
             }
           )
         ] }),
@@ -37895,7 +37895,7 @@ function l_({
             title: a ? "暂停时间轴演化" : "逐步回放图谱生长与状态失效",
             disabled: u.maxFloor <= u.minFloor,
             onClick: v,
-            children: a ? /* @__PURE__ */ n(cp, { size: 14 }) : /* @__PURE__ */ n(Yl, { size: 14 })
+            children: a ? /* @__PURE__ */ n(lp, { size: 14 }) : /* @__PURE__ */ n(Xl, { size: 14 })
           }
         ),
         /* @__PURE__ */ n("div", { class: "mg-scrubber-track-wrap", children: [
@@ -37966,7 +37966,7 @@ function l_({
               c(!1), o(null);
             },
             children: [
-              /* @__PURE__ */ n(dp, { size: 12 }),
+              /* @__PURE__ */ n(up, { size: 12 }),
               "最新"
             ]
           }
@@ -37989,7 +37989,7 @@ function d_({ settings: t, controller: e }) {
       mes: A.rawText,
       is_system: A.isHidden,
       is_user: A.role === "user"
-    })), v = new Set(d.hiddenFloorIds), g = !!l && l.chatId === a && rd(l.truncationPlan) === rd(d);
+    })), v = new Set(d.hiddenFloorIds), g = !!l && l.chatId === a && ad(l.truncationPlan) === ad(d);
     let p = -1;
     for (const A of d.sentFloorIds) !v.has(A) && A > p && (p = A);
     for (const A of d.truncatedFloorIds) !v.has(A) && A > p && (p = A);
@@ -38030,7 +38030,7 @@ function d_({ settings: t, controller: e }) {
               }
             },
             children: [
-              /* @__PURE__ */ n(dm, { size: 13 }),
+              /* @__PURE__ */ n(um, { size: 13 }),
               s ? "同步中…" : "同步受管正则"
             ]
           }
@@ -38927,7 +38927,7 @@ function m_({
                 disabled: g || y !== null,
                 onClick: () => R(O),
                 children: [
-                  L ? /* @__PURE__ */ n(Xt, { size: 12, class: "mg-spin" }) : /* @__PURE__ */ n(cm, { size: 12 }),
+                  L ? /* @__PURE__ */ n(Xt, { size: 12, class: "mg-spin" }) : /* @__PURE__ */ n(lm, { size: 12 }),
                   L ? "合并中…" : "一键合并"
                 ]
               }
@@ -39022,7 +39022,7 @@ function m_({
     ] })
   ] });
 }
-const Vp = {
+const Kp = {
   rerun: { label: "每次重召", cls: "mg-badge--entity" },
   reuse: { label: "保持上次", cls: "mg-badge--success" },
   ask: { label: "每次询问", cls: "mg-badge--loop" }
@@ -39046,10 +39046,10 @@ const Vp = {
     desc: "复用前弹窗确认"
   }
 ];
-function Kp(t) {
+function Jp(t) {
   return `${t}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
-function Du(t, e) {
+function Bu(t, e) {
   if (!(e || t !== "local_only"))
     return t;
 }
@@ -39171,7 +39171,7 @@ function p_({
       return;
     }
     if (pt === "custom") return;
-    const Ce = lu(t, pt);
+    const Ce = du(t, pt);
     Ce.notice ? (Ce.notice !== de.text || Ce.focusTab !== de.focusTab) && Pe({ text: Ce.notice, focusTab: Ce.focusTab }) : Pe(null);
   }, [
     de,
@@ -39182,8 +39182,8 @@ function p_({
     t
   ]);
   const Ye = (Ce) => {
-    const ct = lu(t, Ce), Ot = gc(ct.settings);
-    (ct.settings.retrieval.mode !== t.retrieval.mode || ct.settings.retrieval.queryRewriteEnabled !== t.retrieval.queryRewriteEnabled || ct.settings.retrieval.decisionEnabled !== t.retrieval.decisionEnabled || ct.settings.activeRerankPresetId !== t.activeRerankPresetId) && e.updateSettings((Se) => lu(Se, Ce).settings), ct.notice ? (Ot !== pt && (He.current = !0), Pe({ text: ct.notice, focusTab: ct.focusTab })) : (He.current = !1, Pe(null));
+    const ct = du(t, Ce), Ot = gc(ct.settings);
+    (ct.settings.retrieval.mode !== t.retrieval.mode || ct.settings.retrieval.queryRewriteEnabled !== t.retrieval.queryRewriteEnabled || ct.settings.retrieval.decisionEnabled !== t.retrieval.decisionEnabled || ct.settings.activeRerankPresetId !== t.activeRerankPresetId) && e.updateSettings((Se) => du(Se, Ce).settings), ct.notice ? (Ot !== pt && (He.current = !0), Pe({ text: ct.notice, focusTab: ct.focusTab })) : (He.current = !1, Pe(null));
   }, It = () => {
     e.updateSettings((Ce) => {
       const ct = !Ce.retrieval.queryRewriteEnabled;
@@ -39192,7 +39192,7 @@ function p_({
         retrieval: {
           ...Ce.retrieval,
           queryRewriteEnabled: ct,
-          mode: Du(Ce.retrieval.mode, ct)
+          mode: Bu(Ce.retrieval.mode, ct)
         }
       };
     });
@@ -39204,12 +39204,12 @@ function p_({
         retrieval: {
           ...Ce.retrieval,
           decisionEnabled: ct,
-          mode: Du(Ce.retrieval.mode, ct)
+          mode: Bu(Ce.retrieval.mode, ct)
         }
       };
     });
   }, gt = async () => {
-    const Ce = Lw(Kp("emb"));
+    const Ce = Lw(Jp("emb"));
     Ce.name = `Embedding 渠道 ${t.embeddingPresets.length + 1}`, await e.saveEmbeddingPreset(Ce), t.activeEmbeddingPresetId || await e.updateSettings((ct) => ({
       ...ct,
       activeEmbeddingPresetId: Ce.id
@@ -39266,7 +39266,7 @@ function p_({
       ce.current && J.current === Ot && st.current === Ce && Ke.current === ct && w(!1);
     }
   }, ut = async () => {
-    const Ce = Nw(Kp("rerank"));
+    const Ce = Nw(Jp("rerank"));
     Ce.name = `Rerank 渠道 ${t.rerankPresets.length + 1}`, await e.saveRerankPreset(Ce), x(Ce.id);
   }, St = async () => {
     if (!F || L) return;
@@ -39333,7 +39333,7 @@ function p_({
     } finally {
       ce.current && U.current === Ot && Te.current === Ce && kt.current === ct && j(!1);
     }
-  }, Qt = nt(() => !l || !l.baseUrl.trim() ? null : Ko(l.baseUrl, { kind: "embedding" }), [l == null ? void 0 : l.baseUrl]), ls = nt(() => !F || !F.baseUrl.trim() ? null : Ko(F.baseUrl, { kind: "rerank" }), [F == null ? void 0 : F.baseUrl]), Nt = t.retrieval.rollRecallMode, gs = Vp[Nt] ?? Vp.rerun, us = {
+  }, Qt = nt(() => !l || !l.baseUrl.trim() ? null : Ko(l.baseUrl, { kind: "embedding" }), [l == null ? void 0 : l.baseUrl]), ls = nt(() => !F || !F.baseUrl.trim() ? null : Ko(F.baseUrl, { kind: "rerank" }), [F == null ? void 0 : F.baseUrl]), Nt = t.retrieval.rollRecallMode, gs = Kp[Nt] ?? Kp.rerun, us = {
     embedding: "配置 Embedding",
     rerank: "配置 Rerank",
     rewrite: "配置 Query 重写",
@@ -39416,12 +39416,12 @@ function p_({
             class: `mg-badge ${pt === "custom" ? "mg-badge--loop" : "mg-badge--entity"}`,
             children: [
               "当前：",
-              Ad(pt)
+              _d(pt)
             ]
           }
         )
       ] }),
-      /* @__PURE__ */ n("div", { class: "mg-mode-grid", role: "group", "aria-label": "记忆模式选择", children: Uf.map((Ce) => {
+      /* @__PURE__ */ n("div", { class: "mg-mode-grid", role: "group", "aria-label": "记忆模式选择", children: qf.map((Ce) => {
         const ct = pt === Ce.id;
         return /* @__PURE__ */ n(
           "button",
@@ -39540,7 +39540,7 @@ function p_({
         /* @__PURE__ */ n("div", { class: "mg-card mg-module-card", children: [
           /* @__PURE__ */ n("div", { class: "mg-module-card-head", children: [
             /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "8px", minWidth: 0 }, children: [
-              /* @__PURE__ */ n("span", { class: "mg-hub-icon mg-hub-icon--entity mg-hub-icon--sm", children: /* @__PURE__ */ n(rm, { size: 15 }) }),
+              /* @__PURE__ */ n("span", { class: "mg-hub-icon mg-hub-icon--entity mg-hub-icon--sm", children: /* @__PURE__ */ n(am, { size: 15 }) }),
               /* @__PURE__ */ n("strong", { class: "mg-module-title", children: "Embedding 向量" })
             ] }),
             /* @__PURE__ */ n("span", { class: `mg-badge ${pe ? "mg-badge--success" : "mg-badge--muted"}`, children: pe ? "已激活" : "未启用" })
@@ -39801,7 +39801,7 @@ function p_({
                     onInput: (Ce) => Ae({ ...l, baseUrl: Ce.target.value })
                   }
                 ),
-                /* @__PURE__ */ n(Wh, { baseUrl: l.baseUrl, resolved: Qt })
+                /* @__PURE__ */ n(Hh, { baseUrl: l.baseUrl, resolved: Qt })
               ] }),
               /* @__PURE__ */ n("div", { class: "mg-field mg-form-span-2", children: [
                 /* @__PURE__ */ n("label", { class: "mg-label", children: "API 密钥" }),
@@ -40072,7 +40072,7 @@ function p_({
                       activeRerankPresetId: ct,
                       retrieval: {
                         ...Ce.retrieval,
-                        mode: Du(Ce.retrieval.mode, Ot)
+                        mode: Bu(Ce.retrieval.mode, Ot)
                       }
                     };
                   }),
@@ -40126,7 +40126,7 @@ function p_({
                     })
                   }
                 ),
-                /* @__PURE__ */ n(Wh, { baseUrl: F.baseUrl, resolved: ls })
+                /* @__PURE__ */ n(Hh, { baseUrl: F.baseUrl, resolved: ls })
               ] }),
               /* @__PURE__ */ n("div", { class: "mg-field mg-form-span-2", children: [
                 /* @__PURE__ */ n("label", { class: "mg-label", children: "API 密钥" }),
@@ -40670,7 +40670,7 @@ function p_({
             ),
             /* @__PURE__ */ n("div", { children: [
               /* @__PURE__ */ n("div", { style: { fontWeight: 600, marginBottom: "2px" }, children: "延迟提醒" }),
-              /* @__PURE__ */ n("div", { children: Fe && Qe && Ue ? `同时开启独立 Rerank 且「${Ue.name}」思考强度为「${jh[Ue.thinkingEffort]}」，将明显增加等待耗时。` : Fe ? "同时开启独立 Rerank 与 Decision 会增加发送前耗时。" : Ue ? `「${Ue.name}」思考强度较高（${jh[Ue.thinkingEffort]}），建议改用低思考快模型。` : "" })
+              /* @__PURE__ */ n("div", { children: Fe && Qe && Ue ? `同时开启独立 Rerank 且「${Ue.name}」思考强度为「${Wh[Ue.thinkingEffort]}」，将明显增加等待耗时。` : Fe ? "同时开启独立 Rerank 与 Decision 会增加发送前耗时。" : Ue ? `「${Ue.name}」思考强度较高（${Wh[Ue.thinkingEffort]}），建议改用低思考快模型。` : "" })
             ] })
           ] })
         ] })
@@ -40678,7 +40678,7 @@ function p_({
     )
   ] });
 }
-const Bu = `<think>
+const zu = `<think>
 主角此刻心里暗自盘算着隐瞒怀表的事情。
 </think>
 <content>
@@ -40688,7 +40688,7 @@ const Bu = `<think>
 {"沈辞.信任度": 42, "怀表.位置": "大衣内袋"}
 </UpdateVariable>
 <ooc>（这里安排一个伏笔）</ooc>`;
-function zu(t) {
+function ju(t) {
   return `${t}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 function v_({
@@ -40699,11 +40699,11 @@ function v_({
   chronicle: o,
   controller: r
 }) {
-  const [a, c] = ye("global"), [d, l] = ye(null), [u, f] = ye(null), [h, m] = ye("tag_name"), [v, g] = ye(""), [p, y] = ye(""), [b, A] = ye("drop_block"), [w, k] = ye(""), [E, I] = ye(""), [M, C] = ye("gis"), [S, _] = ye(""), [x, F] = ye(null), [B, P] = ye(Bu), [N, G] = ye(""), [D, z] = ye("prose"), [$, T] = ye(() => r.getInkframeTagCleanSyncStatus()), [R, O] = ye(null), [j, V] = ye(null), [H, L] = ye(null), [Y, ee] = ye(""), [se, ce] = ye(!1), [fe, J] = ye(null);
+  const [a, c] = ye("global"), [d, l] = ye(null), [u, f] = ye(null), [h, m] = ye("tag_name"), [v, g] = ye(""), [p, y] = ye(""), [b, A] = ye("drop_block"), [w, k] = ye(""), [E, I] = ye(""), [M, C] = ye("gis"), [S, _] = ye(""), [x, F] = ye(null), [B, P] = ye(zu), [N, G] = ye(""), [D, z] = ye("prose"), [$, T] = ye(() => r.getInkframeTagCleanSyncStatus()), [R, O] = ye(null), [j, V] = ye(null), [H, L] = ye(null), [Y, ee] = ye(""), [se, ce] = ye(!1), [fe, J] = ye(null);
   At(() => {
     T(r.getInkframeTagCleanSyncStatus());
   }, [r]), At(() => {
-    P(Bu), G("");
+    P(zu), G("");
   }, [t]), At(() => {
     c("global"), l(null), f(null), F(null), V(null), J(null);
   }, [s]);
@@ -40733,8 +40733,8 @@ function v_({
         return;
       }
       const Me = {
-        id: xe ? xe.id : zu("rule"),
-        name: v.trim() || `${Cu[b]} <${ue}>`,
+        id: xe ? xe.id : ju("rule"),
+        name: v.trim() || `${Mu[b]} <${ue}>`,
         enabled: xe ? xe.enabled : !0,
         builtIn: xe ? xe.builtIn : !1,
         mode: "tag_name",
@@ -40746,13 +40746,13 @@ function v_({
       xe ? await X(he.map((me) => me.id === xe.id ? Me : me)) : await X([...he, Me]), l(null);
       return;
     }
-    const Oe = M.trim() || "gis", Ke = wl(E, Oe);
+    const Oe = M.trim() || "gis", Ke = kl(E, Oe);
     if (!Ke.ok) {
       F(Ke.reason);
       return;
     }
     const ve = {
-      id: xe ? xe.id : zu("rule"),
+      id: xe ? xe.id : ju("rule"),
       name: v.trim() || `自定义正则 /${E.slice(0, 18)}/`,
       enabled: xe ? xe.enabled : !0,
       builtIn: xe ? xe.builtIn : !1,
@@ -40834,7 +40834,7 @@ function v_({
       ce(!0), J(null);
       try {
         await r.saveTagCleanPreset({
-          id: zu("preset"),
+          id: ju("preset"),
           name: xe,
           stripInvisibleChars: e.compatibility.stripInvisibleChars,
           rules: he.map((Oe) => ({ ...Oe }))
@@ -41047,7 +41047,7 @@ function v_({
       )
     ] }),
     /* @__PURE__ */ n("div", { class: "mg-col", style: { gap: "8px" }, children: he.map((xe, Oe) => {
-      const Ke = xe.mode === "custom_regex" ? wl(xe.pattern ?? "", xe.flags ?? "gis") : null;
+      const Ke = xe.mode === "custom_regex" ? kl(xe.pattern ?? "", xe.flags ?? "gis") : null;
       return /* @__PURE__ */ n("div", { class: "mg-rule-row", children: [
         /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "10px", flex: 1, minWidth: 0 }, children: [
           /* @__PURE__ */ n(
@@ -41074,7 +41074,7 @@ function v_({
                 {
                   class: `mg-badge ${xe.action === "drop_block" ? "mg-badge--event" : xe.action === "extract_channel" ? "mg-badge--tom" : "mg-badge--entity"}`,
                   children: [
-                    Cu[xe.action],
+                    Mu[xe.action],
                     xe.action === "extract_channel" && xe.channelName ? ` → ${xe.channelName}` : ""
                   ]
                 }
@@ -41339,7 +41339,7 @@ function v_({
                 onChange: (xe) => {
                   const Oe = xe.target.value;
                   if (G(Oe), !Oe) {
-                    P(Bu);
+                    P(zu);
                     return;
                   }
                   const Ke = Number(Oe), ve = o.find((ue) => ue.floorId === Ke);
@@ -41443,7 +41443,7 @@ function v_({
                     {
                       class: `mg-badge ${xe.action === "extract_channel" ? "mg-badge--tom" : xe.action === "drop_block" ? "mg-badge--event" : "mg-badge--entity"}`,
                       children: [
-                        Cu[xe.action],
+                        Mu[xe.action],
                         xe.channelName ? ` · ${xe.channelName}` : ""
                       ]
                     }
@@ -41512,7 +41512,7 @@ function v_({
                 disabled: R !== null || !$.available,
                 onClick: be,
                 children: [
-                  R === "pull" ? /* @__PURE__ */ n(Xt, { size: 14, class: "mg-spin" }) : /* @__PURE__ */ n(am, { size: 14 }),
+                  R === "pull" ? /* @__PURE__ */ n(Xt, { size: 14, class: "mg-spin" }) : /* @__PURE__ */ n(cm, { size: 14 }),
                   "从 SceneWeave 拉取到",
                   ie
                 ]
@@ -41543,7 +41543,7 @@ function v_({
     )
   ] });
 }
-const Jp = {
+const Qp = {
   manual_qr: { label: "手动抽取", badge: "手动", tone: "mg-badge--muted" },
   auto_previous: { label: "自动抽取上楼层", badge: "自动·上楼", tone: "mg-badge--success" }
 }, y_ = [
@@ -41592,7 +41592,7 @@ function w_({
   At(() => {
     d && (f(d), l == null || l());
   }, [d, l]);
-  const h = nt(() => gc(e), [e]), m = Ad(h), v = !Tw(e, e.memoryProfile), g = nt(
+  const h = nt(() => gc(e), [e]), m = _d(h), v = !Tw(e, e.memoryProfile), g = nt(
     () => e.llmPresets.find((w) => w.id === e.activeExtractPresetId) ?? null,
     [e.llmPresets, e.activeExtractPresetId]
   ), p = nt(() => {
@@ -41605,7 +41605,7 @@ function w_({
       enabled: E,
       hasCharOverride: w
     };
-  }, [s, e.characterRuleOverrides, e.tagRules]), b = Jp[e.trigger.mode] ?? Jp.manual_qr;
+  }, [s, e.characterRuleOverrides, e.tagRules]), b = Qp[e.trigger.mode] ?? Qp.manual_qr;
   if (u === "extraction")
     return /* @__PURE__ */ n(
       wo,
@@ -41721,7 +41721,7 @@ function w_({
       summary: `近 ${e.truncation.keepRecentFloors} 楼${e.truncation.maxSentTokens > 0 ? ` / ${Math.round(e.truncation.maxSentTokens / 1e3)}k` : ""} · 预算 ${e.budget.totalTokens}t · ${I_[e.budget.injectPosition]}`,
       badgeLabel: b_[e.truncation.mode],
       badgeCls: e.truncation.mode === "disabled" ? "mg-badge--muted" : "mg-badge--entity",
-      icon: /* @__PURE__ */ n(dm, { size: 18 }),
+      icon: /* @__PURE__ */ n(um, { size: 18 }),
       accent: "entity"
     },
     {
@@ -41730,7 +41730,7 @@ function w_({
       summary: `抽取：${g ? g.name : "未配置"} · ${p.length > 0 ? p.join(" · ") : "纯本地检索"}${e.retrieval.rollRecallMode === "reuse" ? " · Roll保持上次" : e.retrieval.rollRecallMode === "ask" ? " · Roll每次询问" : ""}`,
       badgeLabel: m,
       badgeCls: h === "custom" ? "mg-badge--loop" : "mg-badge--entity",
-      icon: /* @__PURE__ */ n(rm, { size: 18 }),
+      icon: /* @__PURE__ */ n(am, { size: 18 }),
       accent: "tom"
     },
     {
@@ -41739,7 +41739,7 @@ function w_({
       summary: `${y.hasCharOverride ? `角色「${i}」已启用专属覆盖` : "当前使用全局清洗规则"} · 共 ${y.total} 条规则`,
       badgeLabel: `${y.enabled} 条生效`,
       badgeCls: "mg-badge--success",
-      icon: /* @__PURE__ */ n(Oh, { size: 18 }),
+      icon: /* @__PURE__ */ n(Lh, { size: 18 }),
       accent: "success"
     },
     {
@@ -41748,7 +41748,7 @@ function w_({
       summary: `自动章节弧${e.compaction.autoChapterEnabled ? `（每 ${e.compaction.autoChapterInterval} 楼）` : "未开启"} · 切片向量保留${e.compaction.spanVectorKeepRecentFloors === 0 ? "全部楼层" : `近 ${e.compaction.spanVectorKeepRecentFloors} 楼`}`,
       badgeLabel: r ? `${r.entities.size} 实体` : "待加载",
       badgeCls: "mg-badge",
-      icon: /* @__PURE__ */ n(cm, { size: 18 }),
+      icon: /* @__PURE__ */ n(lm, { size: 18 }),
       accent: "loop"
     }
   ];
@@ -41934,7 +41934,7 @@ function x_(t) {
 function E_(t) {
   return t === "active" ? "mg-badge--success" : t === "resolved" ? "mg-badge--entity" : t === "diverged" ? "mg-badge--warning" : "mg-badge--danger";
 }
-function Od({
+function Ld({
   value: t,
   onChange: e
 }) {
@@ -41990,14 +41990,14 @@ function xw({
     o
   )) });
 }
-function ef({
+function tf({
   count: t,
   label: e,
   onSwitchGod: s
 }) {
   return t <= 0 ? null : /* @__PURE__ */ n("div", { class: "mg-mist-banner", children: [
     /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "9px", minWidth: 0 }, children: [
-      /* @__PURE__ */ n(Ql, { size: 16, style: { color: "var(--mg-tom)", flexShrink: 0 } }),
+      /* @__PURE__ */ n(Yl, { size: 16, style: { color: "var(--mg-tom)", flexShrink: 0 } }),
       /* @__PURE__ */ n("span", { style: { fontSize: "12.5px", color: "var(--mg-ink-secondary)" }, children: [
         /* @__PURE__ */ n("strong", { class: "mg-mono", children: t }),
         " 条",
@@ -42012,7 +42012,7 @@ function ef({
   ] });
 }
 function la({ status: t }) {
-  return /* @__PURE__ */ n("span", { class: `mg-badge ${E_(t)}`, children: gm[t] });
+  return /* @__PURE__ */ n("span", { class: `mg-badge ${E_(t)}`, children: pm[t] });
 }
 function ko({ visibility: t }) {
   return /* @__PURE__ */ n(
@@ -42032,12 +42032,12 @@ function C_({
 }) {
   if (!t)
     return /* @__PURE__ */ n("div", { class: "mg-page mg-page--narrow", children: /* @__PURE__ */ n("div", { class: "mg-sim-onboarding", children: [
-      /* @__PURE__ */ n("div", { class: "mg-empty-emblem", children: /* @__PURE__ */ n(Rh, { size: 24 }) }),
+      /* @__PURE__ */ n("div", { class: "mg-empty-emblem", children: /* @__PURE__ */ n($h, { size: 24 }) }),
       /* @__PURE__ */ n("h2", { class: "mg-empty-title", children: "请先打开对话" })
     ] }) });
   const o = !e.enabled;
   return /* @__PURE__ */ n("div", { class: "mg-page mg-page--narrow", children: /* @__PURE__ */ n("div", { class: "mg-sim-onboarding", children: [
-    /* @__PURE__ */ n("div", { class: "mg-empty-emblem", children: /* @__PURE__ */ n(Rh, { size: 24 }) }),
+    /* @__PURE__ */ n("div", { class: "mg-empty-emblem", children: /* @__PURE__ */ n($h, { size: 24 }) }),
     /* @__PURE__ */ n("h2", { class: "mg-empty-title", children: o ? "世界推演未开启" : "当前对话已暂停推演" }),
     /* @__PURE__ */ n("div", { class: "mg-empty-actions", children: [
       o ? /* @__PURE__ */ n(
@@ -42067,13 +42067,13 @@ function C_({
         }
       ),
       /* @__PURE__ */ n("button", { type: "button", class: "mg-btn", onClick: i, children: [
-        /* @__PURE__ */ n(im, { size: 14 }),
+        /* @__PURE__ */ n(om, { size: 14 }),
         "查看推演策略"
       ] })
     ] })
   ] }) });
 }
-const Qp = Object.keys(dr), M_ = Object.keys(ur), A_ = Object.keys(Zi).filter((t) => t !== "awaiting_response"), __ = [
+const Yp = Object.keys(dr), M_ = Object.keys(ur), A_ = Object.keys(Zi).filter((t) => t !== "awaiting_response"), __ = [
   "originator",
   "learned",
   "observed_signal",
@@ -42118,26 +42118,26 @@ const Qp = Object.keys(dr), M_ = Object.keys(ur), A_ = Object.keys(Zi).filter((t
 function L_() {
   return `covenant::manual::${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
-function Yp(t) {
+function Xp(t) {
   return [
     ...new Set(
       t.split(/[,，、;\n]/).map((e) => e.trim()).filter(Boolean)
     )
   ];
 }
-function ju(t) {
+function Wu(t) {
   return t === "awaiting_response" ? "mg-badge--event" : t === "armed" || t === "answered" ? "mg-badge--success" : t === "intercepted" ? "mg-badge--tom" : t === "missed" ? "mg-badge--warning" : t === "broken" ? "mg-badge--danger" : "mg-badge--muted";
 }
 function N_(t) {
   return t === "observed_signal" ? "mg-cov-person-pill mg-badge--entity" : `mg-cov-person-pill mg-cov-person-pill--${t}`;
 }
-function Wu(t) {
+function Hu(t) {
   return t === "high" ? "mg-badge--danger" : t === "medium" ? "mg-badge--warning" : "mg-badge--entity";
 }
-function Xp(t) {
+function Zp(t) {
   return t === "open" ? "mg-badge--event" : t === "confirmed_retcon" ? "mg-badge--tom" : t === "marked_guess" ? "mg-badge--loop" : t === "resolved" ? "mg-badge--success" : "mg-badge--muted";
 }
-function Zp(t) {
+function ev(t) {
   return t === "confirmed" ? "mg-badge--danger" : t === "false_positive" ? "mg-badge--success" : "mg-badge--warning";
 }
 function D_(t) {
@@ -42313,7 +42313,7 @@ function j_({
     return { high: K, medium: Xe, low: lt };
   }, [c, tn]), Nn = nt(() => {
     var yt, jt;
-    const K = (yt = lf()) == null ? void 0 : yt.chat, Xe = [], lt = [], Pt = [];
+    const K = (yt = df()) == null ? void 0 : yt.chat, Xe = [], lt = [], Pt = [];
     for (let Wt = t.chronicle.length - 1; Wt >= 0; Wt -= 1) {
       const Ps = t.chronicle[Wt], Dn = K == null ? void 0 : K[Ps.floorId], hs = Math.max(((jt = Dn == null ? void 0 : Dn.swipes) == null ? void 0 : jt.length) ?? 1, Ps.swipeId + 1), Bn = Ps.status === "ok" || Ps.status === "stale_mvu" || Ps.status === "stale_edit", wn = {
         floorId: Ps.floorId,
@@ -42383,15 +42383,15 @@ function j_({
       meaning: Pt,
       expectedResponse: he.trim() || "按约定自然回应",
       triggerContext: X.trim() || lt,
-      sceneCues: Yp(W),
+      sceneCues: Xp(W),
       initiatorIds: Wt,
       participantIds: Dn,
       originQuote: Q.trim() || void 0,
       cooldownFloors: yt,
       allowProactiveInitiation: Re
-    }, Bn = t.chatId, wn = _s, Dd = F.current, Dc = B;
+    }, Bn = t.chatId, wn = _s, Bd = F.current, Dc = B;
     await dn("create-covenant", async () => {
-      await e.applyCovenantAction({ type: "create", draft: hs }, { expectedBranch: Dc }), ln.current === Bn && on.current === wn && F.current === Dd && N(!0);
+      await e.applyCovenantAction({ type: "create", draft: hs }, { expectedBranch: Dc }), ln.current === Bn && on.current === wn && F.current === Bd && N(!0);
     });
   }, it = (K, Xe = !1) => {
     D(K.id), R(null), le(), Xe ? oe(K) : Ln();
@@ -42407,7 +42407,7 @@ function j_({
       meaning: Te.trim() || K.meaning,
       expectedResponse: ae.trim() || K.expectedResponse,
       triggerContext: De.trim() || K.triggerContext,
-      sceneCues: Yp(kt),
+      sceneCues: Xp(kt),
       originQuote: ze.trim() || void 0,
       cooldownFloors: Xe,
       initiatorIds: Ue
@@ -42558,7 +42558,7 @@ function j_({
       /* @__PURE__ */ n("div", { class: "mg-empty-emblem", children: /* @__PURE__ */ n(ai, { size: 24 }) }),
       /* @__PURE__ */ n("h2", { class: "mg-empty-title", children: "请先打开对话" })
     ] }) });
-  const rn = Math.max(1, y.injectTokenBudget || 480), Xs = p ? Math.min(100, Math.round(p.estimatedTokens / rn * 100)) : 0, pi = !!(rt && (O == null ? void 0 : O.id) === rt.id && O.branchSignature === _s), ys = !!(rt && (V == null ? void 0 : V.id) === rt.id && V.branchSignature === _s), js = !!(rt && I !== null && I.endsWith(rt.id)), Ld = qs.length === 1 ? !!e.resolveContinuityAlert : !!e.resolveContinuityAlerts, Nd = qs.length === 1 ? I === `alert:${qs[0].id}` : !!(rt && I === `alerts:covenant-dismiss:${rt.id}`);
+  const rn = Math.max(1, y.injectTokenBudget || 480), Xs = p ? Math.min(100, Math.round(p.estimatedTokens / rn * 100)) : 0, pi = !!(rt && (O == null ? void 0 : O.id) === rt.id && O.branchSignature === _s), ys = !!(rt && (V == null ? void 0 : V.id) === rt.id && V.branchSignature === _s), js = !!(rt && I !== null && I.endsWith(rt.id)), Nd = qs.length === 1 ? !!e.resolveContinuityAlert : !!e.resolveContinuityAlerts, Dd = qs.length === 1 ? I === `alert:${qs[0].id}` : !!(rt && I === `alerts:covenant-dismiss:${rt.id}`);
   return /* @__PURE__ */ n("div", { class: "mg-page mg-page--narrow", children: [
     (!t.settings.enabled || !b) && /* @__PURE__ */ n("div", { class: "mg-alert mg-alert--warning", children: [
       /* @__PURE__ */ n(As, { size: 15, style: { flexShrink: 0, marginTop: "2px" } }),
@@ -42651,7 +42651,7 @@ function j_({
             class: `mg-segment-pill ${A === "diff" ? "mg-segment-pill--active" : ""}`,
             onClick: () => w("diff"),
             children: [
-              /* @__PURE__ */ n(Su, { size: 14 }),
+              /* @__PURE__ */ n(xu, { size: 14 }),
               /* @__PURE__ */ n("span", { children: "Swipe 差分" })
             ]
           }
@@ -42660,7 +42660,7 @@ function j_({
       /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "6px", flexWrap: "wrap" }, children: [
         /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--entity", children: [
           "认知防护：",
-          ed[y.epistemicGuardMode].label
+          td[y.epistemicGuardMode].label
         ] }),
         /* @__PURE__ */ n(
           "button",
@@ -42807,7 +42807,7 @@ function j_({
               /* @__PURE__ */ n("div", { class: "mg-sim-summary-head", children: [
                 /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "6px", flexWrap: "wrap", minWidth: 0 }, children: [
                   /* @__PURE__ */ n("strong", { class: "mg-serif mg-sim-card-title", children: K.title }),
-                  /* @__PURE__ */ n("span", { class: `mg-badge ${ju(K.lifecycle)}`, children: Zi[K.lifecycle] }),
+                  /* @__PURE__ */ n("span", { class: `mg-badge ${Wu(K.lifecycle)}`, children: Zi[K.lifecycle] }),
                   K.locked && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--loop", children: [
                     /* @__PURE__ */ n(Vn, { size: 10 }),
                     "锁定"
@@ -42927,7 +42927,7 @@ function j_({
                 "span",
                 {
                   class: `mg-badge ${p.perspective.mode === "character" ? "mg-badge--tom" : "mg-badge--entity"}`,
-                  children: p.perspective.mode === "character" ? `角色受限视角（${(p.perspective.entityIds ?? []).map((K) => ws(o, K)).join("、") || "已隔离"}）` : `全知视野 · ${ed[y.epistemicGuardMode].label}`
+                  children: p.perspective.mode === "character" ? `角色受限视角（${(p.perspective.entityIds ?? []).map((K) => ws(o, K)).join("、") || "已隔离"}）` : `全知视野 · ${td[y.epistemicGuardMode].label}`
                 }
               )
             ] }),
@@ -43123,7 +43123,7 @@ function j_({
             p.trajectories.length > 0 && /* @__PURE__ */ n("div", { class: "mg-card", style: { padding: "13px 15px" }, children: [
               /* @__PURE__ */ n("div", { class: "mg-row-between", style: { marginBottom: "7px" }, children: [
                 /* @__PURE__ */ n("h3", { class: "mg-section-heading mg-row", style: { gap: "6px", margin: 0, fontSize: "13.5px" }, children: [
-                  /* @__PURE__ */ n(Lh, { size: 14 }),
+                  /* @__PURE__ */ n(Nh, { size: 14 }),
                   "关系演化脉络"
                 ] }),
                 /* @__PURE__ */ n("span", { class: "mg-badge mg-mono", children: p.trajectories.length })
@@ -43360,10 +43360,10 @@ function j_({
               children: [
                 /* @__PURE__ */ n("div", { class: "mg-sentinel-row-main", children: [
                   /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "6px", flexWrap: "wrap" }, children: [
-                    /* @__PURE__ */ n("span", { class: `mg-badge ${Wu(K.severity)}`, children: sc[K.severity] }),
-                    /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--event", children: Au[K.tier ?? "tier1a"] }),
+                    /* @__PURE__ */ n("span", { class: `mg-badge ${Hu(K.severity)}`, children: sc[K.severity] }),
+                    /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--event", children: _u[K.tier ?? "tier1a"] }),
                     /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--muted", children: "待抽取" }),
-                    K.detector && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--entity", children: _u[K.detector] }),
+                    K.detector && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--entity", children: Fu[K.detector] }),
                     /* @__PURE__ */ n("span", { class: "mg-badge", children: ur[K.kind] }),
                     /* @__PURE__ */ n(
                       "button",
@@ -43450,16 +43450,16 @@ function j_({
                   ),
                   /* @__PURE__ */ n("div", { class: "mg-sentinel-row-main", children: [
                     /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "6px", flexWrap: "wrap" }, children: [
-                      /* @__PURE__ */ n("span", { class: `mg-badge ${Wu(K.severity)}`, children: sc[K.severity] }),
-                      K.tier && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--tom", children: Au[K.tier] }),
-                      K.detector && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--entity", children: _u[K.detector] }),
+                      /* @__PURE__ */ n("span", { class: `mg-badge ${Hu(K.severity)}`, children: sc[K.severity] }),
+                      K.tier && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--tom", children: _u[K.tier] }),
+                      K.detector && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--entity", children: Fu[K.detector] }),
                       /* @__PURE__ */ n("span", { class: "mg-badge", children: ur[K.kind] }),
-                      /* @__PURE__ */ n("span", { class: `mg-badge ${Xp(K.resolution)}`, children: wp[K.resolution] }),
+                      /* @__PURE__ */ n("span", { class: `mg-badge ${Zp(K.resolution)}`, children: kp[K.resolution] }),
                       K.auditReview && /* @__PURE__ */ n(
                         "span",
                         {
-                          class: `mg-badge ${Zp(K.auditReview.verdict)}`,
-                          children: kp[K.auditReview.verdict]
+                          class: `mg-badge ${ev(K.auditReview.verdict)}`,
+                          children: Sp[K.auditReview.verdict]
                         }
                       ),
                       /* @__PURE__ */ n(
@@ -43621,15 +43621,15 @@ function j_({
             disabled: ds || Ct === null || !e.computeSwipeDiff,
             onClick: () => void Cs(),
             children: [
-              ds ? /* @__PURE__ */ n(Xt, { size: 13, class: "mg-spin" }) : /* @__PURE__ */ n(Su, { size: 13 }),
+              ds ? /* @__PURE__ */ n(Xt, { size: 13, class: "mg-spin" }) : /* @__PURE__ */ n(xu, { size: 13 }),
               ds ? "对比中…" : "生成世界线差分"
             ]
           }
         ),
-        /* @__PURE__ */ n(Od, { value: s, onChange: i })
+        /* @__PURE__ */ n(Ld, { value: s, onChange: i })
       ] }) }),
       s === "player" ? /* @__PURE__ */ n("div", { class: "mg-card mg-cov-empty", children: [
-        /* @__PURE__ */ n("div", { class: "mg-empty-emblem", children: /* @__PURE__ */ n(Ql, { size: 24 }) }),
+        /* @__PURE__ */ n("div", { class: "mg-empty-emblem", children: /* @__PURE__ */ n(Yl, { size: 24 }) }),
         /* @__PURE__ */ n("h3", { class: "mg-empty-title", style: { fontSize: "16px" }, children: "玩家视角已隐藏差分" }),
         /* @__PURE__ */ n(
           "button",
@@ -43641,7 +43641,7 @@ function j_({
           }
         )
       ] }) : sn ? sn.branches.length <= 1 ? /* @__PURE__ */ n("div", { class: "mg-card mg-cov-empty", children: [
-        /* @__PURE__ */ n("div", { class: "mg-empty-emblem", children: /* @__PURE__ */ n(Lh, { size: 24 }) }),
+        /* @__PURE__ */ n("div", { class: "mg-empty-emblem", children: /* @__PURE__ */ n(Nh, { size: 24 }) }),
         /* @__PURE__ */ n("h3", { class: "mg-empty-title", style: { fontSize: "16px" }, children: [
           "第 #",
           sn.floorId,
@@ -43726,7 +43726,7 @@ function j_({
                     "span",
                     {
                       class: `mg-badge ${K.status === "ok" || K.status === "stale_mvu" ? "mg-badge--entity" : K.status === "error" ? "mg-badge--danger" : "mg-badge--muted"}`,
-                      children: zh[K.status]
+                      children: jh[K.status]
                     }
                   )
                 ] }),
@@ -43828,7 +43828,7 @@ function j_({
                           ] }),
                           (Wt == null ? void 0 : Wt.lastOutcome) && /* @__PURE__ */ n("div", { class: "mg-hint", style: { fontSize: "11px" }, children: [
                             "最近互动：",
-                            Ip[Wt.lastOutcome.outcome],
+                            wp[Wt.lastOutcome.outcome],
                             Wt.lastOutcome.actorId ? ` · ${ws(o, Wt.lastOutcome.actorId)}` : ""
                           ] })
                         ] })
@@ -43856,7 +43856,7 @@ function j_({
           );
         }) })
       ] }) : /* @__PURE__ */ n("div", { class: "mg-card mg-cov-empty", children: [
-        /* @__PURE__ */ n("div", { class: "mg-empty-emblem", children: /* @__PURE__ */ n(Su, { size: 24 }) }),
+        /* @__PURE__ */ n("div", { class: "mg-empty-emblem", children: /* @__PURE__ */ n(xu, { size: 24 }) }),
         /* @__PURE__ */ n("h3", { class: "mg-empty-title", style: { fontSize: "16px" }, children: "选择楼层生成差分" })
       ] })
     ] }),
@@ -43917,7 +43917,7 @@ function j_({
                   class: "mg-select",
                   value: ee,
                   onChange: (K) => se(K.target.value),
-                  children: Qp.map((K) => /* @__PURE__ */ n("option", { value: K, children: dr[K] }, K))
+                  children: Yp.map((K) => /* @__PURE__ */ n("option", { value: K, children: dr[K] }, K))
                 }
               )
             ] }),
@@ -44085,7 +44085,7 @@ function j_({
         width: "lg",
         headerBadge: rt ? /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "5px", flexWrap: "wrap" }, children: [
           /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--entity", children: dr[rt.kind] }),
-          /* @__PURE__ */ n("span", { class: `mg-badge ${ju(rt.lifecycle)}`, children: Zi[rt.lifecycle] }),
+          /* @__PURE__ */ n("span", { class: `mg-badge ${Wu(rt.lifecycle)}`, children: Zi[rt.lifecycle] }),
           rt.locked && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--loop", children: [
             /* @__PURE__ */ n(Vn, { size: 10 }),
             "锁定"
@@ -44158,7 +44158,7 @@ function j_({
                 disabled: js,
                 onClick: () => oe(rt),
                 children: [
-                  /* @__PURE__ */ n(lm, { size: 11 }),
+                  /* @__PURE__ */ n(dm, { size: 11 }),
                   "编辑"
                 ]
               }
@@ -44230,7 +44230,7 @@ function j_({
                   rt.lifecycle === "retired" ? "armed" : "retired"
                 ),
                 children: [
-                  rt.lifecycle === "retired" ? /* @__PURE__ */ n(iC, { size: 11 }) : /* @__PURE__ */ n(ip, { size: 11 }),
+                  rt.lifecycle === "retired" ? /* @__PURE__ */ n(iC, { size: 11 }) : /* @__PURE__ */ n(op, { size: 11 }),
                   rt.lifecycle === "retired" ? "解封" : "封存"
                 ]
               }
@@ -44322,10 +44322,10 @@ function j_({
                       {
                         type: "button",
                         class: "mg-btn mg-btn--xs",
-                        disabled: !Ld || I !== null,
+                        disabled: !Nd || I !== null,
                         onClick: zt,
                         children: [
-                          Nd && /* @__PURE__ */ n(Xt, { size: 11, class: "mg-spin" }),
+                          Dd && /* @__PURE__ */ n(Xt, { size: 11, class: "mg-spin" }),
                           "忽略告警"
                         ]
                       }
@@ -44372,7 +44372,7 @@ function j_({
                         class: "mg-select",
                         value: ve,
                         onChange: (K) => ue(K.target.value),
-                        children: Qp.map((K) => /* @__PURE__ */ n("option", { value: K, children: dr[K] }, K))
+                        children: Yp.map((K) => /* @__PURE__ */ n("option", { value: K, children: dr[K] }, K))
                       }
                     )
                   ] }),
@@ -44383,7 +44383,7 @@ function j_({
                         /* @__PURE__ */ n(
                           "span",
                           {
-                            class: `mg-badge ${ju("awaiting_response")}`,
+                            class: `mg-badge ${Wu("awaiting_response")}`,
                             children: Zi.awaiting_response
                           }
                         ),
@@ -44408,7 +44408,7 @@ function j_({
                             disabled: js,
                             onClick: () => void Z(rt, "retired"),
                             children: [
-                              /* @__PURE__ */ n(ip, { size: 11 }),
+                              /* @__PURE__ */ n(op, { size: 11 }),
                               "封存"
                             ]
                           }
@@ -44562,7 +44562,7 @@ function j_({
           /* @__PURE__ */ n("div", { class: "mg-drawer-section", children: [
             /* @__PURE__ */ n("div", { class: "mg-row-between", style: { gap: "6px" }, children: [
               /* @__PURE__ */ n("span", { class: "mg-drawer-section-title mg-row", style: { gap: "5px", margin: 0 }, children: [
-                /* @__PURE__ */ n(hm, { size: 12 }),
+                /* @__PURE__ */ n(fm, { size: 12 }),
                 "角色认知来源（",
                 rt.participants.length,
                 "）"
@@ -44724,7 +44724,7 @@ function j_({
             rt.history.length === 0 ? /* @__PURE__ */ n("span", { class: "mg-hint", children: "暂无互动记录" }) : /* @__PURE__ */ n("div", { class: "mg-cov-history-list", style: { marginTop: 0 }, children: [...rt.history].reverse().map((K) => /* @__PURE__ */ n("div", { class: "mg-cov-history-item", children: [
               /* @__PURE__ */ n("div", { class: "mg-row-between", style: { gap: "6px", flexWrap: "wrap" }, children: [
                 /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "5px", flexWrap: "wrap" }, children: [
-                  /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--loop", children: Ip[K.outcome] }),
+                  /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--loop", children: wp[K.outcome] }),
                   K.actorId && /* @__PURE__ */ n("span", { style: { fontSize: "12px", fontWeight: 500 }, children: [
                     ws(o, K.actorId),
                     K.responderId && K.responderId !== K.actorId ? ` → ${ws(o, K.responderId)}` : ""
@@ -44811,11 +44811,11 @@ function j_({
         subtitle: Rt ? `${ur[Rt.kind]} · 第 #${Rt.floorId} 楼 Swipe #${Rt.swipeId}` : void 0,
         width: "md",
         headerBadge: Rt ? /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "5px", flexWrap: "wrap" }, children: [
-          /* @__PURE__ */ n("span", { class: `mg-badge ${Wu(Rt.severity)}`, children: sc[Rt.severity] }),
-          Rt.tier && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--tom", children: Au[Rt.tier] }),
+          /* @__PURE__ */ n("span", { class: `mg-badge ${Hu(Rt.severity)}`, children: sc[Rt.severity] }),
+          Rt.tier && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--tom", children: _u[Rt.tier] }),
           vn && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--muted", children: "待抽取" }),
-          Rt.detector && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--entity", children: _u[Rt.detector] }),
-          !vn && /* @__PURE__ */ n("span", { class: `mg-badge ${Xp(Rt.resolution)}`, children: wp[Rt.resolution] })
+          Rt.detector && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--entity", children: Fu[Rt.detector] }),
+          !vn && /* @__PURE__ */ n("span", { class: `mg-badge ${Zp(Rt.resolution)}`, children: kp[Rt.resolution] })
         ] }) : void 0,
         onClose: () => {
           Ht(null), ct("");
@@ -44974,7 +44974,7 @@ function j_({
             return /* @__PURE__ */ n("div", { class: `mg-sentinel-review-card mg-sentinel-review-card--${K.verdict}`, children: [
               /* @__PURE__ */ n("div", { class: "mg-sentinel-review-head", children: [
                 /* @__PURE__ */ n("span", { class: "mg-sentinel-review-title", children: "复核解读" }),
-                /* @__PURE__ */ n("span", { class: `mg-badge ${Zp(K.verdict)}`, children: kp[K.verdict] }),
+                /* @__PURE__ */ n("span", { class: `mg-badge ${ev(K.verdict)}`, children: Sp[K.verdict] }),
                 Xe && /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--muted", children: Xe })
               ] }),
               /* @__PURE__ */ n("div", { class: "mg-sentinel-review-headline", children: K.headline }),
@@ -45100,7 +45100,7 @@ function q_({
     () => tc.find((H) => H.id === r.sensitivity) ?? tc[1],
     [r.sensitivity]
   ), C = nt(
-    () => Mu.find((H) => H.id === r.injectStyle) ?? Mu[1],
+    () => Au.find((H) => H.id === r.injectStyle) ?? Au[1],
     [r.injectStyle]
   ), S = nt(
     () => Object.values(r.modules).filter(Boolean).length,
@@ -45319,7 +45319,7 @@ function q_({
               /* @__PURE__ */ n("div", { children: [
                 /* @__PURE__ */ n("h3", { class: "mg-section-heading", style: { marginBottom: "10px", fontSize: "14.5px" }, children: "认知边界防护模式" }),
                 /* @__PURE__ */ n("div", { class: "mg-mode-cards", children: W_.map((L) => {
-                  const Y = ed[L], ee = a.epistemicGuardMode === L;
+                  const Y = td[L], ee = a.epistemicGuardMode === L;
                   return /* @__PURE__ */ n(
                     "button",
                     {
@@ -45917,7 +45917,7 @@ function q_({
               /* @__PURE__ */ n("hr", { class: "mg-divider" }),
               /* @__PURE__ */ n("div", { children: [
                 /* @__PURE__ */ n("h3", { class: "mg-section-heading", style: { marginBottom: "10px", fontSize: "14.5px" }, children: "正文注入风格" }),
-                /* @__PURE__ */ n("div", { class: "mg-mode-cards", children: Mu.map((L) => {
+                /* @__PURE__ */ n("div", { class: "mg-mode-cards", children: Au.map((L) => {
                   const Y = r.injectStyle === L.id;
                   return /* @__PURE__ */ n(
                     "button",
@@ -46033,7 +46033,7 @@ function q_({
       $
     ] });
   }
-  const T = a.enabled ? d ? u ? { label: "本对话启用", cls: "mg-badge--success" } : { label: "本对话暂停", cls: "mg-badge--muted" } : { label: "全局开启", cls: "mg-badge--entity" } : { label: "全局关闭", cls: "mg-badge--muted" }, R = r.enabled ? d ? l ? { label: "本对话启用", cls: "mg-badge--success" } : { label: "本对话暂停", cls: "mg-badge--muted" } : { label: "全局开启", cls: "mg-badge--entity" } : { label: "全局关闭", cls: "mg-badge--muted" }, O = ed[a.epistemicGuardMode].label, j = [
+  const T = a.enabled ? d ? u ? { label: "本对话启用", cls: "mg-badge--success" } : { label: "本对话暂停", cls: "mg-badge--muted" } : { label: "全局开启", cls: "mg-badge--entity" } : { label: "全局关闭", cls: "mg-badge--muted" }, R = r.enabled ? d ? l ? { label: "本对话启用", cls: "mg-badge--success" } : { label: "本对话暂停", cls: "mg-badge--muted" } : { label: "全局开启", cls: "mg-badge--entity" } : { label: "全局关闭", cls: "mg-badge--muted" }, O = td[a.epistemicGuardMode].label, j = [
     c.tier1aEnabled ? "1A" : null,
     c.tier1bEnabled ? "1B" : null,
     c.tier2Enabled ? "2" : null
@@ -46278,7 +46278,7 @@ function V_({
             class: `mg-segment-pill ${a === "npcs" ? "mg-segment-pill--active" : ""}`,
             onClick: () => c("npcs"),
             children: [
-              /* @__PURE__ */ n(hm, { size: 14 }),
+              /* @__PURE__ */ n(fm, { size: 14 }),
               /* @__PURE__ */ n("span", { children: "人物动向" }),
               /* @__PURE__ */ n("span", { class: "mg-mono mg-hint", children: j.length })
             ]
@@ -46293,14 +46293,14 @@ function V_({
             class: `mg-segment-pill ${a === "factions" ? "mg-segment-pill--active" : ""}`,
             onClick: () => c("factions"),
             children: [
-              /* @__PURE__ */ n(op, { size: 14 }),
+              /* @__PURE__ */ n(rp, { size: 14 }),
               /* @__PURE__ */ n("span", { children: "势力格局" }),
               /* @__PURE__ */ n("span", { class: "mg-mono mg-hint", children: V.length })
             ]
           }
         )
       ] }),
-      /* @__PURE__ */ n(Od, { value: s, onChange: i })
+      /* @__PURE__ */ n(Ld, { value: s, onChange: i })
     ] }),
     /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "6px", flexWrap: "wrap" }, children: G_.map((ve) => /* @__PURE__ */ n(
       "button",
@@ -46308,7 +46308,7 @@ function V_({
         type: "button",
         class: `mg-chip ${d === ve ? "mg-chip--active" : ""}`,
         onClick: () => l(ve),
-        children: ve === "all" ? "全部状态" : gm[ve]
+        children: ve === "all" ? "全部状态" : pm[ve]
       },
       ve
     )) }),
@@ -46393,7 +46393,7 @@ function V_({
         );
       }) }),
       s === "player" && /* @__PURE__ */ n(
-        ef,
+        tf,
         {
           count: ee.hiddenLatent,
           label: "人物暗中动向",
@@ -46403,7 +46403,7 @@ function V_({
     ] }),
     a === "factions" && /* @__PURE__ */ n("div", { class: "mg-col", style: { gap: "12px" }, children: [
       se.visible.length === 0 ? /* @__PURE__ */ n("div", { class: "mg-card mg-sim-empty-inline", style: { padding: "32px 20px" }, children: [
-        /* @__PURE__ */ n(op, { size: 20, style: { color: "var(--mg-ink-faint)" } }),
+        /* @__PURE__ */ n(rp, { size: 20, style: { color: "var(--mg-ink-faint)" } }),
         /* @__PURE__ */ n("div", { children: V.length === 0 ? "暂无势力变化" : se.hiddenLatent > 0 ? "当前筛选均已隐藏" : "无匹配势力条目" })
       ] }) : /* @__PURE__ */ n("div", { class: "mg-sim-card-grid", children: se.visible.map((ve) => {
         var Be;
@@ -46480,7 +46480,7 @@ function V_({
         );
       }) }),
       s === "player" && /* @__PURE__ */ n(
-        ef,
+        tf,
         {
           count: se.hiddenLatent,
           label: "势力幕后格局",
@@ -46546,7 +46546,7 @@ function V_({
                 disabled: Le,
                 onClick: () => H ? ne(H) : re(L),
                 children: [
-                  /* @__PURE__ */ n(lm, { size: 11 }),
+                  /* @__PURE__ */ n(dm, { size: 11 }),
                   "编辑"
                 ]
               }
@@ -46799,7 +46799,7 @@ function Q_({
   onPerspectiveChange: i
 }) {
   var Me;
-  const o = t.projectedSimulation, r = t.projectedGraph, a = Rd(t), [c, d] = ye("all"), [l, u] = ye("all"), [f, h] = ye(null), [m, v] = ye(null), [g, p] = ye(null), [y, b] = ye(null), [A, w] = ye(!1), [k, E] = ye(""), [I, M] = ye(0), [C, S] = ye(""), [_, x] = ye(""), [F, B] = ye(""), P = Ze(null), [N, G] = ye(""), [D, z] = ye(""), $ = Ze(null), T = Ze(t.chatId);
+  const o = t.projectedSimulation, r = t.projectedGraph, a = $d(t), [c, d] = ye("all"), [l, u] = ye("all"), [f, h] = ye(null), [m, v] = ye(null), [g, p] = ye(null), [y, b] = ye(null), [A, w] = ye(!1), [k, E] = ye(""), [I, M] = ye(0), [C, S] = ye(""), [_, x] = ye(""), [F, B] = ye(""), P = Ze(null), [N, G] = ye(""), [D, z] = ye(""), $ = Ze(null), T = Ze(t.chatId);
   T.current = t.chatId;
   const R = Ze(0), O = ((o == null ? void 0 : o.activeFloorSwipes) ?? []).map((me) => `${me.floorId}:${me.swipeId}`).join(","), j = () => {
     R.current += 1, b(null), w(!1), P.current = null, $.current = null, v(null);
@@ -46985,7 +46985,7 @@ function Q_({
             type: "button",
             class: `mg-chip ${c === me ? "mg-chip--active" : ""}`,
             onClick: () => d(me),
-            children: me === "all" ? "全部状态" : gm[me]
+            children: me === "all" ? "全部状态" : pm[me]
           },
           me
         )) }),
@@ -47000,7 +47000,7 @@ function Q_({
           me
         )) })
       ] }),
-      /* @__PURE__ */ n(Od, { value: s, onChange: i })
+      /* @__PURE__ */ n(Ld, { value: s, onChange: i })
     ] }),
     g && /* @__PURE__ */ n("div", { class: "mg-alert mg-alert--danger", role: "alert", children: /* @__PURE__ */ n("span", { children: g }) }),
     /* @__PURE__ */ n("section", { class: "mg-col", style: { gap: "10px" }, children: [
@@ -47152,7 +47152,7 @@ function Q_({
     ] }),
     L.length > 0 && /* @__PURE__ */ n("section", { class: "mg-col", style: { gap: "10px" }, children: [
       /* @__PURE__ */ n("div", { class: "mg-row-between", style: { flexWrap: "wrap", gap: "6px 12px" }, children: /* @__PURE__ */ n("div", { class: "mg-row", style: { gap: "7px" }, children: [
-        /* @__PURE__ */ n(Dh, { size: 14, style: { color: "var(--mg-entity)" } }),
+        /* @__PURE__ */ n(Bh, { size: 14, style: { color: "var(--mg-entity)" } }),
         /* @__PURE__ */ n("h2", { class: "mg-section-heading", style: { margin: 0, fontSize: "15px" }, children: "因果种子（天命指令）" }),
         /* @__PURE__ */ n("span", { class: "mg-badge mg-mono", children: ne.visible.length })
       ] }) }),
@@ -47199,7 +47199,7 @@ function Q_({
       }) })
     ] }),
     s === "player" && /* @__PURE__ */ n(
-      ef,
+      tf,
       {
         count: xe,
         label: "幕后事件、因果涟漪与种子",
@@ -47271,7 +47271,7 @@ function Q_({
                 disabled: ve,
                 onClick: () => Y ? ie(Y) : Re(ee),
                 children: [
-                  /* @__PURE__ */ n(lm, { size: 11 }),
+                  /* @__PURE__ */ n(dm, { size: 11 }),
                   "编辑"
                 ]
               }
@@ -47434,7 +47434,7 @@ function Q_({
                       disabled: ve,
                       onClick: () => be(Y, 20),
                       children: [
-                        /* @__PURE__ */ n($h, { size: 11 }),
+                        /* @__PURE__ */ n(Oh, { size: 11 }),
                         "推进 +20%"
                       ]
                     }
@@ -47673,7 +47673,7 @@ function e2({
   he.current = B;
   const re = Ze(D);
   re.current = D;
-  const X = Ze(0), U = Ze(0), W = Ze(null), q = Rd(t), Q = d.modules.timeProgression;
+  const X = Ze(0), U = Ze(0), W = Ze(null), q = $d(t), Q = d.modules.timeProgression;
   At(() => {
     X.current += 1, U.current += 1, O(!1), V(null), f(!1), m("1"), g(""), y(""), A(""), k(null), I(!1), C(!1), _(!1), F(!1), ee(!1), P(""), G("latent"), z([]), T(""), L(null), W.current !== null && (window.clearTimeout(W.current), W.current = null);
   }, [fe]), At(() => () => {
@@ -48018,7 +48018,7 @@ function e2({
               "#",
               c.floorId,
               " ",
-              mm[c.stage] ?? "推演中"
+              gm[c.stage] ?? "推演中"
             ] })
           ] }),
           /* @__PURE__ */ n(
@@ -48028,7 +48028,7 @@ function e2({
               class: "mg-btn mg-btn--sm mg-btn--danger",
               onClick: () => e.cancelSimulationJob(),
               children: [
-                /* @__PURE__ */ n(Zl, { size: 12 }),
+                /* @__PURE__ */ n(ed, { size: 12 }),
                 "取消推演"
               ]
             }
@@ -48059,7 +48059,7 @@ function e2({
                 q.canRunTimeLeap && (k(null), f(!0));
               },
               children: [
-                /* @__PURE__ */ n($h, { size: 13 }),
+                /* @__PURE__ */ n(Oh, { size: 13 }),
                 "时光跃迁"
               ]
             }
@@ -48072,7 +48072,7 @@ function e2({
             class: "mg-btn mg-btn--sm",
             onClick: () => F(!0),
             children: [
-              /* @__PURE__ */ n(Dh, { size: 13 }),
+              /* @__PURE__ */ n(Bh, { size: 13 }),
               "天命指令",
               Be > 0 && /* @__PURE__ */ n("span", { class: "mg-subnav-count mg-mono mg-subnav-count--loop", children: Be })
             ]
@@ -48105,7 +48105,7 @@ function e2({
           }
         )
       ] }),
-      /* @__PURE__ */ n(Od, { value: s, onChange: i })
+      /* @__PURE__ */ n(Ld, { value: s, onChange: i })
     ] }),
     Y && /* @__PURE__ */ n("div", { class: "mg-card mg-sim-confirm-strip", children: [
       /* @__PURE__ */ n("span", { style: { fontSize: "12.5px" }, children: "清空当前对话所有推演记录？" }),
@@ -48181,7 +48181,7 @@ function e2({
           ] }, `${ut}-${Ut.id}`);
         }) }),
         s === "player" && (at > 0 || _e.chronicle && gt.length === 0) && /* @__PURE__ */ n("div", { class: "mg-tick-mist-note", children: [
-          /* @__PURE__ */ n(Ql, { size: 13 }),
+          /* @__PURE__ */ n(Yl, { size: 13 }),
           /* @__PURE__ */ n("span", { children: at > 0 ? `已隐藏 ${at} 条暗流` : "编年仅上帝视角可见" })
         ] })
       ] }, _e.id)) })
@@ -48213,7 +48213,7 @@ function e2({
                 disabled: !q.canRunTimeLeap,
                 onClick: () => et(),
                 children: [
-                  /* @__PURE__ */ n($h, { size: 13 }),
+                  /* @__PURE__ */ n(Oh, { size: 13 }),
                   "开始跃迁推演"
                 ]
               }
@@ -48487,7 +48487,7 @@ function e2({
                 class: "mg-btn mg-btn--sm mg-btn--primary",
                 disabled: !B.trim() || R,
                 children: [
-                  R ? /* @__PURE__ */ n(Xt, { size: 13, class: "mg-spin" }) : /* @__PURE__ */ n(Dh, { size: 13 }),
+                  R ? /* @__PURE__ */ n(Xt, { size: 13, class: "mg-spin" }) : /* @__PURE__ */ n(Bh, { size: 13 }),
                   "投放指令"
                 ]
               }
@@ -48522,7 +48522,7 @@ function e2({
                         }
                       ),
                       /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--tom", children: [
-                        /* @__PURE__ */ n(Ql, { size: 11 }),
+                        /* @__PURE__ */ n(Yl, { size: 11 }),
                         "隐秘指令"
                       ] })
                     ] }),
@@ -48637,7 +48637,7 @@ function t2({
   );
 }
 function s2(t) {
-  return t === "success" ? /* @__PURE__ */ n(Xn, { size: 14, style: { color: "var(--mg-success)", flexShrink: 0 } }) : t === "warning" ? /* @__PURE__ */ n(As, { size: 14, style: { color: "var(--mg-warning)", flexShrink: 0 } }) : t === "error" ? /* @__PURE__ */ n(Ph, { size: 14, style: { color: "var(--mg-danger)", flexShrink: 0 } }) : /* @__PURE__ */ n(Ti, { size: 14, style: { color: "var(--mg-entity)", flexShrink: 0 } });
+  return t === "success" ? /* @__PURE__ */ n(Xn, { size: 14, style: { color: "var(--mg-success)", flexShrink: 0 } }) : t === "warning" ? /* @__PURE__ */ n(As, { size: 14, style: { color: "var(--mg-warning)", flexShrink: 0 } }) : t === "error" ? /* @__PURE__ */ n(Rh, { size: 14, style: { color: "var(--mg-danger)", flexShrink: 0 } }) : /* @__PURE__ */ n(Ti, { size: 14, style: { color: "var(--mg-entity)", flexShrink: 0 } });
 }
 function n2({
   workbenchOpen: t,
@@ -48665,7 +48665,7 @@ function n2({
             r.floorId
           ] }),
           /* @__PURE__ */ n("span", { class: "mg-hint", children: [
-            fm[r.stage] ?? "处理中",
+            mm[r.stage] ?? "处理中",
             e.length > 1 ? ` (+${e.length - 1})` : ""
           ] })
         ]
@@ -48687,7 +48687,7 @@ function n2({
             "推演 #",
             s.floorId
           ] }),
-          /* @__PURE__ */ n("span", { class: "mg-hint", children: mm[s.stage] ?? "推演中" })
+          /* @__PURE__ */ n("span", { class: "mg-hint", children: gm[s.stage] ?? "推演中" })
         ]
       }
     ),
@@ -48707,7 +48707,7 @@ function n2({
     ] }, d.id))
   ] });
 }
-function ev({ size: t = 20 }) {
+function tv({ size: t = 20 }) {
   return /* @__PURE__ */ n(
     "svg",
     {
@@ -48731,7 +48731,7 @@ function ev({ size: t = 20 }) {
     }
   );
 }
-const tv = [
+const sv = [
   { id: "memory", label: "记忆" },
   { id: "simulation", label: "推演" },
   { id: "general", label: "通用" }
@@ -48752,11 +48752,11 @@ const tv = [
   { id: "storage", label: "存储与备份" },
   { id: "logs", label: "开发日志" }
 ];
-function sv(t, e = 18) {
-  return t === "memory" ? /* @__PURE__ */ n(kc, { size: e }) : t === "simulation" ? /* @__PURE__ */ n(Rh, { size: e }) : /* @__PURE__ */ n(ci, { size: e });
+function nv(t, e = 18) {
+  return t === "memory" ? /* @__PURE__ */ n(kc, { size: e }) : t === "simulation" ? /* @__PURE__ */ n($h, { size: e }) : /* @__PURE__ */ n(ci, { size: e });
 }
-function nv(t, e, s = 14) {
-  return t === "memory" ? e === "atlas" ? /* @__PURE__ */ n(kc, { size: s }) : e === "chronicle" ? /* @__PURE__ */ n(om, { size: s }) : e === "xray" ? /* @__PURE__ */ n(Sc, { size: s }) : /* @__PURE__ */ n(ci, { size: s }) : t === "simulation" ? e === "sandbox" ? /* @__PURE__ */ n(Oo, { size: s }) : e === "covenants" ? /* @__PURE__ */ n(ai, { size: s }) : e === "cast" ? /* @__PURE__ */ n(hm, { size: s }) : e === "events" ? /* @__PURE__ */ n(Fo, { size: s }) : /* @__PURE__ */ n(im, { size: s }) : e === "models" ? /* @__PURE__ */ n(so, { size: s }) : e === "compat" ? /* @__PURE__ */ n(Xl, { size: s }) : e === "storage" ? /* @__PURE__ */ n(GI, { size: s }) : /* @__PURE__ */ n(um, { size: s });
+function iv(t, e, s = 14) {
+  return t === "memory" ? e === "atlas" ? /* @__PURE__ */ n(kc, { size: s }) : e === "chronicle" ? /* @__PURE__ */ n(rm, { size: s }) : e === "xray" ? /* @__PURE__ */ n(Sc, { size: s }) : /* @__PURE__ */ n(ci, { size: s }) : t === "simulation" ? e === "sandbox" ? /* @__PURE__ */ n(Oo, { size: s }) : e === "covenants" ? /* @__PURE__ */ n(ai, { size: s }) : e === "cast" ? /* @__PURE__ */ n(fm, { size: s }) : e === "events" ? /* @__PURE__ */ n(Fo, { size: s }) : /* @__PURE__ */ n(om, { size: s }) : e === "models" ? /* @__PURE__ */ n(so, { size: s }) : e === "compat" ? /* @__PURE__ */ n(Zl, { size: s }) : e === "storage" ? /* @__PURE__ */ n(GI, { size: s }) : /* @__PURE__ */ n(hm, { size: s });
 }
 function a2({
   state: t,
@@ -48779,7 +48779,7 @@ function a2({
   const y = () => {
     const R = e.recheckLegacyRegexConflict();
     g(R);
-  }, b = t.activeJobs[0], A = t.simulationJob, w = Qn(t.settings.simulation, t.chatId), k = tw[t.settings.simulation.sensitivity], E = ((z = t.projectedSimulation) == null ? void 0 : z.tension.value) ?? 0, I = (T = ($ = t.projectedSimulation) == null ? void 0 : $.effectiveClock) == null ? void 0 : T.label, M = Rd(t), C = t.activeDomain === "general" && t.generalTab === "logs", S = (t.continuityAlerts ?? []).filter((R) => R.resolution === "open"), _ = S.length, x = S.some((R) => R.severity === "high"), F = t.projectedCovenants ? [...t.projectedCovenants.covenants.values()].filter(
+  }, b = t.activeJobs[0], A = t.simulationJob, w = Qn(t.settings.simulation, t.chatId), k = tw[t.settings.simulation.sensitivity], E = ((z = t.projectedSimulation) == null ? void 0 : z.tension.value) ?? 0, I = (T = ($ = t.projectedSimulation) == null ? void 0 : $.effectiveClock) == null ? void 0 : T.label, M = $d(t), C = t.activeDomain === "general" && t.generalTab === "logs", S = (t.continuityAlerts ?? []).filter((R) => R.resolution === "open"), _ = S.length, x = S.some((R) => R.severity === "high"), F = t.projectedCovenants ? [...t.projectedCovenants.covenants.values()].filter(
     (R) => !R.vetoed && R.lifecycle === "awaiting_response"
   ).length : 0, B = _ + F, P = _ > 0 ? x ? "error" : "warn" : "loop", N = [
     _ > 0 ? `${_} 条待裁决哨兵告警` : "",
@@ -48811,7 +48811,7 @@ function a2({
             "#",
             b.floorId,
             " ",
-            fm[b.stage] ?? "处理中"
+            mm[b.stage] ?? "处理中"
           ] })
         ]
       }
@@ -48834,7 +48834,7 @@ function a2({
   ] }) : t.activeDomain === "simulation" ? /* @__PURE__ */ n("div", { class: "mg-topbar-actions", children: A ? /* @__PURE__ */ n(Bt, { children: [
     /* @__PURE__ */ n("span", { class: "mg-badge mg-badge--event mg-topbar-status-badge", children: [
       /* @__PURE__ */ n("span", { class: "mg-pulse-dot mg-pulse-dot--sim", style: { width: "6px", height: "6px" } }),
-      /* @__PURE__ */ n("span", { class: "mg-topbar-status-text", children: mm[A.stage] ?? "推演中" })
+      /* @__PURE__ */ n("span", { class: "mg-topbar-status-text", children: gm[A.stage] ?? "推演中" })
     ] }),
     /* @__PURE__ */ n(
       "button",
@@ -48843,7 +48843,7 @@ function a2({
         class: "mg-btn mg-btn--sm mg-btn--danger mg-primary-cta",
         onClick: () => e.cancelSimulationJob(),
         children: [
-          /* @__PURE__ */ n(Zl, { size: 12 }),
+          /* @__PURE__ */ n(ed, { size: 12 }),
           /* @__PURE__ */ n("span", { children: "取消" })
         ]
       }
@@ -48887,7 +48887,7 @@ function a2({
       class: "mg-btn mg-btn--sm mg-primary-cta",
       onClick: () => e.setSimulationTab("policy"),
       children: [
-        /* @__PURE__ */ n(im, { size: 13 }),
+        /* @__PURE__ */ n(om, { size: 13 }),
         /* @__PURE__ */ n("span", { class: "mg-cta-label-full", children: "推演未开启" }),
         /* @__PURE__ */ n("span", { class: "mg-cta-label-short", children: "未开启" })
       ]
@@ -48918,10 +48918,10 @@ function a2({
               class: "mg-rail-brand",
               title: "ChronoWeave",
               onClick: () => e.setActiveDomain("memory"),
-              children: /* @__PURE__ */ n("span", { class: "mg-brand-seal", children: /* @__PURE__ */ n(ev, { size: 20 }) })
+              children: /* @__PURE__ */ n("span", { class: "mg-brand-seal", children: /* @__PURE__ */ n(tv, { size: 20 }) })
             }
           ),
-          /* @__PURE__ */ n("nav", { class: "mg-rail-domains", "aria-label": "主域切换", children: tv.map((R) => {
+          /* @__PURE__ */ n("nav", { class: "mg-rail-domains", "aria-label": "主域切换", children: sv.map((R) => {
             const O = t.activeDomain === R.id, j = R.id === "memory" && f || R.id === "simulation" && !!A, V = R.id === "simulation" && !A && w && B === 0, H = R.id === "simulation" && !A && B > 0, L = R.id === "general" && o.total > 0;
             return /* @__PURE__ */ n(
               "button",
@@ -48933,7 +48933,7 @@ function a2({
                 onClick: () => e.setActiveDomain(R.id),
                 children: [
                   /* @__PURE__ */ n("span", { class: "mg-rail-icon", children: [
-                    sv(R.id, 18),
+                    nv(R.id, 18),
                     j && /* @__PURE__ */ n(
                       "span",
                       {
@@ -48983,7 +48983,7 @@ function a2({
                 "aria-label": "打开开发日志",
                 onClick: l,
                 children: [
-                  /* @__PURE__ */ n(um, { size: 15 }),
+                  /* @__PURE__ */ n(hm, { size: 15 }),
                   o.total > 0 && /* @__PURE__ */ n(
                     "span",
                     {
@@ -49002,7 +49002,7 @@ function a2({
                 title: t.settings.theme === "warm_parchment" ? "切换夜间主题" : "切换日间主题",
                 "aria-label": "切换主题",
                 onClick: d,
-                children: t.settings.theme === "warm_parchment" ? /* @__PURE__ */ n(Nh, { size: 15 }) : /* @__PURE__ */ n(Bh, { size: 15 })
+                children: t.settings.theme === "warm_parchment" ? /* @__PURE__ */ n(Dh, { size: 15 }) : /* @__PURE__ */ n(zh, { size: 15 })
               }
             ),
             /* @__PURE__ */ n(
@@ -49021,7 +49021,7 @@ function a2({
         /* @__PURE__ */ n("div", { class: "mg-workspace", children: [
           /* @__PURE__ */ n("header", { class: "mg-topbar", children: [
             /* @__PURE__ */ n("div", { class: "mg-topbar-left", children: [
-              /* @__PURE__ */ n("div", { class: "mg-topbar-mobile-seal", children: /* @__PURE__ */ n(ev, { size: 17 }) }),
+              /* @__PURE__ */ n("div", { class: "mg-topbar-mobile-seal", children: /* @__PURE__ */ n(tv, { size: 17 }) }),
               /* @__PURE__ */ n("div", { class: "mg-topbar-title-group", children: [
                 /* @__PURE__ */ n("h1", { class: "mg-brand-title", children: "ChronoWeave" }),
                 /* @__PURE__ */ n("span", { class: "mg-context-pill", title: t.chatId ?? "未打开对话", children: [
@@ -49039,7 +49039,7 @@ function a2({
                 "aria-current": R.active ? "page" : void 0,
                 onClick: R.onSelect,
                 children: [
-                  nv(t.activeDomain, R.id, 14),
+                  iv(t.activeDomain, R.id, 14),
                   /* @__PURE__ */ n("span", { children: R.label }),
                   t.activeDomain === "simulation" && R.id === "covenants" && B > 0 && /* @__PURE__ */ n(
                     "span",
@@ -49082,7 +49082,7 @@ function a2({
                     title: "切换主题",
                     "aria-label": "切换主题",
                     onClick: d,
-                    children: t.settings.theme === "warm_parchment" ? /* @__PURE__ */ n(Nh, { size: 14 }) : /* @__PURE__ */ n(Bh, { size: 14 })
+                    children: t.settings.theme === "warm_parchment" ? /* @__PURE__ */ n(Dh, { size: 14 }) : /* @__PURE__ */ n(zh, { size: 14 })
                   }
                 ),
                 /* @__PURE__ */ n(
@@ -49107,7 +49107,7 @@ function a2({
               "aria-current": R.active ? "page" : void 0,
               onClick: R.onSelect,
               children: [
-                nv(t.activeDomain, R.id, 13),
+                iv(t.activeDomain, R.id, 13),
                 /* @__PURE__ */ n("span", { children: R.label }),
                 t.activeDomain === "simulation" && R.id === "covenants" && B > 0 && /* @__PURE__ */ n(
                   "span",
@@ -49157,7 +49157,7 @@ function a2({
             ] })
           ] }) }),
           /* @__PURE__ */ n("main", { class: "mg-body", children: u }),
-          /* @__PURE__ */ n("nav", { class: "mg-bottom-nav mg-bottom-nav--3col", "aria-label": "移动端主域导航", children: tv.map((R) => {
+          /* @__PURE__ */ n("nav", { class: "mg-bottom-nav mg-bottom-nav--3col", "aria-label": "移动端主域导航", children: sv.map((R) => {
             const O = t.activeDomain === R.id, j = R.id === "memory" && f || R.id === "simulation" && !!A, V = R.id === "general" && o.total > 0, H = R.id === "simulation" && !A && B > 0;
             return /* @__PURE__ */ n(
               "button",
@@ -49168,7 +49168,7 @@ function a2({
                 onClick: () => e.setActiveDomain(R.id),
                 children: [
                   /* @__PURE__ */ n("span", { class: "mg-bottom-tab-icon", children: [
-                    sv(R.id, 18),
+                    nv(R.id, 18),
                     j && /* @__PURE__ */ n(
                       "span",
                       {
@@ -49245,7 +49245,7 @@ function c2({ controller: t }) {
     return window.addEventListener("keydown", B), () => window.removeEventListener("keydown", B);
   }, [e.workbenchOpen, e.pendingRollRecallPrompt, l, i, t]);
   const p = nt(
-    () => dv(e.chronicle, e.settings),
+    () => bl(e.chronicle, e.settings),
     [
       e.chronicle,
       e.settings.trigger.extractUserFloors,
@@ -49261,7 +49261,7 @@ function c2({ controller: t }) {
       F instanceof DOMException && F.name === "AbortError" || Bi(t, F);
     });
   }, w = () => {
-    Rd(e).canRunSim && t.runSimulationStep({ mode: "ripple" }).catch((F) => {
+    $d(e).canRunSim && t.runSimulationStep({ mode: "ripple" }).catch((F) => {
       F instanceof DOMException && F.name === "AbortError" || Bi(t, F);
     });
   }, k = () => {
@@ -49379,7 +49379,7 @@ function c2({ controller: t }) {
     )
   ] });
 }
-const Hu = "memograph-root", tf = "memograph-extensions-menu-item", or = "memograph-script-buttons", iv = "qr--bar", sl = "mg--qr--bar", Ra = "data-mg-owned", yl = "data-mg-script-btn", ov = "mg-qr-btn--busy", Cw = "qr--isCombined", rv = {
+const Uu = "memograph-root", sf = "memograph-extensions-menu-item", or = "memograph-script-buttons", ov = "qr--bar", sl = "mg--qr--bar", Ra = "data-mg-owned", yl = "data-mg-script-btn", rv = "mg-qr-btn--busy", Cw = "qr--isCombined", av = {
   rerun: {
     label: "🔁 Roll重召",
     title: "点击切换 Roll 正文记忆策略（当前：每次重新调用）"
@@ -49393,7 +49393,7 @@ const Hu = "memograph-root", tf = "memograph-extensions-menu-item", or = "memogr
     title: "点击切换 Roll 正文记忆策略（当前：每次 Roll 询问）"
   }
 };
-function av(t) {
+function cv(t) {
   return t === "reuse" || t === "ask" ? t : "rerun";
 }
 function l2(t) {
@@ -49402,7 +49402,7 @@ function l2(t) {
 const d2 = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="2.2 2.2" opacity="0.72"/><circle cx="12" cy="12" r="5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></svg>';
 function u2() {
   var s, i;
-  const t = (s = lf()) == null ? void 0 : s.extensionSettings;
+  const t = (s = df()) == null ? void 0 : s.extensionSettings;
   if (typeof ((i = t == null ? void 0 : t.quickReplyV2) == null ? void 0 : i.isCombined) == "boolean")
     return t.quickReplyV2.isCombined;
   const e = document.getElementById(Cw);
@@ -49425,7 +49425,7 @@ function f2(t, e, s) {
 }
 function m2(t) {
   const e = document.createElement("div");
-  e.id = tf, e.className = "list-group-item flex-container flexGap5 mg-ext-menu-item", e.setAttribute("role", "button"), e.tabIndex = 0;
+  e.id = sf, e.className = "list-group-item flex-container flexGap5 mg-ext-menu-item", e.setAttribute("role", "button"), e.tabIndex = 0;
   const s = document.createElement("span");
   s.className = "mg-ext-menu-icon", s.innerHTML = d2;
   const i = document.createElement("span");
@@ -49445,15 +49445,16 @@ function g2(t) {
       id: "extract",
       label: "📝 抽取记忆",
       onActivate: () => {
-        t.extractPendingFloors().catch(e);
+        const { chronicle: w, settings: k } = t.getState(), E = bl(w, k);
+        E !== null && t.extractPendingFloors({ floorEnd: E }).catch(e);
       }
     },
     {
       id: "reextract",
       label: "🔄 同步重抽",
       onActivate: () => {
-        const w = t.getState().chronicle.length - 1;
-        w >= 0 && t.reextractFloor(w).catch(e);
+        const { chronicle: w, settings: k } = t.getState(), E = bl(w, k);
+        E !== null && t.reextractFloor(E).catch(e);
       }
     },
     {
@@ -49468,11 +49469,11 @@ function g2(t) {
     },
     {
       id: "rollRecall",
-      label: rv.rerun.label,
+      label: av.rerun.label,
       onActivate: () => {
         t.updateSettings((w) => {
           var E;
-          const k = av((E = w.retrieval) == null ? void 0 : E.rollRecallMode);
+          const k = cv((E = w.retrieval) == null ? void 0 : E.rollRecallMode);
           return {
             ...w,
             retrieval: {
@@ -49515,7 +49516,7 @@ function g2(t) {
       return C;
     }
     const M = document.createElement("div");
-    return M.id = iv, M.className = `${sl} flex-container flexGap5`, w.prepend(M), M;
+    return M.id = ov, M.className = `${sl} flex-container flexGap5`, w.prepend(M), M;
   }, f = (w, k) => {
     if (!u2()) return w;
     const E = Array.from(w.children).filter(
@@ -49543,7 +49544,7 @@ function g2(t) {
     return k;
   }, m = (w, k) => {
     var C, S;
-    const E = k.simulationJob != null, I = av((S = (C = k.settings) == null ? void 0 : C.retrieval) == null ? void 0 : S.rollRecallMode), M = rv[I];
+    const E = k.simulationJob != null, I = cv((S = (C = k.settings) == null ? void 0 : C.retrieval) == null ? void 0 : S.rollRecallMode), M = av[I];
     for (const _ of Array.from(w.children)) {
       const x = _.getAttribute(yl);
       if (x === "rollRecall") {
@@ -49552,7 +49553,7 @@ function g2(t) {
       }
       if (x !== "simulate") continue;
       const F = s.find((B) => B.id === "simulate");
-      E ? (_.classList.add(ov), _.setAttribute("aria-busy", "true"), _.setAttribute("aria-disabled", "true"), _.setAttribute("data-mg-busy", "true"), F != null && F.busyLabel && _.textContent !== F.busyLabel && (_.textContent = F.busyLabel)) : (_.classList.remove(ov), _.setAttribute("aria-busy", "false"), _.setAttribute("aria-disabled", "false"), _.setAttribute("data-mg-busy", "false"), F && _.textContent !== F.label && (_.textContent = F.label));
+      E ? (_.classList.add(rv), _.setAttribute("aria-busy", "true"), _.setAttribute("aria-disabled", "true"), _.setAttribute("data-mg-busy", "true"), F != null && F.busyLabel && _.textContent !== F.busyLabel && (_.textContent = F.busyLabel)) : (_.classList.remove(rv), _.setAttribute("aria-busy", "false"), _.setAttribute("aria-disabled", "false"), _.setAttribute("data-mg-busy", "false"), F && _.textContent !== F.label && (_.textContent = F.label));
     }
   }, v = (w, k) => {
     const E = Array.from(w.querySelectorAll(`[${Ra}="true"]`));
@@ -49564,7 +49565,7 @@ function g2(t) {
   }, g = () => {
     const w = document.getElementById("send_form"), k = w ?? document, E = document.getElementById(or) ?? r;
     if (E) {
-      const I = (w ? Array.from(w.querySelectorAll('div[id="qr--bar"]'))[0] ?? null : null) ?? document.getElementById(iv);
+      const I = (w ? Array.from(w.querySelectorAll('div[id="qr--bar"]'))[0] ?? null : null) ?? document.getElementById(ov);
       for (const M of Array.from(E.childNodes))
         d(M) && M.hasAttribute(yl) ? M.remove() : I && I !== E && I.appendChild(M);
       E.childNodes.length === 0 && (E.remove(), r = null);
@@ -49619,11 +49620,11 @@ function g2(t) {
   };
 }
 function p2(t) {
-  let e = document.getElementById(Hu);
-  e || (e = document.createElement("div"), e.id = Hu, document.body.appendChild(e)), e.setAttribute("data-mg-theme", t.getState().settings.theme), Kl(/* @__PURE__ */ n(c2, { controller: t }), e);
+  let e = document.getElementById(Uu);
+  e || (e = document.createElement("div"), e.id = Uu, document.body.appendChild(e)), e.setAttribute("data-mg-theme", t.getState().settings.theme), Jl(/* @__PURE__ */ n(c2, { controller: t }), e);
   const s = () => {
     const r = document.getElementById("extensionsMenu");
-    return r ? (document.getElementById(tf) || r.appendChild(m2(t)), !0) : !1;
+    return r ? (document.getElementById(sf) || r.appendChild(m2(t)), !0) : !1;
   };
   let i = null;
   !s() && typeof MutationObserver < "u" && document.body && (i = new MutationObserver(() => {
@@ -49632,10 +49633,10 @@ function p2(t) {
   const o = g2(t);
   return () => {
     o(), i && (i.disconnect(), i = null);
-    const r = document.getElementById(tf);
+    const r = document.getElementById(sf);
     r == null || r.remove();
-    const a = document.getElementById(Hu);
-    a && (Kl(null, a), a.remove());
+    const a = document.getElementById(Uu);
+    a && (Jl(null, a), a.remove());
   };
 }
 const Co = NE();
@@ -49660,18 +49661,18 @@ const v2 = async (t, e, s, i) => {
   }
 };
 Object.assign(globalThis, { chronoweaveGenerateInterceptor: v2 });
-let ym = !1, Pi = null;
+let bm = !1, Pi = null;
 if (typeof document < "u") {
   const t = () => {
-    ym || (Pi == null || Pi(), Pi = p2(Co));
+    bm || (Pi == null || Pi(), Pi = p2(Co));
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", t, { once: !0 }) : t();
 }
 function b2() {
-  ym = !0, Pi == null || Pi(), Pi = null, xl(new dd()), Co.dispose();
+  bm = !0, Pi == null || Pi(), Pi = null, El(new ud()), Co.dispose();
 }
 function I2() {
-  ym = !0, Pi == null || Pi(), Pi = null, Yw(new dd()), Co.dispose();
+  bm = !0, Pi == null || Pi(), Pi = null, Yw(new ud()), Co.dispose();
 }
 export {
   oi as ChronoWeaveApiError,
