@@ -11,6 +11,8 @@ import {
   type SimulationNodeDatum,
 } from 'd3-force';
 import {
+  Check,
+  ChevronDown,
   Compass,
   Crosshair,
   Dna,
@@ -1014,6 +1016,155 @@ function resolveCovenantTimeSlice(
   })();
 
   return { participants, isAwaiting };
+}
+
+interface ActorLensMenuProps {
+  value: string | null;
+  candidates: ReadonlyArray<SimNode>;
+  theme: ManuscriptTheme;
+  align: 'left' | 'right';
+  mobile?: boolean;
+  title?: string;
+  onChange: (nextActorId: string | null) => void;
+}
+
+function ActorLensMenu({
+  value,
+  candidates,
+  theme,
+  align,
+  mobile = false,
+  title = '切换角色心镜，在画布中区分该角色已知事实与盲区认知差',
+  onChange,
+}: ActorLensMenuProps) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const root = rootRef.current;
+      if (root && e.target instanceof Node && !root.contains(e.target)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open]);
+
+  const activeNode = value ? candidates.find((c) => c.id === value) ?? null : null;
+  const kindColors = getSharedAtlasTokens(theme).worldline;
+
+  return (
+    <div
+      ref={rootRef}
+      class={`mg-lens-wrap ${mobile ? 'mg-lens-wrap--mobile' : ''}`}
+    >
+      <button
+        type="button"
+        class={`mg-lens-trigger ${mobile ? 'mg-lens-trigger--mobile' : ''} ${
+          activeNode ? 'mg-lens-trigger--active' : ''
+        } ${open ? 'mg-lens-trigger--open' : ''}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="选择角色心镜视角"
+        title={title}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Eye size={mobile ? 13 : 12} class="mg-lens-icon" />
+        {activeNode ? (
+          <span class="mg-lens-text">
+            <span class="mg-lens-prefix">心镜</span>
+            <span class="mg-lens-sep" aria-hidden="true">·</span>
+            <span class="mg-lens-name">{truncateText(activeNode.label, mobile ? 8 : 11)}</span>
+          </span>
+        ) : (
+          <span class="mg-lens-text">导演全知</span>
+        )}
+        <ChevronDown
+          size={12}
+          class={`mg-lens-caret ${open ? 'mg-lens-caret--open' : ''}`}
+        />
+      </button>
+
+      {open && (
+        <div
+          class={`mg-lens-popover mg-lens-popover--${align}`}
+          role="listbox"
+          aria-label="角色心镜视角列表"
+        >
+          <div class="mg-lens-popover-head">
+            <span class="mg-lens-popover-title">视角心镜</span>
+            {activeNode && (
+              <button
+                type="button"
+                class="mg-lens-popover-reset"
+                onClick={() => {
+                  onChange(null);
+                  setOpen(false);
+                }}
+              >
+                恢复全知
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            role="option"
+            aria-selected={!activeNode}
+            class={`mg-lens-option ${!activeNode ? 'mg-lens-option--selected' : ''}`}
+            onClick={() => {
+              onChange(null);
+              setOpen(false);
+            }}
+          >
+            <Eye size={12} class="mg-lens-option-eye" />
+            <span class="mg-lens-option-label">导演全知</span>
+            <span class="mg-lens-option-meta">全视角</span>
+            {!activeNode && <Check size={12} class="mg-lens-option-check" />}
+          </button>
+
+          {candidates.length > 0 && <div class="mg-lens-divider" aria-hidden="true" />}
+
+          <div class="mg-lens-options-list">
+            {candidates.map((ent) => {
+              const selected = value === ent.id;
+              const dotColor = ent.entity?.kind ? kindColors[ent.entity.kind] : 'var(--mg-entity)';
+              return (
+                <button
+                  key={ent.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  class={`mg-lens-option ${selected ? 'mg-lens-option--selected' : ''}`}
+                  onClick={() => {
+                    onChange(ent.id);
+                    setOpen(false);
+                  }}
+                >
+                  <span
+                    class="mg-lens-option-dot"
+                    style={{ background: dotColor }}
+                    aria-hidden="true"
+                  />
+                  <span class="mg-lens-option-label">{ent.label}</span>
+                  {selected && <Check size={12} class="mg-lens-option-check" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function GraphCanvas({
@@ -4599,28 +4750,14 @@ export function GraphCanvas({
             </button>
 
             {dimensionMode === '2d' && !mobileFilterOpen && prismActorCandidates.length > 0 && (
-              <label
-                class={`mg-3d-lens-pill mg-3d-lens-pill--mobile ${prismActorId ? 'mg-3d-lens-pill--active' : ''}`}
-                title="切换角色心镜，在画布中区分该角色已知事实与盲区认知差"
-              >
-                <Eye size={12} class="mg-3d-lens-icon" />
-                <select
-                  class="mg-3d-lens-select"
-                  aria-label="选择角色心镜视角"
-                  value={prismActorId ?? ''}
-                  onChange={(e) => {
-                    const val = (e.target as HTMLSelectElement).value;
-                    setPrismActorId(val ? val : null);
-                  }}
-                >
-                  <option value="">导演全知</option>
-                  {prismActorCandidates.map((ent) => (
-                    <option key={ent.id} value={ent.id}>
-                      心镜：{ent.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <ActorLensMenu
+                value={prismActorId}
+                candidates={prismActorCandidates}
+                theme={theme}
+                align="left"
+                mobile
+                onChange={(val) => setPrismActorId(val)}
+              />
             )}
 
             {dimensionMode === '3d' && !mobileFilterOpen && (
@@ -4682,26 +4819,18 @@ export function GraphCanvas({
           )}
 
           {dimensionMode === '3d' && !mobileFilterOpen && layout3dMode === 'prism' && (
-            <label class="mg-3d-lens-pill mg-3d-lens-pill--mobile">
-              <Eye size={12} class="mg-3d-lens-icon" />
-              <select
-                class="mg-3d-lens-select"
-                aria-label="选择角色心镜视角"
-                value={prismActorId ?? ''}
-                onChange={(e) => {
-                  const val = (e.target as HTMLSelectElement).value;
-                  dismiss3dHint();
-                  setPrismActorId(val ? val : null);
-                }}
-              >
-                <option value="">导演全知</option>
-                {prismActorCandidates.map((ent) => (
-                  <option key={ent.id} value={ent.id}>
-                    心镜：{ent.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <ActorLensMenu
+              value={prismActorId}
+              candidates={prismActorCandidates}
+              theme={theme}
+              align="left"
+              mobile
+              title="切换角色视角，分离其已知明面与盲区认知差"
+              onChange={(val) => {
+                dismiss3dHint();
+                setPrismActorId(val);
+              }}
+            />
           )}
 
           {mobileFilterOpen && (
@@ -4915,28 +5044,13 @@ export function GraphCanvas({
 
         {dimensionMode === '2d' && prismActorCandidates.length > 0 && (
           <div class="mg-3d-context-row">
-            <label
-              class={`mg-3d-lens-pill ${prismActorId ? 'mg-3d-lens-pill--active' : ''}`}
-              title="切换角色心镜，在画布中区分该角色已知事实与盲区认知差"
-            >
-              <Eye size={12} class="mg-3d-lens-icon" />
-              <select
-                class="mg-3d-lens-select"
-                aria-label="选择角色心镜视角"
-                value={prismActorId ?? ''}
-                onChange={(e) => {
-                  const val = (e.target as HTMLSelectElement).value;
-                  setPrismActorId(val ? val : null);
-                }}
-              >
-                <option value="">导演全知</option>
-                {prismActorCandidates.map((ent) => (
-                  <option key={ent.id} value={ent.id}>
-                    心镜：{ent.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <ActorLensMenu
+              value={prismActorId}
+              candidates={prismActorCandidates}
+              theme={theme}
+              align="right"
+              onChange={(val) => setPrismActorId(val)}
+            />
           </div>
         )}
 
@@ -5041,26 +5155,17 @@ export function GraphCanvas({
 
             {layout3dMode === 'prism' && (
               <div class="mg-3d-context-row">
-                <label class="mg-3d-lens-pill" title="切换角色视角，分离其已知明面与盲区认知差">
-                  <Eye size={12} class="mg-3d-lens-icon" />
-                  <select
-                    class="mg-3d-lens-select"
-                    aria-label="选择角色心镜视角"
-                    value={prismActorId ?? ''}
-                    onChange={(e) => {
-                      const val = (e.target as HTMLSelectElement).value;
-                      dismiss3dHint();
-                      setPrismActorId(val ? val : null);
-                    }}
-                  >
-                    <option value="">导演全知</option>
-                    {prismActorCandidates.map((ent) => (
-                      <option key={ent.id} value={ent.id}>
-                        心镜：{ent.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <ActorLensMenu
+                  value={prismActorId}
+                  candidates={prismActorCandidates}
+                  theme={theme}
+                  align="right"
+                  title="切换角色视角，分离其已知明面与盲区认知差"
+                  onChange={(val) => {
+                    dismiss3dHint();
+                    setPrismActorId(val);
+                  }}
+                />
               </div>
             )}
 
