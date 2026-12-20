@@ -1,0 +1,94 @@
+ChronoWeave 专有许可协议（禁止二改与未授权再分发）
+ChronoWeave Proprietary License (All Rights Reserved — No Modifications)
+
+Copyright (c) 2026 ZZZdragondYNGPHX. All Rights Reserved.
+
+1. 授权范围（Permitted Use）
+   作者授予个人用户非独占、不可转让、可撤销的免费使用许可：仅允许通过本项目仓库下载、安装并在个人 SillyTavern 环境中非商业运行本软件。
+
+2. 严格禁止事项（Restrictions）
+   未经作者事前明确书面授权，任何个人或组织均不得：
+   (a) 对本软件（包括但不限于发布产物、脚本、界面、文案及资源文件）进行任何形式的修改、二次开发（二改）、改编、翻译整合、去品牌化或制作衍生作品；
+   (b) 删除、隐藏、替换或篡改本软件中的版权声明、作者署名、项目名称及本许可协议；
+   (c) 对本软件进行反编译、反汇编、逆向分析或试图提取未公开逻辑用于复刻、二次修改或再发布；
+   (d) 以任何形式再分发、镜像搬运、转售、打包进第三方整合包/懒人包，或将本软件直接或间接用于商业用途及付费服务。
+
+3. 权利保留（Reservation of Rights）
+   本协议未明确授予的一切权利均由作者独家保留。违反本协议任何条款将自动终止上述使用许可，您必须立即停止使用并销毁所持有的全部副本。
+
+4. 免责声明（Disclaimer）
+   本软件按“现状”（AS IS）提供，不附带任何明示或默示的担保。在适用法律允许的最大范围内，作者不对因使用或无法使用本软件而导致的任何直接或间接损失承担责任。
+
+5. 第三方开源组件声明（Third-Party Open-Source Components）
+   上述专有条款仅适用于 ChronoWeave 原创代码与资源。本发布产物中静态打包的第三方开源依赖继续受其各自原始开源许可协议约束，不因本专有协议而受限。
+
+================================================================================
+Third-Party Notices
+================================================================================
+
+Preact (preact)
+https://github.com/preactjs/preact
+
+The MIT License (MIT)
+
+Copyright (c) 2015-present Jason Miller
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+Lucide Preact (lucide-preact)
+https://github.com/lucide-icons/lucide
+
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+D3 (d3-force / d3-dispatch / d3-quadtree / d3-timer)
+https://github.com/d3/d3-force
+
+ISC License
+
+Copyright 2010-2026 Mike Bostock
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
