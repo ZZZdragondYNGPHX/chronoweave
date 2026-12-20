@@ -1,0 +1,17 @@
+{
+  "display_name": "ChronoWeave",
+  "loading_order": 15,
+  "requires": [],
+  "optional": [],
+  "js": "dist/index.js",
+  "css": "dist/style.css",
+  "author": "chronoweave",
+  "version": "1.0.0-alpha.0",
+  "homePage": "https://github.com/ZZZdragondYNGPHX/chronoweave",
+  "generate_interceptor": "chronoweaveGenerateInterceptor",
+  "hooks": {
+    "disable": "onDisable",
+    "delete": "onUninstall"
+  },
+  "auto_update": false
+}
